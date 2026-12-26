@@ -2594,14 +2594,13 @@ Superseded reports retain failure evidence on the original profile. They enter
 the existing durable recovery scheduler; current-group continuation still passes
 its dispatch admission checks. A distinct report can rearm a settled attempt,
 while replaying the identical settled report does not run it again.
-Provider-directed quota-probe backoff is per-member evidence: selection excludes
-only the deferred member and can use a proven alternative. If no alternative is
-usable, recovery waits until the earliest relevant provider boundary. After an
-incomplete probe, the selector admits only members with fresh positive quota;
-an unproven sticky member cannot displace a proven replacement. When no member
-has that proof, classified, pre-turn and current-generation recovery use the
-existing retryable quota-proof wait. Spawn admission returns the typed
-quota-probe-incomplete refusal for that unresolved admission.
+During recovery, provider-directed quota-probe backoff applies per member.
+Selection excludes only the deferred member and can use a proven alternative.
+If no alternative is usable, recovery waits until the earliest relevant provider
+boundary. After an incomplete recovery probe, the selector admits only members
+with fresh positive quota. An unproven sticky member cannot displace a proven
+replacement. When no member has that proof, classified, pre-turn and
+current-generation recovery use the existing retryable quota-proof wait.
 Requester retirement does not discard shared Account usage observations.
 Daemon Session preparation (including inactive Session control), foreground
 admission and detached launches all pass their requested model to that launch

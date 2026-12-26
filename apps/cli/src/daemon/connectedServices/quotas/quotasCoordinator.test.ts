@@ -1403,7 +1403,16 @@ it.each([
   expect(writeProviderAccountUsage).toHaveBeenCalledTimes(writes);
 });
 
-it.each(['usable', 'partial_usable', 'partial_active', 'partial_unknown', 'no_usable', 'all_deferred', 'soft_usable', 'soft_partial_active'] as const)('PORT-PS-AB selects across eleven members with per-member probe deferral (%s)', async scenario => {
+it.each([
+  { scenario: 'usable', status: 'switched', selectedProfileId: 'member-10' },
+  { scenario: 'partial_usable', status: 'switched', selectedProfileId: 'member-10' },
+  { scenario: 'partial_active', status: 'observed_generation', selectedProfileId: 'member-0' },
+  { scenario: 'partial_unknown', status: 'switched', selectedProfileId: 'member-1' },
+  { scenario: 'no_usable', status: 'switched', selectedProfileId: 'member-1' },
+  { scenario: 'all_deferred', status: 'observed_generation', selectedProfileId: 'member-0' },
+  { scenario: 'soft_usable', status: 'switched', selectedProfileId: 'member-10' },
+  { scenario: 'soft_partial_active', status: 'observed_generation', selectedProfileId: 'member-0' },
+] as const)('704515db947 allows launch when usage is unreadable or deferred ($scenario)', async ({ scenario, status, selectedProfileId }) => {
   const reason = scenario.startsWith('soft_') ? 'soft_threshold' : 'usage_limit';
   const outcome = scenario.replace(/^soft_/, '');
   const now = 1_000_000;
@@ -1456,14 +1465,7 @@ it.each(['usable', 'partial_usable', 'partial_active', 'partial_unknown', 'no_us
     completedProfileCount: outcome === 'all_deferred' ? 0 : outcome.startsWith('partial_') ? 9 : 10,
     deferredProfiles: expect.arrayContaining([expect.objectContaining({ profileId: 'member-1', retryAtMs: outcome === 'all_deferred' ? 1_011_000 : 1_010_000 })]),
   });
-  if (outcome === 'usable' || outcome === 'partial_usable' || outcome === 'partial_active') {
-    expect(result).toMatchObject({ status: 'switched', activeProfileId: 'member-10' });
-  } else {
-    expect(result).toMatchObject({ status: 'quota_proof_unavailable', retryAtMs: 1_010_000 });
-    expect(activeProfileId).toBe('member-0');
-    expect(resolveRuntimeAuthRecoveryResultDisposition({ result, classificationFailureKind: 'plan', classificationResetsAtMs: null, nowMs: now }))
-      .toMatchObject({ kind: 'durable_wait', nextRetryAtMs: 1_010_000 });
-  }
+  expect(result).toMatchObject({ status, activeProfileId: selectedProfileId });
 });
 
 const creditAtSpendLimit = { unit: 'credits', remaining: 5, remainingPct: 0, isExhausted: false } as const;
@@ -5317,8 +5319,15 @@ describe('ConnectedServiceQuotasCoordinator', () => {
             commitSwitch: async ({ toProfileId }) => ({ ...current, activeProfileId: toProfileId, generation: 5 }),
             applyGeneration: async () => ({ ok: true as const }),
           });
-          await expect(switcher.switchBeforeTurn({ serviceId, groupId: 'team', reason: 'usage_limit' }))
-            .resolves.toMatchObject({ status: 'switched', activeProfileId: 'account-a', generation: 5 });
+          await expect(switcher.switchBeforeTurn({
+            serviceId, groupId: 'team', reason: 'usage_limit', observedProfileId: 'primary', allowCurrentProfileRetry: true,
+          })).resolves.toMatchObject({
+            status: 'switched', activeProfileId: 'account-a', generation: 5,
+            diagnostics: { decisionTrace: { candidates: expect.arrayContaining([
+              expect.objectContaining({ profileId: 'primary', decision: 'excluded', exclusionReason: 'quota_exhausted' }),
+              expect.objectContaining({ profileId: 'dead', decision: 'excluded', exclusionReason: 'auth_invalid' }),
+            ]) } },
+          });
           await expect(coordinator.probeGroupQuotaSnapshots({ serviceId, groupId: 'team', profileIds: ['missing'] }))
             .resolves.toMatchObject({ status: 'incomplete', completedProfileCount: 0, reason: 'probe_unavailable' });
         }
