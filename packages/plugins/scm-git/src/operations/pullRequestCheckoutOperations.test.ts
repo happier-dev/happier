@@ -207,6 +207,8 @@ describe('git pull request checkout operations', () => {
 
     it('fetches the provider PR ref before delegating worktree realization through the existing checkout seam', async () => {
         const runner = vi.fn<GitScmCommandRunner>()
+            // Where new worktrees go: beside each other in the main checkout.
+            .mockResolvedValueOnce({ success: true, stdout: 'worktree /repo\0HEAD abc1234\0branch refs/heads/main\0\0', stderr: '', exitCode: 0 })
             .mockResolvedValueOnce({ success: true, stdout: '', stderr: '', exitCode: 0 })
             .mockResolvedValueOnce({ success: false, stdout: '', stderr: 'not found', exitCode: 1 })
             .mockResolvedValueOnce({ success: true, stdout: '', stderr: '', exitCode: 0 });
@@ -236,11 +238,11 @@ describe('git pull request checkout operations', () => {
             branch: 'feature/scm-pr-7',
             pullRequest,
         });
-        expect(runner).toHaveBeenNthCalledWith(1, expect.objectContaining({
+        expect(runner).toHaveBeenNthCalledWith(2, expect.objectContaining({
             command: 'git',
             args: ['fetch', 'origin', 'refs/pull/7/head'],
         }));
-        expect(runner).toHaveBeenNthCalledWith(3, expect.objectContaining({
+        expect(runner).toHaveBeenNthCalledWith(4, expect.objectContaining({
             args: ['branch', '--', 'feature/scm-pr-7', 'FETCH_HEAD'],
         }));
         expect(realizeWorkspaceCheckout).toHaveBeenCalledWith({
@@ -251,7 +253,7 @@ describe('git pull request checkout operations', () => {
                 displayName: 'feature/scm-pr-7',
                 baseRef: 'feature/scm-pr-7',
                 branchMode: 'existing',
-                targetPath: null,
+                targetPath: '/repo/.dev/worktree/feature/scm-pr-7',
             },
         });
     });
