@@ -29,7 +29,7 @@ import {
     providerRetryRecoveryForError,
 } from '@/providers/connection/recovery';
 import { isFileEditorAiSuggestionModel } from '@/providers/models/fileEditorAiSuggestionModel';
-import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
+import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
 import { readProviderCatalogConnection, type ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -65,7 +65,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     startEditingGenerationOf?: string;
 }>) {
     const { connectionId, connection, enabled, machineId, serverId, resolveCurrentTarget } = input;
-    const { mutateProviderModelSettings, probeProviderConnection, unloadProviderModel, pendingApproval, accountScope: { resolution } } = useProviderActionClient(serverId, input.initiatingLifetime);
+    const { mutateProviderModelSettings, probeProviderConnection, unloadProviderModel, pendingApproval, accountScope: { resolution } } = useProviderActionClient(serverId ?? [], input.initiatingLifetime);
     const addressedScope = input.initiatingLifetime !== null && resolution.kind === 'bound' ? resolution.scope : null;
     const catalog = useProviderConnectionModels({ enabled, active: input.active, machineId, serverId, connectionId });
     const catalogCount = useProviderConnectionCatalogCount({
@@ -84,12 +84,12 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     const [generationModelId, setGenerationModelId] = React.useState<string | null>(input.startEditingGenerationOf ?? null);
     const [outputAllowanceText, setOutputAllowanceText] = React.useState<string | null>(null);
     const declaredConnectionId = ProviderConnectionIdSchema.safeParse(connectionId);
-    const [savedConnection, declaredManualModels] = useProviderCatalogForServer(serverId,
+    const [savedConnection, declaredManualModels] = useProviderCatalogSelection(
         useShallow((snapshot: ProviderCatalogSnapshot | null) => [
             readProviderCatalogConnection(snapshot?.scope, connectionId),
             declaredConnectionId.success
                 ? readOwnRecordValue(snapshot?.data?.manualModelsByConnectionId, declaredConnectionId.data) : undefined,
-        ] as const), { enabled: enabled && input.active !== false });
+        ] as const), addressedScope, { enabled: enabled && input.active !== false });
     // The Account's declaration and saved revision remain available when a vendor catalog cannot be read.
     const manualModelPolicy = input.declarationContext.kind === 'account' && addressedScope && savedConnection
         ? connection?.manualModelPolicy ?? catalog.manualModelPolicy : catalog.manualModelPolicy;
