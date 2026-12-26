@@ -218,11 +218,11 @@ function openCodeErrorLooksLikeContextOverflow(error: unknown): boolean {
   );
 }
 
-function buildOpenCodePromptOptionPayload(configOverrides: Readonly<Record<string, unknown>>): Readonly<{
+function buildOpenCodePromptOptionPayload(configOverrides: Readonly<Record<string, unknown>>, includeVariant: boolean): Readonly<{
   variant?: string;
   config?: Record<string, unknown>;
 }> {
-  const variant = typeof configOverrides.variant === 'string' ? configOverrides.variant.trim() : '';
+  const variant = includeVariant && typeof configOverrides.variant === 'string' ? configOverrides.variant.trim() : '';
   const config: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(configOverrides)) {
     if (key === 'variant') continue;
@@ -373,6 +373,7 @@ export function createOpenCodeServerRuntime(params: {
   let selectedAgent: string | null = null;
   let selectedModel: OpenCodeModelRef | null = null;
   let selectedModelWasQualifiedOverride = false;
+  let executionRunV2SelectionApplied = false;
   const configOverrides: Record<string, unknown> = {};
   let omitCustomMessageIdForResumedSession = false;
   let ensuredMcpServersForDirectory = false;
@@ -1189,6 +1190,7 @@ export function createOpenCodeServerRuntime(params: {
     if (rawModelId) {
       return (await resolveModelOverride(rawModelId, { validateQualifiedModel: true })) ?? undefined;
     }
+    if (executionRunV2SelectionApplied) return undefined;
     if (!selectedModel) return undefined;
     return selectedModelWasQualifiedOverride
       ? await validateQualifiedModelAgainstProviderInventory(selectedModel)
@@ -5030,7 +5032,11 @@ export function createOpenCodeServerRuntime(params: {
       };
     },
 
-    async startOrLoad(opts: { resumeId?: string | null; importHistory?: boolean } = {}): Promise<string> {
+    async startOrLoad(opts: {
+      resumeId?: string | null;
+      importHistory?: boolean;
+      executionRunSelection?: Readonly<{ modelId?: string; variant?: string }>;
+    } = {}): Promise<string> {
       invalidateMcpServersForCurrentDirectory();
       const c = await ensureClient();
       const assertCurrentClient = (): void => {
@@ -5038,30 +5044,104 @@ export function createOpenCodeServerRuntime(params: {
       };
       assertCurrentClient();
 
+      const { executionRunSelection } = opts;
+      const { modelId, variant } = executionRunSelection ?? {};
+      const useNativeSelection = executionRunSelection !== undefined && await c.getApiGeneration() === 'v2';
+      assertCurrentClient();
+
+      const setClientDirectory = (directory: string): boolean => {
+        const changed = c.setDirectoryOverride(directory);
+        if (changed) resetServerConnectedReadiness();
+        return changed;
+      };
+
+      const resolveExecutionRunModel = async (): Promise<OpenCodeModelRef | null> => {
+        if (!modelId) return null;
+        const resolved = await resolveModelOverride(modelId);
+        if (!resolved) throw new Error(`Invalid OpenCode model id: ${modelId}`);
+        return validateQualifiedModelAgainstProviderInventory(resolved);
+      };
+
+      const updateSessionPermissions = (id: string): Promise<OpenCodeSession> =>
+        c.sessionUpdate({ sessionId: id, permission: [...resolveSessionPermissionRuleset()] as unknown[] });
+
+      const prepareExecutionRunSession = async (
+        targetId: string,
+        directory: string,
+        { fresh, prevalidatedModel }: { fresh: boolean; prevalidatedModel?: OpenCodeModelRef | null },
+      ): Promise<void> => {
+        let model: OpenCodeModelRef | null;
+        let directoryChanged = false;
+        try {
+          if (directory) directoryChanged = setClientDirectory(directory);
+          model = prevalidatedModel === undefined ? await resolveExecutionRunModel() : prevalidatedModel;
+          assertCurrentClient();
+          if (!fresh) {
+            await updateSessionPermissions(targetId);
+            assertCurrentClient();
+          }
+          if (useNativeSelection) {
+            await c.sessionSetModel({
+              sessionId: targetId,
+              ...(model ? { model } : {}),
+              ...(variant ? { variant } : {}),
+            });
+          }
+          assertCurrentClient();
+        } catch (error) {
+          if (fresh && useNativeSelection) {
+            await c.sessionDelete({ sessionId: targetId }).catch((cleanupError) => {
+              logger.debug('[OpenCodeServer] Failed to delete unused session after model selection failed', cleanupError);
+            });
+          }
+          if (directoryChanged && !resetInFlight && client === c) {
+            try {
+              setClientDirectory(currentMcpDirectory);
+            } catch (cleanupError) {
+              logger.debug('[OpenCodeServer] Failed to restore directory after model selection failed', cleanupError);
+            }
+          }
+          throw error;
+        }
+        selectedModel = model;
+        selectedModelWasQualifiedOverride = !!modelId && parseOpenCodeModelId(modelId) !== null;
+        if (variant) configOverrides.variant = variant;
+        else delete configOverrides.variant;
+        executionRunV2SelectionApplied = useNativeSelection;
+      };
+
+      const bindSession = (id: string, directory: string, resumed: boolean): void => {
+        assertCurrentClient();
+        sessionId = id;
+        foregroundToolTracker.resetForProviderSession(id);
+        omitCustomMessageIdForResumedSession = resumed;
+        if (!directory) return;
+        try {
+          if (!executionRunSelection) setClientDirectory(directory);
+          currentMcpDirectory = directory;
+          params.session.setRuntimeWorkingDirectory(directory);
+        } catch {
+          // non-fatal
+        }
+        invalidateMcpServersForCurrentDirectory();
+        scheduleMcpServersForCurrentDirectoryBestEffort();
+      };
+
       scheduleMcpServersForCurrentDirectoryBestEffort();
 
       const resumeId = typeof opts.resumeId === 'string' ? opts.resumeId.trim() : '';
       if (resumeId) {
         const existing = await c.sessionGet({ sessionId: resumeId });
         assertCurrentClient();
-        sessionId = existing.id ?? resumeId;
-        foregroundToolTracker.resetForProviderSession(sessionId);
-        omitCustomMessageIdForResumedSession = true;
+        const loadedId = existing.id ?? resumeId;
         const sessionDirectory = normalizeString(existing.directory).trim();
-        if (sessionDirectory) {
-          try {
-            if (c.setDirectoryOverride(sessionDirectory)) {
-              resetServerConnectedReadiness();
-            }
-            currentMcpDirectory = sessionDirectory;
-            params.session.setRuntimeWorkingDirectory(sessionDirectory);
-          } catch {
-            // non-fatal
-          }
-          invalidateMcpServersForCurrentDirectory();
-          scheduleMcpServersForCurrentDirectoryBestEffort();
+        if (executionRunSelection) {
+          await prepareExecutionRunSession(loadedId, sessionDirectory, { fresh: false });
+          bindSession(loadedId, sessionDirectory, true);
+        } else {
+          bindSession(loadedId, sessionDirectory, true);
+          await updateSessionPermissions(loadedId);
         }
-        await c.sessionUpdate({ sessionId: sessionId!, permission: [...resolveSessionPermissionRuleset()] as unknown[] });
         assertCurrentClient();
         attachSubscriptionIfNeeded(c);
         publishDynamicSessionOptionsBestEffort();
@@ -5113,25 +5193,13 @@ export function createOpenCodeServerRuntime(params: {
         return sessionId!;
       }
 
+      const prevalidatedModel = executionRunSelection && !useNativeSelection ? await resolveExecutionRunModel() : undefined;
+      assertCurrentClient();
       const created: OpenCodeSession = await c.sessionCreate({ permission: [...resolveSessionPermissionRuleset()] as unknown[] });
       assertCurrentClient();
-      sessionId = created.id;
-      foregroundToolTracker.resetForProviderSession(sessionId);
-      omitCustomMessageIdForResumedSession = false;
       const createdDirectory = normalizeString(created.directory).trim();
-      if (createdDirectory) {
-        try {
-          if (c.setDirectoryOverride(createdDirectory)) {
-            resetServerConnectedReadiness();
-          }
-          currentMcpDirectory = createdDirectory;
-          params.session.setRuntimeWorkingDirectory(createdDirectory);
-        } catch {
-          // non-fatal
-        }
-        invalidateMcpServersForCurrentDirectory();
-        scheduleMcpServersForCurrentDirectoryBestEffort();
-      }
+      if (executionRunSelection) await prepareExecutionRunSession(created.id, createdDirectory, { fresh: true, prevalidatedModel });
+      bindSession(created.id, createdDirectory, false);
       attachSubscriptionIfNeeded(c);
       publishDynamicSessionOptionsBestEffort();
       publishNativeTodosWorkStateBestEffort();
@@ -5216,7 +5284,7 @@ export function createOpenCodeServerRuntime(params: {
         : (await resolveOrCreateUserMessageId(paramsWithMeta.localId ?? null)) ?? undefined;
       if (messageID) observedRemoteTextMessageIds.add(messageID);
       const agent = selectedAgent ?? undefined;
-      const promptOptions = buildOpenCodePromptOptionPayload(configOverrides);
+      const promptOptions = buildOpenCodePromptOptionPayload(configOverrides, !executionRunV2SelectionApplied);
       turnDeferred = createDeferred<void>();
       // A turn can be aborted from a background poll/SSE callback before sendPromptWithMeta reaches its await.
       // Attach a handler immediately so Node does not treat the rejection as unhandled.
@@ -5649,6 +5717,7 @@ export function createOpenCodeServerRuntime(params: {
         selectedAgent = null;
         selectedModel = null;
         selectedModelWasQualifiedOverride = false;
+        executionRunV2SelectionApplied = false;
         currentContextModelId = null;
         contextWindowTokensByModelId.clear();
         currentStep = null;

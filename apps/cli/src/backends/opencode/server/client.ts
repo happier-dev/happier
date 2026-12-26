@@ -330,6 +330,7 @@ export type OpenCodeServerRuntimeClient = Readonly<{
   sessionList: () => Promise<unknown[]>;
   sessionCreate: (opts?: { permission?: unknown[] }) => Promise<OpenCodeSession>;
   sessionGet: (opts: { sessionId: string }) => Promise<OpenCodeSession>;
+  sessionDelete: (opts: { sessionId: string }) => Promise<void>;
   sessionUpdate: (opts: { sessionId: string; permission?: unknown[]; title?: string; time?: { archived?: number } }) => Promise<OpenCodeSession>;
   /** V2 durably selects the native session model; V1 selection remains frontend-local. */
   sessionSetModel: (opts: { sessionId: string; model?: OpenCodeModelRef; variant?: string }) => Promise<void>;
@@ -1157,6 +1158,14 @@ async function createOpenCodeServerRuntimeClientUnderLock(
         timeoutMs: httpTimeoutMs,
       });
       return api.kind === 'v2' ? normalizeOpenCodeV2Session(readWrappedOpenCodeV2Data(raw)) : raw as OpenCodeSession;
+    },
+    sessionDelete: async ({ sessionId }) => {
+      const api = await ensureApiGeneration();
+      if (api.kind !== 'v2') return;
+      await fetchJson<void>({
+        url: buildUrl(baseUrl, `/api/session/${encodeURIComponent(sessionId)}`),
+        method: 'DELETE', headers, timeoutMs: httpTimeoutMs,
+      });
     },
     sessionUpdate: async ({ sessionId, permission, title, time }) => {
       const initialApi = await ensureApiGeneration();

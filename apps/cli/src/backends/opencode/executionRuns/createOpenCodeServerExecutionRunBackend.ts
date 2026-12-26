@@ -1,3 +1,5 @@
+import { readSpawnConfigOptionOverrideValue, type AcpConfigOptionOverridesV1 } from '@happier-dev/protocol';
+
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { Metadata, PermissionMode } from '@/api/types';
@@ -82,6 +84,8 @@ function normalizeDiagnostics(value: unknown): Readonly<Record<string, unknown>>
 export function createOpenCodeServerExecutionRunBackend(args: Readonly<{
     cwd: string;
     env?: NodeJS.ProcessEnv;
+    modelId?: string;
+    sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     permissionMode: PermissionMode;
     permissionHandler?: Readonly<{
         handleToolCall: (toolCallId: string, toolName: string, input: unknown) => Promise<PermissionResult>;
@@ -253,11 +257,20 @@ export function createOpenCodeServerExecutionRunBackend(args: Readonly<{
         };
     };
 
+    const requestedModelId = args.modelId?.trim();
+    const modelId = requestedModelId && requestedModelId !== 'default' ? requestedModelId : undefined;
+    const reasoningEffort = readSpawnConfigOptionOverrideValue(args.sessionConfigOptionOverrides, 'reasoning_effort');
+    const variant = reasoningEffort == null ? undefined : String(reasoningEffort).trim() || undefined;
+
     const ensureStarted = async (resumeId?: SessionId): Promise<SessionId> => {
         if (sessionId && (!resumeId || resumeId === sessionId)) {
             return sessionId;
         }
-        await runtime.startOrLoad(resumeId ? { resumeId } : {});
+        sessionId = null;
+        await runtime.startOrLoad({
+            ...(resumeId ? { resumeId } : {}),
+            ...(modelId || variant ? { executionRunSelection: { modelId, variant } } : {}),
+        });
         const startedSessionId = runtime.getSessionId();
         if (!startedSessionId) {
             throw new Error('OpenCode server execution run did not return a session id');
