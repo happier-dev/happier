@@ -24,14 +24,14 @@ const publicationCases = [
     entry: resolve(import.meta.dirname, './messages/sessionMessageProvenanceV1.ts'),
     source: 'export { readSessionMessageProvenance } from ENTRY;',
   },
-  {
-    name: 'General Sessions',
-    entry: resolve(import.meta.dirname, './general.ts'),
-    source: 'export * from ENTRY;',
-  },
 ] as const;
 
-async function bundledRealmClosure(testCase: (typeof publicationCases)[number]): Promise<Readonly<{
+const generalPublicationCase = {
+  entry: resolve(import.meta.dirname, './general.ts'),
+  source: 'export * from ENTRY;',
+} as const;
+
+async function bundledRealmClosure(testCase: Readonly<{ entry: string; source: string }>): Promise<Readonly<{
   moduleIds: readonly string[];
   nodeImports: readonly string[];
   browserExternalImporters: readonly string[];
@@ -110,6 +110,12 @@ describe('portable Protocol Session publication owners', () => {
     expect('registerSensitiveDiagnosticValues' in generalSessions).toBe(false);
     expect('zodSchemaToJsonSchemaObject' in generalSessions).toBe(false);
   });
+
+  // This entry includes the Machine admission, whose signed contracts reach encryption and plugin registries.
+  // It must still run without Node; the narrow entries below must stay small as well.
+  it('keeps the General Sessions projection free of Node-only modules', async () => {
+    expect((await bundledRealmClosure(generalPublicationCase)).nodeImports).toEqual([]);
+  }, 60_000);
 
   for (const testCase of publicationCases) {
     it(`keeps the ${testCase.name} projection outside Node-only and marketplace modules`, async () => {
