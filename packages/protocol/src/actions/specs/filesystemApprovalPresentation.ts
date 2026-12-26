@@ -4,6 +4,9 @@
  * written as its size. The Action specs keep their technical descriptions for agents and forms.
  */
 
+import { phrase } from './approvalPhrase.js';
+import type { ApprovalPresentationContext } from './definition.js';
+
 function readRecord(input: unknown): Record<string, unknown> {
   return input && typeof input === 'object' && !Array.isArray(input) ? input as Record<string, unknown> : {};
 }
@@ -40,31 +43,41 @@ export function describeWorkspaceRelativePath(rootPath: string | null, path: str
   return displayPath(normalized.startsWith(`${rootNormalized}/`) ? normalized.slice(rootNormalized.length + 1) : path);
 }
 
-function inCheckout(rootPath: string | null): string {
-  const name = checkoutName(rootPath);
-  return name ? ` in ${name}` : '';
-}
-
 /**
  * What a summary calls the path it acts on, and where. The checkout folder itself reads by its own
  * name ("Write mqa2-checkout"), never as a lone "." inside the sentence, and is not "in" itself.
  */
-function summaryTarget(rootPath: string | null, path: string | null): Readonly<{ path: string; where: string }> | null {
+function summaryTarget(rootPath: string | null, path: string | null): Readonly<{ path: string; checkout: string | null }> | null {
   const relative = describeWorkspaceRelativePath(rootPath, path);
   if (!relative) return null;
-  return relative === '.' && checkoutName(rootPath)
-    ? { path: checkoutName(rootPath) as string, where: '' }
-    : { path: relative, where: inCheckout(rootPath) };
+  const checkout = checkoutName(rootPath);
+  return relative === '.' && checkout
+    ? { path: checkout, checkout: null }
+    : { path: relative, checkout };
 }
 
 /** A byte count in words: "12 bytes", "3.4 KB". */
 export function describeByteSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
-  const units = ['KB', 'MB', 'GB'];
+  return formatByteSize(bytes, undefined);
+}
+
+function formatByteSize(bytes: number, context: ApprovalPresentationContext | undefined): string {
+  if (bytes < 1024) {
+    return bytes === 1
+      ? phrase(context, '{count} byte', { count: bytes })
+      : phrase(context, '{count} bytes', { count: bytes });
+  }
   let value = bytes / 1024;
   let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
-  return `${value >= 10 ? Math.round(value) : Math.round(value * 10) / 10} ${units[unit]}`;
+  // Two size steps take KB through MB to GB, the largest display unit.
+  while (value >= 1024 && unit < 2) {
+    value /= 1024;
+    unit += 1;
+  }
+  const size = value >= 10 ? Math.round(value) : Math.round(value * 10) / 10;
+  if (unit === 0) return phrase(context, '{size} KB', { size });
+  if (unit === 1) return phrase(context, '{size} MB', { size });
+  return phrase(context, '{size} GB', { size });
 }
 
 /** The decoded size of base64 content, in words: "Empty file", "12 bytes", "3.4 KB". */
@@ -76,12 +89,19 @@ export function describeBase64ContentSize(content: unknown): string | null {
   return describeByteSize(Math.max(0, Math.floor((compact.length * 3) / 4) - padding));
 }
 
-export function describeWriteFileApprovalSummary(input: unknown): string | null {
+export function describeWriteFileApprovalSummary(input: unknown, context?: ApprovalPresentationContext): string | null {
   const value = readRecord(input);
-  const root = readText(value.rootPath);
-  const target = summaryTarget(root, readText(value.path));
+  const target = summaryTarget(readText(value.rootPath), readText(value.path));
   if (!target) return null;
-  return `${readText(value.expectedHash) ? 'Save changes to' : 'Write'} ${target.path}${target.where}`;
+  const { path, checkout } = target;
+  if (readText(value.expectedHash)) {
+    return checkout
+      ? phrase(context, 'Save changes to {path} in {checkout}', { path, checkout })
+      : phrase(context, 'Save changes to {path}', { path });
+  }
+  return checkout
+    ? phrase(context, 'Write {path} in {checkout}', { path, checkout })
+    : phrase(context, 'Write {path}', { path });
 }
 
 /** The reviewed operands of a write: the checkout, the file as the checkout names it, and the content's size. */
@@ -95,38 +115,69 @@ export function projectWriteFileApprovalInput(input: unknown): unknown {
   };
 }
 
-export function describeCreateDirectoryApprovalSummary(input: unknown): string | null {
+export function describeCreateDirectoryApprovalSummary(input: unknown, context?: ApprovalPresentationContext): string | null {
   const value = readRecord(input);
-  const root = readText(value.rootPath);
-  const target = summaryTarget(root, readText(value.path));
-  return target ? `Create the folder ${target.path}${target.where}` : null;
+  const target = summaryTarget(readText(value.rootPath), readText(value.path));
+  if (!target) return null;
+  const { path, checkout } = target;
+  return checkout
+    ? phrase(context, 'Create the folder {path} in {checkout}', { path, checkout })
+    : phrase(context, 'Create the folder {path}', { path });
 }
 
-export function describeRenameApprovalSummary(input: unknown): string | null {
+export function describeRenameApprovalSummary(input: unknown, context?: ApprovalPresentationContext): string | null {
   const value = readRecord(input);
   const root = readText(value.rootPath);
   const from = describeWorkspaceRelativePath(root, readText(value.from));
   const to = describeWorkspaceRelativePath(root, readText(value.to));
-  return from && to ? `Rename ${from} to ${to}${inCheckout(root)}` : null;
+  if (!from || !to) return null;
+  const checkout = checkoutName(root);
+  return checkout
+    ? phrase(context, 'Rename {from} to {to} in {checkout}', { from, to, checkout })
+    : phrase(context, 'Rename {from} to {to}', { from, to });
 }
 
-export function describeDeleteApprovalSummary(input: unknown): string | null {
+export function describeDeleteApprovalSummary(input: unknown, context?: ApprovalPresentationContext): string | null {
   const value = readRecord(input);
-  const root = readText(value.rootPath);
-  const target = summaryTarget(root, readText(value.path));
+  const target = summaryTarget(readText(value.rootPath), readText(value.path));
   if (!target) return null;
-  const from = target.where.replace(/^ in /u, ' from ');
-  return value.recursive === true ? `Delete ${target.path} and everything in it${from}` : `Delete ${target.path}${from}`;
+  const { path, checkout } = target;
+  if (value.recursive === true) {
+    return checkout
+      ? phrase(context, 'Delete {path} and everything in it from {checkout}', { path, checkout })
+      : phrase(context, 'Delete {path} and everything in it', { path });
+  }
+  return checkout
+    ? phrase(context, 'Delete {path} from {checkout}', { path, checkout })
+    : phrase(context, 'Delete {path}', { path });
 }
 
 /** The file an upload adds, its size, and the checkout it lands in ("Upload docs/a.txt (4 bytes) to repo"). */
-export function describeUploadApprovalSummary(input: unknown): string | null {
+export function describeUploadApprovalSummary(input: unknown, context?: ApprovalPresentationContext): string | null {
   const value = readRecord(input);
-  const root = readText(value.rootPath);
-  const target = summaryTarget(root, readText(value.path));
+  const target = summaryTarget(readText(value.rootPath), readText(value.path));
   if (!target) return null;
-  const size = readRecord(value.source).sizeBytes;
-  const sized = typeof size === 'number' && Number.isFinite(size) && size >= 0 ? ` (${describeByteSize(size)})` : '';
-  const to = target.where.replace(/^ in /u, ' to ');
-  return `${value.overwrite === true ? 'Upload and replace' : 'Upload'} ${target.path}${sized}${to}`;
+  const { path, checkout } = target;
+  const bytes = readRecord(value.source).sizeBytes;
+  const size = typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0
+    ? formatByteSize(bytes, context)
+    : null;
+  if (value.overwrite === true) {
+    if (size !== null) {
+      return checkout
+        ? phrase(context, 'Upload and replace {path} ({size}) to {checkout}', { path, size, checkout })
+        : phrase(context, 'Upload and replace {path} ({size})', { path, size });
+    }
+    return checkout
+      ? phrase(context, 'Upload and replace {path} to {checkout}', { path, checkout })
+      : phrase(context, 'Upload and replace {path}', { path });
+  }
+  if (size !== null) {
+    return checkout
+      ? phrase(context, 'Upload {path} ({size}) to {checkout}', { path, size, checkout })
+      : phrase(context, 'Upload {path} ({size})', { path, size });
+  }
+  return checkout
+    ? phrase(context, 'Upload {path} to {checkout}', { path, checkout })
+    : phrase(context, 'Upload {path}', { path });
 }

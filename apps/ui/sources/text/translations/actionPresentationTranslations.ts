@@ -1,6 +1,8 @@
 import type { SessionVisualCopyApprovalSummaryInput } from '@happier-dev/protocol/actions/specs/definition';
 import { actionFieldLabelsEn } from './actionFieldLabels/en';
 
+export type ApprovalSummaryTranslation = string | Readonly<Partial<Record<Intl.LDMLPluralRule, string>>>;
+
 // Localized UI titles, including shorter labels for first-party Actions.
 const englishOptionLabels = {
     now: 'Now', afterIdle: 'After idle', start: 'Start', stop: 'Stop', suspend: 'Suspend', resume: 'Resume', delete: 'Delete',
@@ -9,7 +11,7 @@ const englishOptionLabels = {
 
 const en = {
     fieldLabels: actionFieldLabelsEn,
-    approvalSummaries: {} as Readonly<Record<string, string>>,
+    approvalSummaries: {} as Readonly<Record<string, ApprovalSummaryTranslation>>,
     ...copy({ named: name => `Create a public link for “${name}”?` }, {
         change: ({ name, kind }) => `Change “${name}” (${kind}) for all your work.`,
         reset: ({ name, kind }) => `Remove your changes to “${name}” (${kind}) and use its original settings.`,

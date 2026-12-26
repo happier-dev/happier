@@ -20,6 +20,8 @@ import { PROVIDER_CONNECTION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/p
 import { AccountErasureReviewV1Schema, deploymentTargetKindLabelV1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { describeTeamItemsLockedAfter } from '@/components/artifacts/teamArtifactCustodyCopy';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/executor/approvalPreparation';
+import { fillApprovalPhrase } from '@happier-dev/protocol/actions/specs/approvalPhrase';
+import type { ApprovalPresentationContext } from '@happier-dev/protocol/actions/specs/definition';
 import { readTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
 import { formatGovernanceChange, formatGovernanceSummary, readGovernanceApprovalPhase, type GovernanceApprovalPhase } from './governanceApprovalSummary';
 import { appendTeamCredentialSourceSummary } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
@@ -30,7 +32,7 @@ import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs
 import { describeManagedAcquireApprovalLine } from '@/components/settings/machines/managed/managedProvisionerKind';
 import { describeApprovalActionFields, readPackageScriptApprovalName, readScmApprovalRepository, readPluginInstallApprovalPendingReview, readSettledSessionTeamApproval, readTeamMemberApprovalPresentation, readTeamMemberSeatApproval,
     type ApprovalActionReference, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import { resolveActionConfirmVerb, resolveActionSummary, resolveActionTitle, resolveBotDraftActionTitle } from '@/text/actionTitles';
+import { resolveActionConfirmVerb, resolveActionSummary, resolveActionTitle, resolveApprovalPhrase, resolveBotDraftActionTitle } from '@/text/actionTitles';
 import { isWorkflowActionLiteralFieldV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { t } from '@/text';
 import { describeBrowserAction } from '@/components/sessions/transcript/references/browserActionPhrase';
@@ -183,11 +185,18 @@ export function readApprovalPreviewSummary(preview: unknown, request?: ApprovalS
         && typeof libraryName === 'string' && libraryName.trim()) return storedSummary;
     const spec = getActionSpec(actionId.data);
     const captured = readWidgetApprovalPresentationV1(preview) || readTeamCredentialApprovalSources(preview).length > 0;
+    let usesPhrase = false;
     const canonical = !captured && spec.approvalPresentation
         && (spec.inputSchema.safeParse(request.actionArgs).success || spec.approvalPresentation.inputSchema?.safeParse(request.actionArgs).success)
-        ? spec.approvalPresentation.summary?.(request.actionArgs, { readSettingDeclaration: readVoiceSettingsDeclaration }) : null;
+        ? spec.approvalPresentation.summary?.(request.actionArgs, {
+            readSettingDeclaration: readVoiceSettingsDeclaration,
+            phrase: (template, values) => {
+                usesPhrase = true;
+                return fillApprovalPhrase(template, values);
+            },
+        }) : null;
     // A generic Action description cannot replace copy supplied by the receiving owner.
-    const authoredSummary = canonical && canonical !== spec.description?.trim() && canonical !== spec.inputHints?.description?.trim()
+    const authoredSummary = !usesPhrase && canonical && canonical !== spec.description?.trim() && canonical !== spec.inputHints?.description?.trim()
         ? canonical : storedSummary;
     return presentActionApproval({ ...presentationInput, authoredSummary: captured ? null : authoredSummary }).summary;
 }
@@ -553,8 +562,13 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     let governanceSummary: string | null = null;
     let homeLayoutTitle: string | null = null;
     const phase = readGovernanceApprovalPhase(input);
-    const summarySource = buildApprovalPreviewSummary(spec, input.actionArgs, {
+    let usesPhrase = false;
+    const summaryContext: ApprovalPresentationContext = {
         readSettingDeclaration: readVoiceSettingsDeclaration,
+        phrase: (template, values) => {
+            usesPhrase = true;
+            return fillApprovalPhrase(template, values);
+        },
         ...(input.formatPath ? { formatPath: input.formatPath } : {}), ...(widgetPresentation ? { widgetPresentation } : {}),
         teamCredentialSources: spawnCredentialSuffix ? [] : teamCredentialSources,
         ...(teamMember ? { teamMemberPresentation: teamMember } : {}), ...(teamMemberSeat ? { teamMemberSeat } : {}),
@@ -570,7 +584,8 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
             canonicalCopySummary = summary.source;
             return t('actionPresentation.sessionVisualCopySummary', summary);
         },
-    });
+    };
+    const summarySource = buildApprovalPreviewSummary(spec, input.actionArgs, summaryContext);
     governanceSummary ??= readGovernanceSummaryFromInput(spec, input, phase);
     const savedStartSummary = spawnCredentialSuffix ? readRecord(input.preview).summary : undefined;
     const carriedSummary = input.authoredSummary?.trim()
@@ -585,7 +600,10 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const generatedSummary = authoredSummary && `${authoredSummary}.` === summarySource ? authoredSummary : summarySource;
     const distinctAuthoredSummary = authoredSummary && !agentInstructions && authoredSummary !== generatedSummary
         && authoredSummary !== canonicalCopySummary ? authoredSummary : null;
-    const translatedSummary = !english && !distinctAuthoredSummary ? resolveActionSummary(spec.id, summarySource, input.actionArgs) : summarySource;
+    const translatedSummary = !english && !distinctAuthoredSummary
+        ? usesPhrase ? buildApprovalPreviewSummary(spec, input.actionArgs, { ...summaryContext, phrase: resolveApprovalPhrase })
+            : resolveActionSummary(spec.id, summarySource, input.actionArgs)
+        : summarySource;
     const summary = distinctAuthoredSummary ? distinctAuthoredSummary
         : t('actionPresentation.summary', { actionId: spec.id,
             source: summarySource === `${spec.title}.` ? `${titleSource}.`

@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { getActionSpec, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -8,6 +12,8 @@ import { getTranslationValue, preloadTranslations, setPreferredLanguageFromSetti
 import { zhHantApprovalSummaries } from './translations/actionTitles/zh-Hant';
 import { SUPPORTED_LANGUAGE_CODES } from './_all';
 import { resolveActionTitleKey } from './translations/actionTitleKeys';
+import { fillApprovalPhrase } from '@happier-dev/protocol/actions/specs/approvalPhrase';
+import type { ApprovalSummaryTranslation } from './translations/actionPresentationTranslations';
 
 describe('resolveActionTitle', () => {
     it.each(SUPPORTED_LANGUAGE_CODES)(
@@ -88,11 +94,15 @@ it('translates fixed Action approval consequences in every shipped language', as
     const sources = listActionSpecs().flatMap(spec => {
         if (spec.approval?.result === 'none' || formattedByCard.has(spec.id)) return [];
         return (choices[spec.id] ?? [{}]).flatMap(input => {
-            const source = buildApprovalPreviewSummary(spec, input);
+            let usesPhrase = false;
+            const source = buildApprovalPreviewSummary(spec, input, { phrase: (template, values) => {
+                usesPhrase = true;
+                return fillApprovalPhrase(template, values);
+            } });
             // Widget operations that require named inputs use the selected surface as an empty-probe fallback.
             const widgetNeedsNames = spec.id.startsWith('widgets.')
                 && !spec.id.startsWith('widgets.fragment.') && source.includes('the selected surface');
-            return source === `${spec.title}.` || widgetNeedsNames ? [] : [{ id: spec.id, source }];
+            return usesPhrase || source === `${spec.title}.` || widgetNeedsNames ? [] : [{ id: spec.id, source }];
         });
     });
     try {
@@ -108,5 +118,39 @@ it('translates fixed Action approval consequences in every shipped language', as
         }
     } finally {
         setPreferredLanguageFromSettings('en');
+    }
+});
+
+it('provides every Protocol approval phrase and its named places in each translation', async () => {
+    const protocol = fileURLToPath(new URL('../../../../packages/protocol/src/', import.meta.url));
+    const templates = new Set<string>();
+    for (const entry of readdirSync(protocol, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith('.ts')) continue;
+        const path = join(entry.parentPath, entry.name);
+        const text = readFileSync(path, 'utf8');
+        if (!text.includes('approvalPhrase.js')) continue;
+        const visit = (node: ts.Node) => {
+            if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'phrase') {
+                const template = node.arguments[1];
+                if (!template || !ts.isStringLiteralLike(template)) throw new Error(`Expected an approval template literal in ${path}`);
+                templates.add(template.text);
+            }
+            ts.forEachChild(node, visit);
+        };
+        visit(ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true));
+    }
+    expect(templates.size).toBeGreaterThan(0);
+    const places = (template: string) => [...new Set([...template.matchAll(/\{([a-zA-Z]\w*)\}/g)].map(([, place]) => place))].sort();
+    for (const language of SUPPORTED_LANGUAGE_CODES.filter(code => code !== 'en')) {
+        await preloadTranslations(language);
+        const summaries = (language === 'zh-Hant' ? zhHantApprovalSummaries
+            : getTranslationValue('actionPresentation.approvalSummaries', language)) as Readonly<Record<string, ApprovalSummaryTranslation>>;
+        const invalid = [...templates].filter(template => {
+            if (!Object.hasOwn(summaries, template)) return true;
+            const translation = summaries[template];
+            const variants = typeof translation === 'string' ? [translation] : Object.values(translation);
+            return !variants.length || variants.some(variant => !variant?.trim() || places(variant).join(',') !== places(template).join(','));
+        });
+        expect(invalid, language).toEqual([]);
     }
 });

@@ -61,6 +61,8 @@ export function formatGovernanceApprovalSummary(context: ApprovalPresentationCon
 
 /** What a presenting app knows that an approval summary may use; every field is optional. */
 export type ApprovalPresentationContext = Readonly<{
+  /** Localize a template while keeping its reviewed values intact. */
+  phrase?: (template: string, values: import('./approvalPhrase.js').ApprovalPhraseValues) => string;
   /** The host's existing choice-label owner; never changes the reviewed input. */
   formatFieldChoice?: (key: string, value: unknown) => Readonly<{ label: string; note?: string }> | null;
   /** Resolve the localized copy authored for a plugin confirmation. */

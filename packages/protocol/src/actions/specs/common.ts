@@ -1,4 +1,4 @@
-import type { ApprovalTechnicalInputPath, PreNormalizedActionSurfaces } from './definition.js';
+import type { ApprovalPresentationContext, ApprovalTechnicalInputPath, PreNormalizedActionSurfaces } from './definition.js';
 import { SessionTargetV1Schema } from '../sessionTargetV1.js';
 import { type ActionInputHints } from '../metadata.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -21,7 +21,7 @@ export type RuntimeActionSpecFamily = Readonly<{
   /** What a reviewing person reads for each input, in words (see ActionSpec `approvalPresentation`). */
   approvalInputHints?: Readonly<Partial<Record<RuntimeActionIdV1, ActionInputHints>>>;
   /** Domain-written request summaries, for Actions whose spec description is agent-facing (see ActionSpec `approvalPresentation`). */
-  approvalSummaries?: Readonly<Partial<Record<RuntimeActionIdV1, (input: unknown) => string | null>>>;
+  approvalSummaries?: Readonly<Partial<Record<RuntimeActionIdV1, (input: unknown, context?: ApprovalPresentationContext) => string | null>>>;
   /** Actions whose finished approval keeps the input the person reviewed (see ActionSpec `retainInputOnSettlement`); no secrets. */
   approvalRetainsInput?: readonly RuntimeActionIdV1[];
   titles: Readonly<Partial<Record<RuntimeActionIdV1, string | Readonly<{ title: string; titleKey: string }>>>>;

@@ -2,8 +2,10 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readDeploymentDomainAddReviewV1 } from '@happier-dev/protocol/deployments/deploymentDomainAddReviewV1';
 import { PluginUninstallActionInputSchema } from '@happier-dev/protocol/actions/specs/pluginDevelopment';
-import { getTranslationValue, t, type TranslationKeyNoParams } from '@/text';
+import { getPreferredLanguage, getTranslationValue, t, type TranslationKeyNoParams } from '@/text';
+import { fillApprovalPhrase, type ApprovalPhraseValues } from '@happier-dev/protocol/actions/specs/approvalPhrase';
 import { resolveActionTitleKey } from './translations/actionTitleKeys';
+import type { ApprovalSummaryTranslation } from './translations/actionPresentationTranslations';
 
 const ACTION_SUMMARY_KEYS = {
     'session.access.context.set': 'session.access.contextChangeSummary',
@@ -31,8 +33,26 @@ export function resolveActionSummary(actionId: string, source: string, actionArg
             : ACTION_SUMMARY_KEYS[actionId as keyof typeof ACTION_SUMMARY_KEYS];
         if (source === getTranslationValue(key, 'en')) return t(key);
     }
-    const summaries = getTranslationValue('actionPresentation.approvalSummaries') as Readonly<Record<string, string>>;
-    return Object.hasOwn(summaries, source) ? summaries[source] : source;
+    const translated = readApprovalSummaryTranslation(source);
+    return typeof translated === 'string' ? translated : source;
+}
+
+function readApprovalSummaryTranslation(source: string): ApprovalSummaryTranslation | undefined {
+    const summaries = getTranslationValue('actionPresentation.approvalSummaries') as Readonly<Record<string, ApprovalSummaryTranslation>>;
+    return Object.hasOwn(summaries, source) ? summaries[source] : undefined;
+}
+
+export function resolveApprovalPhrase(source: string, values: ApprovalPhraseValues): string {
+    const translated = readApprovalSummaryTranslation(source);
+    if (typeof translated === 'string') return fillApprovalPhrase(translated, values);
+    if (translated && typeof values.count === 'number') {
+        const language = getPreferredLanguage();
+        const form = language === 'pl' || language === 'ru'
+            ? new Intl.PluralRules(language).select(values.count)
+            : values.count === 1 ? 'one' : 'other';
+        return fillApprovalPhrase(translated[form] ?? translated.other ?? source, values);
+    }
+    return fillApprovalPhrase(source, values);
 }
 
 /** Which address a request opens and who can reach it; the Action's own English sentence says the same. */

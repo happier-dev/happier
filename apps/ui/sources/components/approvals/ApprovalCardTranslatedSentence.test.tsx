@@ -10,6 +10,15 @@ const { readApprovalPreviewSummary } = await import('./actionApprovalPresentatio
 const { resolveActionSummary } = await import('@/text/actionTitles');
 const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
 afterEach(() => { standardCleanup(); setPreferredLanguageFromSettings('en'); });
+it('translates a branch merge and preserves braces in the branch name', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    const preview = { summary: 'Merge feature/{source} into your current branch.' };
+    const request = { actionId: 'scm.branch.merge', actionArgs: { cwd: '.', sourceRef: 'feature/{source}' } };
+    expect(readApprovalPreviewSummary(preview, request)).toBe('feature/{source} in deinen aktuellen Branch zusammenführen.');
+    expect(readApprovalPreviewSummary(preview, { ...request, actionArgs: { cwd: '.' } })).toBe(preview.summary);
+});
+
 it('explains document creation in German on an approval card', async () => {
     await preloadTranslations('de');
     setPreferredLanguageFromSettings('de');
