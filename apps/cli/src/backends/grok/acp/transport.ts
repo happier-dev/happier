@@ -12,7 +12,7 @@ type GrokToolUpdate = Readonly<{
   _meta?: unknown;
 }>;
 
-function boundUnknown(value: unknown): unknown {
+function boundUnknown(value: unknown, scope?: 'update' | 'meta' | 'terminal_output'): unknown {
   if (typeof value === 'string') {
     return value.length <= GROK_TOOL_CONTENT_CHAR_LIMIT
       ? value
@@ -32,7 +32,12 @@ function boundUnknown(value: unknown): unknown {
     const record = value as Readonly<Record<string, unknown>>;
     let bounded: Record<string, unknown> | null = null;
     for (const [key, entry] of Object.entries(record)) {
-      const boundedEntry = boundUnknown(entry);
+      // A terminal delta has no later cumulative snapshot to recover a discarded prefix.
+      if (scope === 'terminal_output' && key === 'data' && typeof entry === 'string') continue;
+      const childScope = scope === 'update' && (key === 'meta' || key === '_meta')
+        ? 'meta'
+        : scope === 'meta' && key === 'terminal_output' ? 'terminal_output' : undefined;
+      const boundedEntry = boundUnknown(entry, childScope);
       if (boundedEntry === entry) continue;
       bounded ??= { ...record };
       bounded[key] = boundedEntry;
@@ -81,7 +86,7 @@ export class GrokTransport extends DefaultTransport {
   }
 
   override sanitizeToolUpdateContent<T extends { content?: unknown }>(update: T): T {
-    return boundUnknown(update) as T;
+    return boundUnknown(update, 'update') as T;
   }
 }
 

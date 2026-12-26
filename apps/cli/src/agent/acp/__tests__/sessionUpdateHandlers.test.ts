@@ -10,6 +10,7 @@ import { CodexAcpTransport } from '@/backends/codex/acp/transport';
 import { GeminiTransport } from '@/backends/gemini/acp/transport';
 import { KimiTransport } from '@/backends/kimi/acp/transport';
 import { AgyTransport } from '@/backends/agy/acp/transport';
+import { createGrokTransport, GROK_TOOL_CONTENT_CHAR_LIMIT } from '@/backends/grok/acp/transport';
 import { GooseTransport } from '@/backends/goose/acp/transport';
 import { createAcpToolCallLifecycle } from '../updates/toolCalls/createAcpToolCallLifecycle';
 
@@ -41,6 +42,17 @@ function createCtx(opts?: { transport?: HandlerContext['transport'] }): HandlerC
 }
 
 describe('sessionUpdateHandlers tool call tracking', () => {
+  it.each(['meta', '_meta'])('keeps large Grok terminal deltas from %s through a metadata-free completion', (key) => {
+    const ctx = createCtx({ transport: createGrokTransport() });
+    const update = { sessionUpdate: 'tool_call_update', toolCallId: 'grok-terminal', kind: 'execute' };
+    const data = '>' + 'x'.repeat(GROK_TOOL_CONTENT_CHAR_LIMIT);
+    handleToolCallUpdate({ ...update, status: 'in_progress', [key]: { terminal_output: { data } } }, ctx);
+    handleToolCallUpdate({ ...update, status: 'completed' }, ctx);
+
+    const results = ctx.emitted.filter((message) => message.type === 'tool-result');
+    expect(results).toMatchObject([{ result: { stdoutChunk: data } }, { result: { stdout: data } }]);
+  });
+
   it('lets the provider transport suppress an update before the canonical lifecycle observes it', () => {
     class SuppressingTransport extends DefaultTransport {
       override shouldProcessToolUpdate(): boolean {

@@ -49,6 +49,7 @@ describe('Grok ACP tool update transport policy', () => {
       toolCallId: 'call-1',
       status: 'completed',
       rawOutput: { text },
+      meta: { terminal_output: { data: text, label: text }, other: { data: text } },
       content: [{ type: 'content', content: { type: 'text', text } }],
     };
 
@@ -57,6 +58,8 @@ describe('Grok ACP tool update transport policy', () => {
     const boundedContentText = (
       bounded.content as Array<{ content: { text: string } }>
     )[0]?.content.text;
+    expect(bounded.meta.terminal_output.label).toHaveLength(GROK_TOOL_CONTENT_CHAR_LIMIT);
+    expect(bounded.meta.other.data).toHaveLength(GROK_TOOL_CONTENT_CHAR_LIMIT);
     expect(boundedRawText).toHaveLength(GROK_TOOL_CONTENT_CHAR_LIMIT);
     expect(boundedContentText).toHaveLength(GROK_TOOL_CONTENT_CHAR_LIMIT);
     expect(boundedRawText).not.toContain('old-prefix');
