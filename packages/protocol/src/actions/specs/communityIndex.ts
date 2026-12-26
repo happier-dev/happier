@@ -74,11 +74,11 @@ const publication = {
   safety: 'danger', sideEffectClass: 'danger', changesAccount: true, mcp: true,
 } as const;
 
-const presentUserReport = {
+const reportSubmission = {
   approvalPresentation: listingApproval,
   approval: { result: 'required' },
   approvalPolicy: { uiConfirmation: 'policy' },
-  safety: 'safe', sideEffectClass: 'write', changesAccount: true, agent: false,
+  safety: 'safe', sideEffectClass: 'write', changesAccount: true,
   outputSchema: CommunityIndexReportReceiptV1Schema,
 } as const;
 
@@ -171,13 +171,14 @@ export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.
     returnsContent: 'none', description: 'Read live Community listings from creators you follow.', inputHints: { description: 'Read live Community listings from creators you follow.', fields: [], }, cliPath: ['store', 'following', 'list'],
     approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read', mcp: true,
     method: 'GET', path: `${root}/following`, inputSchema: z.strictObject({}), outputSchema: CommunityIndexFollowingV1Schema }),
-  { ...homeDomainActionRow({ ...presentUserReport, id: ids.report, title: 'Report Store listing',
+  { ...homeDomainActionRow({ ...reportSubmission, id: ids.report, agent: false, title: 'Report Store listing',
     description: 'Send a report or copyright notice to the people who run this Store.',
     cliPath: ['store', 'listing', 'report'], path: `${listing}/reports`,
     inputSchema: lazyZodSchema(() => z.strictObject({
       ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexPresentUserReportInputV1Schema.shape,
     })) }), requiredAuthority: 'present_user' as const },
-  publisherActionRow(homeDomainActionRow({ ...presentUserReport, id: ids.appeal, mcp: true, title: 'Appeal Store listing restriction',
+  publisherActionRow(homeDomainActionRow({ ...reportSubmission, id: ids.appeal, mcp: true, title: 'Appeal Store listing restriction',
+    approvalPolicy: { ...reportSubmission.approvalPolicy, requiredSurfaces: ['agent', 'mcp'] },
     description: 'Send the publisher’s appeal or counter-notice to the people who run this Store.',
     inputHints: { description: 'Send the publisher’s appeal or counter-notice to the people who run this Store.', fields: [], },
     cliPath: ['store', 'listing', 'appeal'], path: `${listing}/appeal`,

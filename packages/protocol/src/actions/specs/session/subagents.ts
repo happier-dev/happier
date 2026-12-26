@@ -96,6 +96,7 @@ export const SubagentWatchSnapshotOutputSchema = lazyZodSchema(() => z.looseObje
 
 function createSubagentActionSpecs() {
   return Object.freeze([
+  // Only the person can start a side question, including on a Session they can only read.
   {
     id: SIDE_QUESTION_START_ACTION_ID,
     executionPlacement: 'session',

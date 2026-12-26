@@ -374,7 +374,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
 
             const appeal = getActionSpec(COMMUNITY_INDEX_ACTION_IDS_V1.appeal);
             expect(PublicActionIdSchema.safeParse(appeal.id).success).toBe(true);
-            expect(appeal.surfaces).toMatchObject({ agent: false, mcp: true });
+            expect(appeal.surfaces).toMatchObject({ agent: true, mcp: true });
             expect(byName.has(appeal.bindings?.mcpToolName ?? "")).toBe(true);
 
             for (const operatorId of [

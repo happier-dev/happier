@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { getActionSpec, listActionSpecMcpToolBindings } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ApprovalRequestSchema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
@@ -52,12 +56,10 @@ describe('Cross-Surface Action Parity (CLI × Code Mode × Internal Session MCP)
       { actionId: 'store.listing.publish_version', cliPath: ['store', 'listing', 'publish-version'], expectedMcpToolName: 'store_listing_publish_version', expectedAgentSurface: true },
       { actionId: 'store.listing.update_metadata', cliPath: ['store', 'listing', 'update-metadata'], expectedMcpToolName: 'store_listing_update_metadata', expectedAgentSurface: true },
       { actionId: 'store.withdraw', cliPath: ['store', 'withdraw'], expectedMcpToolName: 'store_withdraw', expectedAgentSurface: true },
-      // Note: store.listing.report / store.listing.appeal have requiredAuthority: 'present_user',
-      // so normalizeActionPublicExposure sets surfaces.agent = true & surfaces.mcp = true (approval-proposal only),
-      // while operator moderation actions remain surfaces.agent = false.
+      // Agents can propose a present-user report or request approval for a publisher appeal.
       { actionId: 'community.following.list', cliPath: ['store', 'following', 'list'], expectedMcpToolName: null, expectedAgentSurface: true },
       { actionId: 'store.listing.report', cliPath: ['store', 'listing', 'report'], expectedMcpToolName: null, expectedAgentSurface: true },
-      { actionId: 'store.listing.appeal', cliPath: ['store', 'listing', 'appeal'], expectedMcpToolName: null, expectedAgentSurface: false },
+      { actionId: COMMUNITY_INDEX_ACTION_IDS_V1.appeal, cliPath: ['store', 'listing', 'appeal'], expectedMcpToolName: null, expectedAgentSurface: true },
       { actionId: 'operator.community_index.reports.list', cliPath: ['operator', 'community-index', 'reports', 'list'], expectedMcpToolName: null, expectedAgentSurface: false },
       // Plan B Folders
       { actionId: 'artifact.folders.list', cliPath: ['artifact', 'folders', 'list'], expectedMcpToolName: 'artifact_folders_list', expectedAgentSurface: true },
@@ -89,6 +91,51 @@ describe('Cross-Surface Action Parity (CLI × Code Mode × Internal Session MCP)
     const directNames = new Set(agentInventory.tools.map((t) => t.name));
     expect(directNames.has('action_spec_search')).toBe(true);
     expect(directNames.has('action_execute')).toBe(true);
+  });
+
+  it('asks before an Agent submits a Store appeal and refuses a disabled Agent surface', async () => {
+    const actionId = COMMUNITY_INDEX_ACTION_IDS_V1.appeal;
+    const sessionId = 'publisher-session';
+    const input = { slug: 'restricted-listing', details: 'Please review this restriction.' };
+    let approval: ApprovalRequest | undefined;
+    let submitted = false;
+    const executor = createActionExecutor({
+      // Approval storage and the Home transport are the system boundaries.
+      approvalsCreate: async ({ request }) => {
+        approval = ApprovalRequestSchema.parse(request);
+        return { artifactId: 'appeal-review' };
+      },
+      homeDomainAction: async () => {
+        submitted = true;
+        return { id: 'appeal-receipt' };
+      },
+    });
+    let settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      [actionId]: { disabledSurfaces: ['agent'] },
+    } });
+    const bridge = createActionToolExecutorBridge({
+      surface: 'agent',
+      getActionsSettings: () => settings,
+      executor: { execute: (id, args, context) => executor.execute(id, args, {
+        ...context, serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'publisher',
+        actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+      }) },
+    });
+    const submit = () => bridge.executeActionByToolName('action_execute', { actionId, input }, sessionId,
+      { actionRequestId: 'agent-appeal' });
+
+    expect(await submit()).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect(approval).toBeUndefined();
+    settings = ActionsSettingsV1Schema.parse({ v: 1 });
+    const result = await submit();
+    expect(result, JSON.stringify(result)).toMatchObject({
+      ok: true, result: { kind: 'approval_request_created', artifactId: 'appeal-review', actionId },
+    });
+    expect(approval).toMatchObject({
+      actionId, actionArgs: input, approval: { result: 'required', flow: 'deferred' },
+      executionOriginV1: { accountId: 'publisher', sessionId },
+    });
+    expect(submitted).toBe(false);
   });
 
   it('executes happier.* and mcp.* invocations across feature families through the shared Code Mode broker', async () => {

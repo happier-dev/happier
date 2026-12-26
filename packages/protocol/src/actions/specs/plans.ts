@@ -830,6 +830,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputSchema: EmptyObjectSchema,
     inputHints: { description: 'Read the account session retention summary.', title: 'Get retention summary', fields: [] },
   },
+  // Saves a file on the person's device through the App or a connected CLI, so Agents don't have it.
   {
     id: 'session.export', returnsContent: 'download',
     title: 'Export Sessions',
