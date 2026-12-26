@@ -2689,9 +2689,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await mount({ onRunStarted: opened });
         await send();
         expect(emittedStarts).toHaveLength(1);
-        const message = screen.findByTestId('execution-run-conversation-error')?.props.children;
-        expect(message).toBeTruthy();
-        expect(message).not.toBe(t('sessionDrafts.executionRunStart.unresolved'));
+        expect(screen.root.findByType(SurfaceStateCard).props.diagnosticCode).toBe(refusal.errorCode);
         expect(screen.findByTestId('execution-run-conversation-start-another')).toBeNull();
         expect(input().props.value).toBe('Inspect this');
         await send();
@@ -2703,7 +2701,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' }, issues: [{ code: 'custom', path: ['instructions'] }] } });
         await mount();
         await send();
-        expect(screen.findByTestId('execution-run-conversation-error')?.props.children)
+        expect(screen.root.findByType(SurfaceStateCard).props.reason)
             .toBe('Delegate and plan runs require non-empty instructions');
         expect(input().props.value).toBe('Inspect this');
     });
@@ -3039,6 +3037,36 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             await mount();
             expect(screen.findByTestId('execution-run-start-foot')?.props.children)
                 .toBe(`${t('agentInput.permissionMode.title')} · ${t('agentInput.permissionMode.safeYolo')} · ${t('agentStart.startsWhenYouSend', { count: 1 })}`);
+        });
+        it('keeps the conversation draft and displays the Home refusal for a personal Provider model', async () => {
+            const model = { agentTargetKey: claude(), providerConnectionId: 'guest-zai', modelId: 'glm-4.7' };
+            setSettings({ agentInputEnterToSend: true, agentInputEnterToSendNative: true });
+            startResults.push(new HomeRpcRefusal({
+                error: 'RPC target unavailable', errorCode: 'target_unavailable', effectAttempted: false,
+            }), started());
+            const opened = vi.fn();
+            await mount({ onRunStarted: opened });
+            const picker = await chooseModelRow();
+            await act(async () => picker(model));
+            await send();
+            expect(emittedStarts[0]).toMatchObject({ modelSelection: model });
+            expect(input().props.value).toBe('Inspect this');
+            expect(screen.root.findByType(SurfaceStateCard).props.diagnosticCode).toBe('target_unavailable');
+            await act(async () => { input().props.onKeyPress({ key: 'Enter' }); });
+            await waitFor(() => expect(opened).toHaveBeenCalledWith('run_1', undefined, { title: 'Inspect this' }));
+        });
+        it('shows a conversation start refusal when saved model choices conflict', async () => {
+            const model = { agentTargetKey: claude(), providerConnectionId: 'guest-zai', modelId: 'glm-4.7' };
+            await mount({ initialActionInput: { modelSelection: model, modelId: 'claude-native' } });
+            await send();
+            expect(emittedStarts).toHaveLength(0);
+            expect(input().props.value).toBe('Inspect this');
+            expect(screen.getTextContent()).toContain(t('common.unavailable'));
+            const picker = await chooseModelRow();
+            await act(async () => picker(model));
+            await send();
+            expect(emittedStarts[0]).toMatchObject({ modelSelection: model });
+            expect(outbound).toHaveLength(1);
         });
         it('returns to following the session when Inherit is chosen again', async () => {
             await mount();

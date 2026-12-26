@@ -743,9 +743,6 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 },
             })
             : { ok: false as const };
-        if (!startOptions.ok || !accountLifetime?.isCurrent() || !secretOverlayState.readiness.ok || !teamCredential.available) {
-            throw new Error(t('common.unavailable'));
-        }
         submitInFlightRef.current = true;
         childChoice.begin();
         setError(null);
@@ -757,6 +754,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             acceptedCurrentness: ComposerDraftFieldCurrentness;
         }> | null = null;
         try {
+            if (!startOptions.ok || !accountLifetime?.isCurrent() || !secretOverlayState.readiness.ok || !teamCredential.available) {
+                throw new Error(t('common.unavailable'));
+            }
             let runId = runIdRef.current;
             if (!runId) {
                 const intentTitle = resolveExecutionRunIntentTitle(readableMessageText(submission.displayText ?? submission.text));
@@ -793,11 +793,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     setPhase(knownNoRun ? 'idle' : 'unresolved');
                     // An unknown outcome is not a failure: the Run may already exist, so the copy
                     // says so and warns that another Start may create a second conversation.
-                    const message = knownNoRun
-                        ? resolveActionExecutionFailureMessage(started, t('common.requestFailed')) ?? t('common.requestFailed')
-                        : t('sessionDrafts.executionRunStart.unresolved');
-                    setError(message);
-                    throw new Error(message);
+                    setError(knownNoRun ? started : t('sessionDrafts.executionRunStart.unresolved'));
+                    throw new ParticipantComposerSubmissionHeld();
                 }
                 runIdRef.current = runId;
             }
