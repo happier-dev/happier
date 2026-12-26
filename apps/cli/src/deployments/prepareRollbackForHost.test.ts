@@ -163,7 +163,7 @@ it('prepares deployments.rollback for a currently active retained stored image r
     const baseRetained = createDeploymentReceiptDetailV1();
     const retained = createDeploymentReceiptDetailV1({
         deployment: { ...baseRetained.deployment, id: 'active-image-release' },
-        content: { ...baseRetained.content, sourceIntent: stored, images: [image] },
+        content: { ...baseRetained.content, sourceIntent: stored, images: [image], actor: { actorKind: 'person' as const, accountId: 'earlier-deployer' } },
     });
     const environment = createDeploymentEnvironmentDetailV1({
         targetLinks: baseEnvironment.targetLinks.map(entry => entry.targetLink.id === baseEnvironment.environment.runtimeTargetLinkId
@@ -194,4 +194,6 @@ it('prepares deployments.rollback for a currently active retained stored image r
     const candidateContent = createCandidate.mock.calls[0]![1];
     expect(candidateContent.sourceIntent).toEqual(stored);
     expect(candidateContent.images).toEqual([image]);
+    // The deploy record takes its person from this rollback's own acceptance, never from the version it goes back to.
+    expect(candidateContent.actor).toBeUndefined();
 });

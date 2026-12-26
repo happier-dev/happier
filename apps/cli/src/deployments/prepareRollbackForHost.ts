@@ -26,9 +26,9 @@ export async function prepareRollbackForHost(request: Readonly<{
     // The whole retained receipt is checked here, once; the new one then belongs to this Environment.
     const secretAnchor = link.source.kind === 'plugin' ? undefined : environment.content?.secretAnchor;
     if (secretAnchor) requireDeploymentSavedForEnvironment(secretAnchor, DeploymentOwnServerContentV1Schema.parse(retained.content));
-    // Keep provenance, not the previous approval or observed outcomes. Native
+    // Keep provenance, not the previous approval, its person or observed outcomes: the new receipt names who rolled back. Native
     // review still proves this candidate against the selected retained content.
-    const { ownServer: _priorReview, ...provenance } = retained.content;
+    const { ownServer: _priorReview, actor: _priorActor, ...provenance } = retained.content;
     const content = DeploymentContentV1Schema.parse({ ...provenance, ...deploymentSecretMarkForEnvironment(secretAnchor), machines: link.machines,
         // Keep the selected provider identity, but start a new traffic change.
         // The retained deployment is supplied separately as priorDeployment.
