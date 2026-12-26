@@ -6,6 +6,15 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { encodeBase64 } from 'privacy-kit';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { getActionSpec, SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
+import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import * as seo from '@happier-dev/plugins-seo';
+import * as social from '@happier-dev/plugins-social';
+import { sites } from '../../../../../../packages/plugins/seo/src/sites';
+import { scheduledPosts } from '../../../../../../packages/plugins/social/src/postRecords';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
@@ -390,13 +399,68 @@ it('syncs Cloud Search Console through the admitted worker, reads stored rows, a
     }
 });
 
+function growthCredentialActions(token: string, ref: QualifiedConnectedAccountRef,
+    purpose: 'growth_gsc_sync' | 'growth_x_publish', displayName: string) {
+    const resourceId = randomUUID();
+    const headers = { authorization: `Bearer ${token}` };
+    const create = (acceptTerms: boolean) => app.inject({
+        method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'), headers,
+        payload: { resourceId, displayName, kind: 'token', encryptionMode: 'plain', storedContent: { t: 'plain', v: {
+            v: 3, name: displayName, kind: 'token', source: { kind: 'qualified-connected-account', ref },
+            hostedWorkerConsents: [{ service: 'always_on', purpose }],
+        } }, ...(acceptTerms ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}) },
+    });
+    const list = (options?: { token?: string; ref?: QualifiedConnectedAccountRef; purpose?: typeof purpose }) => app.inject({
+        method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.hostedCredentials.list', 'POST'),
+        headers: options?.token ? { authorization: `Bearer ${options.token}` } : headers,
+        payload: { purpose: options?.purpose ?? purpose, ref: options?.ref ?? ref },
+    });
+    return { create, list };
+}
+
+// The plugin testkit bridges App host transport to Home using the Action's own recipe and schedule.
+async function submitGrowthSchedule(token: string, raw: unknown) {
+    const input = getActionSpec('workflow.trigger.add').inputSchema.parse(raw);
+    if (!('cloudGrowth' in input) || !input.cloudGrowth || input.target.kind !== 'inline' || !input.project) {
+        throw new Error('Expected an inline Home Growth schedule from the plugin');
+    }
+    const automationId = randomUUID();
+    const triggerId = randomUUID();
+    const saved = await app.inject({
+        method: 'POST', url: '/v3/automations', headers: { authorization: `Bearer ${token}` },
+        payload: { automationId, name: input.display.name, enabled: true, assignments: [],
+            termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+            executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
+                workflow: { t: 'plain', v: { workspace: { directory: input.project.directory }, executionTarget: { kind: 'detached_run' },
+                    inlineDefinition: input.target.definition, inputs: input.inputs } },
+            },
+            cloudGrowth: input.cloudGrowth, triggers: [{ triggerId, trigger: input.trigger }],
+        },
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    return { set: { automationId, revision: 1 }, triggerId };
+}
+
 it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Console secret', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
-    const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+    const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
     const client = { clientId: 'home-gsc-web', clientSecret: 'home-only-gsc-secret' };
-    harness.resetEnv({ HAPPIER_GSC_OAUTH_WEB_CLIENT: JSON.stringify(client) });
+    harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: HAPPIER_CLOUD_ORIGIN, HAPPIER_GSC_OAUTH_WEB_CLIENT: JSON.stringify(client) });
     const store = createHostedGrowthStore(owner.id);
-    const siteId = randomUUID();
+    const collection = createInMemoryAccountCollection({ definition: sites, pluginId: seo.manifest.id }).collection;
+    const seoHost = await createPluginTestkit({ manifest: seo.manifest, module: seo, services: {
+        storage: { account: { collection: () => collection } },
+        growthPlacement: { read: store.readPlacement },
+        actions: { async execute(action: string, input: unknown) {
+            expect(action).toBe('workflow.trigger.add');
+            return submitGrowthSchedule(token, input);
+        } },
+    } as unknown as PluginInvocationContext['services'] });
+    const siteSettings = { displayName: 'Growth site', baseUrl: 'https://example.com', homeMachineId: 'offline-site-machine',
+        serverId: 'test-home', workspaceTarget: { directory: '/site', machineId: 'offline-site-machine' } };
+    const invoke = { surface: 'ui' as const, requesterAccount: { accountId: owner.id } };
+    const initial = await seoHost.invokeAction(seo.SEO_ACTION_IDS.siteSave, siteSettings, invoke) as { site: { id: string } };
+    const siteId = initial.site.id;
     await store.createPlacement(siteId, { kind: 'cloud' });
     const ref = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'selected-gsc-account' };
     const created = await mutateQualifiedConnectedServiceCredential({ accountId: owner.id, ref,
@@ -406,24 +470,18 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
         metadata: { scopes: ['https://www.googleapis.com/auth/webmasters.readonly'] },
     });
     expect(created.status).toBe('written');
-    async function saveSecret(consented: boolean) {
-        const resourceId = randomUUID();
-        await db.savedSecretResource.create({ data: {
-            id: resourceId, ownerAccountId: owner.id, displayName: 'Google Search Console', kind: 'token', revision: 1,
-            encryptionMode: 'plain', storedContent: encodeSensitiveContentForAtRestStorage({
-                contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
-                content: { t: 'plain', v: consented
-                    ? { v: 3, name: 'Google Search Console', kind: 'token',
-                        source: { kind: 'qualified-connected-account', ref },
-                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_gsc_sync' }] }
-                    : { v: 1, name: 'Google Search Console', kind: 'token', value: 'unconsented' } },
-                contentSchema: SavedSecretResourceStoredContentV1Schema,
-            }),
-        } });
-        return { resourceId, revision: 1 };
-    }
-    const secret = await saveSecret(true);
-    const unconsented = await saveSecret(false);
+    const outside = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const outsideToken = await createAccountTokenForTests(outside.id, { kind: 'account', authority: 'present_user' });
+    const credential = growthCredentialActions(token, ref, 'growth_gsc_sync', 'Home credential for Search Console');
+    const unconsented = { resourceId: randomUUID(), revision: 1 };
+    await db.savedSecretResource.create({ data: {
+        id: unconsented.resourceId, ownerAccountId: owner.id, displayName: 'Unconsented', kind: 'token', revision: 1,
+        encryptionMode: 'plain', storedContent: encodeSensitiveContentForAtRestStorage({
+            contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', unconsented.resourceId, 'v1'],
+            content: { t: 'plain', v: { v: 1, name: 'Unconsented', kind: 'token', value: 'unconsented' } },
+            contentSchema: SavedSecretResourceStoredContentV1Schema,
+        }),
+    } });
     const today = new Date().toISOString().slice(0, 10);
     const provider = vi.fn<typeof fetch>(async (url, init) => {
         if (String(url) === 'https://oauth2.googleapis.com/token') {
@@ -454,21 +512,132 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
             pluginId: 'happier.seo', localId: 'gsc' }, modeId: 'oauth', clientId,
             grant: { kind: 'authorizationCode', code: 'code', verifier: 'verifier',
                 redirectUri: 'https://worker.example/oauth/connected-account/callback' } } });
-    const sync = (selected = secret, connectedAccountId = ref.accountId) => scheduleGsc(owner.id, siteId, {
-        gscProperty: 'sc-domain:example.com', connectedAccountId, secret: selected,
-    });
+    const sync = (secret: { resourceId: string; revision: number }, connectedAccountId = ref.accountId) =>
+        scheduleGsc(owner.id, siteId, { gscProperty: 'sc-domain:example.com', connectedAccountId, secret });
     try {
         expect((await exchange('')).statusCode).toBe(401);
         expect((await exchange(token, 'other-client')).statusCode).toBe(403);
         expect((await exchange(token)).json()).toMatchObject({ accessToken: 'code-access', refreshToken: 'refresh-gsc' });
+        expect((await credential.list()).json()).toEqual({ resources: [] });
+        const beforeTerms = await credential.create(false);
+        expect(beforeTerms.statusCode, beforeTerms.body).toBe(403);
+        expect(beforeTerms.json()).toEqual({ error: 'terms_acceptance_required' });
+        const receipt = await credential.create(true);
+        expect(receipt.statusCode, receipt.body).toBe(200);
+        const secret = receipt.json<{ resourceId: string; revision: number }>();
+        expect((await credential.list()).json()).toMatchObject({ resources: [secret] });
+        expect((await credential.list({ token: outsideToken })).json()).toEqual({ resources: [] });
+        expect((await credential.list({ purpose: 'growth_x_publish' })).json()).toEqual({ resources: [] });
+        expect(await db.machine.count({ where: { accountId: owner.id } })).toBe(0);
         expect(await sync(unconsented)).toEqual({ state: 'failed', errorCode: 'hosted_worker_use_not_allowed' });
         expect(await sync(secret, 'other-account')).toEqual({ state: 'failed', errorCode: 'cloud_credential_missing' });
-        expect(await sync()).toEqual({ state: 'succeeded', errorCode: null });
-        expect(await store.listSiteRows(siteId, 'gscDay', { take: 10 })).toHaveLength(1);
+        const saved = await seoHost.invokeAction(seo.SEO_ACTION_IDS.siteSave, {
+            ...siteSettings, id: siteId, gscProperty: 'sc-domain:example.com', gscConnectedAccountId: ref.accountId,
+            cloudGscSecret: secret, syncGscDaily: true,
+        }, invoke) as { site: { workflowTriggers: { gsc: { automationId: string; triggerId: string } } } };
+        expect(saved.site).toMatchObject({ cloudGscSecret: secret, syncGscDaily: true });
+        const { automationId, triggerId } = Object.values(saved.site.workflowTriggers)[0]!;
+        const due = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+        expect(due).toMatchObject({ scheduleKind: 'interval', enabled: true, automationId });
+        expect(due.nextRunAt).toBeInstanceOf(Date);
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(due.nextRunAt!.getTime() + 1);
+        expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+        await vi.waitFor(async () => {
+            const run = await db.automationRun.findFirstOrThrow({ where: { automationId },
+                select: { state: true, errorCode: true, assignments: true } });
+            expect(run).toEqual({ state: 'succeeded', errorCode: null, assignments: [] });
+        }, { timeout: 10_000 });
+        expect(await store.listSiteRows(siteId, 'gscDay', { take: 10 })).toMatchObject([{
+            value: { clicks: 1 },
+        }]);
     } finally {
         await worker.stop();
+        vi.useRealTimers();
         vi.unstubAllGlobals();
         harness.resetEnv();
+        await seoHost.dispose();
+    }
+});
+
+it('publishes a scheduled X post from Home using the linked credential grant with no Machine', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
+    const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+    const store = createHostedGrowthStore(owner.id);
+    const siteId = randomUUID();
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    const ref = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'social-author' };
+    const connected = await mutateQualifiedConnectedServiceCredential({ accountId: owner.id, ref,
+        expectedCredentialRevision: null, authenticationModeId: 'oauth',
+        content: { t: 'plain', v: { v: 1, values: { token: 'fixture-x-access', providerId: ref.accountId,
+            handle: 'author', displayName: 'Author', profileUrl: 'https://x.com/author', scopes: 'tweet.write',
+            expiresAtMs: String(Date.now() + 3_600_000) } } },
+        metadata: { scopes: ['tweet.write'], providerIdentity: { accountId: ref.accountId } },
+    });
+    expect(connected.status).toBe('written');
+    const permissions = growthCredentialActions(token, ref, 'growth_x_publish', 'Home credential for @author');
+    expect((await permissions.list()).json()).toEqual({ resources: [] });
+    const granted = await permissions.create(true);
+    expect(granted.statusCode, granted.body).toBe(200);
+    const cloudCredential = granted.json<{ resourceId: string; revision: number }>();
+    expect((await permissions.list()).json()).toMatchObject({ resources: [cloudCredential] });
+    expect((await permissions.list({ ref: { ...ref, accountId: 'other-x-author' } })).json()).toEqual({ resources: [] });
+    expect(await db.machine.count({ where: { accountId: owner.id } })).toBe(0);
+
+    const scheduledAt = Date.now() + 60_000;
+    const parts = [{ text: 'An approved post from Home' }];
+    const project = { machineId: 'offline-social-machine', directory: '/repo' };
+    const socialHost = await createPluginTestkit({ manifest: social.manifest, module: social, services: {
+        connectedAccounts: { async materialize() { return { kind: 'environment', env: { HAPPIER_SOCIAL_GRANT: JSON.stringify({
+            token: 'fixture-x-access', scopes: ['tweet.write'],
+            identity: { id: ref.accountId, handle: 'author', displayName: 'Author', profileUrl: 'https://x.com/author' },
+        }) } }; } },
+        actions: { async execute(action: string, input: unknown, options?: ActionExecutionOptions) {
+            if (action === 'workflow.trigger.add') return submitGrowthSchedule(token, input);
+            const value = scheduledPosts.schema.parse(options?.cloudSocialPost?.value);
+            if (action === SOCIAL_SCHEDULED_POST_ACTION_V1.create) {
+                const result = await store.createScheduledSocialPost(value);
+                expect(result.ok).toBe(true);
+                return result;
+            }
+            expect(action).toBe(SOCIAL_SCHEDULED_POST_ACTION_V1.put);
+            const { expectedRevision } = getActionSpec(SOCIAL_SCHEDULED_POST_ACTION_V1.put).inputSchema.parse(input);
+            const result = await store.putAuthoringScheduledSocialPost(value, expectedRevision);
+            expect(result.ok).toBe(true);
+            return result;
+        } },
+    } as unknown as PluginInvocationContext['services'] });
+    const scheduled = await socialHost.invokeAction(social.SOCIAL_ACTIONS.schedule,
+        { targets: [{ account: ref, parts, cloudCredential }], project, siteId, scheduledAt },
+        { surface: 'ui', requesterAccount: { accountId: owner.id },
+            chosenMachine: { machineId: project.machineId, installationId: 'offline-installation' } },
+    ) as { targets: { outcome: { status: string; scheduledPostId: string; automationId: string } }[] };
+    const { status, scheduledPostId, automationId } = scheduled.targets[0]!.outcome;
+    expect(status).toBe('scheduled');
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (request, init) => {
+        expect(String(request)).toBe('https://api.x.com/2/tweets');
+        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-x-access');
+        expect(JSON.parse(String(init?.body))).toEqual(parts[0]);
+        return Response.json({ data: { id: 'fixture-published-post' } }, { status: 201 });
+    });
+    const worker = startGrowthWorker({ env: process.env });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+        vi.setSystemTime(scheduledAt + 1);
+        expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+        await vi.waitFor(async () => {
+            const run = await db.automationRun.findFirstOrThrow({ where: { automationId },
+                select: { state: true, errorCode: true, assignments: true } });
+            expect(run).toEqual({ state: 'succeeded', errorCode: null, assignments: [] });
+        }, { timeout: 10_000 });
+        expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome)
+            .toMatchObject({ status: 'published', posts: [{ id: 'fixture-published-post' }] });
+        expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+        vi.useRealTimers();
+        await worker.stop();
+        fetch.mockRestore();
+        await socialHost.dispose();
     }
 });
 

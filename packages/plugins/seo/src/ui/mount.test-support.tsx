@@ -43,6 +43,7 @@ export async function mountSeoSurface(
   surface: RenderSurface,
   handlers: PluginUiTestkitHostHandlers & { readSitesResource?: PluginUiTestkitHostHandlers['readResource'] },
   launchInput?: JsonValue,
+  accountEncryptionMode?: 'plain' | 'e2ee',
 ): Promise<MountedSeo> {
   let fixture: PluginUiTestkit | undefined;
   await act(async () => {
@@ -51,7 +52,7 @@ export async function mountSeoSurface(
       authorPlugin: { id: 'happier.seo', version: '0.0.0' },
       surface,
       launchInput,
-      surfaceContext: createSurfaceContextFixture({ colorScheme: 'light' }),
+      surfaceContext: createSurfaceContextFixture({ colorScheme: 'light', ...(accountEncryptionMode ? { accountEncryptionMode } : {}) }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: {
         // The App says a plugin's own code from the plugin's language file.

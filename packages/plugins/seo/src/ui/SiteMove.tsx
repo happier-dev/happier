@@ -1,10 +1,10 @@
 import * as React from 'react';
-import { Button, DetailsPane, DetailsPaneFooter, Action, LoadingState, Stack, Text,
+import { Button, DetailsPane, DetailsPaneFooter, Action, HostedConnectedAccountCredential, LoadingState, Stack, Text,
   usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { growthPlacementHasCloudHistory, type GrowthPlacementDestination, type GrowthPlacementRecord } from '@happier-dev/plugin-sdk/protocol';
 import type { Site } from '../sites.js';
 import type { readSitePlacement } from '../siteMove.js';
-import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
+import { gscServiceRef, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { errorCode, seoFailure, useSeoRead, type SeoFailure } from './useSeoRead.js';
 
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
@@ -29,6 +29,11 @@ export function SeoSiteMoveSurface(props: Readonly<{
   const { site, placement: { read: placementRead, retry, receive } } = props;
   const [moved, setMoved] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
+  const [chosenCredential, setChosenCredential] = React.useState<{
+    siteId: string;
+    accountId: string;
+    pin: NonNullable<Site['cloudGscSecret']>;
+  } | null>(null);
   const [failedMove, setFailedMove] = React.useState<{
     execution: SeoFailure;
     destination: GrowthPlacementDestination | null;
@@ -39,6 +44,11 @@ export function SeoSiteMoveSurface(props: Readonly<{
   const destination: GrowthPlacementDestination = failedMove?.destination
     ?? (placement?.placement.kind === 'moving' ? placement.placement.to
       : cloud ? { kind: 'machine', machineId: site.homeMachineId } : { kind: 'cloud' });
+  const accountId = site.gscConnectedAccountId;
+  const needsCredential = destination.kind === 'cloud' && site.syncGscDaily && accountId && !site.cloudGscSecret;
+  const credential = needsCredential && chosenCredential?.siteId === site.id && chosenCredential.accountId === accountId
+    ? chosenCredential : null;
+  const canMove = !needsCredential || credential !== null;
   const currentName = cloud ? 'Happier Cloud' : props.machineName;
   const destinationName = destination.kind === 'cloud' ? 'Happier Cloud' : props.machineName;
 
@@ -47,7 +57,8 @@ export function SeoSiteMoveSurface(props: Readonly<{
     setFailedMove(null);
     try {
       const result = await host.executeAction(action(SEO_ACTION_IDS.siteMove),
-        { siteId: site.id, destination: target }) as GrowthPlacementRecord;
+        { siteId: site.id, destination: target, ...(target?.kind === 'cloud' && credential
+          ? { gscCredential: { accountId: credential.accountId, pin: credential.pin } } : {}) }) as GrowthPlacementRecord;
       receive({ placement: result, rebindPending: false });
       setMoved(true);
     } catch (error) {
@@ -59,7 +70,7 @@ export function SeoSiteMoveSurface(props: Readonly<{
     } finally {
       setBusy(false);
     }
-  }, [host, site.id, text, retry, receive]);
+  }, [host, site.id, text, retry, receive, credential]);
 
   return (
     <DetailsPane open title={text('plugins.seo.ui.moveSite', 'Move site')} subtitle={site.displayName} onClose={props.onClose}>
@@ -72,11 +83,23 @@ export function SeoSiteMoveSurface(props: Readonly<{
             <Text variant="meta" tone="secondary"
               value={text('plugins.seo.ui.movingTransfersRetainedCrawlAnd', 'Moving transfers retained crawl and Search Console history to {destinationName} and updates daily sync. {machineName} must be online during the transfer.', { destinationName, machineName: props.machineName })} />
           ) : null}
+          {!rebindPending && !moved && needsCredential ? (
+            <HostedConnectedAccountCredential
+              account={{ service: gscServiceRef, accountId }} purpose="growth_gsc_sync"
+              value={credential?.pin ?? null}
+              onChange={pin => setChosenCredential(pin ? { siteId: site.id, accountId, pin } : null)}
+              label={text('plugins.seo.ui.homeGscCredential', 'Home credential for Search Console')}
+              allowLabel={text('plugins.seo.ui.allowHomeGscCredential', 'Allow daily Search Console sync')}
+              encryptedLoginMessage={[text('plugins.seo.ui.homeEncryptedLogin', 'Home can’t use this encrypted login.'),
+                text('plugins.seo.ui.moveTurnOffDailySync', 'Turn off daily sync in the site’s settings to move it.')].join(' ')}
+              testID="seo-site-move-credential"
+            />
+          ) : null}
           {failedMove ? (
             <Action.Failure layout="centered"
               title={rebindPending ? undefined : text('plugins.seo.ui.theSiteCouldNotBeMoved', 'The site could not be moved')}
               execution={failedMove.execution}
-              onRetry={rebindPending ? undefined : () => move(failedMove.destination)} />
+              onRetry={rebindPending || !canMove ? undefined : () => move(failedMove.destination)} />
           ) : null}
         </Stack>
       ) : placementRead.kind === 'failed' ? (
@@ -89,7 +112,7 @@ export function SeoSiteMoveSurface(props: Readonly<{
       ) : placementRead.kind === 'ready' && !moved && !failedMove ? (
         <DetailsPaneFooter>
           <Button title={text('plugins.seo.ui.moveTo', 'Move to {destinationName}', { destinationName })}
-            disabled={busy} onPress={() => move(destination)} testID="seo-site-move-primary" />
+            disabled={busy || !canMove} onPress={() => move(destination)} testID="seo-site-move-primary" />
         </DetailsPaneFooter>
       ) : null}
     </DetailsPane>

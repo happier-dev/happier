@@ -397,6 +397,7 @@ export function SeoSiteSurface(
   const connectGscAccount = typeof siteForm === 'object' ? siteForm?.connectGscAccount : undefined;
   const siteFormSheet = siteForm ? <SeoSiteForm site={siteForm === 'add' ? undefined : site ?? undefined}
     connectGscAccount={connectGscAccount}
+    keepsHistoryAtHome={siteForm !== 'add' && placement.read.kind === 'ready' && growthPlacementHasCloudHistory(placement.read.value.placement)}
     onCancel={() => setSiteForm(null)} onSave={(updated) => {
       if (updated.id === siteId) {
         setSavedSite(updated);

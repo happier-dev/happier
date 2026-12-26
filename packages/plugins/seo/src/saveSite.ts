@@ -32,7 +32,8 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     const now = Date.now();
     const crawlAfterDeploy = input.crawlAfterDeploy ?? old?.crawlAfterDeploy;
     const syncGscDaily = input.syncGscDaily ?? old?.syncGscDaily;
-    const cloudGscSecret = input.cloudGscSecret ?? old?.cloudGscSecret;
+    const gscConnectedAccountId = input.gscConnectedAccountId ?? null;
+    const cloudGscSecret = input.cloudGscSecret ?? (gscConnectedAccountId === old?.gscConnectedAccountId ? old?.cloudGscSecret : undefined);
     const workspaceTarget = input.workspaceTarget === undefined ? old?.workspaceTarget : input.workspaceTarget;
     const sitemapPageLimit = input.sitemapPageLimit ?? old?.sitemapPageLimit;
     const checkPolicy = input.checkPolicy ?? old?.checkPolicy;
@@ -48,7 +49,7 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
         id: previous?.rowId ?? randomUUID(), displayName: input.displayName, baseUrl: url.href,
         homeMachineId: input.homeMachineId, serverId: input.serverId,
         environmentId: input.environmentId ?? null, gscProperty: input.gscProperty ?? null,
-        gscConnectedAccountId: input.gscConnectedAccountId ?? null,
+        gscConnectedAccountId,
         ...(cloudGscSecret === undefined ? {} : { cloudGscSecret }),
         noSitemapPageLimit: input.noSitemapPageLimit ?? SITE_PAGE_LIMIT,
         ...(sitemapPageLimit === undefined ? {} : { sitemapPageLimit }),

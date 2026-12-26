@@ -8,15 +8,17 @@ import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, de
 import { SEO_HISTORY_ORDER } from './database.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { enrollMovedSiteTriggers } from './siteTriggerEnrollment.js';
-import { matchesSiteTriggerPlacement, mutateHistory, readSite, readSiteAndPlacement, requireCloudDailySyncSecret,
-    retireSavedSiteTriggers, siteTriggersNeedRebinding, wantsTrigger } from './sites.js';
+import { cloudGscSecret, matchesSiteTriggerPlacement, mutateHistory, readSite, readSiteAndPlacement, requireCloudDailySyncSecret,
+    retireSavedSiteTriggers, siteCollection, siteTriggersNeedRebinding, wantsTrigger } from './sites.js';
 
 const text = defineProtocolString({ minLength: 1 });
 export const moveSiteInput = defineProtocolObject({ siteId: text, destination: defineProtocolUnion([
     defineProtocolObject({ kind: defineProtocolLiteral('cloud') }, { policy: 'closed' }),
     defineProtocolObject({ kind: defineProtocolLiteral('machine'), machineId: text }, { policy: 'closed' }),
     defineProtocolLiteral(null),
-]), termsAcceptance: defineProtocolObject({ version: defineProtocolLiteral(HAPPIER_CLOUD_TERMS_VERSION) },
+]),
+    gscCredential: defineProtocolObject({ accountId: text, pin: cloudGscSecret }, { policy: 'closed' }).optional(),
+    termsAcceptance: defineProtocolObject({ version: defineProtocolLiteral(HAPPIER_CLOUD_TERMS_VERSION) },
     { policy: 'closed' }).optional() }, { policy: 'closed' });
 const exportResultSchema = defineProtocolObject({ rows: defineProtocolArray(defineProtocolJsonValue()),
     nextCursor: defineProtocolUnion([defineProtocolString(), defineProtocolLiteral(null)]) }, { policy: 'closed' });
@@ -37,7 +39,7 @@ async function localAction(context: PluginAccountActionContext, machineId: strin
 
 /** The Account action is the sole placement and trigger reconciliation caller for a site move. */
 export async function moveSite(input: ReturnType<typeof moveSiteInput.parse>, context: PluginAccountActionContext) {
-    const { value: site } = await readSite(input.siteId, context);
+    const { value: site, revision } = await readSite(input.siteId, context);
     const placement = context.services.growthPlacement;
     if (!placement) throw new PluginError({ code: 'growth_placement_unavailable' });
     const destination: GrowthPlacementDestination | null = input.destination;
@@ -62,7 +64,12 @@ export async function moveSite(input: ReturnType<typeof moveSiteInput.parse>, co
         return current;
     }
     if (destination.kind === 'cloud' && current?.placement.kind !== 'cloud' && wantsTrigger(site, 'daily')) {
-        requireCloudDailySyncSecret(site);
+        const { gscCredential } = input;
+        const settings = gscCredential && gscCredential.accountId === site.gscConnectedAccountId
+            ? (await siteCollection(context).put({ ...site, cloudGscSecret: gscCredential.pin, updatedAt: Date.now() },
+                { expectedRevision: revision, signal: context.signal })).value
+            : site;
+        requireCloudDailySyncSecret(settings);
     }
     if (!current) {
         current = admitted(await placement.create(site.id, { kind: 'machine', machineId: site.homeMachineId },

@@ -2154,13 +2154,17 @@ describe('Growth → Social → New post', () => {
     expect(byTestId('social.compose.cloud')).toBeNull();
   });
 
-  it('schedules the first Cloud post from an existing Project and discloses Home access', async () => {
+  it.each(['existing', 'new', 'encrypted'] as const)('schedules the first Cloud post from an existing Project and discloses Home access (%s)', async credential => {
     const scheduled: unknown[] = [];
+    const grants: unknown[] = [];
+    const pin = { resourceId: 'social-secret', revision: 1 };
     const project = { machineId: 'machine-1', directory: '/work/lumen', workspaceRefId: 'checkout' };
     const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {
       'action.spec.get': () => ({}),
       'sites/list': () => ({ items: [{ id: 'site-1', displayName: 'Lumen', baseUrl: 'https://lumen.dev', serverId: 'home' }], nextCursor: null }),
-      'secrets.shared.hostedCredentials.list': () => ({ resources: [{ resourceId: 'social-secret', revision: 1, displayName: 'X key', source: 'standalone' }] }),
+      'secrets.shared.hostedCredentials.list': () => ({ resources: credential === 'existing'
+        ? [{ ...pin, displayName: 'X key', source: 'standalone' }] : [] }),
+      'secrets.shared.create': input => { grants.push(input); return pin; },
       'projects.list': () => ({ coverage: 'complete', truncated: false, items: [{
         serverId: 'home', rootPath: project.directory, machineId: project.machineId,
         workspaceAddress: { serverId: 'home', workspaceId: project.workspaceRefId, machineId: project.machineId, rootPath: project.directory },
@@ -2171,7 +2175,7 @@ describe('Growth → Social → New post', () => {
       [SOCIAL_ACTIONS.schedule]: input => { scheduled.push(input); return { targets: [{ account: accountFor('x'),
         outcome: { status: 'scheduled', scheduledPostId: 'new-post', automationId: 'a-2' } }] }; },
     }, { overlays: true }, createSurfaceContextFixture({
-      locale: 'en-US', platform: 'web', accountScope: { serverId: 'home', accountId: 'happier-account' },
+      locale: 'en-US', platform: 'web', accountEncryptionMode: credential === 'encrypted' ? 'e2ee' : 'plain', accountScope: { serverId: 'home', accountId: 'happier-account' },
     }));
     await page.press(await page.getByRole('radio', { name: 'Schedule' }));
     await vi.waitFor(() => expect(byTestId('social.compose.delivery')).not.toBeNull());
@@ -2179,12 +2183,23 @@ describe('Growth → Social → New post', () => {
     await page.press(await page.findByRole('menuitemradio', { name: 'From Home (Cloud)' }));
     expect(byTestId('social.compose.cloud')?.textContent)
       .toContain('Your Home can read this post and its media, because it publishes them for you.');
-    await vi.waitFor(async () => { await page.press(await buttonNamed(page, 'Home credential for')); });
-    await page.press(await page.findByRole('menuitemradio', { name: 'X key · standalone Home credential' }));
-    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).not.toBe('true');
+    if (credential === 'encrypted') {
+      await vi.waitFor(() => expect(byTestId('social.compose.cloud')?.textContent).toContain('Home can’t use this encrypted login.'));
+      expect(grants).toEqual([]);
+      return;
+    }
+    if (credential === 'new') {
+      await page.press(await page.findByRole('button', { name: 'Allow Home to publish for x' }));
+      expect(grants).toEqual([expect.objectContaining({ storedContent: { t: 'plain', v: expect.objectContaining({
+        source: { kind: 'qualified-connected-account', ref: accountFor('x') },
+        hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }],
+      }) } })]);
+    }
+    await vi.waitFor(() => expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).not.toBe('true'));
+    if (credential === 'existing') expect(byTestId('social.compose.cloud')?.textContent).toContain('X key');
     await page.press(await buttonNamed(page, 'Schedule 1 post'));
     expect(scheduled).toEqual([expect.objectContaining({ siteId: 'site-1', project,
-      targets: [expect.objectContaining({ cloudCredential: { resourceId: 'social-secret', revision: 1 } })] })]);
+      targets: [expect.objectContaining({ parts: [{ text: 'Lumen ships today.' }], cloudCredential: pin })] })]);
   });
 
   it('checks the text against each network limit and will not send while one account is over', async () => {

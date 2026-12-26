@@ -12,7 +12,7 @@ import {
   SEO_HISTORY_RESOURCE,
   SeoSiteSurface,
 } from './SeoSurface.js';
-import { PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
+import { gscServiceRef, PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { renderSurface as renderGrowthColumn } from './GrowthColumnSurface.js';
 import { SEO_SITES_RESOURCE } from './siteReads.js';
 import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
@@ -692,6 +692,54 @@ describe('the site surface', () => {
     expect(diffRequests()).toHaveLength(2);
   });
 
+  it.each(['plain', 'e2ee'] as const)('uses the selected Google account for daily sync at Home (%s)', async mode => {
+    const boundary = handlers(false, []);
+    const site = SITES[0]!;
+    const ref = { service: gscServiceRef, accountId: site.gscConnectedAccountId };
+    const queries: unknown[] = [];
+    const grants: unknown[] = [];
+    const saves: unknown[] = [];
+    const pin = { resourceId: 'google-home-consent', revision: 1 };
+    const executeAction = async (call: { action: unknown; input?: unknown }) => {
+      if (call.action === 'secrets.shared.hostedCredentials.list') {
+        queries.push(call.input);
+        return json({ resources: [] });
+      }
+      if (call.action === 'secrets.shared.create') {
+        grants.push(call.input);
+        return json(pin);
+      }
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitePlacement) return json({ placement: { revision: 3, placement: { kind: 'cloud' } } });
+      if (localId === SEO_ACTION_IDS.siteSave) {
+        saves.push(call.input);
+        return json({ site: { ...site, ...saveSiteInput.parse(call.input) } });
+      }
+      return boundary.executeAction(call);
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: site.id }, mode);
+    await settle(mounted, '11.7k');
+    await selectSiteAction(mounted, 'Edit site');
+    await act(async () => mounted!.kit.press(await mounted!.kit.getByRole('switch', { name: 'Sync Search Console daily' })));
+    if (mode === 'e2ee') {
+      await vi.waitFor(() => expect(mounted!.text()).toContain('Home can’t use this encrypted login.'));
+      expect(grants).toEqual([]);
+      return;
+    }
+    const field = document.querySelector<HTMLInputElement>('input[aria-label="Site name"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Edited before allowing');
+      field.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    });
+    await mounted.pressByName('Allow daily Search Console sync');
+    expect(queries).toEqual([{ ref, purpose: 'growth_gsc_sync' }]);
+    expect(grants).toEqual([expect.objectContaining({ storedContent: { t: 'plain', v: expect.objectContaining({
+      source: { kind: 'qualified-connected-account', ref }, hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_gsc_sync' }],
+    }) } })]);
+    await mounted.pressByName('Save changes');
+    expect(saves).toEqual([expect.objectContaining({ displayName: 'Edited before allowing', syncGscDaily: true, cloudGscSecret: pin })]);
+  });
+
   it('saves edits and removes the current site from the mounted page', async () => {
     const boundary = handlers(false, []);
     const storedSite = { ...SITES[0]!, latestLearningArtifactId: 'published-learning',
@@ -717,8 +765,9 @@ describe('the site surface', () => {
     await selectSiteAction(mounted, 'Edit site');
     expect(await mounted.getByRole('button', { name: 'Deployment Environment: Fathom · Production' })).toBeDefined();
     await act(async () => mounted!.kit.press(await mounted!.kit.getByRole('switch', { name: 'Sync Search Console daily' })));
-    expect(mounted.text()).toContain('you permit this Home to read and use while your devices are offline');
-    expect(mounted.text()).toContain('Revoke that permission in Saved Secrets to stop Cloud use.');
+    expect(mounted.byTestId('seo-gsc-cloud-secret')).toBeNull();
+    expect(mounted.byTestId('seo-gsc-cloud-secret-unavailable')).toBeNull();
+    expect(mounted.text()).not.toContain('Revoke that permission in Saved Secrets to stop Cloud use.');
     expect.soft(await mounted.queryByRole('button', { name: 'Save changes', state: { disabled: true } })).toBeUndefined();
     await act(async () => {
       for (const [label, value] of [['Site name', 'Edited site'], ['Project directory', '/work/site']]) {
@@ -2842,6 +2891,55 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
       action: expect.objectContaining({ localId: SEO_ACTION_IDS.siteSave }),
       input: expect.objectContaining({ id: SITES[0]!.id, indexNowKey: 'fathom-indexnow-key' }) }));
+  });
+
+  it.each(['plain', 'e2ee'] as const)('handles the daily sync credential before moving a site to Home (%s)', async mode => {
+    const boundary = handlers(false, []);
+    const site = { ...SITES[0]!, syncGscDaily: true };
+    const ref = { service: gscServiceRef, accountId: site.gscConnectedAccountId };
+    const pin = { resourceId: 'move-gsc-grant', revision: 2 };
+    const requests: { action: unknown; input?: unknown }[] = [];
+    const executeAction = async (call: { action: unknown; input?: unknown }) => {
+      requests.push(call);
+      if (call.action === 'secrets.shared.hostedCredentials.list') return json({ resources: [] });
+      if (call.action === 'secrets.shared.create') return json(pin);
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site], nextCursor: null });
+      if (localId === SEO_ACTION_IDS.sitePlacement) return json({
+        placement: { revision: 1, placement: { kind: 'machine', machineId: site.homeMachineId } },
+        rebindPending: false,
+      });
+      if (localId === SEO_ACTION_IDS.siteMove) return json({ revision: 3, placement: { kind: 'cloud' } });
+      return boundary.executeAction(call);
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: site.id }, mode);
+    await settle(mounted, '11.7k');
+    await selectSiteAction(mounted, 'Move site');
+    await settle(mounted, 'Now on dev-box-2');
+    await mounted.getByRole('button', { name: 'Move to Happier Cloud', state: { disabled: true } });
+    expect(requests).toContainEqual(expect.objectContaining({
+      action: 'secrets.shared.hostedCredentials.list', input: { ref, purpose: 'growth_gsc_sync' },
+    }));
+    if (mode === 'e2ee') {
+      await vi.waitFor(() => expect(mounted!.text()).toContain('Home can’t use this encrypted login.'));
+      expect(mounted.text()).toContain('Turn off daily sync in the site’s settings to move it.');
+      expect(await mounted.queryByRole('button', { name: 'Allow daily Search Console sync' })).toBeUndefined();
+      return;
+    }
+    await mounted.pressByName('Allow daily Search Console sync');
+    expect(requests).toContainEqual(expect.objectContaining({
+      action: 'secrets.shared.create',
+      input: expect.objectContaining({ storedContent: { t: 'plain', v: expect.objectContaining({
+        source: { kind: 'qualified-connected-account', ref },
+        hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_gsc_sync' }],
+      }) } }),
+    }));
+    await mounted.pressByName('Move to Happier Cloud');
+    await settle(mounted, 'Now on Happier Cloud');
+    expect(requests).toContainEqual(expect.objectContaining({
+      action: expect.objectContaining({ localId: SEO_ACTION_IDS.siteMove }),
+      input: { siteId: site.id, destination: { kind: 'cloud' }, gscCredential: { accountId: ref.accountId, pin } },
+    }));
   });
 
   it('moves through the SEO placement Action and transfers history without opening a guided Session', async () => {

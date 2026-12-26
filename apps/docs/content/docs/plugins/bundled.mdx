@@ -208,7 +208,7 @@ In Keywords, choose **New list** to name a reusable list and enter one keyword p
 
 On a site’s Keywords tab, attached terms show clicks, impressions and position from retained Search Console and Bing Webmaster data. Search Console compares the current and prior finalized windows when both contain the term. The tab identifies missing observations and shows competing pages when retained Audit evidence links queries to pages.
 
-For a Cloud-placed site, daily Search Console sync can run from Home while your Machines are offline. Select a Home-managed Saved Secret with hosted sync permission so Home can use it for the scheduled run.
+In the 0.3 development source, daily Search Console sync can run from Home while your Machines are offline. In a plaintext Account, turn on daily sync for a site kept at Home, select the connected Google account, and choose **Allow daily Search Console sync** when no eligible credential is listed.
 
 In the 0.3 development source, Search Console sync sends a critical search notice when a site’s clicks fall by at least 30% between consecutive finalized 28-day windows and the earlier window had at least 50 clicks. The notice can fire again after clicks recover.
 
@@ -224,6 +224,10 @@ Enable the optional **SEO deploy-impact learning** Workflow for a Cloud-placed s
 ### Social
 
 Publish and schedule posts and manage replies across connected social accounts.
+
+In the 0.3 development source, a plaintext Account can let Home publish for a connected profile while Machines are offline. When scheduling from Home, select the profile and choose **Allow Home to publish for** your profile if the composer shows the button.
+
+To withdraw permission for daily Search Console sync or scheduled publishing, delete its Home credential in **Saved Secrets**.
 
 Enable **Social weekly learning** to review previous posts from retained history. On an eligible Always-On Cloud plan, the Workflow can write its editable Artifact while your Machines are offline. When drafting for a campaign that uses weekly learning, the Social skill opens your latest editable takeaways. Scheduling and publishing a new draft follow the ordinary approval settings.
 

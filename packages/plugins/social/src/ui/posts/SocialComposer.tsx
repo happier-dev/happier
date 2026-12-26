@@ -9,6 +9,8 @@ import {
   Checkbox,
   ContentInset,
   Heading,
+  HostedConnectedAccountCredential,
+  type HostedConnectedAccountCredentialPin,
   Item,
   ItemGroup,
   PageHeader,
@@ -35,11 +37,11 @@ import {
   type SocialOptionalPlugin,
 } from '../model.js';
 import { SOCIAL_PLUGIN_ID } from '../../actionIds.js';
-import { nativeProvider } from '../../providerRegistry.js';
+import { hostedSecretPurpose, nativeProvider } from '../../providerRegistry.js';
 import type { SocialComposeMedia } from '../../composeLaunch.js';
 import { exactComposeAccount, type PublishComposeInput } from '../../composePublication.js';
 import type { StoredAttachment } from '../../postRecords.js';
-import { readCampaignKeywordLists, useSocialRead, type HostedCredentialChoice, type SocialDraftEntry } from '../surfaceData.js';
+import { readCampaignKeywordLists, useSocialRead, type SocialDraftEntry } from '../surfaceData.js';
 import { useDraftAutosave, type SocialDraftContent, type SocialDraftSlot, type SocialDraftStore } from './draftAutosave.js';
 import { fileName, ThreadPreview, type SocialNetworkMark } from './PostDetail.js';
 import { SocialScheduleTime, useSocialScheduleTime } from './SocialScheduleTime.js';
@@ -111,7 +113,7 @@ export type SocialComposerIntents = Readonly<{
   /** Open Happier SEO's Growth page on its Add a site form. */
   addSite?: () => void;
   nextSlot?: (accounts: readonly QualifiedConnectedAccountRef[], localTime: string) => Promise<number | null>;
-  requestCloudCredentials?: () => void;
+  requestHomeDelivery?: () => void;
   /** Open Happier Design to make this post's image; its Send to Social returns to this draft with the image attached. */
   designVisual: (draft: SocialComposerDraft, draftId?: string) => void;
   draftStore?: SocialDraftStore;
@@ -166,7 +168,6 @@ export type SocialComposerProps = Readonly<{
   projects?: readonly SocialScheduleProject[];
   cloudProjects?: readonly SocialScheduleProject[];
   sites?: readonly Readonly<{ id: string; displayName: string }>[];
-  cloudCredentials?: Readonly<Record<string, readonly HostedCredentialChoice[]>>;
 }>;
 
 function mediaKind(attachment: StoredAttachment): string {
@@ -351,7 +352,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const [trackingBusy, setTrackingBusy] = useState(false);
   const trackingKeys = useRef(new Map<string, string>());
 
-  const [selectedCredentials, setSelectedCredentials] = useState<Readonly<Record<string, string>>>({});
+  const [selectedCredentials, setSelectedCredentials] = useState<Readonly<Record<string, HostedConnectedAccountCredentialPin | null>>>({});
   const project = projects.find((entry) => projectKey(entry) === projectId) ?? projects[0];
   const cloudSite = props.sites?.find(site => site.id === siteId) ?? props.sites?.[0];
   const projectOptions = projects.map((entry) => ({ value: projectKey(entry), label: entry.directory }));
@@ -380,8 +381,8 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const chosenCredentials: Record<string, { resourceId: string; revision: number }> = {};
   for (const target of chosen) {
     const key = targetKey(target.account);
-    const selected = props.cloudCredentials?.[key]?.find(candidate => candidate.resourceId === selectedCredentials[key]);
-    if (selected) chosenCredentials[key] = { resourceId: selected.resourceId, revision: selected.revision };
+    const pin = selectedCredentials[key];
+    if (pin) chosenCredentials[key] = pin;
   }
   const networks = [...new Set(chosen.map((target) => target.account.network))];
   const { nextSlot } = props.intents;
@@ -932,7 +933,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                   setWhen('schedule');
                   props.intents.requestScheduledSites?.();
                   setSendFrom('cloud');
-                  props.intents.requestCloudCredentials?.();
+                  props.intents.requestHomeDelivery?.();
                 }}
               />
             </Row>
@@ -1008,7 +1009,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                 value={sendFrom}
                 onChange={value => { if (value === 'machine' || value === 'cloud') {
                   setSendFrom(value);
-                  if (value === 'cloud') props.intents.requestCloudCredentials?.();
+                  if (value === 'cloud') props.intents.requestHomeDelivery?.();
                 } }}
                 testID="social.compose.delivery"
               />
@@ -1064,23 +1065,18 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                   value={t('plugins.social.compose.cloud.disclosure', 'Your Home can read this post and its media, because it publishes them for you.')} />
                 {chosen.map(target => {
                   const key = targetKey(target.account);
-                  const choices = props.cloudCredentials?.[key] ?? [];
-                  return choices.length === 0 ? (
-                    <Text key={key} variant="meta" tone="warning"
-                      value={t('plugins.social.compose.cloud.credentialMissing', 'Allow a Home publishing credential in Settings for {account}.',
-                        { account: accountTitle(target.account) })} />
-                  ) : (
-                    <Select key={key}
-                      label={t('plugins.social.compose.cloud.credential', 'Home credential for {account}',
-                        { account: accountTitle(target.account) })}
-                      presentation="menu"
-                      options={choices.map(choice => ({ value: choice.resourceId,
-                        label: choice.source === 'standalone' ? `${choice.displayName} · standalone Home credential` : choice.displayName }))}
-                      value={selectedCredentials[key] ?? ''}
-                      onChange={value => { if (typeof value === 'string') setSelectedCredentials(current => ({ ...current, [key]: value })); }}
-                      testID={`social.compose.cloud.credential.${key}`}
-                    />
-                  );
+                  const ref = targetAccount(target.account);
+                  const purpose = ref.service.pluginId === SOCIAL_PLUGIN_ID ? hostedSecretPurpose(target.account.network) : null;
+                  if (!purpose) return null;
+                  const account = accountTitle(target.account);
+                  return <HostedConnectedAccountCredential key={key} account={ref} purpose={purpose}
+                    value={selectedCredentials[key] ?? null}
+                    onChange={pin => setSelectedCredentials(current => ({ ...current, [key]: pin }))}
+                    label={t('plugins.social.compose.cloud.credential', 'Home credential for {account}', { account })}
+                    allowLabel={t('plugins.social.compose.cloud.allowCredential', 'Allow Home to publish for {account}', { account })}
+                    encryptedLoginMessage={t('plugins.social.compose.cloud.encryptedLogin', 'Home can’t use this encrypted login.')}
+                    testID={`social.compose.cloud.credential.${key}`}
+                  />;
                 })}
               </Stack>
             ) : null}

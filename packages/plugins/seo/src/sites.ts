@@ -19,7 +19,7 @@ const workspaceTarget = defineProtocolObject({ machineId: text, directory: text,
 const triggerRef = defineProtocolObject({ automationId: text, triggerId: text,
     placementKind: defineProtocolUnion([defineProtocolLiteral('machine'), defineProtocolLiteral('cloud')]).optional() }, { policy: 'closed' });
 const triggerRefs = defineProtocolObject({ deploy: triggerRef.optional(), daily: triggerRef.optional() }, { policy: 'closed' });
-const cloudGscSecret = defineProtocolObject({ resourceId: text, revision: defineProtocolNumber({ integer: true, minimum: 1 }) }, { policy: 'closed' });
+export const cloudGscSecret = defineProtocolObject({ resourceId: text, revision: defineProtocolNumber({ integer: true, minimum: 1 }) }, { policy: 'closed' });
 const keywordTarget = defineProtocolObject({ termId: text, targetUrl: text }, { policy: 'closed' });
 const keywordAttachment = defineProtocolObject({ listId: text, targets: defineProtocolArray(keywordTarget) }, { policy: 'closed' });
 const checkPolicy = defineProtocolObject({

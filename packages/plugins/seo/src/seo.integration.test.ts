@@ -710,21 +710,27 @@ it('keeps history and daily sync on the Machine when a Cloud move lacks its Save
     const machineTriggers = [...triggers];
     expect(machineTriggers).toHaveLength(1);
 
-    const move = () => mountedAction(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud });
+    const pin = { resourceId: 'consented-secret', revision: 1 };
+    const move = (accountId?: string) => mountedAction(SEO_ACTION_IDS.siteMove, {
+        siteId: site.id, destination: cloud, ...(accountId ? { gscCredential: { accountId, pin } } : {}),
+    });
     await expect(move()).rejects.toMatchObject({ code: 'cloud_credential_missing' });
+    await expect(move('previous-search')).rejects.toMatchObject({ code: 'cloud_credential_missing' });
     await expect(action(SEO_ACTION_IDS.sitePlacement, { siteId: site.id })).resolves.toEqual({
         placement: { revision: 1, placement: machine }, rebindPending: false,
     });
     expect([...triggers]).toEqual(machineTriggers);
 
-    await mountedAction(SEO_ACTION_IDS.siteSave, {
-        id: site.id, displayName: 'Site', baseUrl: 'https://move.example', homeMachineId: 'history', serverId: 'server',
-        gscProperty: 'https://move.example', gscConnectedAccountId: 'search', syncGscDaily: true,
-        cloudGscSecret: { resourceId: 'consented-secret', revision: 1 },
+    await expect(action(SEO_ACTION_IDS.sitesList, { siteId: site.id })).resolves.not.toMatchObject({
+        items: [expect.objectContaining({ cloudGscSecret: expect.anything() })],
     });
-    await expect(move()).resolves.toMatchObject({ placement: cloud });
+
+    await expect(move('search')).resolves.toMatchObject({ placement: cloud });
+    await expect(action(SEO_ACTION_IDS.sitesList, { siteId: site.id })).resolves.toMatchObject({
+        items: [{ id: site.id, cloudGscSecret: pin, gscConnectedAccountId: 'search', syncGscDaily: true }],
+    });
     expect([...triggers.values()]).toEqual([expect.objectContaining({
-        cloudGrowth: expect.objectContaining({ jobKind: 'gsc_sync', siteId: site.id }),
+        cloudGrowth: expect.objectContaining({ jobKind: 'gsc_sync', siteId: site.id, connectedAccountId: 'search', secret: pin }),
     })]);
 });
 

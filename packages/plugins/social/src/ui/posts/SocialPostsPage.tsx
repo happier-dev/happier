@@ -128,7 +128,6 @@ export type SocialPostsPageProps = Readonly<{
   scheduleProjects?: readonly SocialScheduleProject[];
   cloudProjects?: SocialComposerProps['cloudProjects'];
   cloudSites?: SocialComposerProps['sites'];
-  cloudCredentials?: SocialComposerProps['cloudCredentials'];
 }>;
 
 /** What every tab reads besides the page's props: the one search and filter, and whether the page is a phone's width. */
@@ -1152,7 +1151,6 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           {...(props.scheduleProjects ? { projects: props.scheduleProjects } : {})}
           {...(props.cloudProjects ? { cloudProjects: props.cloudProjects } : {})}
           {...(props.cloudSites ? { sites: props.cloudSites } : {})}
-          {...(props.cloudCredentials ? { cloudCredentials: props.cloudCredentials } : {})}
         />
       </Screen>
     );

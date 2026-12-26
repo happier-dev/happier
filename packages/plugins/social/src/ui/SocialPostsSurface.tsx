@@ -20,13 +20,11 @@ import { PublishedReplies } from './posts/PublishedReplies.js';
 import { SOCIAL_POSTS_TABS, SocialPostsPage, type SocialPostsTab } from './posts/SocialPostsPage.js';
 import { recordedPublicationTime, scheduledCopyUpdateReceipt, type StoredAttachment } from '../postRecords.js';
 import {
-  DESIGN_HOME_SURFACE, GROWTH_SURFACE, automationProject, projectSocialReadRecovery, providerOperand, readHostedCredentials, readPublishedReplies, readRepliesInbox, readSeoSites, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialDrafts, useSocialRead,
-  type HistoryRow, type HostedCredentialChoice, type RepliesInboxPage,
+  DESIGN_HOME_SURFACE, GROWTH_SURFACE, automationProject, projectSocialReadRecovery, providerOperand, readPublishedReplies, readRepliesInbox, readSeoSites, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialDrafts, useSocialRead,
+  type HistoryRow, type RepliesInboxPage,
 } from './surfaceData.js';
 
-const NO_CREDENTIALS = async (): Promise<Readonly<Record<string, readonly HostedCredentialChoice[]>>> => ({});
 const EMPTY_PROJECTS = Object.freeze([]);
-const EMPTY_CLOUD_CREDENTIALS: Readonly<Record<string, readonly HostedCredentialChoice[]>> = Object.freeze({});
 const INITIAL_INBOX_STATE = {
   items: [] as readonly SocialInboxEntry[],
   publications: [] as NonNullable<RepliesInboxPage['publications']>,
@@ -198,9 +196,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const needSites = plugins?.seo === 'available' && scheduleSitesRequested;
   const [sitesRead, reloadSites] = useSocialRead(hostApi, needSites ? readSeoSites : null);
   const sites = sitesRead?.status === 'fulfilled' ? sitesRead.value : [];
-  const [cloudCredentialsRequested, setCloudCredentialsRequested] = useState(false);
-  const credentialReader = useCallback((host: typeof hostApi, signal: AbortSignal) => readHostedCredentials(host, signal, accounts), [accounts]);
-  const [credentialsRead, reloadCredentials] = useSocialRead(hostApi, cloudCredentialsRequested ? credentialReader : NO_CREDENTIALS);
+  const [homeDeliveryRequested, setHomeDeliveryRequested] = useState(false);
   const projectServerId = accountScope?.serverId;
   const readProjects = useCallback(async (host: PluginUiHostApi, signal: AbortSignal) => {
     if (!projectServerId) return EMPTY_PROJECTS;
@@ -209,7 +205,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       machineId, directory: rootPath, workspaceRefId: workspaceAddress.workspaceId,
     }]);
   }, [projectServerId]);
-  const [projectRead] = useSocialRead(hostApi, scheduleSitesRequested && cloudCredentialsRequested && projectServerId ? readProjects : null);
+  const [projectRead] = useSocialRead(hostApi, scheduleSitesRequested && homeDeliveryRequested && projectServerId ? readProjects : null);
   const cloudProjects = projectRead?.status === 'fulfilled' ? projectRead.value : EMPTY_PROJECTS;
   const replies = inbox.loaded ? inbox.items : undefined;
   const published = useMemo(() => projectSocialPublished({
@@ -232,7 +228,6 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     () => sites.flatMap(site => site.id && site.displayName ? [{ id: site.id, displayName: site.displayName }] : []),
     [sites],
   );
-  const cloudCredentials = credentialsRead?.status === 'fulfilled' ? credentialsRead.value : EMPTY_CLOUD_CREDENTIALS;
   const publish = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.publish));
   const composerPublish = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.publish));
   const composerPreview = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.preview));
@@ -458,7 +453,6 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     scheduleProjects={projects}
     {...(projectServerId ? { cloudProjects } : {})}
     {...(sitesRead?.status === 'fulfilled' ? { cloudSites } : {})}
-    cloudCredentials={cloudCredentials}
     {...(plugins ? { plugins } : {})}
     {...(resolvedHandoff ? { initialCompose: true, initialComposeMedia: resolvedHandoff.attached,
       ...(resolvedHandoff.text ? { initialComposeText: resolvedHandoff.text } : {}),
@@ -473,7 +467,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       nextSlot: readNextSlot,
       requestScheduledSites: () => setScheduleSitesRequested(true),
       addSite: () => hostApi.openSurface(GROWTH_SURFACE, { view: 'addSite' }),
-      requestCloudCredentials: () => setCloudCredentialsRequested(true),
+      requestHomeDelivery: () => setHomeDeliveryRequested(true),
       prepareMedia,
       previewImage: async (target, signal) => {
         const result = await hostApi.executeAction(socialRef(SOCIAL_ACTIONS.mediaPreview), target, { signal });
@@ -494,8 +488,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       {accountsRead?.status === 'rejected'
         ? <ErrorState layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')}
           {...(historyFailed ? {} : { onRetry: retryFailedReads })} /> : null}
-      {([[sitesRead, reloadSites], [credentialsRead, reloadCredentials]] as const).map(([read, reload], index) => read?.status === 'rejected'
-        ? <ErrorState key={`composer-read:${index}`} layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')} onRetry={reload} /> : null)}
+      {sitesRead?.status === 'rejected'
+        ? <ErrorState layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')} onRetry={reloadSites} /> : null}
       {!isPluginActionConfirmationDeclined(update.execution) && <Action.Failure execution={update.execution} />}
       {composerSchedule.execution.status === 'error' && composerSchedule.execution.code === 'growth_social_plan_required'
         ? <Text tone="warning" value={t('plugins.social.compose.cloud.planRequired',

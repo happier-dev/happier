@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { parseQualifiedPluginActionId, SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
+import { parseQualifiedPluginActionId, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { projectPluginActionRejectionV1, usePluginSurfaceActivity } from '@happier-dev/plugin-ui';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolArray, defineProtocolNumber, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
@@ -11,7 +11,7 @@ import { socialComposeLaunchInput, type SocialComposeMedia } from '../composeLau
 import { socialDraft } from '../drafts.js';
 import { attachment, closed, text, type ScheduledCalendarRange } from '../postRecords.js';
 import { readSitePage, type SocialSeoSite } from '../siteSelection.js';
-import { hostedSecretPurpose, nativeProviders } from '../providerRegistry.js';
+import { nativeProviders } from '../providerRegistry.js';
 import type { Replies } from '../providers/contract.js';
 import { postingAccountProfiles } from '../providerProtocol.js';
 import {
@@ -39,20 +39,6 @@ export async function readPublishedReplies(
   return await host.executeAction(socialRef(SOCIAL_ACTIONS.repliesList), {
     ...providerOperand(account), postId, ...(cursor ? { cursor } : {}),
   }, { signal, machineAvailability: 'current' }) as Replies;
-}
-
-export type HostedCredentialChoice = Readonly<{ resourceId: string; revision: number; displayName: string;
-  source: 'standalone' | 'qualified_connected_account' }>;
-export async function readHostedCredentials(host: PluginUiHostApi, signal: AbortSignal,
-  accounts: readonly SocialAccountFacts[]): Promise<Readonly<Record<string, readonly HostedCredentialChoice[]>>> {
-  const entries = await Promise.all(accounts.map(async account => {
-    const purpose = account.service?.pluginId === SOCIAL_PLUGIN_ID ? hostedSecretPurpose(account.network) : null;
-    if (!purpose) return null;
-    const ref = { accountId: account.id, service: account.service ?? socialRef(account.network) };
-    const result = await host.executeAction(SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1, { purpose, ref }, { signal });
-    return [accountKey(account.id, account.network, ref.service.pluginId), result.resources] as const;
-  }));
-  return Object.fromEntries(entries.filter((entry): entry is NonNullable<typeof entry> => entry !== null));
 }
 
 type Automation = PluginActionResultById['workflow.trigger.list']['sets'][number];

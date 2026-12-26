@@ -243,6 +243,7 @@ export {
   type SavedSecretChoiceListProps,
   type SavedSecretChoiceSelection,
 } from './SavedSecretChoiceList.js';
+export { HostedConnectedAccountCredential, type HostedConnectedAccountCredentialPin } from './HostedConnectedAccountCredential.js';
 export * from './Session.js';
 export { SessionCard, useSessionReadTitle, type SessionCardProps, type SessionCardStatus, type SessionReadTitle } from './SessionCard.js';
 export { WorkerUpdateCard, type WorkerUpdateCardProps, type WorkerUpdateCardRunV1 } from './WorkerUpdateCard.js';

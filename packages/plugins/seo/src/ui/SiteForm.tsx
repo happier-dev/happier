@@ -1,15 +1,14 @@
 import { useMemo, useState } from 'react';
 import { Button, Action, Field, FlowSheet, LoadingState, ModalCardFooterActions, Row, Select, Stack, TextField, Toggle,
   useExecutePluginAction, usePluginHostApi, usePluginResource, usePluginTranslation } from '@happier-dev/plugin-ui';
-import { SavedSecretChoiceList, type SavedSecretChoiceSelection } from '@happier-dev/plugin-ui/components';
-import { SharedSavedSecretReferenceSelectionV1Schema } from '@happier-dev/plugin-sdk';
+import { HostedConnectedAccountCredential } from '@happier-dev/plugin-ui/components';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { formatSharedSavedSecretRefV1, GROWTH_INDEXNOW_KEY_PATTERN, parseSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
+import { GROWTH_INDEXNOW_KEY_PATTERN } from '@happier-dev/plugin-sdk/protocol';
 import { gscServiceRef, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import type { Site } from '../sites.js';
 import { SeoReadFailure } from './SeoReadFailure.js';
-import { seoFailure, seoSentence, useSeoRead, type SeoFailure } from './useSeoRead.js';
+import { seoFailure, useSeoRead, type SeoFailure } from './useSeoRead.js';
 
 const environmentDecoder = new TextDecoder();
 type EnvironmentRead = Readonly<{ items: ReadonlyArray<Readonly<{
@@ -37,10 +36,11 @@ function searchConsoleDomainProperty(siteUrl: string): string {
   return `sc-domain:${new URL(siteUrl).hostname.replace(/^www\./u, '')}`;
 }
 
-export function SeoSiteForm({ site, connectGscAccount, onSave, onCancel }: Readonly<{
+export function SeoSiteForm({ site, connectGscAccount, keepsHistoryAtHome, onSave, onCancel }: Readonly<{
   site?: Site;
   /** The Google account the person just connected; the form then asks which property to read with it. */
   connectGscAccount?: string;
+  keepsHistoryAtHome?: boolean;
   onSave: (site: Site) => void;
   onCancel: () => void;
 }>) {
@@ -52,7 +52,7 @@ export function SeoSiteForm({ site, connectGscAccount, onSave, onCancel }: Reado
   const [chosenMachineId, setMachineId] = useState(site?.homeMachineId ?? '');
   const [gscProperty, setGscProperty] = useState(site?.gscProperty ?? (site && connectGscAccount ? searchConsoleDomainProperty(site.baseUrl) : ''));
   const [gscAccount, setGscAccount] = useState(connectGscAccount ?? site?.gscConnectedAccountId ?? null);
-  const [cloudGscSecret, setCloudGscSecret] = useState(site?.cloudGscSecret ?? null);
+  const [cloudGscSecret, setCloudGscSecret] = useState(connectGscAccount && connectGscAccount !== site?.gscConnectedAccountId ? null : site?.cloudGscSecret ?? null);
   const [syncGscDaily, setSyncGscDaily] = useState(site?.syncGscDaily ?? false);
   const [directory, setDirectory] = useState(site?.workspaceTarget?.directory ?? '');
   const [indexNowKey, setIndexNowKey] = useState(site?.indexNowKey ?? '');
@@ -95,7 +95,7 @@ export function SeoSiteForm({ site, connectGscAccount, onSave, onCancel }: Reado
 
   async function submit() {
     if (!machine || !canSave) return;
-    const old = site && siteSettings(site);
+    const { cloudGscSecret: _savedPin, ...old } = site ? siteSettings(site) : {};
     const result = await save.execute({
       ...old, displayName: name.trim(), baseUrl: url.trim(), serverId: machine.serverId, homeMachineId: machineId,
       gscProperty: gscProperty.trim() || null, gscConnectedAccountId: gscAccount,
@@ -125,24 +125,13 @@ export function SeoSiteForm({ site, connectGscAccount, onSave, onCancel }: Reado
     setFailure(null);
     try {
       const selected = await host.openConnectedAccounts({ service: gscServiceRef, ...(gscAccount ? { accountId: gscAccount } : {}) });
-      if (selected?.kind === 'connected' || selected?.kind === 'selected') setGscAccount(selected.account.accountId);
+      if ((selected?.kind === 'connected' || selected?.kind === 'selected') && selected.account.accountId !== gscAccount) {
+        setGscAccount(selected.account.accountId);
+        setCloudGscSecret(null);
+      }
     } catch (error) {
       setFailure(seoFailure(error, text));
     }
-  }
-
-  function chooseCloudSecret(selection: SavedSecretChoiceSelection) {
-    if (!SharedSavedSecretReferenceSelectionV1Schema.safeParse(selection).success) {
-      setFailure(seoSentence('seo_shared_secret_required', text('plugins.seo.ui.chooseASharedSavedSecret', 'Choose a shared Saved Secret for Cloud sync.')));
-      return;
-    }
-    const ref = parseSavedSecretRefV1(selection.ref);
-    if (ref.kind !== 'shared_resource') {
-      setFailure(seoSentence('seo_shared_secret_required', text('plugins.seo.ui.chooseASharedSavedSecret', 'Choose a shared Saved Secret for Cloud sync.')));
-      return;
-    }
-    setFailure(null);
-    setCloudGscSecret({ resourceId: ref.resourceId, revision: selection.resourceRevision });
   }
 
   const execution = save.execution;
@@ -157,7 +146,8 @@ export function SeoSiteForm({ site, connectGscAccount, onSave, onCancel }: Reado
     : !goalValid ? text('plugins.seo.ui.enterAValidConversionEvent', 'Enter a valid conversion event name.')
     : syncGscDaily && (!gscAccount || !gscProperty.trim()) ? text('plugins.seo.ui.chooseASearchConsoleAccount', 'Choose a Search Console account and enter its property to sync daily.')
     : null;
-  const canSave = missing === null;
+  const needsHomeCredential = Boolean(keepsHistoryAtHome && syncGscDaily && gscAccount);
+  const canSave = missing === null && (!needsHomeCredential || cloudGscSecret !== null);
   return (
     <FlowSheet
       open
@@ -226,13 +216,14 @@ export function SeoSiteForm({ site, connectGscAccount, onSave, onCancel }: Reado
             </Row>
           </Stack>
         </Field>
-        <Field label={text('plugins.seo.ui.syncSearchConsoleDaily', 'Sync Search Console daily')}
-          description={syncGscDaily ? text('plugins.seo.ui.forCloudDailySyncChoose', 'For Cloud daily sync, choose a Saved Secret you permit this Home to read and use while your devices are offline. Revoke that permission in Saved Secrets to stop Cloud use.') : undefined}>
-          <Toggle label={text('plugins.seo.ui.syncSearchConsoleDaily', 'Sync Search Console daily')} value={syncGscDaily} onChange={setSyncGscDaily} testID="seo-gsc-daily" />
-        </Field>
-        {syncGscDaily ? <SavedSecretChoiceList testIDPrefix="seo-gsc-cloud-secret"
-            selectedRef={cloudGscSecret ? formatSharedSavedSecretRefV1(cloudGscSecret.resourceId) : null}
-            onSelect={chooseCloudSecret} /> : null}
+        <Toggle label={text('plugins.seo.ui.syncSearchConsoleDaily', 'Sync Search Console daily')} value={syncGscDaily} onChange={setSyncGscDaily} testID="seo-gsc-daily" />
+        {needsHomeCredential && gscAccount ? <HostedConnectedAccountCredential
+          account={{ service: gscServiceRef, accountId: gscAccount }} purpose="growth_gsc_sync"
+          value={cloudGscSecret} onChange={setCloudGscSecret} testID="seo-gsc-home-credential"
+          label={text('plugins.seo.ui.homeGscCredential', 'Home credential for Search Console')}
+          allowLabel={text('plugins.seo.ui.allowHomeGscCredential', 'Allow daily Search Console sync')}
+          encryptedLoginMessage={text('plugins.seo.ui.homeEncryptedLogin', 'Home can’t use this encrypted login.')}
+        /> : null}
         <Field label={text('plugins.seo.ui.indexnowKey', 'IndexNow key')} issue={keyValid ? undefined : text('plugins.seo.ui.use8To128Letters', 'Use 8 to 128 letters, digits or dashes.')}
           description={keyLocation
             ? [text('plugins.seo.ui.serveTheKeyAtSo', 'Serve the key at {url} so IndexNow can confirm the site is yours.', { url: keyLocation }),
