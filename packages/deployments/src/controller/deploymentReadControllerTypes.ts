@@ -231,6 +231,8 @@ export type DeploymentReadControllerV1 = Readonly<{
     invalidate(hint: DeploymentReadInvalidationV1 | readonly DeploymentReadInvalidationV1[]): void;
     /** Existing saved-resource push, narrowed to bound Environments when resource ids are supplied. */
     invalidateSavedSecrets(resourceIds?: readonly string[]): void;
+    /** Existing Artifact push can unblock exact Environment database discovery. */
+    invalidateUnavailableDatabaseContent(): void;
     /** Connection repair or explicit refresh supersedes stale reads, only for active demand. */
     refreshDemanded(): Promise<void>;
     /** A new Home, Account, Source authority or target-currentness basis gets a new controller. */

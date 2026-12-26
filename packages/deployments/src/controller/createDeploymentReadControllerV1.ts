@@ -899,6 +899,17 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 if (affected) { entry.dirty = true; void revalidate(entry); }
             }
         },
+        invalidateUnavailableDatabaseContent() {
+            for (const entry of entries.values()) {
+                if (entry.resource.kind !== 'dataServicePage' || entry.resource.environmentId === undefined || !active(entry)) continue;
+                const snapshot = entry.projection.getSnapshot() as DeploymentReadSnapshotV1<DeploymentDataServiceReadPageV1>;
+                // The exact discovery may have started before the content became readable and report its failure after this wake.
+                if (snapshot.status === 'loading' || snapshot.failure?.code === 'deployment_content_unavailable'
+                    || snapshot.value?.items.some(item => item.databaseSubjectFailure?.code === 'deployment_content_unavailable')) {
+                    void revalidate(entry);
+                }
+            }
+        },
         invalidateSavedSecrets(resourceIds) {
             if (retired) return;
             const ids = resourceIds === undefined ? undefined : new Set(resourceIds);

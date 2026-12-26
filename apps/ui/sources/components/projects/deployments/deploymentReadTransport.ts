@@ -860,6 +860,9 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                         ...(selectedMetadata.controller ? { controller: selectedMetadata.controller } : {}),
                     };
                     selected = { detail, address };
+                    if (!address && content === null && !redactedOwnServerNative) {
+                        return failure('deployment_content_unavailable');
+                    }
                     if ((!address && !redactedOwnServerNative) || address?.kind === 'detached'
                         || (address?.kind === 'selfHosted' && address.neverDeployed)) {
                         return { ...item, selected };
@@ -946,7 +949,8 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                         }
                     }));
                 };
-                if (options.onAdmittedPage && selected && query.database !== undefined) {
+                // For a redacted Environment, native discovery decides whether the selected database exists.
+                if (options.onAdmittedPage && selected && (!redactedOwnServerNative || selected.address)) {
                     if (!lifetime.isCurrent()) return failure('action_account_scope_changed');
                     account.assertCurrent();
                     options.signal.throwIfAborted();
@@ -968,6 +972,12 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     });
                     if (data.success) {
                         selected = { ...selected, address: { kind: 'selfHosted', data: data.data } };
+                    }
+                }
+                if (redactedOwnServerNative && selected && !selected.address) {
+                    if (issue) return { ok: false, failure: issue };
+                    if (!databaseTargets?.completeness.complete || databaseTargets.targets.length !== 0) {
+                        return failure('database_target_unavailable');
                     }
                 }
                 const workbenchTarget: DeploymentWorkbenchTargetReadV1 | undefined = selection === undefined ? undefined

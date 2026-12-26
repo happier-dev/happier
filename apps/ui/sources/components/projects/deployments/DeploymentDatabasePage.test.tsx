@@ -166,7 +166,10 @@ type Answers = Readonly<{
 async function renderDatabase(
   input: Readonly<{
     answers?: Answers;
-    workbenchDiscoveryRefused?: boolean | (() => boolean);
+    workbenchDiscoveryRefused?: boolean | (() => 'deployment_content_unavailable' | null);
+    deferWorkbenchDiscovery?: Promise<void>;
+    redactedEnvironment?: boolean;
+    noWorkbenchTarget?: boolean;
     workbenchUnavailable?: boolean;
     /** Read the Database subject and Workbench target through the real selected-Environment transport. */
     readDatabaseAutomations?: boolean;
@@ -410,7 +413,8 @@ async function renderDatabase(
       ? { members: row.targetLink.members.flatMap((member) => [{ ...member, machineId },
           ...(input.sourceMultiMachine ? [{ ...member, machineId: `${machineId}-second` }] : [])]) } : {}) } })) } as typeof authored;
   homes.answer(serverId, `GET /v1/deployments/environments/${environmentId}`, { body: {
-    ok: true, environment: { ...detail.environment, controllerMachineId: machineId },
+    ok: true, environment: { ...detail.environment, controllerMachineId: machineId,
+      ...(input.redactedEnvironment ? { contentRedacted: true } : {}) },
     targetLinks: detail.targetLinks.map(row => row.targetLink),
   } });
   if (input.neverDeployed) {
@@ -675,17 +679,19 @@ async function renderDatabase(
     placement: { serverId, accountId: account.accountId, machineId, installationId: 'installation-a' } };
   await answerExternalActionAccountForHome(homes, serverId, {
     machineId, installationId: 'installation-a', actionId: 'action.invoke', tokenEpoch: 0,
-    failure: () => (typeof input.workbenchDiscoveryRefused === 'function'
-      ? input.workbenchDiscoveryRefused() : input.workbenchDiscoveryRefused)
-      ? { errorCode: 'plugin_service_unavailable', error: 'Plugin service unavailable' }
-      : null,
-    execute: raw => {
+    failure: () => {
+      const code = typeof input.workbenchDiscoveryRefused === 'function' ? input.workbenchDiscoveryRefused()
+        : input.workbenchDiscoveryRefused ? 'plugin_service_unavailable' : null;
+      return code ? { errorCode: code, error: code } : null;
+    },
+    execute: async raw => {
       const invocation = getActionSpec('action.invoke').inputSchema.parse(raw);
       effects.push({ actionId: 'action.invoke', input: invocation });
       expect(invocation.action).toEqual({ pluginId: DATABASE_PLUGIN_ID_V1,
         localId: databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1) });
       DatabaseTargetsListInputV1Schema.parse(invocation.input);
-      return { targets: [descriptor, ...(input.multipleManagedDatabases && descriptor.target.kind === 'managed_deployment'
+      await input.deferWorkbenchDiscovery;
+      return { targets: input.noWorkbenchTarget ? [] : [descriptor, ...(input.multipleManagedDatabases && descriptor.target.kind === 'managed_deployment'
         ? [{ ...descriptor, target: { ...descriptor.target, database: 'other' } }] : [])], completeness: { complete: true } };
     },
   });
@@ -889,7 +895,7 @@ async function renderDatabase(
     setBindings = createDeploymentActions(account.accountLifetime, detail.environment.projectSourceId).setBindings;
   }
   if (input.readDatabaseAutomations && !input.moveDestination && !input.movePickerScope) {
-    await account.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
+    if (!input.redactedEnvironment) await account.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
       header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Shop database' }, body: JSON.stringify(detail.content) });
     if (input.managed) {
       for (const row of detail.targetLinks) {
@@ -905,7 +911,9 @@ async function renderDatabase(
   const publicReadTransport = input.moveDestination || input.movePickerScope || input.readDatabaseAutomations
     ? (await import('./deploymentReadTransport')).createDeploymentReadTransport(account.accountLifetime) : null;
   const readRetainedReceipt = vi.fn(async () => ({ ok: true as const, value: receipt }));
-  const controller = createDeploymentReadControllerV1({
+  const projectOwner = input.redactedEnvironment ? (await import('./useDeploymentProject'))
+    .readDeploymentProjectOwner(account.accountLifetime, detail.environment.projectSourceId) : null;
+  const controller = projectOwner?.controller ?? createDeploymentReadControllerV1({
     scope: {
       serverId: detail.environment.serverId,
       accountId: 'account-owner',
@@ -3330,6 +3338,78 @@ describe('Environment → Data → Database page (P9)', () => {
     try {
       expect(await view.settle(`${page}.gone`)).not.toBeNull();
       expect(view.effects).toEqual([]);
+    } finally {
+      await view.dispose();
+    }
+  });
+
+  it('waits for shared native database discovery before deciding whether the database exists', async () => {
+    let releaseDiscovery!: () => void;
+    const deferWorkbenchDiscovery = new Promise<void>(resolve => { releaseDiscovery = resolve; });
+    const view = await renderDatabase({
+      readDatabaseAutomations: true, redactedEnvironment: true, deferWorkbenchDiscovery,
+    });
+    try {
+      await waitForHomeGovernance(() => {
+        expect(view.effects.some(effect => effect.actionId === 'action.invoke')).toBe(true);
+      });
+      expect(view.screen.findByTestId(`${page}.state`)).not.toBeNull();
+      expect(view.screen.findByTestId(`${page}.gone`)).toBeNull();
+      releaseDiscovery();
+      expect(await view.settle(`${page}.header`)).not.toBeNull();
+    } finally {
+      releaseDiscovery();
+      await view.dispose();
+    }
+  });
+
+  it('uses the Environment unavailable state when shared native database discovery fails', async () => {
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    const view = await renderDatabase({
+      readDatabaseAutomations: true, redactedEnvironment: true, workbenchDiscoveryRefused: true,
+    });
+    try {
+      await waitForHomeGovernance(() => {
+        expect(view.screen.findAllByType(SurfaceStateCard).some(card =>
+          card.props.kind === 'error' && card.props.diagnosticCode === 'plugin_service_unavailable')).toBe(true);
+      });
+      expect(view.screen.findByTestId(`${page}.state`)).not.toBeNull();
+      expect(view.screen.findByTestId(`${page}.gone`)).toBeNull();
+    } finally {
+      await view.dispose();
+    }
+  });
+
+  it('shows gone after shared native discovery confirms the database is absent', async () => {
+    const view = await renderDatabase({
+      readDatabaseAutomations: true, redactedEnvironment: true, noWorkbenchTarget: true,
+    });
+    try {
+      expect(await view.settle(`${page}.gone`)).not.toBeNull();
+    } finally {
+      await view.dispose();
+    }
+  });
+
+  it('reopens a shared database after the serving receipt Artifact changes while the page is open', async () => {
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 } = await import('@happier-dev/protocol/artifacts/deploymentArtifactKindsV1');
+    let readable = false;
+    const view = await renderDatabase({
+      readDatabaseAutomations: true, redactedEnvironment: true,
+      workbenchDiscoveryRefused: () => readable ? null : 'deployment_content_unavailable',
+    });
+    try {
+      await waitForHomeGovernance(() => {
+        expect(view.screen.findAllByType(SurfaceStateCard).some(card =>
+          card.props.kind === 'error' && card.props.diagnosticCode === 'deployment_content_unavailable')).toBe(true);
+      });
+      readable = true;
+      await act(async () => publishHomeAccountChange(view.clientServerId, ['receipt-artifact'], {
+        changeKinds: ['artifact'], artifactKinds: [DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1], feedPageConsumed: true,
+      }));
+      expect(await view.settle(`${page}.header`)).not.toBeNull();
     } finally {
       await view.dispose();
     }

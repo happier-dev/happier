@@ -1,13 +1,16 @@
 import * as React from 'react';
 import { createDeploymentReadControllerV1, isDeploymentReadDemandActiveV1, type DeploymentReadControllerV1, type DeploymentReadDemandV1, type DeploymentCollectionQueryV1, type DeploymentEnvironmentReadCollectionV1 } from '@happier-dev/deployments';
 import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { isAccountCurrentnessEntityIdV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { subscribeHomeAccountChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
+import { isArtifactWakeAwaitingClassifiedFeed, subscribeHomeAccountChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
+import { homeAccountChangeAffectsArtifactKinds } from '@/sync/runtime/orchestration/changesPlanner';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useModalFocusEligibility } from '@/modal/context/ModalContentIdContext';
 import { createDeploymentActions, type DeploymentActions } from './deploymentActions';
@@ -34,6 +37,8 @@ export interface DeploymentProjectRouteHandle {
     readonly demand: DeploymentReadDemandV1;
 }
 const projects = new WeakMap<ServerAccountScopeLifetime, Map<string | undefined, DeploymentProjectOwner>>();
+const databaseDiscoveryArtifactKinds = [DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1];
 
 /** One routing projection from Home socket wakes to deployment reads. */
 export function readDeploymentHomeWake(event: HomeAccountChangeEvent) {
@@ -147,6 +152,10 @@ function getDeploymentProjectOwner(lifetime: ServerAccountScopeLifetime, project
         const wake = readDeploymentHomeWake(event);
         if (wake === 'all') void controller.refreshDemanded();
         else if (wake) controller.invalidate(wake);
+        if (wake !== 'all' && event.changeKinds?.includes('artifact') && !isArtifactWakeAwaitingClassifiedFeed(event)
+            && homeAccountChangeAffectsArtifactKinds(event, databaseDiscoveryArtifactKinds)) {
+            controller.invalidateUnavailableDatabaseContent();
+        }
         if (hasDeploymentActivityHomeWake(event)) {
             for (const observer of activityObservers) observer();
         }
