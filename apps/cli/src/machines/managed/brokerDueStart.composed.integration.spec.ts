@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
@@ -15,7 +15,7 @@ import { prepareAutomationArmingGrantV1, projectArmedWorkflowRunMaterialV1 } fro
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { deriveAccountMlDsa65PublicKey, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -27,7 +27,7 @@ import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/s
 import { readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { AccountPqCurrentBindingProofSchema } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { ManagedBootstrapRegistrationV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
@@ -35,7 +35,6 @@ import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happie
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, derivePrivateProvisionBrokerIdsV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { PROJECT_SOURCE_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -212,19 +211,19 @@ it('runs the steps for the end when the person stops a Run that is paused', () =
 
 it.each(['paused while queued', 'paused while made', 'paused while installing'] as const)('starts no step of a Run that is %s, and starts it once on the same computer after Continue', course => runOnBrokerComputer('status first', course), 300_000);
 
+it('asks the person before an Action they set to Ask, and runs it after their answer', () => runOnBrokerComputer('status first', 'action asks'), 300_000);
+
 it('gives a step the model and key of the person\'s own Provider', () => runOnBrokerComputer('status first', 'own Provider'), 300_000);
 
 it('gives a step the key that the person\'s Home keeps already, without an Allow and without changing how it is saved', () => runOnBrokerComputer('status first', 'own Provider with a Home key'), 300_000);
 
 it('stops the step and names the key when the person doesn\'t allow it any more', () => runOnBrokerComputer('status first', 'own Provider without Allow'), 300_000);
 
-it('refuses a hosted Action that the person set to Ask', () => runOnBrokerComputer('status first', 'action asks'), 300_000);
-
 it('runs now on a Broker computer before the schedule is due and deletes it', () => runOnBrokerComputer('status first', 'pressed'), 300_000);
 
 async function runOnBrokerComputer(order: 'status first' | 'connect first', course: 'pressed' | 'answers' | 'from the library' | 'from a shared library' | 'shared after saving' | 'for a chosen Team' | 'Team without the share' | 'connection lost' | 'no Agent' | 'filtered' | 'stopped' | 'stopped while off' | 'usage limit' | 'usage limit with cleanup'
-  | 'dies in cleanup' | 'restarted' | 'accepted' | 'restarted, then accepted' | 'paused' | 'paused while a step starts' | 'stopped while paused' | 'paused while queued' | 'paused while made' | 'paused while installing'
-  | 'own Provider' | 'own Provider without Allow' | 'own Provider with a Home key' | 'action asks'): Promise<void> {
+  | 'dies in cleanup' | 'restarted' | 'accepted' | 'restarted, then accepted' | 'paused' | 'paused while a step starts' | 'stopped while paused' | 'paused while queued' | 'paused while made' | 'paused while installing' | 'action asks'
+  | 'own Provider' | 'own Provider without Allow' | 'own Provider with a Home key'): Promise<void> {
   /** The Teams that share the Workflow. The App saves with the trigger which of them sees the Run. */
   const sharingTeams = course === 'from a shared library' || course === 'shared after saving' ? ['my-team'] : course === 'for a chosen Team' ? ['other-team', 'my-team']
     : course === 'Team without the share' ? ['other-team', 'third-team'] : [];
@@ -464,8 +463,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     for (const teamId of sharingTeams) await db.artifactGrant.create({ data: { artifactId: libraryId!, principalKind: 'team', teamId, accessLevel: 'view' } });
   }
   const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: agent } }, blocks: actionAsks ? [{
-    kind: 'action', id: 'only', actionId: PROJECT_SOURCE_LIST_ACTION_ID_V1,
-    input: { serverId: { kind: 'literal', value: homeId } },
+    kind: 'action', id: 'only', actionId: 'machines.command.run', input: { command: { kind: 'literal', value: ': > command-ran' } },
   }] : [{ kind: 'step', id: 'only',
     document: { text: task, references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' }, ...(ownProvider ? { modelSelection: SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1,
       ref: { source: 'account_provider_connection', agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: agent }), providerConnectionId: 'my-provider', modelId: 'deepseek-chat' } }) } : {}) },
@@ -475,7 +473,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
       execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }] } : {}) });
   const material = projectArmedWorkflowRunMaterialV1({ accountId, armingGrantId, preset: { id: presetId, homeId, revision, setupRevision },
     settings: AccountSettingsSchema.parse(actionAsks ? {
-      actionsSettingsV1: { v: 1, actions: { [PROJECT_SOURCE_LIST_ACTION_ID_V1]: { approvalRequiredSurfaces: ['cli', 'agent'] } } },
+      actionsSettingsV1: { v: 1, actions: { 'machines.command.run': { approvalRequiredSurfaces: ['cli', 'agent'] } } },
     } : {}), runKeyCensus: census,
     signIns: { ...(providers ? { providers } : {}), defaultsByAgentTargetKey: ownProvider ? {} : { [buildBackendTargetKeyV2({ kind: 'agent', identity: agent })]: { v: 2, bindingsByServiceId: {
       'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: account.accountId } } } } },
@@ -707,7 +705,8 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
       if (course === 'filtered') return { state: 'skipped', reason: 'filtered', admission: 'refused' };
       return await createProductionDaemonWorkflowRuntime({ accountId,
       credentials: bindRestrictedStartToCredentials({ token, encryption: null }, claim.runId, start) })
-      .createCoordinatorForMachine({ machineId, serverIdentityId: homeId, homeMadeOwnComputer: true, sessionStartup: startStep,
+      .createCoordinatorForMachine({ machineId, serverIdentityId: homeId, homeMadeOwnComputer: true, sessionStartup: startStep, installationIdentity: guestIdentity,
+        enrolledRunAdmission: { machineAdmission: ownAdmission, verifyMachineAdmissionCurrent: async () => true },
         machineAdmissionTransport: (...request) => machineClient.enqueueSessionPendingByMachine(...request),
         machineActionDirectTargetTransport })(claim);
     } });
@@ -728,14 +727,6 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   });
   onTestFinished(() => updates.mockRestore());
   await computer.catchUp();
-
-  if (actionAsks) {
-    expect(await working).toMatchObject({ state: 'failed', reason: 'approvals_not_supported' });
-    expect(await readRun()).toMatchObject({ state: 'failed', errorCode: 'approvals_not_supported' });
-    expect(await db.workflowRunInvocation.count({ where: { runId, lifecycle: 'waiting_for_review' } })).toBe(0);
-    expect(await db.session.count({ where: { accountId } })).toBe(0);
-    return;
-  }
 
   if (course === 'no Agent' || course === 'filtered' || course === 'Team without the share') {
     const end = course === 'filtered' ? { state: 'skipped', errorCode: 'filtered' }
@@ -758,10 +749,31 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
 
   const personActions = createWorkflowRunActionOwner({ resolveAccountId: async () => accountId, storage: personStorage, definitions: { get: async () => null },
     resolveEncryption: async signal => await resolveAutomationWorkerAccountEncryption({ token: personToken,
-      credentials: { token: personToken, encryption: person.encryption }, signal }) });
+      credentials: { token: personToken, encryption: person.encryption }, signal }),
+    signWorkflowActionApproval: async message => encodeBase64(await signAccountMlDsa65(message, deriveAccountSigningSeedV2(recoverySecret), random), 'base64url') });
   const asPerson = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' } as const;
   const openSteps = async () => WorkflowInvocationListResultV1Schema.parse(
     await personActions.execute({ actionId: 'workflow.run.invocations.list', input: { runId, includeContent: true }, context: asPerson }));
+  if (actionAsks) {
+    // Nobody has answered: the Action hasn't run, and its computer stays for the person.
+    expect(await working).toMatchObject({ state: 'waiting_for_review' });
+    expect(await readRun()).toMatchObject({ state: 'waiting_for_review', errorCode: null });
+    await expectPersonTold('A workflow needs you', 'review_required');
+    sendPush.mockClear();
+    expect([web.sandboxes.size, existsSync(join(directory, 'command-ran'))]).toEqual([1, false]);
+    const question = await db.workflowRunInvocation.findFirstOrThrow({ where: { runId, lifecycle: 'waiting_for_review' } });
+    expectResult();
+    await personActions.execute({ actionId: 'workflow.run.invocations.complete_review', input: { runId, invocation: { recordId: question.id },
+      expectedContentRevision: String(question.contentRevision), mode: 'use_result', value: 'allow' }, context: asPerson });
+    const ended = await working;
+    expect(ended, JSON.stringify(await openSteps())).toMatchObject({ state: 'succeeded' });
+    expect(existsSync(join(directory, 'command-ran'))).toBe(true);
+    expect(await readRun()).toMatchObject({ state: 'succeeded', errorCode: null });
+    await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, { timeout: 45_000, interval: 100 });
+    expect(web.state.created).toBe(1);
+    await expectPersonTold('Workflow completed', 'completed');
+    return;
+  }
   if (course === 'own Provider without Allow') {
     // The step doesn't start on anything else, and the person reads which key it needs.
     expect(await working).toMatchObject({ state: 'failed' });

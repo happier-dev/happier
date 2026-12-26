@@ -182,11 +182,10 @@ async function runInstalledManagedFirstStart(input: PrivateFirstStartTransport &
     seed.fill(0);
   }
   if (!plaintext) return unavailable;
-  const opened = signIns && readRestrictedWorkflowRunClaimPlaintext(plaintext, grant, signIns);
+  const parsed = signIns && readRestrictedWorkflowRunClaimPlaintext(plaintext, grant, signIns);
   plaintext.fill(0);
   // Only the person's own arm brings a setup, and only the Preset it names.
-  if (!opened || (opened.creationSetup && !hostedDelegation)) return unavailable;
-  const parsed = hostedDelegation ? { ...opened, stepApprovalAccountMlDsa65Pk: undefined } : opened;
+  if (!parsed || (parsed.creationSetup && !hostedDelegation)) return unavailable;
   const { lost: lease, takenAway: stop } = hold;
   const storageSignal = signal ? AbortSignal.any([signal, lease.signal]) : lease.signal;
   const active: ActiveAutomationRun & { refreshReviewHolds?: () => void } = { runId, attempt: run.attempt, controller: stop };

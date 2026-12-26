@@ -119,7 +119,8 @@ export async function createPrivateProvisionBrokerReceipt(input: Readonly<{
         // The arm holds the Account state it was made in. The computer compares it with the Home's before it starts.
         const hostedRunDelivery = await useArmedWorkflowRunClaimV1({
             material, runId, accountCurrentness: material.runKeyCensus.ownerAccountCurrentness, randomBytes: random,
-            use: claim => sealRestrictedWorkflowRunDeliveryV1({ ...signer, claim }),
+            // The key that signed the arm also signs the person's answers to its steps that ask.
+            use: claim => sealRestrictedWorkflowRunDeliveryV1({ ...signer, claim: { ...claim, stepApprovalAccountMlDsa65Pk: arm.accountSigningPublicKey } }),
         });
         if (!hostedRunDelivery) return null;
         const unsigned = {
