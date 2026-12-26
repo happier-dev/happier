@@ -9,6 +9,7 @@ import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol
 import { MachinesAgentsListOutputSchema, resolveMachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES_V1 } from '@happier-dev/protocol/generated/agents/bundledAgentIdentitiesV1';
 import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtimeDescriptorV1';
+import { readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
@@ -194,7 +195,7 @@ export async function startRealCliCheck(testDir: string) {
         const conversation = await readConversation();
         const ran = await account.readSessionMetadata(sessionId);
         // What the Session itself recorded, not what was asked for; most Agents have one route and record none.
-        about += `, ran ${ran.sessionModelsV1?.currentModelId ?? 'a model it did not name'}, route ${readRuntimeDescriptorV1(ran.runtimeDescriptorV1)?.agent.backendMode ?? 'not recorded'}`;
+        about += `, ran ${readSessionModelCatalogV1(ran)?.currentModelId ?? 'a model it did not name'}, route ${readRuntimeDescriptorV1(ran.runtimeDescriptorV1)?.agent.backendMode ?? 'not recorded'}`;
         if (!conversation) throw new Error('First turn: the Session has no vendor conversation id');
 
         const answeredTurnId = (await readSession()).latestTurnId;
