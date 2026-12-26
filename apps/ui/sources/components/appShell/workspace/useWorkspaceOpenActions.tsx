@@ -8,13 +8,15 @@ import { t } from '@/text';
 import { useWorkspaceRouterFacts, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
 import { WORKSPACE_VIEW_MINIMUM } from './workspaceSplit';
 import type { WorkspaceOpenOptions } from './workspaceNavigationAdapter';
-import { resolveDestinationRefFromHref, type DestinationRef } from '../destinations/compactAppDestinationCatalog';
+import { hrefForDestinationRef, resolveDestinationRefFromHref, type DestinationRef } from '../destinations/compactAppDestinationCatalog';
 import { useDesktopHostRoleAvailability } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { executeWorkspaceUiAction } from './workspaceActionRuntime';
 import type { DesktopWindowTarget } from '@happier-dev/protocol/actions/actionSpecs';
 import { useRouter } from './destinationRoute';
-import { canOpenBrowserAppWindow, openBrowserAppWindow } from '@/desktop/window/browserAppWindow';
+import { canOpenBrowserAppWindow, openBrowserAppWindow, openBrowserAppWindowHref } from '@/desktop/window/browserAppWindow';
+import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { AppPaneContext } from '../panes/AppPaneContext';
 import { resolvePaneTabWindowTarget } from '../panes/paneTabWindowTransfer';
 
@@ -219,10 +221,22 @@ export function useWorkspaceOpenActions(href: string | null, onOpened?: () => vo
                     }
                     const destination = (tabId ? workspace?.state.tabs[tabId]?.target : null) ?? target;
                     if (!scope || !destination) return false;
-                    openBrowserAppWindow({
-                        serverId: destination.params.serverId ?? scope.serverId,
-                        accountId: destination.params.accountId ?? scope.accountId,
-                    }, { kind: 'destination', target: { kind: destination.kind, params: { ...destination.params } } });
+                    const serverId = destination.params.serverId ?? scope.serverId;
+                    if (areServerProfileIdentifiersEquivalent(serverId, scope.serverId)) {
+                        openBrowserAppWindow({ serverId, accountId: destination.params.accountId ?? scope.accountId }, { kind: 'destination', target: destination });
+                        return true;
+                    }
+                    const { accountId: _accountId, ...params } = destination.params;
+                    const addressedTarget = { ...destination, params };
+                    const destinationScope = readCurrentServerCredentialAccountScopeLifetime(serverId)?.scope;
+                    if (destinationScope) {
+                        openBrowserAppWindow(destinationScope, { kind: 'destination', target: addressedTarget });
+                    } else {
+                        // Ordinary addressed links resolve their Home's sign-in during boot.
+                        const addressedHref = hrefForDestinationRef(catalog, addressedTarget);
+                        if (!addressedHref) return false;
+                        openBrowserAppWindowHref(addressedHref);
+                    }
                     return true;
                 }
                 const windowTarget = options?.windowTarget ?? (scope && tabId
@@ -253,6 +267,6 @@ export function useWorkspaceOpenActions(href: string | null, onOpened?: () => vo
             }
             default: return false;
         }
-    }, [addressedDestination, backHref, browserWindow, canOpenWindow, href, open, options?.windowTarget, paneSubscription, presentationAction, router, sourceTabId, target]);
+    }, [addressedDestination, backHref, browserWindow, canOpenWindow, catalog, href, open, options?.windowTarget, paneSubscription, presentationAction, router, sourceTabId, target]);
     return React.useMemo(() => ({ items: allItems, presentationItems, select, open }), [allItems, open, presentationItems, select]);
 }

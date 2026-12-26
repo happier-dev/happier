@@ -10,7 +10,11 @@ export function canOpenBrowserAppWindow(): boolean {
 }
 
 /** Keep the browser's transient user activation and give the new realm no opener. */
+export function openBrowserAppWindowHref(href: string): void {
+    window.open(href, '_blank', 'popup,noopener');
+}
+
 export function openBrowserAppWindow(scope: ServerAccountScope, address: BrowserAppWindowAddress): void {
     const params = new URLSearchParams({ serverId: scope.serverId, accountId: scope.accountId, address: JSON.stringify(address) });
-    window.open(`${DESTINATION_WINDOW_PATH}?${params}`, '_blank', 'popup,noopener');
+    openBrowserAppWindowHref(`${DESTINATION_WINDOW_PATH}?${params}`);
 }

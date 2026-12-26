@@ -2,6 +2,9 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPluginPagePlacementFixture } from '@/dev/testkit/fixtures/pluginPageProjectionFixture';
+import { createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { resolvePluginPages } from '@/components/plugins/pages/pluginPages';
 import { AppShellPluginUiProjectionValueProvider, type AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
@@ -242,6 +245,60 @@ describe('workspace Session window menu', () => {
         expect(await openWindow()).toEqual(host === 'browser'
             ? { kind: 'destination', target: tableTarget }
             : { kind: 'destination', ...nativeScope, href: tableHref });
+    });
+
+    it.each([
+        { foreground: 'work', chosen: 'private', knownAccount: 'private-account' },
+        { foreground: 'private', chosen: 'work', knownAccount: 'work-account' },
+        { foreground: 'work', chosen: 'private', knownAccount: null },
+    ])('addresses a $chosen Session popup from $foreground with known Account $knownAccount', async ({ foreground, chosen, knownAccount }) => {
+        const homes = createHomeGovernanceHarness();
+        const openPopup = vi.fn<(href: string, target: string, features: string) => void>();
+        const foregroundAccount = `${foreground}-account`;
+        const sessionId = `${chosen}-session`;
+        try {
+            const foregroundHome = await homes.addHome({ serverUrl: `https://${foreground}.example`, accountId: foregroundAccount });
+            const chosenHome = await homes.addHome({ serverUrl: `https://${chosen}.example`, accountId: knownAccount });
+            if (knownAccount) {
+                const credential = await resolveServerCredentialAccountScope(chosenHome);
+                if (credential.kind !== 'bound') throw new Error(`Expected a bound Home, got ${credential.kind}`);
+                captureServerCredentialAccountScopeLifetime(credential);
+            }
+            vi.stubGlobal('window', { open: openPopup });
+            const href = buildScopedSessionRouteHref({ sessionId, serverId: chosenHome });
+            const workspace = {
+                active: true, canGoBack: false, canGoForward: false,
+                state: createWorkspaceState({ id: 'foreground-tab', target: { kind: 'session', params: { id: 'foreground-session' } }, pinned: false, preview: false }),
+                desktopPresentation: { serverId: foregroundHome, accountId: foregroundAccount },
+                catalog: resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } }),
+                openHref: () => false, activateTab: () => {}, closeTab: () => {}, closeTabs: () => {}, dispatch: () => {},
+                navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
+                registerBackStep: () => () => {}, back: () => {}, forward: () => {},
+            } satisfies WorkspaceNavigationContextValue;
+            function Probe() {
+                return React.createElement('menu-probe', { actions: useWorkspaceOpenActions(href) });
+            }
+            const screen = await renderScreen(<WorkspaceNavigationProvider value={workspace}><Probe /></WorkspaceNavigationProvider>);
+            expect(screen.root.findByType('menu-probe').props.actions.select('workspace.open.window')).toBe(true);
+            expect(openPopup).toHaveBeenCalledOnce();
+            const [popupHref, target, features] = openPopup.mock.calls[0]!;
+            expect(target).toBe('_blank');
+            expect(features.split(',')).toEqual(expect.arrayContaining(['popup', 'noopener']));
+            const popup = new URL(popupHref, 'https://happier.example');
+            expect(popup.searchParams.get('serverId')).toBe(chosenHome);
+            expect(popup.searchParams.get('accountId')).toBe(knownAccount);
+            if (knownAccount) {
+                vi.stubGlobal('window', { location: { href: popup.href } });
+                expect(readBrowserAppWindowRecord()?.selectedAddress).toMatchObject({
+                    kind: 'destination', target: { kind: 'session', params: { id: sessionId, serverId: chosenHome } },
+                });
+            } else {
+                expect(popup.pathname).toBe(`/session/${sessionId}`);
+            }
+        } finally {
+            vi.unstubAllGlobals();
+            await homes.reset();
+        }
     });
 
     it('opens a browser Details tab synchronously without changing the source workspace', async () => {
