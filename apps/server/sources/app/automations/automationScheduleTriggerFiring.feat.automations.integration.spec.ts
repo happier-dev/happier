@@ -288,10 +288,9 @@ describe("Automation schedule trigger firing (integration)", () => {
             try {
                 vi.setSystemTime(new Date(dueAt.getTime() - 60_000));
                 const trigger = await seedOnce(scenario !== "offline");
-                const io = { to: () => ({ emit: () => {} }) } as Parameters<typeof setAutomationEnabled>[0]["io"];
                 const setEnabled = async (enabled: boolean, expectedRevision: number) => {
                     if (scenario === "workflow off") {
-                        await setAutomationEnabled({ accountId, automationId, enabled, io });
+                        await setAutomationEnabled({ accountId, automationId, enabled });
                     } else {
                         await updateAutomationTrigger({ accountId, automationId, triggerId: trigger.id,
                             enabled, expectedRevision, trigger: { kind: "schedule", schedule: {
