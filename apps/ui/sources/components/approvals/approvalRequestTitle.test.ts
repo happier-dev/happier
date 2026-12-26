@@ -28,6 +28,28 @@ describe('resolveApprovalRequestTitle', () => {
             setPreferredLanguageFromSettings(language);
         }
     });
+    it('localizes a generated push title that uses the captured repository name', async () => {
+        await preloadTranslations('de');
+        const language = getPreferredLanguage();
+        setPreferredLanguageFromSettings('de');
+        try {
+            const spec = getActionSpec('scm.remote.push');
+            const actionArgs = { cwd: '/checkout', remote: 'origin', branch: 'main' };
+            const scmRepository = { name: 'project', branch: 'main' };
+            const storedTitle = buildApprovalPreviewSummary(spec, actionArgs, { scmRepository });
+            const preview = { summary: storedTitle, scmRepository };
+            const input = {
+                actionId: spec.id, actionArgs, storedTitle, preview,
+                previewSummary: readApprovalPreviewSummary(preview, { actionId: spec.id, actionArgs }),
+            };
+            expect(resolveApprovalRequestTitle(input)).toMatchObject({ title: 'Commits pushen', actionTitle: null });
+            expect(resolveApprovalRequestTitle({ ...input, storedTitle: 'Push after checking CI' }).title)
+                .toBe('Push after checking CI');
+        } finally {
+            setPreferredLanguageFromSettings(language);
+        }
+    });
+
     it('identifies incoming Channel messages by public provenance without revealing routing or message content', () => {
         const actionArgs = { discussionId: 'private-discussion-id', localId: 'private-binding-delivery-id',
             content: { v: 1, parts: [{ t: 'text', text: 'Private incoming body' }],

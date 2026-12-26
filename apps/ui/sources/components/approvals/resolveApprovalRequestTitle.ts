@@ -2,7 +2,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { isPluginDevLoopActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { WidgetLayoutFragmentActionIdV1Schema, readWidgetLayoutFragmentApprovalNameV1 } from '@happier-dev/protocol/widgets';
-import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { readPluginInstallApprovalPendingReview, readScmApprovalRepository } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { ParsedApprovalArtifactBodyV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 
@@ -86,7 +86,9 @@ export function resolveApprovalRequestTitle(
   let isSpecCopy = false;
   try {
     const spec = getActionSpec(actionId as ActionId);
-    isSpecCopy = firstLine === spec.title || firstLine === buildApprovalPreviewSummary(spec, input.actionArgs)
+    isSpecCopy = firstLine === spec.title || firstLine === buildApprovalPreviewSummary(spec, input.actionArgs, {
+      scmRepository: readScmApprovalRepository(input.preview) ?? undefined,
+    })
       || (firstLine !== '' && firstLine === input.previewSummary?.trim());
   } catch { /* Authored/plugin requests retain their copy. */ }
   const generated = isRawId || isSpecCopy || repeatsPreview || firstLine === '';
