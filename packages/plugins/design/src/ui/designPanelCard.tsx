@@ -92,6 +92,7 @@ export type DesignPanelRounds = Readonly<{
   started?: Readonly<{ text: string; detail: string }>;
   /** How it ended, once, under the card. */
   ended?: Readonly<{ tone: 'done' | 'stopped' | 'failed'; text: string; detail?: string }>;
+  onStop?: () => void;
 }>;
 
 /** A Mix before anything is saved: the exact copy, drawn as its own tab. */
@@ -894,12 +895,12 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           {button(say('plugins.design.ui.refineLatest', 'Refine latest'), 'primary', 'sparkle', stale.onRefineLatest)}
         </div>
       );
-    } else if (rounds?.running) {
+    } else if (rounds?.running || rounds?.onStop) {
       foot = (
         <div className="dpc-acts">
-          <span className="count run" role="status"><i className="dce-spin" />{rounds.running.text}</span>
+          {rounds.running ? <span className="count run" role="status"><i className="dce-spin" />{rounds.running.text}</span> : null}
           <span className="sp" />
-          {button(say('plugins.design.ui.stop', 'Stop'), 'secondary', 'stop', rounds.running.onStop)}
+          {button(say('plugins.design.ui.stop', 'Stop'), 'secondary', 'stop', rounds.running?.onStop ?? rounds.onStop!)}
         </div>
       );
     } else if (drawing && !ready) {

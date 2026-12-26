@@ -488,7 +488,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
             } } : undefined}
             mixParts={mixParts}
             mix={mixPreview}
-            rounds={improvement ? designImprovementRounds(improvement.view, improvement.name, roundLabels,
+            rounds={improvement ? designImprovementRounds(improvement.view, improvement.name, roundLabels, roundWords,
                 stop ? () => { void runControl(stop); } : undefined) : undefined}
             round={improvement ? undefined : { number: current.round,
                 ...(previousBoardItemId && input.onOpenPrevious ? { onOpenPrevious: () => { void runControl(async () => {
@@ -630,7 +630,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
         const improvePreviewAttempts = new Map<number, string | undefined>();
         const roundSaves = new Map<number, Promise<DesignPanelCandidateSelection>>();
         let lastRoundSave: Promise<ArtifactRevisionV1 | undefined> = Promise.resolve(undefined);
-        let improveEnded: DesignImprovementView['ended'];
+        let improveTerminal: Pick<DesignImprovementView, 'ended' | 'failure'> | undefined;
         const brief = typeof accepted.brief === 'string' && accepted.brief ? accepted.brief : undefined;
         const listEngines = designPanelEngineList(input.executeAction, { sessionId: session.sessionId }, lifetime.signal, {
             readSessionEngine: input.readSessionEngine, used: [...engines, accepted.judgeEngine],
@@ -767,7 +767,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 render();
             });
         }
-        function renderImprovement(improve: NonNullable<typeof improvement>, { bestRevision, rounds }: NonNullable<typeof improveRounds>) {
+        function renderImprovement(improve: NonNullable<typeof improvement>, { bestRevision, rounds, failure }: NonNullable<typeof improveRounds>) {
             for (const round of rounds) {
                 if ((round.status !== 'saved' && round.status !== 'rejected') || improvePreviewAttempts.has(round.round)) continue;
                 const basis = round.status === 'saved' ? round.revision : round.baseRevision;
@@ -775,7 +775,8 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             }
             const asDrawn = improveCandidates.get(0)?.selection.opened;
             const name = asDrawn?.work.nodes[improve.frameId]?.title || asDrawn?.title || say('plugin.design.name', 'Design');
-            const view: DesignImprovementView = { improve, bestRevision, rounds, published: improvePublished, ended: improveEnded };
+            const view: DesignImprovementView = { improve, bestRevision, rounds, published: improvePublished,
+                ended: improveTerminal?.ended, failure: failure ?? improveTerminal?.failure };
             root.render(<PanelResults input={input} signal={lifetime.signal}
                 improvement={{ view, candidates: improveCandidates, focus: selectedRound, select: selectRound, name,
                     previewFailures: improvePreviewAttempts, engines: { improve: engines[0], judge: accepted.judgeEngine, labels: improveEngineLabels }, settle: settleImproved }}
@@ -1061,7 +1062,9 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
         async function settle(observation: { run: WorkflowRunSummaryV1; result?: unknown }) {
             pendingRun = false;
             if (improvement) {
-                improveEnded = observation.run.state === 'cancelled' ? 'cancelled' : observation.run.state === 'failed' ? 'failed' : 'completed';
+                const { state, errorCode } = observation.run;
+                const ended = state === 'cancelled' ? 'cancelled' : state === 'succeeded' ? 'completed' : 'failed';
+                improveTerminal = { ended, ...(ended === 'failed' && errorCode ? { failure: { code: errorCode } } : {}) };
                 try {
                     if (input.readInvocations) {
                         const details = await input.readInvocations(runId, options);

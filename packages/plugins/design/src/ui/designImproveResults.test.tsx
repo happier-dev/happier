@@ -121,6 +121,8 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     failedRound?: Readonly<{ code: string; message?: string; judge?: true }>;
     /** The Run waits for attention instead of finishing. */
     interrupted?: boolean;
+    captureFailed?: boolean;
+    noteFailure?: boolean;
     /** The person stopped the Run. */
     cancelled?: boolean;
 }> = {}) {
@@ -129,19 +131,30 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     const { ref, revision } = pinned('destination');
     const improve = { ref, revision, frameId, rounds: 3 };
     const scene = home.rows.get(ref.artifactId)!;
-    const headlines = ['Team, the obvious choice', 'Team, plainly the better plan', 'Team, and why'].slice(0, options.laterBest ? 2 : options.rounds ?? 1);
+    const headlines = options.captureFailed ? [] : ['Team, the obvious choice', 'Team, plainly the better plan', 'Team, and why'].slice(0, options.laterBest ? 2 : options.rounds ?? 1);
     const later = { headerVersion: revision.headerVersion, bodyVersion: revision.bodyVersion + 2 };
     const asDrawn = withPhoto(scene);
     const media = decodeDesignPackageV1(encodeDesignPackageV1({ snapshot: JSON.stringify(asDrawn), assets: [photo], fontFaces: [] }));
     const breakpointProjection = { breakpoints: [1440, 390], personalBreakpoints: [768] };
     const rows = WorkflowInvocationListResultV1Schema.parse({
         invocations: [], parentRevision: 1,
-        invocationDetails: options.laterBest ? [
+        invocationDetails: options.captureFailed ? roundRows(1, [{ blockId: 'captureBase', result: undefined }]).map(row => ({
+            ...row, index: { ...row.index, lifecycle: 'failed' }, progress: { ...row.progress, invocationPath: { blockId: 'captureBase', scope: [] },
+                reason: { code: 'browser_media_unavailable', message: 'The starting picture could not be taken.' } },
+        })) : options.laterBest ? [
             ...rejectedRound(1, headlines[0]!, asDrawn, revision, false, withPhoto(work(headlines[0]!, pinned('destination')))),
             ...roundRows(2, [{ blockId: DESIGN_PANEL_KEEP_BEST_ID, result: {
-                decision: 'done', better: true, reason: 'The plan names read faster.', basis: 'rendered', notes: [],
+                decision: 'done', better: true, reason: 'The plan names read faster.', basis: 'rendered',
+                notes: options.noteFailure ? [{ text: 'Keep the pricing terms together.' }] : [],
                 best: { revision: later, scene: work(headlines[1]!, pinned('destination')) },
-            } }]),
+            } }, ...(options.noteFailure ? [{ blockId: 'publishJudgeNote', result: undefined }] : [])]).map(row =>
+                row.progress.invocationPath.blockId !== 'publishJudgeNote' ? row : {
+                    ...row, index: { ...row.index, lifecycle: 'failed' }, progress: { ...row.progress,
+                        invocationPath: { ...row.progress.invocationPath, scope: [...row.progress.invocationPath.scope,
+                            { kind: 'iteration', blockId: 'publishRoundNotes', index: 0 }] },
+                        reason: { code: 'design_content_unavailable', message: 'A review note could not be saved.' },
+                    },
+                }),
         ] : [
             ...headlines.flatMap((headline, at) => rejectedRound(at + 1, headline, scene, revision, !options.failedRound && at === headlines.length - 1)),
             ...(options.failedRound ? roundRows(2, [{ blockId: options.failedRound.judge ? 'improveJudge' : DESIGN_PANEL_PREPARE_DRAFT_ID, result: undefined }]).map(row => ({
@@ -241,6 +254,21 @@ it('hands the selected rejected round to Implement with its notes and without ad
     expect(saves).toEqual([]);
     const handoff = onImplement.mock.calls[0]![0];
     expect(handoff.opened.work.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Team, the obvious choice' });
+});
+
+it('shows a capture failure before the first round and keeps the original design', async () => {
+    const { element, tabs } = await mountImprovement([], { captureFailed: true, interrupted: true });
+    expect(tabs()).toHaveLength(1);
+    expect(element.textContent).toContain('Keep improving stopped');
+    expect(element.textContent).toContain('The starting picture could not be taken.');
+});
+
+it('keeps a saved round and shows the review notes that could not be published', async () => {
+    const { element, tabs } = await mountImprovement([], { laterBest: true, noteFailure: true, interrupted: true });
+    await act(async () => tabs()[2]!.click());
+    await vi.waitFor(() => expect(element.textContent).toContain('Keep the pricing terms together.'));
+    expect(element.textContent).toContain('A review note could not be saved.');
+    expect(tabs()[2]!.getAttribute('aria-label')).toBe('Round 2');
 });
 
 it('says why a round failed in the host’s words for its typed cause, never as a bare code', async () => {

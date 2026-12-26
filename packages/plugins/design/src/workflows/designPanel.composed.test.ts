@@ -135,6 +135,7 @@ it.each([
     { judge: 'improve_image_requester_refused', allFailed: false },
     { judge: 'improve_save_failed', allFailed: false },
     { judge: 'improve_capture_denied', allFailed: false },
+    { judge: 'improve_note_failed', allFailed: false },
 ] as const)('publishes the retained variants and handles the $judge judge when allFailed=$allFailed', async ({ judge, allFailed }) => {
     const runId = randomUUID();
     const signedReplay = judge === 'signed_replay';
@@ -179,7 +180,7 @@ it.each([
     const sandboxUnavailable = judge === 'improve_sandbox_unavailable';
     const structureReview = judge === 'improve_structure' || sandboxUnavailable;
     const improving = signedImprovement || judge === 'improve' || judge === 'improve_stopped' || judge === 'improve_save_failed'
-        || judge === 'improve_capture_denied' || judge === 'improve_keeps_first' || judge === 'improve_saves_twice' || judge === 'improve_older_version'
+        || judge === 'improve_capture_denied' || judge === 'improve_note_failed' || judge === 'improve_keeps_first' || judge === 'improve_saves_twice' || judge === 'improve_older_version'
         || judge === 'improve_replay_refused' || judge === 'improve_image_requester_refused' || structureReview;
     const oversizedParts = judge === 'parts_oversize';
     const nearLimit = judge === 'parts_near_limit';
@@ -479,6 +480,9 @@ it.each([
             }
             const producer = readWorkflowCanvasDiscussionAdmission(context)?.creation.producer;
             if (!producer) throw new Error('Expected the admitted Workflow producer');
+            if (judge === 'improve_note_failed' && noteThreads.length === 1) {
+                throw new PluginError({ code: 'design_content_unavailable', message: 'A review note could not be saved.' });
+            }
             if (judge === 'rendered') await observeBatch(publicationBatch);
             const created = discussions.create(DiscussionCreateInputV1Schema.parse(input), producer);
             noteThreads.push(created.discussion.id);
@@ -1138,6 +1142,30 @@ it.each([
             expect(improvementLaunches).toEqual([]);
             expect(improvementReviews).toEqual([]);
             expect(improvementSaves).toEqual([]);
+            const card = await openFinishedPanel();
+            expect(card.element.textContent).toContain('Keep improving stopped');
+            expect(card.tabs().map(tab => tab.getAttribute('aria-label'))).toEqual(['As drawn']);
+            return;
+        }
+        if (judge === 'improve_note_failed') {
+            await expect(outcome).resolves.toMatchObject({ state: 'interrupted', reason: 'design_content_unavailable' });
+            expect(improvementReviews).toEqual([1, 2]);
+            expect(improvementSaves).toHaveLength(1);
+            expect(noteThreads).toHaveLength(1);
+            const card = await openFinishedPanel();
+            await act(async () => card.tabs().find(tab => tab.getAttribute('aria-label') === 'Round 2')!.click());
+            await vi.waitFor(() => expect(card.notes().map(note => note.textContent)).toEqual([
+                expect.stringContaining('Round 2 heading'), expect.stringContaining('Consider the overall flow'),
+            ]));
+            expect(card.element.textContent).toContain('Keep improving stopped');
+            expect(card.previewReads).toContainEqual(improvementHead);
+            await card.close();
+            discussions.resolve(noteThreads[0]!);
+            const reopened = await openFinishedPanel();
+            await act(async () => reopened.tabs().find(tab => tab.getAttribute('aria-label') === 'Round 2')!.click());
+            await vi.waitFor(() => expect(reopened.notes().map(note => note.textContent)).toEqual([
+                expect.stringContaining('Consider the overall flow'),
+            ]));
             return;
         }
         if (judge === 'improve_save_failed') {

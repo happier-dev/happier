@@ -116,6 +116,7 @@ export type DesignImprovementView = Readonly<{
     published: ReadonlyMap<string, DesignPanelReview['notes']>;
     /** The run's terminal state, once it has one. */
     ended?: 'completed' | 'cancelled' | 'failed';
+    failure?: ReturnType<typeof projectDesignImprovementRounds>['failure'];
 }>;
 
 /** The key the widget's candidate reader files a saved revision of the improved Work under. */
@@ -130,9 +131,10 @@ export function designImprovementVariant(view: DesignImprovementView, round: Des
     previewFailure?: string): DesignPanelVariant {
     const base = { id: String(round.round), index: round.round + 1, title: roundTitle(round.round), frameId: view.improve.frameId };
     // A saved round's notes are its published comments; a rejected round published nothing, so its notes are the review's own.
-    const notes = round.status === 'saved' ? view.published.get(designImprovedRevisionKey(view.improve, round.revision)) ?? []
-        : 'review' in round && round.review
-            ? round.review.notes.map((note, at) => ({ id: String(at), text: note.text, ...(note.anchor ? { anchor: note.anchor } : {}) })) : [];
+    const published = round.status === 'saved' ? view.published.get(designImprovedRevisionKey(view.improve, round.revision)) ?? [] : [];
+    const retainedNotes = round.status === 'saved' && round.publicationFailure ? round.review?.notes.slice(round.publicationFailure.firstNote)
+        : round.status === 'rejected' ? round.review.notes : undefined;
+    const notes = [...published, ...(retainedNotes?.map((note, at) => ({ id: `retained-${at}`, ...note })) ?? [])];
     const review = 'review' in round && round.review ? {
         review: { basis: round.review.basis, verdict: round.review.reason, notes },
     } : {};
@@ -152,11 +154,13 @@ export function designImprovementVariant(view: DesignImprovementView, round: Des
 
 /** The run's words above and below the card (Design Lab r8 · improve). */
 export function designImprovementRounds(view: DesignImprovementView, name: string,
-    engines: Readonly<{ improve?: string; judge?: string }>, onStop?: () => void): DesignPanelRounds {
+    engines: Readonly<{ improve?: string; judge?: string }>, words: ReadonlyMap<string, string>, onStop?: () => void): DesignPanelRounds {
     const max = view.improve.rounds;
     const drawn = view.rounds.filter(({ round, status }) => round > 0 && status !== 'running').length;
     const running = view.rounds.find(({ status }) => status === 'running');
     const failed = view.rounds.find(round => round.status === 'failed');
+    const publication = view.rounds.find(round => round.status === 'saved' && round.publicationFailure);
+    const reason = publication?.status === 'saved' ? publication.publicationFailure?.reason : view.failure;
     const best = view.rounds.find((round) => round.status === 'saved' && sameDesignRevision(round.revision, view.bestRevision));
     const kept = inSentence(roundTitle(best?.round ?? 0));
     const upTo = engines.improve
@@ -164,7 +168,7 @@ export function designImprovementRounds(view: DesignImprovementView, name: strin
         : sayCount(max, ['plugins.design.ui.upTo1Round', 'up to 1 round'], ['plugins.design.ui.upToRounds', 'up to {count} rounds']);
     const started = { text: say('plugins.design.ui.youStartedKeepImproving', 'You started Keep improving'), detail: `${name} · ${engines.judge ? say('plugins.design.ui.reviewedBy', '{plan}, reviewed by {judge}', { plan: upTo, judge: engines.judge }) : upTo}` };
     // A failed round ends the loop, also while its Run still waits for attention and has no terminal state.
-    if (!view.ended && !(failed && !running)) {
+    if (!view.ended && !reason && !(failed && !running)) {
         const round = Math.min(running?.round ?? drawn + 1, max);
         return { name, started, ...(onStop ? { running: {
             text: engines.improve ? say('plugins.design.ui.roundOfImprovingWith', 'Round {round} of {max} · Improving with {engine}…', { round, max, engine: engines.improve })
@@ -172,22 +176,26 @@ export function designImprovementRounds(view: DesignImprovementView, name: strin
         } } : {}) };
     }
     // Putting a Run away after a round failed doesn't make the failure the person's.
-    const ended: DesignPanelRounds['ended'] = view.ended === 'cancelled' && !failed
+    const ended: DesignPanelRounds['ended'] = view.ended === 'cancelled' && !failed && !reason
         ? { tone: 'stopped', text: say('plugins.design.ui.youStoppedKeepImprovingDuring', 'You stopped Keep improving during round {value}', { value: Math.min(drawn + 1, max) }), detail: say('plugins.design.ui.isKept', '{kept} is kept', { kept }) }
         : failed ? { tone: 'failed', text: say('plugins.design.ui.keepImprovingStopped', 'Keep improving stopped'), detail: failed.reviewFailed
             ? engines.judge ? say('plugins.design.ui.roundCouldntBeReviewedBy', 'round {round} couldn’t be reviewed by {judge}', { round: failed.round, judge: engines.judge })
                 : say('plugins.design.ui.roundCouldntBeReviewed', 'round {round} couldn’t be reviewed', { round: failed.round }) : say('plugins.design.ui.roundCouldntBeDrawn', 'round {round} couldn’t be drawn', { round: failed.round }) }
+            : reason || view.ended === 'failed' ? { tone: 'failed', text: say('plugins.design.ui.keepImprovingStopped', 'Keep improving stopped'),
+                ...(reason ? { detail: readableDesignMessage(reason.message) ?? words.get(reason.code) } : {}) }
             : { tone: 'done', text: drawn < max ? say('plugins.design.ui.keepImprovingFinishedAfterOf', 'Keep improving finished after {drawn} of {max} rounds', { drawn, max }) : say('plugins.design.ui.keepImprovingFinished', 'Keep improving finished'),
                 ...(drawn < max ? {} : { detail: say('plugins.design.ui.ofRounds', '{count} of {count} rounds', { count: max }) }) };
-    return { name, started, ended };
+    return { name, started, ended, onStop };
 }
 
 /** Failed rounds use the same host failure presenter as ordinary variants. */
 export function useDesignRoundFailureWords(view: DesignImprovementView | undefined, presentFailure: PresentDesignFailure | undefined,
     signal: AbortSignal) {
     const [words, setWords] = useState<ReadonlyMap<string, string>>(new Map());
-    const unworded = [...new Set(view?.rounds.flatMap(round => round.status === 'failed' && !readableDesignMessage(round.reason.message)
-        && !words.has(round.reason.code) ? [round.reason.code] : []))].join('\n');
+    const reasons = [view?.failure, ...(view?.rounds.map(round => round.status === 'failed' ? round.reason
+        : round.status === 'saved' ? round.publicationFailure?.reason : undefined) ?? [])];
+    const unworded = [...new Set(reasons.flatMap(reason => reason && !readableDesignMessage(reason.message)
+        && !words.has(reason.code) ? [reason.code] : []))].join('\n');
     useEffect(() => {
         if (!unworded) return;
         for (const code of unworded.split('\n')) {
