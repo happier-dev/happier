@@ -219,8 +219,15 @@ describe('ordinary authoring adapters', () => {
         expect(typeof sourceDraftId).toBe('string');
         if (typeof sourceDraftId !== 'string') throw new Error('Expected the source continuation draft');
         expect(sourceDraftId).not.toBe(seededDraftId);
-        expect(hook.getCurrent()?.host.params.dataId).toEqual(expect.any(String));
-        expect(readNewSessionDraftFromRepository({ scope, draftId: sourceDraftId })).toMatchObject({ input: 'Continue the source' });
+        expect(hook.getCurrent()?.host.params).toEqual({
+            draftId: sourceDraftId, draftServerId: serverId, draftAccountId: 'account-a', spawnServerId: serverId,
+        });
+        expect(readNewSessionDraftFromRepository({ scope, draftId: sourceDraftId })).toMatchObject({
+            input: 'Continue the source',
+            continuedSession: { sourceContext: {
+                v: 1, kind: 'session_replay', sourceSessionId: 'source-session', forkPoint: { type: 'latest' },
+            } },
+        });
         expect(fallback).not.toHaveBeenCalled();
 
         await act(async () => {

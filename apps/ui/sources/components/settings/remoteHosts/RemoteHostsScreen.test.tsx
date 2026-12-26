@@ -1051,7 +1051,7 @@ await import('./collection/remoteHostsCollectionController');
             return;
         }
         expect(nativeTunnelState.releaseTunnel).toHaveBeenCalledWith('native-lease-failed');
-        expect(modalSpies.alert).toHaveBeenCalledWith('common.error', 'native_stop_failed');
+        expect(modalSpies.alert).toHaveBeenCalledWith('common.error', 'errors.operationFailed');
     });
 
     it('surfaces interrupted native SSH bootstrap markers after app restart and lets the user clear them', async () => {

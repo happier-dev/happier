@@ -184,5 +184,6 @@ it('signs a person in to the service and its own Home with a replaced recovery k
     expect(await TokenStorage.getCredentialsForServerUrl(fixture.service.endpointUrl, { serverId: fixture.service.serverIdentityId })).toEqual({
         token: fixture.token, secret: encodeBase64(currentSecret, 'base64url'),
         recoveryLocator: rotated.recoveryLocator, legacyContentKey: rotated.legacyContentKey,
+        encryptionOffAtMs: expect.any(Number),
     });
 });
