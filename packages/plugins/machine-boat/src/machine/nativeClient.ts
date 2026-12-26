@@ -49,6 +49,8 @@ const deletionOperation = mini.object({
 const deletionResponse = mini.object({ ...base, operation: deletionOperation });
 const errorResponse = mini.object({ ok: mini.literal(false), code: text() });
 
+const isRunningState = (state: string) => ['ready', 'idle', 'running'].includes(state);
+
 export type BoatSize = Readonly<{ id: BoatLaunchV1['size']; multiplier: number; cpuCores: number; memoryGb: number; diskGb: number; hourlyUsd: string }>;
 export type BoatOptions = Readonly<{
   sandboxPlanKey?: string;
@@ -257,7 +259,7 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
         // for bootstrap or confirmed resume. Keep the existing observation reason.
         if (response.sandbox.health === 'degraded') return { kind: 'unknown' as const, power: 'unknown' as const,
           reason: 'native_resource_degraded', ...facts };
-        if (['ready', 'idle', 'running'].includes(state)) return { kind: 'present' as const, power: 'running' as const, ...facts };
+        if (isRunningState(state)) return { kind: 'present' as const, power: 'running' as const, ...facts };
         if (state === 'archived') return { kind: 'present' as const, power: 'stopped' as const, ...facts };
         if (state === 'archiving') return { kind: 'present' as const, power: 'unknown' as const, ...facts };
         if (['init', 'provisioning', 'provisioned', 'cloning'].includes(state)) return { kind: 'pending' as const, power: 'unknown' as const,
@@ -276,7 +278,7 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
       if (current.id !== resource.sandboxId) throw new BoatNativeError('native_identity_mismatch');
       if (current.ttlSeconds === undefined) throw new BoatNativeError('native_response_invalid');
       if (current.state === 'archived' || current.state === 'archiving') return { kind: 'unnecessary' as const };
-      if (!['ready', 'idle', 'running'].includes(current.state)) throw new BoatNativeError('native_not_ready');
+      if (!isRunningState(current.state)) throw new BoatNativeError('native_not_ready');
       // Boat's documented integer TTL minimum is one second. The host supplies
       // its selected deadline; only the vendor's mandatory window is decided here.
       const ttlSeconds = deadlineAt === undefined ? AUTO_STOP_TTL_SECONDS
@@ -284,6 +286,7 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
       const updated = parseBoatValue(sandboxResponse, await request(path, { method: 'PATCH',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ttlSeconds }) })).sandbox;
       if (updated.id !== resource.sandboxId) throw new BoatNativeError('native_identity_mismatch');
+      if (!isRunningState(updated.state)) throw new BoatNativeError('native_not_ready');
       if (!updated.archiveAfter) throw new BoatNativeError('native_response_invalid');
       const nativeExpiry = Date.parse(updated.archiveAfter);
       const renewalLeadMs = ttlSeconds * 1000 / 2;

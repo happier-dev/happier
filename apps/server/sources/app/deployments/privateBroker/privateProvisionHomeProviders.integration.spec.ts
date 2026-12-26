@@ -68,6 +68,7 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
     closing.push(() => storage.close());
     const web = createBoatWeb(homeId);
     const vendor: { calls: { key: string; call: string }[]; answersCreate?: (key: string) => Response | undefined; losesRenewal?: boolean;
+        answersSandbox?: (id: string, method: string) => Response | undefined;
         /** Happens after the provider moved its delete time and before the Broker hears of it. */
         onRenewed?: () => Promise<void> } = { calls: [] };
     const brokerEnv: NodeJS.ProcessEnv = { ...computeProviderSettings(lists.broker, 'boat') };
@@ -81,6 +82,9 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
                 vendor.calls.push({ key: providerKey, call });
                 const answer = call === 'POST /api/v1/sandboxes' ? vendor.answersCreate?.(providerKey) : undefined;
                 if (answer) return answer;
+                const id = /^\/api\/v1\/sandboxes\/([^/]+)$/.exec(pathname)?.[1];
+                const sandboxAnswer = id && vendor.answersSandbox?.(id, init?.method ?? 'GET');
+                if (sandboxAnswer) return sandboxAnswer;
             }
             const response = await web.request(url, init);
             if (init?.method === 'PATCH') await vendor.onRenewed?.();
@@ -153,7 +157,8 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
         /** The Home erases this Account and has the Broker delete its computer. */
         eraseAtBroker: async () => (await ask(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, JSON.stringify({ v: 1,
             operation: 'managed.lifecycle', intent: 'cleanup', brokerId, armId: arm.armId, scheduledFor, erasureAccountId: accountId }))).json(),
-        keptByBroker: async () => (await storage.database.query('SELECT result FROM broker_computer_operation')).rows,
+        keptByBroker: async () => (await storage.database.query<{ result: { kind?: string; expiresAt?: number } | null }>(
+            'SELECT result FROM broker_computer_operation')).rows,
         start(now?: () => Date) {
             const worker = startHostedPresetWorker({ serverRole: 'all', ...(now ? { now } : {}), onError: error => errors.push(error) });
             closing.push(() => worker.stop());
@@ -330,6 +335,51 @@ it('gives a computer whose Run goes on its next hours, up to the signed longest 
     await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, soon);
     expect(web.state.created).toBe(1);
 }, 180_000);
+
+it.each(['archived with expired data', 'archiving during the TTL update'] as const)('keeps the original Broker receipt when Boat is %s', async state => {
+    const { web, vendor, scheduledFor, askBrokerAt, askBrokerToRenew, keptByBroker } = await openHomeAndBroker({ home: ['first'], broker: ['first'] });
+    const firstEnd = Date.now() + 10 * 60_000;
+    expect(await askBrokerAt(scheduledFor, firstEnd)).toBe(200);
+    const storedExpiry = async () => (await keptByBroker()).map(row => row.result?.expiresAt);
+    expect(await storedExpiry()).toEqual([firstEnd]);
+
+    // Boat GET sandbox.info preserves the ID after retention deletes the disk.
+    const id = [...web.sandboxes.keys()][0];
+    vendor.answersSandbox = (sandboxId, method) => {
+        if (sandboxId !== id) return;
+        if (state === 'archived with expired data' && method === 'GET') {
+            return Response.json({ ok: true, type: 'sandbox.info', sandbox: { id, state: 'archived', ttlSeconds: 7200,
+                archiveAfter: null, dataExpiredAt: new Date().toISOString() } });
+        }
+        if (state === 'archiving during the TTL update' && method === 'PATCH') {
+            return Response.json({ ok: true, type: 'sandbox.info', sandbox: { id, state: 'archiving', ttlSeconds: 7200,
+                archiveAfter: new Date(firstEnd + 60_000).toISOString(), dataExpiredAt: null } });
+        }
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+        expect('receipt' in await askBrokerToRenew(firstEnd + 60_000)).toBe(false);
+        expect(await storedExpiry()).toEqual([firstEnd]);
+    }
+    expect(vendor.calls.some(({ call }) => call.endsWith('/resume'))).toBe(false);
+    expect(web.state.created).toBe(1);
+}, 120_000);
+
+it('keeps a recovered Boat ID without signing an initial receipt if Boat archived it before bootstrap', async () => {
+    const { web, vendor, scheduledFor, askBrokerAt, keptByBroker } = await openHomeAndBroker({ home: ['first'], broker: ['first'] });
+    web.state.losesCreate = 'after';
+    vendor.answersSandbox = (id, method) => method === 'GET' && web.sandboxes.has(id)
+        ? Response.json({ ok: true, type: 'sandbox.info', sandbox: { id, state: 'archived', ttlSeconds: 7200,
+            archiveAfter: null, dataExpiredAt: null } })
+        : undefined;
+    const leaseExpiresAt = Date.now() + 10 * 60_000;
+    for (let attempt = 0; attempt < 2; attempt++) {
+        expect(await askBrokerAt(scheduledFor, leaseExpiresAt)).toBe(503);
+        expect((await keptByBroker()).map(row => ({ kind: row.result?.kind, expiresAt: row.result?.expiresAt })))
+            .toEqual([{ kind: 'bound', expiresAt: undefined }]);
+    }
+    expect(vendor.calls.some(({ call }) => call.endsWith('/resume') || call.endsWith('/commands'))).toBe(false);
+    expect(web.state.created).toBe(1);
+}, 120_000);
 
 it('says that the hours are used up when that ends the Run', async () => {
     const { web, run, runGoesOn, lease, start, why } = await openHomeAndBroker({ home: ['first'], broker: ['first'] },

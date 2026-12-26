@@ -273,7 +273,8 @@ export async function renewPrivateProvisionBrokerOperation(input: Readonly<{
     const renew = provisioner.actions?.renew;
     if (!renew) return present;
     const result = MachineProvisionerRenewResultV1Schema.parse(await invoke(renew, { resource, deadlineAt }));
-    const expiresAt = result.kind === 'renewed' ? Math.min(deadlineAt, Math.floor(result.nativeExpiry)) : deadlineAt;
+    if (result.kind === 'unnecessary') return null;
+    const expiresAt = Math.min(deadlineAt, Math.floor(result.nativeExpiry));
     if (expiresAt <= receipt.expiresAt) return present;
     const { receiptSignature: _previous, ...facts } = receipt;
     const delegateSigningSeed = decodeBase64(input.delegateSigningSeed, 'base64url');
