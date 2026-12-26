@@ -2766,7 +2766,12 @@ export function createClaudeAgentSdkTurnOperations(
                     runFailed = message.type !== 'result';
                     continue;
                 }
-                if (!isSdkResultMessage(message)) continue;
+                if (!isSdkResultMessage(message)) {
+                    if (isSdkSystemMessage(message) && (message.subtype === 'thinking_tokens' || message.subtype === 'status')) {
+                        params.ctx.logger.debug('Unread Claude SDK event', { type: `system/${message.subtype}` });
+                    }
+                    continue;
+                }
                 const explicitResumeFailure = resumeIdentityOwner?.validateSdkResultProviderSessionId(
                     message.session_id,
                 );

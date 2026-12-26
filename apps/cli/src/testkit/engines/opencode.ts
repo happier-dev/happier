@@ -4,6 +4,7 @@ import type { AgentExternalSessionsManagedEndpointRead } from '@happier-dev/plug
 import type { ManagedServiceHandle, ManagedServiceRequest } from '@happier-dev/plugin-sdk/managed-services';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { fillRecording } from './recordings/fill';
+import { createUnreadEventReport } from './recordings/unreadEvents';
 import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
 
 type Row = Record<string, unknown>;
@@ -246,7 +247,11 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
     return managedServiceHandle({ baseUrl: 'http://127.0.0.1:4096', state: () => alive ? 'healthy' : 'failed', onDispose: () => server.stop(), request });
   };
 
+  const unreadEvents = createUnreadEventReport('OpenCode');
   const { exec, logger, storage } = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:4096' });
+  logger.debug.mockImplementation((message: string, fields?: Readonly<Record<string, unknown>>) => {
+    if (message === 'Unread OpenCode server event') unreadEvents.observe(fields?.type);
+  });
   const connectedAccounts = { getBinding: async () => null, watch(_purpose: string, listener: (event: Row) => void) {
     listener({ kind: 'resync', authorityChanged: false });
     return { dispose: () => undefined };
@@ -256,7 +261,9 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
     model: `${MODEL.providerID}/${MODEL.modelID}`, effort: 'high', effortOption: 'reasoning_effort', vendor: {
       prompts, steers, get stops() { return stops; }, get running() { return running; },
       say,
+      reportUnreadEvents: unreadEvents.report,
       async replay(frames, onStop) {
+        unreadEvents.start();
         if (recordedApproval) {
           const reply = await recordedApproval;
           recordedApproval = undefined;

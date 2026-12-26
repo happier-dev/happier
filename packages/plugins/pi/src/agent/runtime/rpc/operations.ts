@@ -588,7 +588,9 @@ function createRuntimeOperations(params: Readonly<{
   cancelBlockingExtensionUiRequests: () => Promise<void>;
   adoptsHeldAgent?: boolean;
 }>): RuntimeOperationsWithRecordHandler {
-  const runtimeEventProjector = createPiRuntimeEventProjector();
+  const runtimeEventProjector = createPiRuntimeEventProjector(
+    type => params.logger.debug('Unread Pi RPC event', { type }),
+  );
   const admissionOutput = createAgentSessionPreAdmissionOutput((event, emittedAtMs = Date.now()) => {
     params.publishRuntimeEvent({ ...event, emittedAtMs });
   });

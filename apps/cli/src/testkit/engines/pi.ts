@@ -4,6 +4,7 @@ import { createPiAgentRuntime } from '../../../../../packages/plugins/pi/src/age
 import { hostBoundaries } from '../../../../../packages/plugins/pi/src/agent/runtime/nativeProcess.test-support';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { fillRecording } from './recordings/fill';
+import { createUnreadEventReport } from './recordings/unreadEvents';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { PI_ASSISTANT_USAGE_RECORD_TYPE } from '../../../../../packages/plugins/pi/src/agent/tools/extensionSource';
 import type { SimulatedEngine, SimulatedVendor, VendorPrompt, VendorUse } from './types';
@@ -134,13 +135,22 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
     void client.wait().then(() => { running -= 1; });
     return client;
   };
+  const unreadEvents = createUnreadEventReport('Pi');
   const { services } = hostBoundaries().context;
+  const logger: typeof services.logger = {
+    ...services.logger,
+    debug(message, fields) {
+      if (message === 'Unread Pi RPC event') unreadEvents.observe(fields?.type);
+    },
+  };
   await run({ agentId: 'pi', cwd, runtime: await createPiAgentRuntime({ plugin: { id: 'happier.agent.pi', version: '0.0.0' },
-    agent: { id: 'pi' }, signal: new AbortController().signal }), services: { ...services, exec: { ...services.exec, clients: { ...services.exec.clients, spawn: spawn as never } } },
+    agent: { id: 'pi' }, signal: new AbortController().signal }), services: { ...services, logger, exec: { ...services.exec, clients: { ...services.exec.clients, spawn: spawn as never } } },
     model: 'anthropic/claude-opus-5-5', effort: 'high', effortOption: 'reasoning_effort', vendor: {
       prompts, steers, get stops() { return stops; }, get running() { return running; },
       say,
+      reportUnreadEvents: unreadEvents.report,
       async replay(frames, onStop) {
+        unreadEvents.start();
         const native = readLive();
         const recorded = fillRecording<Readonly<Record<string, JsonValue>>>(frames, { conversation: liveSessionId, workspace: cwd });
         const emit = async () => {

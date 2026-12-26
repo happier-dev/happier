@@ -1999,7 +1999,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       const ended = type.endsWith('.ended');
       childTranscriptText.record(childSessionId, { messageId, partId, partType, text: projection.text, ended });
       if (ended && partType === 'text') childTranscriptText.flush(childSessionId, { kind: 'text', messageId });
+      return;
     }
+    params.ctx.logger.debug('Unread OpenCode server event', { type });
   };
 
   /** The child stopped running and its record names no outcome: end it as stopped, never as a success. */
@@ -2333,7 +2335,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       await refreshModeCatalog();
       return;
     }
-    if (type === 'session.updated') await refreshNativeSelection();
+    if (type === 'session.updated') {
+      await refreshNativeSelection();
+      return;
+    }
     if (params.dialect === 'v2' && eventSessionId && eventSessionId === state.providerSessionId) {
       if (type === openCodeV2SelectionEvents.agent) {
         observeNativeMode(readNonBlankOpaqueIdentifier(properties.agent));
@@ -2522,6 +2527,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       publishLiveText(messageId, partId, partType, text, type, text.length, false);
       return;
     }
+    params.ctx.logger.debug('Unread OpenCode server event', { type });
   };
 
   let authoritativeRequestInventoryRefreshInFlight: Readonly<{

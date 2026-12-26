@@ -9,6 +9,7 @@ import type { NativeAgentSessionHostServiceOwners } from '@/agent/runtime/regist
 import { createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { fillRecording } from './recordings/fill';
+import { createUnreadEventReport } from './recordings/unreadEvents';
 import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
 
 export type ClaudeQuestion = Readonly<{ question: string; header: string; multiSelect: boolean; options: readonly Readonly<{ label: string; description: string }>[] }>;
@@ -127,7 +128,11 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
     void client.wait().then(() => { running -= 1; });
     return client;
   }) as typeof base.clients.spawn } };
+  const unreadEvents = createUnreadEventReport('Claude');
   const { logger, settings, storage } = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
+  logger.debug.mockImplementation((message: string, fields?: Readonly<Record<string, unknown>>) => {
+    if (message === 'Unread Claude SDK event') unreadEvents.observe(fields?.type);
+  });
   const runtime = await createClaudeAgentRuntime({ plugin: { id: 'happier.agent.claude', version: '0.0.0' },
     agent: { id: 'claude' }, signal: new AbortController().signal });
   const sessionOwners = {
@@ -190,7 +195,9 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
     },
     refuseStart(reason) { refusal = reason; },
     loseNextAnswer() { answerLost = true; },
+    reportUnreadEvents: unreadEvents.report,
     async replay(frames, onStop) {
+      unreadEvents.start();
       if (recordedPermission) {
         const answer = await readPermissionAnswer(recordedPermission);
         if (answer.behavior !== 'allow') throw new Error('The recorded tool was not approved');

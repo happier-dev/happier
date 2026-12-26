@@ -30,6 +30,9 @@ import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/se
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { fillRecording } from './recordings/fill';
+import { createUnreadEventReport } from './recordings/unreadEvents';
+import { logger } from '@/ui/logger';
+import { vi } from 'vitest';
 import type { VendorPrompt, WithSimulatedEngine } from './types';
 
 type AcpPromptRecording = readonly (
@@ -316,6 +319,10 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         return { dispose() {} };
       },
     };
+    const unreadEvents = createUnreadEventReport(agentId);
+    const debug = logger.debug.bind(logger);
+    const unreadPrefix = '[AcpBackend] Unhandled session update type: ';
+    let restoreDebug: (() => void) | undefined;
     let geminiActivation: Awaited<ReturnType<typeof createPluginTestkit>> | undefined;
     try {
       if (wire.journal === 'gemini') {
@@ -388,7 +395,16 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             await new Promise(resolve => setTimeout(resolve, 200));
             endTurn({ error: { code: -32000, message: `Authentication required: ${message}` } });
           },
+          reportUnreadEvents: unreadEvents.report,
           async replay(frames, onStop) {
+            unreadEvents.start();
+            if (!restoreDebug) {
+              const spy = vi.spyOn(logger, 'debug').mockImplementation((message, ...args) => {
+                if (message.startsWith(unreadPrefix)) unreadEvents.observe(message.slice(unreadPrefix.length));
+                debug(message, ...args);
+              });
+              restoreDebug = () => spy.mockRestore();
+            }
             if (recordedApproval) {
               await recordedApproval;
               recordedApproval = undefined;
@@ -422,6 +438,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           async hitUsageLimit() { endTurn({ error: { code: -32000, message: 'You have reached your usage limit.', data: { statusCode: 429 } } }); },
         } }));
     } finally {
+      restoreDebug?.();
       for (const socket of sockets) socket.destroy();
       await new Promise(resolve => server.close(resolve));
       await geminiActivation?.dispose();

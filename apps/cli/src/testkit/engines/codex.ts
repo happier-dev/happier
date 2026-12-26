@@ -6,6 +6,7 @@ import { vi } from 'vitest';
 import { withCodexNativeAttachFixture } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
 import { createCodexAgentRuntime } from '../../../../../packages/plugins/codex/src/agent/runtime/engine';
 import { fillRecording } from './recordings/fill';
+import { createUnreadEventReport } from './recordings/unreadEvents';
 import type { SimulatedEngine, VendorPrompt, WithSimulatedEngine } from './types';
 
 const MODEL = 'gpt-6.2-sol';
@@ -27,7 +28,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
   let answerLost = false;
   let running = 0;
   let recordedApproval: { reply?: unknown } | undefined;
-  let unreadEvents: Map<string, number> | undefined;
+  const unreadEvents = createUnreadEventReport('Codex');
   let recordedStop: (() => void) | undefined;
   const recordedThreads = new Set<string>();
   await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests, emitNotification }) => {
@@ -67,8 +68,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
       grantableTool: { name: 'Patch', input: { path: '/work/a.txt' } },
       services: { exec: processes, logger: {
         debug(message, fields) {
-          if (message !== 'Unread Codex app-server event' || typeof fields?.type !== 'string' || !unreadEvents) return;
-          unreadEvents.set(fields.type, (unreadEvents.get(fields.type) ?? 0) + 1);
+          if (message === 'Unread Codex app-server event') unreadEvents.observe(fields?.type);
         },
         info() {}, warn() {}, error() {},
       } }, vendor: {
@@ -134,7 +134,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         refuseStart(reason) { refusal = reason; },
         loseNextAnswer() { answerLost = true; },
         async replay(frames, onStop) {
-          unreadEvents ??= new Map();
+          unreadEvents.start();
           if (recordedApproval) {
             const approval = recordedApproval;
             await vi.waitFor(() => { if (approval.reply !== 'accept') throw new Error('The recorded command was not approved'); });
@@ -167,10 +167,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
             socket.send(JSON.stringify(frame));
           }
         },
-        reportUnreadEvents() {
-          for (const [type, count] of unreadEvents ?? []) console.info(`nobody reads this: type ${type}, ${count} times`);
-          unreadEvents = undefined;
-        },
+        reportUnreadEvents: unreadEvents.report,
         async hitUsageLimit() {
           endTurn({ status: 'failed', error: { message: 'You have hit your usage limit.', codexErrorInfo: 'usageLimitExceeded' } });
         },

@@ -359,7 +359,7 @@ type ActivePiCompaction = {
   terminal: boolean;
 };
 
-export function createPiRuntimeEventProjector(): Readonly<{
+export function createPiRuntimeEventProjector(onUnreadEvent?: (type: string) => void): Readonly<{
   project(record: unknown, context: PiRuntimeEventProjectionContext): PiRuntimeEvent[];
   expectHostCompaction(request: Pick<AgentSessionCompactRequest, 'compactionId' | 'trigger'>): void;
   clearExpectedHostCompaction(compactionId: string): void;
@@ -410,6 +410,10 @@ export function createPiRuntimeEventProjector(): Readonly<{
     project(record, context) {
       const raw = isRecord(record) ? record : null;
       const type = readString(raw?.type);
+      if ((type === 'message_start' || type === 'message_end') && isRecord(raw?.message) && raw.message.role === 'custom') {
+        onUnreadEvent?.(`${type}/custom`);
+        return [];
+      }
       if (raw && type === 'message_start' && isRecord(raw.message) && raw.message.role === 'assistant') {
         clearAssistantSnapshotState();
         accumulatedThinkingText = '';
