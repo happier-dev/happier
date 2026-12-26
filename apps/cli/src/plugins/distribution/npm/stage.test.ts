@@ -495,7 +495,7 @@ describe('stageDownloadedNpmArtifactCandidate', () => {
     const packages = await readWorkspacePackages(resolve(import.meta.dirname, '../../../../../..'));
     const compiled = await compileUniversalPluginUiCommonJs({ projectRoot,
       entryPath: resolve(projectRoot, packageJson.exports['./happier-plugin-ui/account-runtime']!),
-      artifactId: 'account-runtime', requestedExports: ['activate'], exportConditions: ['happier-source'],
+      artifactId: 'account-runtime', requestedExports: ['activateAccount'], exportConditions: ['happier-source'],
       resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
         ? resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] }) : undefined,
     });
