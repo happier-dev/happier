@@ -624,12 +624,12 @@ describe('original CLI Session Action delivery', () => {
             });
             vi.stubGlobal('fetch', async () => Response.json({ ok: false, errorCode: 'target_not_local', error: 'target_not_local' }));
             const executor = createCliActionExecutorFromCredentials({ credentials, serverId: configuration.activeServerId,
-                serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test',
+                serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test', externalActionClient: true,
                 actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({
                     v: 1, approvalWaivedSurfaces: { [actionId]: ['cli'] },
                 }) } });
-            const result = await executor.execute(actionId, input, { surface: 'cli' });
-            expect(deliver, JSON.stringify(result)).toHaveBeenCalledWith(
+            const result = await executor.execute(actionId, input, { surface: 'cli', defaultSessionId: sessionId });
+            expect(deliver, JSON.stringify(result)).toHaveBeenCalledExactlyOnceWith(
                 `https://home.test/v1/actions/${actionId}`, expect.anything(), expect.anything());
             expect(result).toEqual(execution);
         });

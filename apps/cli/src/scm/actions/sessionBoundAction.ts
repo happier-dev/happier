@@ -538,7 +538,7 @@ export function createSessionBoundScmAction(
       && currentMachine.host
       && sessionHost !== currentMachine.host,
     );
-    if (retainedReviewAction && (machineMismatch || hostMismatch)) {
+    if (retainedReviewAction && operation && (machineMismatch || hostMismatch)) {
       return {
         ok: false,
         errorCode: 'scm_action_session_not_local',
@@ -553,8 +553,7 @@ export function createSessionBoundScmAction(
     }
 
     const sessionBoundInput = bindScmActionToSessionWorkspace(actionId, inputRecord, workingDirectory, transport.sessionId);
-    const { isScmRpcOperationActive } = await import('@/scm/rpc/operationContext');
-    if (!retainedReviewAction || !isScmRpcOperationActive()) {
+    if (!retainedReviewAction || !operation) {
       if (!sessionMachineId) return { ok: false, errorCode: 'machine_not_selected', error: 'machine_not_selected' };
       const accessLevel = transport.rawSession.effectiveAccess?.level;
       return await executeMachineScmAction(sessionMachineId, sessionBoundInput,

@@ -13305,6 +13305,11 @@ the captured PR head and Review round from that settlement. On a shared
 Machine the installed plugin runtime receives the receipt only when it serves
 the invoking Account.
 
+A paired terminal sign-in cannot start an encrypted Session on another person's
+Machine. Start it in the Happier app, or sign the terminal in with a recovery
+key or with email and password. This restriction applies to Session creation.
+Attached Reviews resolve their execution Machine from the selected Session.
+
 For immediate UI Actions in 0.3 development, caller cancellation does not erase
 a returned effect disposition. The captured invoker retains a received effect
 receipt after cancellation or Account retirement; stale Account projections

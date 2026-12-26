@@ -162,6 +162,56 @@ describe('Session-backed SCM owner workspace', () => {
 });
 
 describe('exact-machine SCM Action targeting', () => {
+  it('reads an attached Review’s captured working tree on its Session Machine from a different terminal', async () => runWithScmAccountScope('owner', async () => {
+    await withTempDir('scm-review-terminal-', async home => {
+      const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
+      const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-review-host-' });
+      const sessionId = 'c111111111111111111111111';
+      try {
+        env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: 'review-terminal-home' });
+        reloadConfiguration();
+        await updateMachineRegistration(registration => ({ ...registration, machineId: 'terminal' }), configuration.activeServerId);
+        await writeFile(join(fixture.rootPath, fixture.trackedPath), 'Change on the Session computer\n');
+        const { comparison } = await captureScmComparison({ cwd: fixture.rootPath, sessionId, source: { kind: 'workingTree' },
+          registry: createTestGitScmBackendRegistry() });
+        vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: String(url).includes(`/sessions/${sessionId}`)
+          ? { session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', machineId: 'review-host',
+            metadata: JSON.stringify({ path: fixture.rootPath, machineId: 'review-host' }), share: null }) }
+          : { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } }));
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+        const createExecutor = () => createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
+          sessionId: '', mode: 'plain', ctx: null,
+          resolveServerFeaturesSnapshot: () => ({ status: 'unsupported', reason: 'endpoint_missing' }) }));
+        const executor = createExecutor();
+        const transport = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async ({ machineId, method, request, authorization }) => {
+          expect(machineId).toBe('review-host');
+          expect(transport).toHaveBeenCalledOnce();
+          await updateMachineRegistration(registration => ({ ...registration, machineId }), configuration.activeServerId);
+          try {
+            const receiver = createTestRpcManager({ workingDirectory: fixture.rootPath, machineId, ownerAccountId: 'owner',
+              actionExecutor: createExecutor(), registry: createTestGitScmBackendRegistry(),
+              accessPolicy: { kind: 'restrictedRoots', roots: [fixture.rootPath] } });
+            return await receiver.call(method, request, authorization);
+          } finally {
+            await updateMachineRegistration(registration => ({ ...registration, machineId: 'terminal' }), configuration.activeServerId);
+          }
+        });
+        const capture = () => executor.execute('scm.diffSummary.capture',
+          { cwd: fixture.rootPath, sessionId, source: comparison.source, comparisonId: comparison.id },
+          { surface: 'cli', defaultSessionId: sessionId });
+
+        const result = await capture();
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { success: true, comparison } });
+        expect(transport).toHaveBeenCalledOnce();
+        await expect(receivingScmOperation(fixture.rootPath, capture)).resolves.toMatchObject({ ok: false, errorCode: 'scm_action_session_not_local' });
+        expect(transport).toHaveBeenCalledOnce();
+      } finally {
+        env.restore(); reloadConfiguration();
+        await rm(fixture.rootPath, { recursive: true, force: true });
+      }
+    });
+  }));
+
   it.each(['account', 'terminal'] as const)('retains custodian list/read/delete through signed public Actions after Session deletion (%s)', async kind => runWithScmAccountScope('custodian', async () => {
     const { executeExternalAction } = await import('@/daemon/externalActions/executeExternalAction');
     const { ExternalActionExecutionAuthorizationV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
