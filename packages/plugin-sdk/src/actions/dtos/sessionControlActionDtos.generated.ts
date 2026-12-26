@@ -311,8 +311,6 @@ export type SessionControlActionInputById = {
         [x: string]: unknown;
         sessionId: string;
         issueFingerprint?: string | undefined;
-        remember?: boolean | undefined;
-        rememberPreference?: boolean | undefined;
         resumePromptMode?: 'custom' | 'off' | 'standard' | undefined;
     };
     readonly "session.usageLimit.waitResume.cancel": {
