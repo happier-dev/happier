@@ -69,6 +69,8 @@ export function installSessionFilesViewBoundaries(options: Readonly<{
     confirmResult?: boolean;
     renderItemLimit?: number;
     emitViewability?: boolean;
+    memoizeItems?: boolean;
+    onRenderItem?: () => void;
     onRecycler?: (state: import('@/dev/testkit/mocks/legendList').CapturingLegendListMockState) => void;
     onRecyclerCommit?: (props: Readonly<Record<string, unknown>>) => void;
 }> = {}) {
@@ -87,7 +89,7 @@ export function installSessionFilesViewBoundaries(options: Readonly<{
         const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
         const recycler = createCapturingLegendListMock({ original: await importOriginal<Record<string, unknown>>(),
             renderItemLimit: options.renderItemLimit, emitViewability: options.emitViewability ?? true,
-            onCommit: options.onRecyclerCommit });
+            memoizeItems: options.memoizeItems, onRenderItem: options.onRenderItem, onCommit: options.onRecyclerCommit });
         options.onRecycler?.(recycler.state);
         return recycler.module;
     });

@@ -17,14 +17,12 @@ import { createScmReviewedMarksRecordPort, ScmReviewedMarksRecordSchema,
 import type { ScmFileViewedFile } from '@/sync/domains/scm/fileViewed';
 
 let cellRenders = 0;
-// Hoist the native recycler boundary: the shared fixture's static imports also reach it.
-vi.mock('@legendapp/list/react-native', async importOriginal => {
-    const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
-    return createCapturingLegendListMock({ original: await importOriginal<Record<string, unknown>>(),
-        renderItemLimit: 25, emitViewability: false, memoizeItems: true,
-        onRenderItem: () => { cellRenders += 1; } }).module;
+installSessionFilesViewBoundaries({
+    renderItemLimit: 25,
+    emitViewability: false,
+    memoizeItems: true,
+    onRenderItem: () => { cellRenders += 1; },
 });
-installSessionFilesViewBoundaries({ renderItemLimit: 25, emitViewability: false });
 
 const { act } = await import('react-test-renderer');
 const { ChangedFilesReview: ViewedVisibilityReview } = await import('./ChangedFilesReview');

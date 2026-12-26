@@ -29,6 +29,7 @@ describe('Review proposal Resource sharing', () => {
             linkedRefs: [{ kind: 'pullRequest', url }] });
         const next = buildReviewCommentFixture({ ...first, id: 'next', threadId: 'next' });
         const opened = buildReviewCommentFixture({ ...first, id: 'already-open', threadId: 'already-open', state: 'open' });
+        const resolved = buildReviewCommentFixture({ ...first, id: 'resolved', threadId: 'resolved', state: 'resolved' });
         const requests: URL[] = [];
         let releaseInitial!: () => void;
         const initialResponse = new Promise<void>(resolve => { releaseInitial = resolve; });
@@ -46,7 +47,7 @@ describe('Review proposal Resource sharing', () => {
                 requests.push(requestUrl);
                 if (!requestUrl.searchParams.has('cursor')) {
                     await initialResponse;
-                    return Response.json({ items: [first, opened].map(storePlainReviewCommentFixture), cursor: 'next-page' });
+                    return Response.json({ items: [first, opened, resolved].map(storePlainReviewCommentFixture), cursor: 'next-page' });
                 }
                 if (continuationFails) { continuationFails = false; return Response.json({ error: 'offline' }, { status: 503 }); }
                 return Response.json({ items: [storePlainReviewCommentFixture(next)], cursor: null });
@@ -82,19 +83,19 @@ describe('Review proposal Resource sharing', () => {
             await vi.waitFor(() => expect(requests.length).toBeGreaterThanOrEqual(1));
             await act(async () => { releaseInitial(); });
             await vi.waitFor(() => expect(reads.get('publication')?.status).toBe('ready'));
-            await vi.waitFor(() => expect(summary).toHaveLength(2));
+            await vi.waitFor(() => expect(summary).toHaveLength(3));
             expect(requests).toHaveLength(1);
-            expect(reads.get('overview')?.proposals.map(comment => comment.id)).toEqual(['first']);
-            expect(summary?.map(comment => comment.id)).toEqual(['first', 'already-open']);
+            expect(reads.get('overview')?.proposals.map(comment => comment.id)).toEqual(['first', 'already-open']);
+            expect(summary?.map(comment => comment.id)).toEqual(['first', 'already-open', 'resolved']);
 
             await act(async () => { reads.get('publication')?.loadMore?.(); });
             await vi.waitFor(() => expect(reads.get('publication')?.status).toBe('failed'));
-            expect(reads.get('publication')?.proposals.map(comment => comment.id)).toEqual(['first']);
+            expect(reads.get('publication')?.proposals.map(comment => comment.id)).toEqual(['first', 'already-open']);
             expect(reads.get('publication')?.loadMore).toEqual(expect.any(Function));
             await act(async () => { reads.get('publication')?.loadMore?.(); });
-            await vi.waitFor(() => expect(reads.get('publication')?.proposals.map(comment => comment.id)).toEqual(['first', 'next']));
-            expect(reads.get('overview')?.proposals.map(comment => comment.id)).toEqual(['first', 'next']);
-            expect(summary?.map(comment => comment.id)).toEqual(['first', 'already-open', 'next']);
+            await vi.waitFor(() => expect(reads.get('publication')?.proposals.map(comment => comment.id)).toEqual(['first', 'already-open', 'next']));
+            expect(reads.get('overview')?.proposals.map(comment => comment.id)).toEqual(['first', 'already-open', 'next']);
+            expect(summary?.map(comment => comment.id)).toEqual(['first', 'already-open', 'resolved', 'next']);
             expect(reads.get('publication')?.loadMore).toBeUndefined();
             expect(requests.map(request => request.searchParams.get('cursor'))).toEqual([null, 'next-page', 'next-page']);
         } finally {
