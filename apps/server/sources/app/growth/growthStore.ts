@@ -115,6 +115,7 @@ const namespace = `${ACCOUNT_SCOPED_KV_RESERVED_PREFIX}growth/v1/`;
 const encodeId = (id: string) => Buffer.from(id, 'utf8').toString('hex');
 const placementKey = (siteId: string) => `${namespace}placement/${encodeId(siteId)}`;
 const historyPrefix = (siteId: string) => `${namespace}history/${encodeId(siteId)}/`;
+const hostedDeployReviewKey = (siteId: string) => `${namespace}deploy-review/${encodeId(siteId)}`;
 const scheduledSocialPrefix = `${namespace}scheduled-social/`;
 const scheduledSocialKey = (id: string) => `${scheduledSocialPrefix}${encodeId(id)}`;
 
@@ -134,6 +135,26 @@ const keyPath = (accountId: string, storageKey: string) => ['storage', 'growth',
 const sameDestination = (placement: GrowthPlacement, destination: GrowthPlacementDestination) =>
     placement.kind === 'cloud' ? destination.kind === 'cloud'
         : placement.kind === 'machine' && destination.kind === 'machine' && placement.machineId === destination.machineId;
+
+const hostedDeployReviewSchema = z.object({ artifactId: z.string(), createdAt: z.number() });
+
+/** Keep the last hosted review across schedules and History placements. */
+export async function resolveHostedDeployReviewInTx(tx: Tx, accountId: string, siteId: string,
+    written?: z.infer<typeof hostedDeployReviewSchema>,
+): Promise<z.infer<typeof hostedDeployReviewSchema> | null> {
+    const key = hostedDeployReviewKey(siteId);
+    const where = { accountId_key: { accountId, key } };
+    if (written) {
+        assertUserKvKeyStorageAdmission(key, getDbProviderFromEnv(process.env, 'postgres'));
+        const value = Buffer.from(encryptString(keyPath(accountId, key), JSON.stringify(written)));
+        await tx.userKVStore.upsert({ where, create: { accountId, key, value }, update: { value } });
+        return written;
+    }
+    const row = await tx.userKVStore.findUnique({ where, select: { value: true } });
+    return row?.value ? hostedDeployReviewSchema.parse(JSON.parse(decryptString(
+        keyPath(accountId, key), new Uint8Array(row.value),
+    ))) : null;
+}
 
 /** Read the sealed scheduled post inside the Automation claim transaction for receipt recovery. */
 export async function readScheduledSocialPostInTx(tx: Tx, accountId: string, id: string): Promise<CloudScheduledSocialPostRow | null> {
@@ -568,7 +589,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             await runBatches(portableQueryChunks({ values: matchingKeys, bindingsPerValue: 1, fixedBindings: 1 }),
                 keys => tx.userKVStore.deleteMany({ where: { accountId, key: { in: [...keys] } } }));
             await tx.userKVStore.deleteMany({ where: { accountId,
-                OR: [{ key: placementKey(siteId) }, { key: { startsWith: historyPrefix(siteId) } }],
+                OR: [{ key: placementKey(siteId) }, { key: hostedDeployReviewKey(siteId) }, { key: { startsWith: historyPrefix(siteId) } }],
             } });
             return { ok: true };
         }),

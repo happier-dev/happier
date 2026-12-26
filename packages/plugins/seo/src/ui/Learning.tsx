@@ -282,7 +282,7 @@ export function SeoSiteLearning({ site, machineName, connectedAccount, placement
   const result: SeoLearningResult = manualResult.kind !== 'none' ? manualResult
     : hostedResult?.status === 'written' ? { ...hostedResult, kind: 'written' }
       : hostedResult?.status === 'no_eligible_deploys' ? { kind: 'noEligibleDeploys' } : { kind: 'none' };
-  const artifactId = (result.kind === 'written' ? result.artifactId : undefined) ?? latestLearningArtifactId;
+  const artifactId = (result.kind === 'written' ? result.artifactId : undefined) ?? hostedResult?.artifactId ?? latestLearningArtifactId;
   return (
     <SeoLearning
       offer={offer}

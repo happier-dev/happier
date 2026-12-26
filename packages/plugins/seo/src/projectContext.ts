@@ -102,7 +102,7 @@ export async function composeSeoProjectContext(event: unknown, context: PluginIn
     ]);
     const siteContext = (await Promise.all(matched.map((site, index) => {
         const review = hosted?.get(site.id);
-        return siteLines(site, review?.status === 'written' ? review.artifactId : undefined, keywordListsBySite[index]!, context);
+        return siteLines(site, review?.artifactId, keywordListsBySite[index]!, context);
     }))).flat();
     const lines = [...keywordLines(projectLists), ...siteContext];
     if (!lines.length) return {};

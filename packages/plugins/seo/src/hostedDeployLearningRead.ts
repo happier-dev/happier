@@ -10,9 +10,8 @@ type LearningRead<K extends LearningReadAction> = (
     input: PluginActionInputById[K], options: { signal: AbortSignal },
 ) => Promise<PluginActionResultById[K] | ActionApprovalRequestCreatedResult>;
 
-export type HostedDeployLearningResult =
-    | { status: 'no_eligible_deploys' }
-    | { status: 'written'; artifactId: string; changedPages: number; insufficientSample: boolean };
+type WrittenReview = { status: 'written'; artifactId: string; changedPages: number; insufficientSample: boolean };
+export type HostedDeployLearningResult = { status: 'no_eligible_deploys'; artifactId?: string } | WrittenReview;
 
 export const HOSTED_DEPLOY_LEARNING_WORKFLOW = `plugin:${SEO_PLUGIN_ID}/${SEO_DEPLOY_IMPACT_LEARNING}` as const;
 
@@ -56,30 +55,36 @@ export async function readHostedDeployLearning(
     const results = new Map<string, HostedDeployLearningResult>();
     const pendingRecencyCheck: Array<Readonly<{
         siteId: string;
-        finishedAtMs: number;
+        reviewCreatedAt: number;
         machineArtifactId: string;
-        result: Extract<HostedDeployLearningResult, { status: 'written' }>;
+        result: HostedDeployLearningResult;
     }>> = [];
     await Promise.all(Array.from(latestBySite, async ([siteId, run]) => {
         const detail = await read.getRun({ runId: run.id, includeUsage: false }, options);
         if (isPluginActionApprovalRequestCreated(detail)) return;
         const value = detail.result;
         if (!value || typeof value !== 'object' || !('status' in value)) return;
+        const artifactId = 'artifactId' in value && typeof value.artifactId === 'string' ? value.artifactId : undefined;
+        let candidate: HostedDeployLearningResult;
+        let reviewCreatedAt: number;
         if (value.status === 'no_eligible_deploys') {
             results.set(siteId, { status: value.status });
-        } else if (value.status === 'written' && 'artifactId' in value && typeof value.artifactId === 'string'
+            if (!artifactId || !('artifactCreatedAt' in value) || typeof value.artifactCreatedAt !== 'number') return;
+            candidate = { status: value.status, artifactId };
+            reviewCreatedAt = value.artifactCreatedAt;
+        } else if (value.status === 'written' && artifactId
             && 'changedPages' in value && typeof value.changedPages === 'number'
             && 'insufficientSample' in value && typeof value.insufficientSample === 'boolean') {
-            const candidate: Extract<HostedDeployLearningResult, { status: 'written' }> = {
-                status: value.status, artifactId: value.artifactId,
-                changedPages: value.changedPages, insufficientSample: value.insufficientSample,
-            };
-            const machineArtifactId = machineArtifactBySite.get(siteId);
-            if (machineArtifactId && machineArtifactId !== value.artifactId) {
-                pendingRecencyCheck.push({ siteId, finishedAtMs: Date.parse(run.finishedAt), machineArtifactId, result: candidate });
-            } else {
-                results.set(siteId, candidate);
-            }
+            candidate = { status: value.status, artifactId, changedPages: value.changedPages, insufficientSample: value.insufficientSample };
+            reviewCreatedAt = Date.parse(run.finishedAt);
+        } else {
+            return;
+        }
+        const machineArtifactId = machineArtifactBySite.get(siteId);
+        if (machineArtifactId && machineArtifactId !== artifactId) {
+            pendingRecencyCheck.push({ siteId, reviewCreatedAt, machineArtifactId, result: candidate });
+        } else {
+            results.set(siteId, candidate);
         }
     }));
     if (pendingRecencyCheck.length > 0) {
@@ -91,7 +96,7 @@ export async function readHostedDeployLearning(
             : new Map(headers.items.map(artifact => [artifact.artifactId, artifact.createdAt]));
         for (const item of pendingRecencyCheck) {
             const machineCreatedAt = createdAtByArtifactId?.get(item.machineArtifactId);
-            if (machineCreatedAt !== undefined && machineCreatedAt > item.finishedAtMs) continue;
+            if (machineCreatedAt !== undefined && machineCreatedAt > item.reviewCreatedAt) continue;
             results.set(item.siteId, item.result);
         }
     }

@@ -1667,6 +1667,7 @@ it('uses the edited output of a completed Cloud deploy review in the next matchi
     let takeaways = 'Review the revised title before the next release.';
     const manualTakeaways = 'Keep the newer Machine takeaways.';
     let hostedFinishedAt = '2026-12-10T12:00:00Z';
+    let quietReviewCreatedAt: number | undefined;
     const read = vi.fn(async (ref: string, input: JsonValue) => {
         if (ref === 'workflow.trigger.list') {
             expect(input).toEqual({ workflow: 'plugin:happier.seo/seo-deploy-impact-learning' });
@@ -1677,10 +1678,16 @@ it('uses the edited output of a completed Cloud deploy review in the next matchi
             ] };
         }
         if (ref === 'workflow.run.list') {
-            expect(input).toEqual({ automationId: 'site-learning', origin: 'automation', states: ['succeeded'], limit: 1 });
+            expect(input).toMatchObject({ automationId: 'site-learning', origin: 'automation', states: ['succeeded'] });
+            if (quietReviewCreatedAt !== undefined) return {
+                runs: [{ id: 'quiet-cloud-review', machineId: null, finishedAt: '2026-12-26T12:00:00Z' }],
+            };
             return { runs: [{ id: 'completed-cloud-review', machineId: null, finishedAt: hostedFinishedAt }] };
         }
         if (ref === 'workflow.run.get') {
+            if ((input as { runId: string }).runId === 'quiet-cloud-review') return { result: {
+                status: 'no_eligible_deploys', artifactId: 'hosted-takeaways', artifactCreatedAt: quietReviewCreatedAt,
+            } };
             expect(input).toEqual({ runId: 'completed-cloud-review', includeUsage: false });
             return { result: { status: 'written', artifactId: 'hosted-takeaways', changedPages: 2, insufficientSample: true } };
         }
@@ -1746,6 +1753,15 @@ ${takeaways}` } };
         ['artifact.list', { artifactIds: ['machine-takeaways'] }, { signal: expect.any(AbortSignal) }],
         ['artifact.get', { artifactId: 'hosted-takeaways' }, { signal: expect.any(AbortSignal) }],
     ]);
+
+    quietReviewCreatedAt = Date.parse(hostedFinishedAt);
+    await expect(resolveFor('project')).resolves.toMatchObject({
+        additionalInstructions: expect.stringContaining(takeaways),
+    });
+    quietReviewCreatedAt = Date.parse('2026-12-10T12:00:00Z');
+    await expect(resolveFor('project')).resolves.toMatchObject({
+        additionalInstructions: expect.stringContaining(manualTakeaways),
+    });
 });
 
 it('registers a typed no-send baseline and consumes an accepted IndexNow result on replay', async () => {

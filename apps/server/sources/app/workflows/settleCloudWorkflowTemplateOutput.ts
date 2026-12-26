@@ -16,6 +16,7 @@ import {
 import { createArtifactTx } from '@/app/artifacts/artifactWriteService';
 import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { sealDataKeyForAccountRecipient } from '@/app/encryption/sealToAccountRecipient';
+import { resolveHostedDeployReviewInTx } from '@/app/growth/growthStore';
 import type { Tx } from '@/storage/inTx';
 import { encodeStoredText } from '@/storage/storedContent';
 import { storeWorkflowRunInitialKeyEnvelopesInTx } from './workflowRunAccess';
@@ -25,6 +26,7 @@ export type CloudWorkflowTemplateOutput = Readonly<{
     blockId: string;
     document?: Readonly<{ title: string; markdown: string }>;
     result: Readonly<Record<string, JsonValue>>;
+    deployReviewSiteId?: string;
 }>;
 
 /** Deployed templates bind one Home-run Action and its authored final output at admission. */
@@ -76,11 +78,11 @@ export async function settleCloudWorkflowTemplateOutputInTx(tx: Tx, input: Reado
     const crypto = prepared.runCrypto.mode === 'plain' ? prepared.runCrypto : { ...prepared.runCrypto, randomBytes };
     const artifactKey = output.document && recipient.kind !== 'plain' ? randomBytes(32) : null;
     try {
-        let artifactId: string | undefined;
+        let written: { artifactId: string; createdAt: number } | undefined;
         if (output.document) {
             const header = { kind: 'markdown', title: output.document.title };
             const body = { body: output.document.markdown };
-            artifactId = randomUUID();
+            const artifactId = randomUUID();
             const saved = await createArtifactTx(tx, {
                 actorUserId: accountId, artifactId, kind: deriveArtifactStoredKindV1(header),
                 header: artifactKey ? await sealSessionDataKeyBundleV0(header, artifactKey)
@@ -95,8 +97,12 @@ export async function settleCloudWorkflowTemplateOutputInTx(tx: Tx, input: Reado
                 } : {}),
             });
             if (!saved.ok) return saved;
+            written = { artifactId, createdAt: saved.artifact.createdAt.getTime() };
         }
-        const result = { ...output.result, ...(artifactId ? { artifactId } : {}) };
+        const retained = output.deployReviewSiteId === undefined ? null
+            : await resolveHostedDeployReviewInTx(tx, accountId, output.deployReviewSiteId, written);
+        const result = { ...output.result, ...(written ? { artifactId: written.artifactId }
+            : retained ? { artifactId: retained.artifactId, artifactCreatedAt: retained.createdAt } : {}) };
         const root = randomUUID();
         const leaf = randomUUID();
         const invocations = [

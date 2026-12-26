@@ -1696,14 +1696,18 @@ describe('the Growth v2 tabs on the mounted site page', () => {
   });
 
   it.each([
-    { latestLearningArtifactId: undefined, expectedArtifact: 'cloud-takeaways' },
-    { latestLearningArtifactId: 'machine-takeaways', expectedArtifact: 'machine-takeaways' },
-  ])('reopens the selected site’s $expectedArtifact while the History Machine sleeps', async ({ latestLearningArtifactId, expectedArtifact }) => {
+    { latestLearningArtifactId: undefined, expectedArtifact: 'cloud-takeaways', quietRun: false },
+    { latestLearningArtifactId: 'machine-takeaways', expectedArtifact: 'machine-takeaways', quietRun: false },
+    { latestLearningArtifactId: undefined, expectedArtifact: 'cloud-takeaways', quietRun: true },
+  ])('reopens $expectedArtifact while the History Machine sleeps (quiet run: $quietRun)', async ({
+    latestLearningArtifactId, expectedArtifact, quietRun,
+  }) => {
     const boundary = handlers(true, []);
     const site = { ...SITES[0]!, latestLearningArtifactId };
     const automationId = '7bd2cd64-a010-4fdb-85a8-88d76ad91ddb';
     const otherAutomationId = 'e2aca50d-6894-41bc-aaf1-e9f6011e7633';
     const runId = 'f7822651-cbfe-4fd0-8444-be293f7ef288';
+    const quietRunId = 'ea194cb7-d45e-47c1-8c77-a09196658d5b';
     const openResource = vi.fn(async () => {});
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.sitesList) {
@@ -1720,11 +1724,19 @@ describe('the Growth v2 tabs on the mounted site page', () => {
           ] });
         case 'workflow.run.list':
           expect(call.input).toMatchObject({ automationId, origin: 'automation', states: ['succeeded'] });
+          if (quietRun) return json({
+            runs: [{ id: quietRunId, automationId, state: 'succeeded', machineId: null, finishedAt: new Date(NOW + 1000).toISOString() }],
+          });
           return json({ runs: [{ id: runId, automationId, state: 'succeeded', machineId: null, finishedAt: new Date(NOW).toISOString() }] });
         case 'artifact.list':
           expect(call.input).toEqual({ artifactIds: [latestLearningArtifactId] });
           return json({ items: [{ artifactId: latestLearningArtifactId, createdAt: NOW + 1000 }] });
         case 'workflow.run.get':
+          if (quietRun && (call.input as { runId: string }).runId === quietRunId) {
+            return json({ run: { id: quietRunId, machineId: null }, result: {
+              status: 'no_eligible_deploys', artifactId: 'cloud-takeaways', artifactCreatedAt: NOW,
+            } });
+          }
           expect(call.input).toMatchObject({ runId });
           return json({ run: { id: runId, machineId: null }, result: {
             status: 'written', changedPages: 2, insufficientSample: true, artifactId: 'cloud-takeaways',
@@ -1742,7 +1754,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       await vi.waitFor(() => expect(reads().filter(action => action === 'artifact.list')).toHaveLength(1));
       expect(mounted.byTestId('seo-learning-result')?.textContent).not.toContain('No run yet.');
     } else {
-      await settle(mounted, 'Too few samples yet');
+      await settle(mounted, quietRun ? 'No deploy is old enough to compare yet.' : 'Too few samples yet');
       expect(reads().filter(action => action === 'artifact.list')).toHaveLength(0);
     }
     expect(reads()).not.toContain('artifact.get');

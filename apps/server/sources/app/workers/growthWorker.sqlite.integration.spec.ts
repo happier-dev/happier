@@ -639,7 +639,7 @@ describe('Growth worker SQLite execution', () => {
                 kind: 'automation_template_payload', material: { type: 'contentRoot', contentRoot: rotated.rotatedRoot },
                 payload: workflowInputs, randomBytes,
             }) } : { t: 'plain' as const, v: workflowInputs };
-            const create = async (enabled: boolean) => {
+            const create = async (enabled: boolean, scheduledFor = scheduledAt) => {
                 const automationId = randomUUID();
                 const saved = await app.inject({
                     method: 'POST', url: '/v3/automations', headers: ownerHeaders,
@@ -647,7 +647,7 @@ describe('Growth worker SQLite execution', () => {
                         automationId, name: template.localId, enabled, assignments: [], workflowDefinitionId: workflow,
                         cloudGrowth: { jobKind: 'workflow_template', siteId: site?.siteId ?? null, workflow, conversionGoal, gscProperty },
                         triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
-                            schedule: { kind: 'once', scheduledAt } } }],
+                            schedule: { kind: 'once', scheduledAt: scheduledFor } } }],
                         executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: workflowContent },
                     },
                 });
@@ -850,6 +850,32 @@ describe('Growth worker SQLite execution', () => {
             expect(edited.statusCode, edited.body).toBe(200);
             expect(await openBody((await requestArtifact()).json().body)).toEqual({ body: edit });
             expect((await readRun()).json().resultEnvelope).toBe(runResponse.json().resultEnvelope);
+            if (site) {
+                const quietAt = deployedAt + 35 * 86_400_000;
+                vi.useFakeTimers({ toFake: ['Date'] });
+                vi.setSystemTime(quietAt - 1);
+                try {
+                    const quietSchedule = await create(true, quietAt);
+                    vi.setSystemTime(quietAt + 1);
+                    expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+                    const quiet = await db.automationRun.findFirstOrThrow({ where: {
+                        automationId: quietSchedule, causeScheduledFor: new Date(quietAt),
+                    } });
+                    expect(await waitSeoRun(quiet.id)).toMatchObject({ state: 'succeeded' });
+                    const quietResponse = await app.inject({ method: 'POST', url: '/v3/automations/runs/workflow-storage',
+                        headers: ownerHeaders, payload: { operation: 'get', runId: quiet.id } });
+                    expect(quietResponse.statusCode, quietResponse.body).toBe(200);
+                    const stored = quietResponse.json();
+                    expect(openWorkflowFinalResultStoredEnvelopeV1({ ...await runCrypto(stored),
+                        binding: { v: 1, purpose: 'final_result', accountId: owner.id, runId: quiet.id },
+                        envelope: parseWorkflowStoredContentEnvelopeV1(stored.resultEnvelope),
+                    })).toMatchObject({ kind: 'available', content: { result: { kind: 'json',
+                        value: { status: 'no_eligible_deploys', artifactId: result.artifactId, artifactCreatedAt: expect.any(Number) } } } });
+                    expect(await openBody((await requestArtifact()).json().body)).toEqual({ body: edit });
+                } finally {
+                    vi.useRealTimers();
+                }
+            }
         });
     });
 

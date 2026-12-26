@@ -140,6 +140,35 @@ describe('SEO Cloud Deploy Learning cost contracts', () => {
         expect(maxConcurrentPagePrefixes).toBeGreaterThanOrEqual(3);
     });
 
+    it.each([undefined, 'retained-review'])('reads only one list and one detail after 52 quiet runs (review: %s)', async (artifactId) => {
+        let listReads = 0;
+        let detailReads = 0;
+        const finishedAt = Date.UTC(2026, 11, 26);
+        const result = await readHostedDeployLearning(
+            [{ siteId: 'site-1', set: { automationId: 'weekly-review' } }] as never,
+            {
+                listRuns: async ({ cursor }: { cursor?: string }) => {
+                    listReads++;
+                    const index = cursor === undefined ? 0 : Number(cursor);
+                    return {
+                        runs: [{ id: String(index), finishedAt: new Date(finishedAt - 7 * DAY_MS * index).toISOString(), machineId: null }],
+                        ...(index < 51 ? { nextCursor: String(index + 1) } : {}),
+                    };
+                },
+                getRun: async ({ runId }: { runId: string }) => {
+                    detailReads++;
+                    return { result: { status: 'no_eligible_deploys', ...(runId === '0' && artifactId
+                        ? { artifactId, artifactCreatedAt: finishedAt - 52 * 7 * DAY_MS } : {}) } };
+                },
+                listArtifacts: async () => { throw new Error('No Machine Artifact to compare'); },
+            } as never,
+            new AbortController().signal,
+            new Map(),
+        );
+        expect({ listReads, detailReads }).toEqual({ listReads: 1, detailReads: 1 });
+        expect(result.get('site-1')).toEqual({ status: 'no_eligible_deploys', ...(artifactId ? { artifactId } : {}) });
+    });
+
     it('batches machine-artifact recency header checks into a single artifact.list RPC across sites', async () => {
         const artifactListCalls: string[][] = [];
         const schedules = ['site-1', 'site-2', 'site-3', 'site-4'].map((siteId, idx) => ({
