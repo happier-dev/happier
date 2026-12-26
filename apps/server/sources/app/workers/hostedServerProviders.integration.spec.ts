@@ -887,6 +887,22 @@ it('makes no computer for a Run started by hand while the Account gives new ones
     } finally { await ssh.close(); }
 }, 90_000);
 
+it('stops a held Run twice while its computer is being made', async () => {
+    const { web, ssh, press, post, person, computers } = await openPress();
+    try {
+        const runId = randomUUID();
+        const pressed = await press({ reuse: true, run: runId });
+        expect(pressed).toMatchObject({ status: 200, body: { machine: { homeCreation: { pending: true } } } });
+        const { id: managedId, intentRevision: expectedIntentRevision } = pressed.body.machine;
+        const stop = () => post(person, managedMachineActionEndpointPathV1('machines.managed.cancel'),
+            { homeId, managedId, expectedIntentRevision, runId });
+        expect(await stop()).toMatchObject({ status: 200 });
+        expect(await stop()).toMatchObject({ status: 200 });
+        expect(await computers()).toMatchObject([{ creationState: 'canceled', enrolledMachineId: null }]);
+        expect(web.creates()).toBe(0);
+    } finally { await ssh.close(); }
+}, 90_000);
+
 it('gives a Run started by hand the preset\'s own free computer, and shares the one it makes with later Runs', async () => {
     const after = await openServerAfterItsRun();
     const { web, ssh, preset, worker, machineId, report, finish, placed, computers, row } = after;
@@ -1113,6 +1129,27 @@ describe('a Run started by hand while the preset\'s own computer sleeps', () => 
                 input: { homeId, managedId: id, intent: 'start', when: 'now', expectedRevision: intentRevision } } });
             await vi.waitFor(() => { expect(power()).toEqual(['on']); }, { timeout: 10_000 });
             expect((await (await joined(id)).ask()).body).toEqual({ creation: null });
+        } finally { await worker.stop(); await ssh.close(); }
+    }, 90_000);
+
+    it('stops a held Run twice and lets its late guest finish waking without taking the Run', async () => {
+        const { web, ssh, worker, id, run: runId, power, byHand, creation, joined, post, person, signIn, row } = await openAsleep();
+        try {
+            expect(await byHand()).toMatchObject({ status: 200, body: { machine: { homeCreation: { pending: true } } } });
+            expect(await creation()).toMatchObject({ pending: true, run: { runId } });
+            await vi.waitFor(() => { expect(power()).toEqual(['on']); }, { timeout: 10_000 });
+            const { intentRevision: expectedIntentRevision } = await row();
+            const stop = (token = person) => post(token, managedMachineActionEndpointPathV1('machines.managed.cancel'),
+                { homeId, managedId: id, expectedIntentRevision, runId });
+            const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+            expect((await stop(await signIn(stranger.id))).status).toBeGreaterThanOrEqual(400);
+            expect(await stop()).toMatchObject({ status: 200 });
+            expect(await stop()).toMatchObject({ status: 200 });
+            expect((await (await joined(id)).ask()).body).toEqual({ creation: null });
+            expect(await creation()).toEqual({ errorCode: 'creation_canceled', run: expect.objectContaining({ runId }) });
+            expect(await db.automationRun.findUnique({ where: { id: runId } })).toBeNull();
+            expect(power()).toEqual(['on']);
+            expect(web.creates()).toBe(1);
         } finally { await worker.stop(); await ssh.close(); }
     }, 90_000);
 

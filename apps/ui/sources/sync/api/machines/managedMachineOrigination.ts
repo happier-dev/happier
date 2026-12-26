@@ -277,9 +277,14 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
         return validateExecution(await executeUiManagedAccountControl(params, { action: 'machines.managed.power.set', input: power }));
     }
     if (actionId === 'machines.managed.cancel') {
+        const cancel = ManagedMachineActionInputSchemasV1[actionId].parse(input);
         const canceled = await createManagedMachineActionClient({ request: account.request }).execute(actionId,
-            ManagedMachineActionInputSchemasV1[actionId].parse(input), { signal: params.signal });
-        if (canceled.machine.controller || canceled.machine.allocation === 'confirmed-absent'
+            cancel, { signal: params.signal }).catch((error: unknown) => {
+                if (error instanceof ManagedMachineActionError) return failure(error.code);
+                throw error;
+            });
+        if ('ok' in canceled) return canceled;
+        if (cancel.runId || canceled.machine.controller || canceled.machine.allocation === 'confirmed-absent'
             || isManagedHomeOwnedControlV1(canceled.machine, actionId, {})) {
             return validateExecution({ ok: true, result: canceled });
         }

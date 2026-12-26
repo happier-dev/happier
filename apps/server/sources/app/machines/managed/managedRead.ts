@@ -19,7 +19,7 @@ import { listMachineCandidatesInTx, resolveEffectiveMachineAccessForMachinesInTx
 import {
     ManagedMachineError, readManagedMachineInTx, projectManagedMachine,
     invalidateManagedMachineInTx, readManagedLaunchSnapshot, sameManagedInput, type StoredManagedMachine, type ManagedPairingBinding,
-    inManagedMachinePublicationTx,
+    inManagedMachinePublicationTx, lockManagedCreationResourceInTx,
     projectManagedControllerAccess,
     readHeldRunStart, readManagedAdmissionState,
     readManagedEnrollmentAccountId,
@@ -481,39 +481,78 @@ export async function cancelManagedCreation(params: Readonly<{ actorAccountId: s
         const row = await readManagedMachineInTx(tx, input);
         await requireHome(tx, input.homeId);
         if (!options.admittedCreationRecovery) await requireManagedCreationAccessInTx(tx, row, params.actorAccountId);
-        // A refused dispatch can retire only work which never crossed submit.
-        // The allocation predicate below shares that boundary with native admission.
-        if (options.onlyIfUnsubmitted && (row.allocation !== 'unsubmitted'
-            || row.creationState !== 'active' || row.intentRevision !== input.expectedIntentRevision)) {
-            return { machine: await projectManagedMachineForActorInTx(tx, row, params.actorAccountId) };
+        return { machine: await cancelManagedCreationInTx(tx, row, params.actorAccountId, input.expectedIntentRevision, options) };
+    });
+}
+
+async function cancelManagedCreationInTx(tx: Tx, row: StoredManagedMachine, actorAccountId: string, expectedIntentRevision: number,
+    options: Readonly<{ onlyIfUnsubmitted?: boolean; admittedCreationRecovery?: true }>,
+    stoppedAdmission?: ReturnType<typeof readManagedAdmissionState>): Promise<ManagedMachineV1> {
+    // A refused dispatch can retire only work which never crossed submit.
+    // The allocation predicate below shares that boundary with native admission.
+    if (options.onlyIfUnsubmitted && (row.allocation !== 'unsubmitted'
+        || row.creationState !== 'active' || row.intentRevision !== expectedIntentRevision)) {
+        return projectManagedMachineForActorInTx(tx, row, actorAccountId);
+    }
+    const admitted = stoppedAdmission ?? readManagedAdmissionState(row.admittedInput);
+    if (admitted.workspaceAttachment) throw new ManagedMachineError('native_intent_unsupported');
+    if (row.intentRevision !== expectedIntentRevision) throw new ManagedMachineError("intent_changed");
+    if (row.creationState !== "active") return projectManagedMachineForActorInTx(tx, row, actorAccountId);
+    if (row.enrolledMachineId) throw new ManagedMachineError("intent_changed");
+    const possibleResource = hasPossibleManagedNativeResource(row);
+    const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: expectedIntentRevision, creationState: "active", enrolledMachineId: null,
+        ...(options.onlyIfUnsubmitted ? { allocation: 'unsubmitted' } : {}),
+    }, data: {
+        creationState: "canceled", intentRevision: { increment: 1 }, desired: "delete", desiredWhen: "now", desiredAfterMs: null,
+        ...(stoppedAdmission ? { admittedInput: stoppedAdmission } : {}),
+        ...(!possibleResource
+            ? {
+                allocation: "confirmed-absent",
+                ...(admitted.hostedTeardownCopyDataKeySealed !== undefined
+                    ? { admittedInput: withoutHostedTeardownCopyDataKey(admitted) } : {}),
+            }
+            : { cleanup: { disposition: "pending", reason: "creation_canceled" } }),
+    } });
+    if (changed.count !== 1 && !options.onlyIfUnsubmitted) throw new ManagedMachineError("intent_changed");
+    if (changed.count === 1) await revokePendingManagedPairingInTx(tx, row);
+    // Home's hosted worker owns cleanup of a funded row: its possible allocation, and the hours held for it.
+    // Its own cleanup (admittedCreationRecovery) is already that work: waking it would race a second cleanup.
+    if (changed.count === 1 && !options.admittedCreationRecovery && doesHomeDeleteManagedMachine(row)) {
+        afterTx(tx, () => emitHostedPresetWake({ kind: 'lifecycle' }));
+    }
+    const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+    await invalidateManagedMachineInTx(tx, current);
+    return projectManagedMachineForActorInTx(tx, current, actorAccountId);
+}
+
+/** Withdraw this exact retained press, or hand Stop over to its already admitted Run. */
+export async function cancelManagedWaitingRun(actorAccountId: string, input: Readonly<{ homeId: string; managedId: string; runId: string }>) {
+    return inManagedMachinePublicationTx(input, async tx => {
+        await requireHome(tx, input.homeId);
+        await lockManagedCreationResourceInTx(tx, input.managedId);
+        const row = await readManagedMachineInTx(tx, input);
+        if (row.controllerMachineId !== null || row.custodianAccountId !== actorAccountId || !isManagedMachineCreator(row, actorAccountId)) {
+            throw new ManagedMachineError('permission_denied');
         }
-        if (readManagedAdmissionState(row.admittedInput).workspaceAttachment) throw new ManagedMachineError('native_intent_unsupported');
-        if (row.intentRevision !== input.expectedIntentRevision) throw new ManagedMachineError("intent_changed");
-        if (row.creationState !== "active") return { machine: await projectManagedMachineForActorInTx(tx, row, params.actorAccountId) };
-        if (row.enrolledMachineId) throw new ManagedMachineError("intent_changed");
-        const possibleResource = hasPossibleManagedNativeResource(row);
         const admitted = readManagedAdmissionState(row.admittedInput);
-        const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: input.expectedIntentRevision, creationState: "active", enrolledMachineId: null,
-            ...(options.onlyIfUnsubmitted ? { allocation: 'unsubmitted' } : {}),
-        }, data: {
-            creationState: "canceled", intentRevision: { increment: 1 }, desired: "delete", desiredWhen: "now", desiredAfterMs: null,
-            ...(!possibleResource
-                ? {
-                    allocation: "confirmed-absent",
-                    ...(admitted.hostedTeardownCopyDataKeySealed !== undefined
-                        ? { admittedInput: withoutHostedTeardownCopyDataKey(admitted) } : {}),
-                }
-                : { cleanup: { disposition: "pending", reason: "creation_canceled" } }),
-        } });
-        if (changed.count !== 1 && !options.onlyIfUnsubmitted) throw new ManagedMachineError("intent_changed");
-        if (changed.count === 1) await revokePendingManagedPairingInTx(tx, row);
-        // Home's hosted worker owns cleanup of a funded row: its possible allocation, and the hours held for it.
-        // Its own cleanup (admittedCreationRecovery) is already that work: waking it would race a second cleanup.
-        if (changed.count === 1 && !options.admittedCreationRecovery && doesHomeDeleteManagedMachine(row)) {
-            afterTx(tx, () => emitHostedPresetWake({ kind: 'lifecycle' }));
+        const { homeCreation } = admitted;
+        if (readHeldRunStart(homeCreation?.agentStart)?.workflowRun.runId === input.runId) {
+            if (homeCreation?.errorCode === 'creation_canceled') {
+                return { machine: await projectManagedMachineForActorInTx(tx, row, actorAccountId) };
+            }
+            const stoppedAdmission = { ...admitted, homeCreation: { errorCode: 'creation_canceled', agentStart: homeCreation?.agentStart } };
+            if (!row.enrolledMachineId && row.creationState === 'active') {
+                return { machine: await cancelManagedCreationInTx(tx, row, actorAccountId, row.intentRevision, {}, stoppedAdmission) };
+            }
+            const current = await tx.managedMachine.update({ where: { id: row.id }, data: { admittedInput: stoppedAdmission } });
+            await invalidateManagedMachineInTx(tx, current);
+            return { machine: await projectManagedMachineForActorInTx(tx, current, actorAccountId) };
         }
-        const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
-        await invalidateManagedMachineInTx(tx, current);
-        return { machine: await projectManagedMachineForActorInTx(tx, current, params.actorAccountId) };
+        const run = await tx.automationRun.findFirst({ where: { id: input.runId, accountId: actorAccountId, originKind: 'direct',
+            OR: [{ managedCreationId: row.id }, ...(row.enrolledMachineId ? [{ assignments: { some: { machineId: row.enrolledMachineId } } }] : [])],
+        }, select: { revision: true, state: true } });
+        if (!run) throw new ManagedMachineError('intent_changed');
+        const machine = await projectManagedMachineForActorInTx(tx, row, actorAccountId);
+        return run.state === 'cancelled' ? { machine } : { machine, runRevision: run.revision };
     });
 }

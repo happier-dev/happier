@@ -29,6 +29,7 @@ import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerE
 import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { sessionRoutes } from '@/app/api/routes/session/sessionRoutes';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
@@ -138,6 +139,8 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
         requestId: string;
         /** The App that pressed is still open and sends the Run's start itself, as soon as the computer is there. */
         startRunFromApp(): ReturnType<typeof dispatchOriginalAccountAction>;
+        stopWaitingRun(runId: string): Promise<number>;
+        beforeRunAdmission(stop: () => Promise<void>): void;
         /** It reported while it ran; then nothing ran on it for a while, so the Home turned it off. */
         sleep(): Promise<void>;
         /** What the Home wants of it. */
@@ -176,6 +179,15 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
             enableSchemaValidation(app);
             enableErrorHandlers(app);
             enableAuthentication(app);
+            let beforeRunAdmission: (() => Promise<void>) | undefined;
+            app.addHook('preHandler', async request => {
+                if (beforeRunAdmission && request.url === WORKFLOW_RUN_STORAGE_HTTP_PATH
+                    && (request.body as { operation?: string } | null)?.operation === 'admit') {
+                    const stop = beforeRunAdmission;
+                    beforeRunAdmission = undefined;
+                    await stop();
+                }
+            });
             const dispatched: string[] = [];
             const started: SpawnSessionOptions[] = [];
             const asked: string[] = [];
@@ -427,6 +439,14 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                                         authority: 'present_user', defaultSessionId: String(options.press.originSessionId) } } : {}),
                                     credentials: { token: appToken, encryption: null, credentialProvenance: 'stored_session' } });
                             },
+                            stopWaitingRun: async runId => {
+                                const appToken = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+                                const response = await app.inject({ method: 'POST', url: managedMachineActionEndpointPathV1('machines.managed.cancel'),
+                                    headers: { authorization: `Bearer ${appToken}` }, payload: { homeId, managedId: admitted.machine.id,
+                                        expectedIntentRevision: continuation.expectedIntentRevision, runId } });
+                                return response.statusCode;
+                            },
+                            beforeRunAdmission: stop => { beforeRunAdmission = stop; },
                             requestStatus: async artifactId => (await db.artifact.findUniqueOrThrow({ where: { id: artifactId }, select: { approvalState: true } })).approvalState,
                             sleep: async () => {
                                 asleep = admitted.machine.id;
@@ -668,6 +688,34 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
         await lease.release();
     };
     const runsOf = async (accountId: string) => await db.automationRun.findMany({ where: { accountId }, select: { id: true, originKind: true } });
+
+    it('sends Stop through the ordinary Run when admission beat the waiting row', async () => {
+        const run = pressedRun();
+        const { runId } = run.workflowRun;
+        await withClaude();
+        await onEnrolledGuest(() => 'true', async guest => {
+            expect(await guest.startRunFromApp()).toMatchObject({ ok: true, result: { admission: 'created', run: { id: runId } } });
+            const desired = await guest.desired();
+            expect(await guest.stopWaitingRun(runId)).toBe(200);
+            expect(await guest.stopWaitingRun(runId)).toBe(200);
+            expect(await db.automationRun.findUnique({ where: { id: runId }, select: { state: true } })).toEqual({ state: 'cancelled' });
+            expect(await guest.desired()).toBe(desired);
+        }, { press: run });
+    }, 120_000);
+
+    it('refuses a guest already carrying its Start when Stop beats Run admission', async () => {
+        const run = pressedRun();
+        const { runId } = run.workflowRun;
+        await withClaude();
+        await onEnrolledGuest(() => 'true', async guest => {
+            const stop = vi.fn(async () => { expect(await guest.stopWaitingRun(runId)).toBe(200); });
+            guest.beforeRunAdmission(stop);
+            await guest.finishPress();
+            expect(stop).toHaveBeenCalledOnce();
+            expect(await db.automationRun.findUnique({ where: { id: runId } })).toBeNull();
+            expect(await guest.homeCreation()).toEqual({ errorCode: 'creation_canceled' });
+        }, { press: run });
+    }, 120_000);
 
     it('starts the Run a person pressed for, once, with their page gone, back again and the daemon restarted', async () => {
         const run = pressedRun();

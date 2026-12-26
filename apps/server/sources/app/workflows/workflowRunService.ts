@@ -570,6 +570,7 @@ export type AdmitWorkflowRunInput = Readonly<{
         & Readonly<{ workflowRequesterConfirmation: NonNullable<ExternalActionExecutionAuthorizationBindingV1['workflowRequesterConfirmation']> }>;
     requireOwnedAdmission?: boolean;
     managedCreation?: SessionManagedCreationV1;
+    heldCreation?: Readonly<{ managedId: string; creationRequestId: string }>;
     subjectIndex?: WorkflowRunTriageSubjectIndexV1;
     runId: string;
     origin: Extract<WorkflowRunOriginV1, { kind: "direct" }>;
@@ -723,6 +724,10 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput):
         const visibleTeamId = await withWorkflowRunAccess(() => executionAdmission
             ? admitWorkflowRunExecutionInTx(tx, { ...visibilityInput, runId: params.runId, encryptionMode: mode, executionAdmission })
             : resolveWorkflowRunAdmissionVisibilityInTx(tx, visibilityInput));
+        if ((machine?.managedResource || params.heldCreation)
+            && !await settleHeldRunStartInTx(tx, params.machineId, params.runId, params.heldCreation)) {
+            throw new WorkflowRunServiceError('currentness_conflict');
+        }
         const now = new Date();
         const { assignments: _omitAssignments, workflowInvocations: _omitInvocations, _count: _omitCount, ...workflowRunCreateScalarSelect } = workflowRunSelect;
         const createdScalarRow = await tx.automationRun.create({
@@ -761,7 +766,6 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput):
             _count: { workflowInvocations: 0 },
         } as WorkflowRunFullRow;
         if (managedBirth) await bindManagedCreationScopeRetentionInTx(tx, managedBirth, { kind: 'run', source: { kind: 'workflow_run', runId: params.runId } });
-        if (machine?.managedResource) await settleHeldRunStartInTx(tx, params.machineId, params.runId);
         await withWorkflowRunAccess(() => storeWorkflowRunInitialKeyEnvelopesInTx(tx, {
             actorAccountId: params.accountId, runId: params.runId, sourceArtifactId: params.sourceArtifactId ?? null,
             visibleTeamId, encryptionMode: mode, recipientKeyEnvelopes: params.recipientKeyEnvelopes ?? [],

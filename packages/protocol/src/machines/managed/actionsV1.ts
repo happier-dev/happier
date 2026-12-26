@@ -23,6 +23,7 @@ import { BugReportMachineDiagnosticsSnapshotSchema } from '../../bugs/reports/ma
 import { SharedSavedSecretCreateInputV1Schema } from '../../account/settings/savedSecretResourceActionsV1.js';
 import { MachineRetentionPolicyV1Schema } from '../../account/settings/machineRetentionDefaultsV1.js';
 import { ManagedAcquireAgentStartV1Schema, ManagedAcquireStartV1Schema } from './agentStartV1.js';
+import { WorkflowDirectRunAdmissionIdV1Schema } from '../../workflows/workflowIdsV1.js';
 import { ManagedNativeResourceIdentityCommitmentV1Schema } from './nativeResourceIdentityCommitmentV1.js';
 import { isManagedOpaquePresetMachineV1, ManagedControllerV1Schema, ManagedCredentialSelectionsV1Schema, RetainedManagedCredentialSelectionsV1Schema, ManagedMachinePublicFullV1Schema, ManagedMachineV1Schema, ManagedOpaquePresetMachineV1Schema, RetentionV1Schema, ValidatedLaunchSnapshotV1Schema, type ManagedMachineV1 } from './managedMachineV1.js';
 import { ManagedPowerIntentV1Schema, AcquireResultV1Schema, ManagedGuestPlatformV1Schema, ManagedOpaquePresetObservationV1Schema, ManagedRefusalCodeV1Schema, ManagedResourceV1Schema, ProviderObservationV1Schema, MachineProvisionerSizeV1Schema, type AcquireResultV1 } from './providerFactsV1.js';
@@ -774,7 +775,8 @@ export const ManagedRetentionUpdateInputV1Schema = lazyZodSchema(() => z.union([
 ]));
 export const ManagedControllerUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({ ...target(), expectedIntentRevision: revision(), controller: z.nullable(ManagedControllerV1Schema), reviewedPendingEffects: z.literal(true) }));
 export const ManagedRetireInputV1Schema = lazyZodSchema(() => z.strictObject({ ...target(), expectedIntentRevision: revision(), manualResponsibility: z.literal(true) }));
-export const ManagedCancelInputV1Schema = lazyZodSchema(() => z.strictObject({ ...target(), expectedIntentRevision: revision() }));
+export const ManagedCancelInputV1Schema = lazyZodSchema(() => z.strictObject({ ...target(), expectedIntentRevision: revision(),
+  runId: z.optional(WorkflowDirectRunAdmissionIdV1Schema) }));
 export const ManagedInspectInputV1Schema = lazyZodSchema(() => z.strictObject({ ...target(), includeGuestDiagnostics: z.optional(z.literal(true)) }));
 /** The existing diagnostics owner supplies only daemon facts and selected, redacted log tails. */
 export const ManagedGuestDiagnosticsV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [

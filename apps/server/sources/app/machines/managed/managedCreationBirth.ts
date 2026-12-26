@@ -2,28 +2,16 @@ import { buildManagedSessionBirthProofPayloadV1, type ManagedSessionBirthProofV1
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
-import { getDbProviderFromEnv } from '@/storage/prisma';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { admitsManagedTargetInTx, isManagedMachineCreator } from './managedRead';
 import type { ManagedMachineBirthSourceV1 } from '@happier-dev/protocol/machines/managed/birthSourceV1';
 import { publishPresetSessionUse } from './machinePresetService';
-import { readHeldRunStart, readManagedAdmissionState, invalidateManagedMachineInTx, publishManagedMachinePolicyChangeInTx,
+import { readHeldRunStart, readManagedAdmissionState, invalidateManagedMachineInTx, lockManagedCreationResourceInTx, publishManagedMachinePolicyChangeInTx,
     type StoredManagedMachine, isCurrentMachineManagedEnrollment, ManagedMachineError, readManagedCurrentRequestId, readManagedEnrollmentAccountId, readManagedController, resolveManagedMachineRoleInTx, sameManagedInput } from './managedRows';
 
 /** Optimistic shared selection lost to an incumbent birth; the caller may acquire again. */
 export class ManagedCreationBusyError extends Error {
     constructor() { super('session-managed-target-busy'); this.name = 'ManagedCreationBusyError'; }
-}
-
-async function lockManagedCreationResourceInTx(tx: Tx, id: string): Promise<void> {
-    const provider = getDbProviderFromEnv(process.env, 'postgres');
-    if (provider === 'sqlite') {
-        await tx.$executeRawUnsafe('UPDATE "ManagedMachine" SET "id" = "id" WHERE "id" = ?', id);
-    } else {
-        await tx.$queryRawUnsafe(provider === 'mysql'
-            ? 'SELECT `id` FROM `ManagedMachine` WHERE `id` = ? FOR UPDATE'
-            : 'SELECT "id" FROM "ManagedMachine" WHERE "id" = $1 FOR UPDATE', id);
-    }
 }
 
 /** Fresh Session/Run birth binds the admitted creator or controller access to the exact guest. */
@@ -116,13 +104,22 @@ export async function readSignedSessionBirthInTx(tx: Tx, accountId: string,
 }
 
 /** A Home-made computer owes its press nothing more: it is set up and its Session or Run exists, or `errorCode` says why not. */
-export async function settleManagedHomeCreationInTx(tx: Tx, managedId: string, errorCode?: string, expectedRequestId?: string): Promise<void> {
+export async function settleManagedHomeCreationInTx(tx: Tx, managedId: string, errorCode?: string, expectedRequestId?: string,
+    expectedCreationRequestId?: string): Promise<void> {
     await lockManagedCreationResourceInTx(tx, managedId);
     const row = await tx.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
     if (expectedRequestId !== undefined && readManagedCurrentRequestId(row) !== expectedRequestId) {
         throw new ManagedMachineError('intent_changed');
     }
+    if (expectedCreationRequestId !== undefined && row.admittedActionRequestId !== expectedCreationRequestId) {
+        throw new ManagedMachineError('request_conflict');
+    }
+    await settleManagedHomeCreationRowInTx(tx, row, errorCode);
+}
+
+async function settleManagedHomeCreationRowInTx(tx: Tx, row: StoredManagedMachine, errorCode?: string): Promise<void> {
     const { homeCreation, ...admitted } = readManagedAdmissionState(row.admittedInput);
+    if (homeCreation?.errorCode === 'creation_canceled') return;
     const settled = await tx.managedMachine.update({ where: { id: row.id }, data: {
         // One made for a Run is the Preset's from now on, like those the Home makes for its own Runs.
         admittedInput: { ...admitted, ...(errorCode ? { homeCreation: { errorCode, ...(readHeldRunStart(homeCreation?.agentStart) ? { agentStart: homeCreation?.agentStart } : {}) } }
@@ -131,11 +128,23 @@ export async function settleManagedHomeCreationInTx(tx: Tx, managedId: string, e
     await invalidateManagedMachineInTx(tx, settled);
 }
 
-/** The Run a press asked for exists now, whoever started it, so its new computer no longer speaks for it. */
-export async function settleHeldRunStartInTx(tx: Tx, machineId: string, runId: string): Promise<void> {
-    const row = await tx.managedMachine.findUnique({ where: { enrolledMachineId: machineId }, select: { id: true, admittedInput: true } });
-    if (row && readHeldRunStart(readManagedAdmissionState(row.admittedInput).homeCreation?.agentStart)?.workflowRun.runId === runId)
-        await settleManagedHomeCreationInTx(tx, row.id);
+/** A held press and its Run admission share the same commit boundary as Stop. */
+export async function settleHeldRunStartInTx(tx: Tx, machineId: string, runId: string,
+    continuation?: Readonly<{ managedId: string; creationRequestId: string }>): Promise<boolean> {
+    const resource = await tx.managedMachine.findUnique({ where: { enrolledMachineId: machineId }, select: { id: true, admittedInput: true } });
+    if (!resource) return !continuation;
+    if (continuation ? continuation.managedId !== resource.id
+        : readHeldRunStart(readManagedAdmissionState(resource.admittedInput).homeCreation?.agentStart)?.workflowRun.runId !== runId) {
+        return !continuation;
+    }
+    await lockManagedCreationResourceInTx(tx, resource.id);
+    const row = await tx.managedMachine.findUniqueOrThrow({ where: { id: resource.id } });
+    const { homeCreation } = readManagedAdmissionState(row.admittedInput);
+    if (row.enrolledMachineId !== machineId || (continuation && row.admittedActionRequestId !== continuation.creationRequestId)
+        || readHeldRunStart(homeCreation?.agentStart)?.workflowRun.runId !== runId) return false;
+    if (homeCreation?.errorCode === 'creation_canceled') return false;
+    await settleManagedHomeCreationRowInTx(tx, row);
+    return true;
 }
 
 /** Usage belongs to the retained allocation and advances only with a committed fresh Session. */

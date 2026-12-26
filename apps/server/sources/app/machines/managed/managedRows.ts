@@ -2,6 +2,7 @@ import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol
 import { PrivateProvisionBrokerArmV1Schema, PrivateProvisionBrokerOperationReceiptV1Schema } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { ManagedAcquireStartV1Schema, readManagedAcquireRunStartV1, type ManagedAcquireRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
+import { getDbProviderFromEnv } from '@/storage/prisma';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { isStoredOpaquePresetMachine } from './managedMachineProjection';
 import { withManagedWakeAvailabilityInTx } from './managedWakeAvailability';
@@ -552,6 +553,18 @@ export async function readManagedMachineInTx(tx: Tx, input: Readonly<{ homeId: s
     const row = await tx.managedMachine.findFirst({ where: { id: input.managedId, homeId: input.homeId } });
     if (!row) throw new ManagedMachineError("managed_not_found");
     return row;
+}
+
+/** Hold the retained creation through settlement or the admission of its Session or Run. */
+export async function lockManagedCreationResourceInTx(tx: Tx, id: string): Promise<void> {
+    const provider = getDbProviderFromEnv(process.env, 'postgres');
+    if (provider === 'sqlite') {
+        await tx.$executeRawUnsafe('UPDATE "ManagedMachine" SET "id" = "id" WHERE "id" = ?', id);
+    } else {
+        await tx.$queryRawUnsafe(provider === 'mysql'
+            ? 'SELECT `id` FROM `ManagedMachine` WHERE `id` = ? FOR UPDATE'
+            : 'SELECT "id" FROM "ManagedMachine" WHERE "id" = $1 FOR UPDATE', id);
+    }
 }
 
 /** Reuse publication's ordered locks; an expanded audience restarts the owning transaction. */

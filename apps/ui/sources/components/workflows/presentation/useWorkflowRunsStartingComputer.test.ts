@@ -74,7 +74,8 @@ it('shows a Run from the press until it exists, with its reason when its compute
         expect(itsPage.getCurrent()).toMatchObject([waiting]);
         expect(otherPage.getCurrent()).toEqual([]);
         await act(async () => { all.getCurrent()[0]!.cancel!(); });
-        await waitForHomeGovernance(() => expect(cancelled).toMatchObject([{ managedId: 'managed-one', expectedIntentRevision: 1 }]));
+        const stopRun = { managedId: 'managed-one', expectedIntentRevision: 1, runId: RUN_ID };
+        await waitForHomeGovernance(() => expect(cancelled).toMatchObject([stopRun]));
         await waitForHomeGovernance(() => expect(all.getCurrent()[0]!.cancelling).toBe(false));
 
         // The Home gives up what it started of a computer that it could not make. The reason stays while it does that and afterwards.
@@ -98,16 +99,16 @@ it('shows a Run from the press until it exists, with its reason when its compute
         await push(row({ homeCreation: { errorCode: 'currentness_conflict', run } }));
         await waitForHomeGovernance(() => expect(all.getCurrent()).toMatchObject([{ state: 'failed', line: t('workflows.problem.changedAfterStart') }]));
 
-        // Its sleeping computer is woken: Stop turns that computer off again, and never removes it.
+        // The same Run can be stopped while its enrolled computer wakes.
         const known = { enrolledMachineId: 'guest', allocation: 'bound' as const, observation: { availability: 'present' as const, power: 'stopped' as const, storage: 'retained' as const, observedAt: 1 },
             resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'vm-one' } }, preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' as const } };
         await push(row(known));
         await waitForHomeGovernance(() => expect(all.getCurrent()).toMatchObject([{ state: 'queued', line: t('managedWake.starting', { machine: 'Always on' }) }]));
         await act(async () => { all.getCurrent()[0]!.cancel!(); });
-        await waitForHomeGovernance(() => expect(stopped).toMatchObject([{ input: { managedId: 'managed-one', intent: 'stop', when: 'now', expectedRevision: 1 } }]));
-        expect(cancelled).toHaveLength(1);
+        await waitForHomeGovernance(() => expect(cancelled).toMatchObject([stopRun, stopRun]));
+        expect(stopped).toEqual([]);
         // Whoever stopped it knows that, so nothing is left to say.
-        await push(row({ ...known, desired: 'stop', homeCreation: { errorCode: 'creation_canceled', run } }));
+        await push(row({ ...known, homeCreation: { errorCode: 'creation_canceled', run } }));
         await waitForHomeGovernance(() => expect(all.getCurrent()).toEqual([]));
 
         // The Home found out that it was deleted at the provider and recorded that. Nobody may have had the page open, so it stays until the person removes it.
@@ -232,13 +233,13 @@ it('puts Needs you before waiting computers and opens the Inbox from the Runs ro
         const row: WorkflowRunCollectionRow = {
             key: summary.id, title: 'Review checks', run,
             route: createWorkflowRunListRowRoute(run, serverId),
-            facts: { workflows: undefined, results: summary.state, startedBy: undefined, projects: undefined },
+            facts: { workflows: undefined, results: summary.state, startedBy: summary.startedBy, projects: undefined, machineId: undefined },
             date: group, workflow: group, project: group, result: null, quietOutcome: null,
             status: resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) }),
             startedBy: null, setUpBy: null, subject: null, createdAt: Date.parse(summary.createdAt),
         };
         // The Now section reads only the visible rows and the window's Home and completeness.
-        const model = { rows: [row], runs: { serverId, status: 'loaded', hasMore: false } } as WorkflowRunCollection;
+        const model = { rows: [row], runs: { serverId, status: 'loaded', hasMore: false } } as unknown as WorkflowRunCollection;
         const { screen, push } = await renderWorkflowDestination(createElement(ListPresentationProvider, {
             value: 'page', children: createElement(WorkflowRunsNowForCollection, { model }),
         }));

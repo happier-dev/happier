@@ -27,11 +27,14 @@ import { ManagedPendingActivationFailureRequestV1Schema, PendingActivationFailur
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
+import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
+import { prepareWorkflowRunLifecyclePoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
+import { cancelWorkflowRun, WorkflowRunServiceError } from '@/app/workflows/workflowRunService';
 import { admitManagedAcquire } from "./managedAcquire";
 import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentRowInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, prepareManagedPolicy, reportManagedStoppedObservationInTx } from "./managedMutations";
 import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedCurrentRequestId, isAcceptedManagedDelete, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding, type StoredManagedMachine } from "./managedRows";
 import { isHomeProvidedMachine, isHomeRunManagedMachine } from "./managedMachineProjection";
-import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, admitsManagedTargetInTx, hasManagedRequesterRepositoryCacheInTx, readManagedPairingBinding } from "./managedRead";
+import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, cancelManagedWaitingRun, admitsManagedTargetInTx, hasManagedRequesterRepositoryCacheInTx, readManagedPairingBinding } from "./managedRead";
 import { bindPresetAcquiredMachineToAutomationRunInTx, readAdmittedManagedWakeTargetsInTx, readManagedWakeTargets } from './managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
@@ -307,6 +310,10 @@ async function respond(reply: FastifyReply, execute: () => Promise<unknown>) {
         }
         // Who pays refused: the App says the plan or the credits, not a broken Home.
         if (error instanceof SandboxCreditError) return reply.code(409).send({ code: error.code });
+        if (error instanceof WorkflowRunServiceError) {
+            const status = error.code === 'run_not_found' ? 404 : error.code === 'run_access_denied' ? 403 : 409;
+            return reply.code(status).send({ code: error.code });
+        }
         if (!(error instanceof ManagedMachineError || error instanceof ManagedControllerDeclarationError)) throw error;
         const status = error.code === "permission_denied" ? 403 : error.code === "managed_not_found" ? 404 : 409;
         if (!(error instanceof ManagedMachineError) || !error.authorizationRefusal) return reply.code(status).send({ code: error.code });
@@ -398,7 +405,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 if (!row || !homeCreation?.pending) return { creation: null };
                 if (settled) {
                     if (settled.requestId !== row.admittedActionRequestId) throw new ManagedMachineError('request_conflict');
-                    await settleManagedHomeCreationInTx(tx, row.id, settled.errorCode);
+                    await settleManagedHomeCreationInTx(tx, row.id, settled.errorCode, undefined, settled.requestId);
                     return { creation: null };
                 }
                 const preset = ManagedMachinePresetStoredContentV1Schema.parse(readManagedOpaquePresetContent(row).content);
@@ -654,6 +661,17 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
     }));
     app.post(managedMachineActionEndpointPathV1("machines.managed.cancel"), { preHandler: app.authenticate, schema: { body: ManagedMachineActionInputSchemasV1["machines.managed.cancel"], response: { 200: ManagedMachineActionOutputSchemasV1["machines.managed.cancel"] } } }, async (request, reply) => respond(reply, async () => {
         await requireManagedOperationRequest(request, request.body, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.cancel, { creationMutation: true });
+        const { runId } = request.body;
+        if (runId) {
+            const { machine, runRevision } = await cancelManagedWaitingRun(request.userId, { ...request.body, runId });
+            if (runRevision !== undefined) {
+                const lifecyclePoolSelections = app.machineDaemonPresence
+                    ? await prepareWorkflowRunLifecyclePoolSelections({ runId, io: app.machineDaemonPresence }) : undefined;
+                await cancelWorkflowRun({ accountId: request.userId, runId, expectedRevision: runRevision, lifecyclePoolSelections,
+                    authentication: request.authAuthority ? readSessionAccessAuthenticationFromRequest(request) : undefined });
+            }
+            return { machine };
+        }
         return cancelManagedCreation({ actorAccountId: request.userId, input: request.body },
             request.externalActionExecutionAuthorizationBinding?.managedAdmission?.actionId === 'machines.managed.cancel'
                 && request.externalActionExecutionAuthorizationBinding.managedAdmission.authority === 'creator_recovery'

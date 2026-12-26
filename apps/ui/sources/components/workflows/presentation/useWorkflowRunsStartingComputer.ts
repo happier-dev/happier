@@ -37,7 +37,7 @@ export type WorkflowRunStartingComputer = Readonly<{
     detail?: string;
     /** The computer's page, which also retries, deletes and removes it; the Inbox while the settings ask. */
     route: string;
-    /** Ends the start: a computer still being made is given up, one that is there is turned off again and stays. */
+    /** Stops this Run while its computer is being made or waking. */
     cancel?: () => void;
     cancelling: boolean;
 }>;
@@ -98,18 +98,21 @@ export function useWorkflowRunsStartingComputer(serverId: string | null | undefi
     const unnamed = React.useMemo(() => [...new Set(starting.flatMap(({ run }) => run.title || !run.workflow ? [] : [run.workflow]))], [starting]);
     const readTitle = useWorkflowReferenceTitles(unnamed, unnamed.length > 0);
     const [cancelling, setCancelling] = React.useState<string | null>(null);
-    const cancel = useEventCallback(async (machine: ManagedMachineReadSnapshotV1) => {
+    const cancel = useEventCallback(async (machine: ManagedMachineReadSnapshotV1, runId: string) => {
         if (cancelling !== null || !serverId) return;
         setCancelling(machine.id);
+        const report = (message: string) => publishPresentationNotice({ key: `workflow-run-computer-cancel:${machine.id}`, severity: 'error', message });
         try {
             const target = { homeId: machine.homeId, managedId: machine.id };
             const context = { surface: 'ui', authority: 'present_user', serverId } as const;
             const execute = createFrontDoorActionExecute();
-            const outcome = classifyHomeActionOutcome(machine.enrolledMachineId
-                ? await execute.confirmed('machines.managed.power.set', { ...target, intent: 'stop', when: 'now', expectedRevision: machine.intentRevision }, context)
-                : await execute.confirmed('machines.managed.cancel', { ...target, expectedIntentRevision: machine.intentRevision }, context));
-            if (outcome.kind === 'failed') publishPresentationNotice({ key: `workflow-run-computer-cancel:${machine.id}`, severity: 'error',
-                message: describeFailure(homeDomainFailureCode(outcome.failure)) });
+            const outcome = classifyHomeActionOutcome(await execute.confirmed('machines.managed.cancel', {
+                ...target, expectedIntentRevision: machine.intentRevision, runId,
+            }, context));
+            if (outcome.kind === 'failed') report(describeFailure(homeDomainFailureCode(outcome.failure)));
+            if (outcome.kind === 'approval_pending') report(describeFailure('approval_required'));
+        } catch (error) {
+            report(formatWorkflowProblemMessage(error));
         } finally { setCancelling(null); }
     });
     return React.useMemo(() => {
@@ -125,7 +128,7 @@ export function useWorkflowRunsStartingComputer(serverId: string | null | undefi
                     : { state: 'queued', mark: describeWorkflowRunState('claimed'), line: (isManagedMachineAsleep(machine) ? t('managedWake.starting', { machine: readManagedLaunchName(machine) ?? t('common.machine') }) : null)
                         ?? describeComputerStart(machine) ?? describeWorkflowRunState('queued').label }),
                 route: run.errorCode === 'approval_required' ? '/inbox?view=needs_you' : `/settings/machines/managed/${encodeURIComponent(machine.id)}?serverId=${encodeURIComponent(serverId!)}`,
-                ...(run.errorCode ? {} : { cancel: () => fireAndForget(cancel(machine), { tag: 'workflowRunComputer.cancel' }) }),
+                ...(run.errorCode ? {} : { cancel: () => fireAndForget(cancel(machine, run.runId), { tag: 'workflowRunComputer.cancel' }) }),
                 cancelling: cancelling === machine.id,
             }];
         });

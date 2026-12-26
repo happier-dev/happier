@@ -41,6 +41,8 @@ import { admitHostedPresetSandbox, issueHostedPresetControllerJobCapabilityInTx 
 import { submitManagedAcquire } from '@/app/machines/managed/managedMutations';
 import { answerPlatformProbe, createHostedPlainGuest, withPreparedImage } from './hostedPlainGuest.testkit';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 
 const homeId = `srv_${'b'.repeat(32)}`;
 const initialEnv = snapshotEnv();
@@ -484,7 +486,7 @@ it.each([
     expect(creates[0]).not.toHaveProperty('ttlMinutes');
 });
 
-it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'stopped-before-create', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'home-without-providers'] as const)(
+it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'stopped-before-create', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'home-without-providers'] as const)(
     'uses the bundled E2B provider with a %s Saved Secret binding', async scenario => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const resourceId = randomUUID();
@@ -508,7 +510,8 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
             const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
                 headers: { 'x-test-user-id': account.id }, payload: {
                     homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
-                    contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: scenario === 'quiet-stop' ? 'stop' : 'delete' },
+                    contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000,
+                        effect: scenario === 'quiet-stop' || scenario === 'deleted-while-away' ? 'stop' : 'delete' },
                     wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'E2B sandbox',
                         ...(scenario === 'missing-ref' || scenario === 'home-without-providers'
                             ? {} : { hostedProviderSecretRef: { resourceId, resourceRevision: 1 } }),
@@ -685,6 +688,7 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 return new Response(null, { status: 204 });
             }
             if (location.pathname === '/v2/sandboxes/sandbox-1/connect') {
+                if (deleted) return new Response(null, { status: 404 });
                 if (refuseResume) return new Response(null, { status: 500 });
                 await duringResume?.();
                 sandboxState = 'running';
@@ -954,7 +958,7 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 } finally { await restarted.stop(); }
                 return;
             }
-            if (scenario !== 'consented' && scenario !== 'quiet-stop' && !recoverSubmitted
+            if (scenario !== 'consented' && scenario !== 'quiet-stop' && scenario !== 'deleted-while-away' && !recoverSubmitted
                 && scenario !== 'edited-after-admission') {
                 expect(onError).toHaveBeenCalledWith(expect.objectContaining({
                     code: scenario === 'home-without-providers' ? 'acquisition_disabled'
@@ -992,6 +996,40 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
             });
             if (!recoverSubmitted)
                 expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
+            if (scenario === 'deleted-while-away') {
+                await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date() } });
+                await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+                    action: 'machines.managed.power.set', requestId: randomUUID(), input: { homeId, managedId: row.id,
+                        intent: 'suspend', when: 'now', expectedRevision: row.intentRevision } } });
+                worker.wake();
+                await worker.settled();
+                expect(sandboxState).toBe('paused');
+                await db.machine.update({ where: { id: enrolled.id }, data: { active: false, lastActiveAt: new Date(Date.now() - 3_600_000) } });
+                deleted = true;
+                const requestId = randomUUID();
+                const runId = randomUUID();
+                const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
+                const input = { selection: { kind: 'preset', homeId, id: presetId, revision }, reuse: true };
+                const originalActionEnvelope = { v: 1 as const, requestId, input: { ...input, agentStart: {
+                    workflowRun: { runId, source: { kind: 'saved', definitionId: 'nightly', revision: { headerVersion: 1, bodyVersion: 1 } } },
+                } } };
+                const requestFromApp = async (url: string, payload: object) => {
+                    const app = createAuthenticatedTestApp();
+                    machinesRoutes(app);
+                    try {
+                        return await app.inject({ method: 'POST', url, payload, headers: { 'x-test-user-id': account.id } });
+                    } finally { await app.close(); }
+                };
+                const pressed = await requestFromApp('/v1/machines/managed/controller/admit', { input, requestId, continuationPresent: true,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), originalActionEnvelope });
+                expect(pressed.statusCode, pressed.body).toBe(200);
+                expect(pressed.json()).toMatchObject({ machine: { id: row.id, homeCreation: { pending: true } } });
+                worker.wake();
+                await worker.settled();
+                const reopened = await requestFromApp(managedMachineActionEndpointPathV1('machines.managed.get'), { homeId, managedId: row.id });
+                expect(reopened.statusCode, reopened.body).toBe(200);
+                expect(reopened.json()).toMatchObject({ machine: { allocation: 'confirmed-absent', homeCreation: { errorCode: 'resource_absent', run: { runId } } } });
+            }
             if (scenario === 'quiet-stop') {
                 // E2B pauses at its own end, also in the middle of work: setup gets an hour, and a computer at work gets more each time.
                 expect(createdForSeconds).toBe(3600);
