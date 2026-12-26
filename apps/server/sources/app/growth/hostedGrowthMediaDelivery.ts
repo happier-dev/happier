@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { SESSION_DATA_KEY_BYTES } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { z } from 'zod';
@@ -7,6 +8,7 @@ import { activeScheduledAutomationOccurrenceWhere } from '@/app/automations/auto
 import { resolveConfiguredPublicServerUrl } from '@/app/serverUrls/effectiveServerUrls';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { db } from '@/storage/db';
+import { warn } from '@/utils/logging/log';
 import { growthMediaGrantKey } from './growthMediaGrantKey';
 import {
     admittedGrowthMediaSchema,
@@ -42,7 +44,8 @@ function createHostedGrowthMediaDelivery(env: NodeJS.ProcessEnv) {
     const limits = readConfiguredGrowthMediaDeliveryLimits(env);
     if (origin?.protocol !== 'https:' || origin.pathname !== '/' || !limits) return null;
 
-    const issued = new WeakMap<AbortSignal, Set<string>>();
+    type Grant = Readonly<{ media: AdmittedGrowthMedia; url: string; revoke(): Promise<void> }>;
+    const issued = new WeakMap<AbortSignal, Map<string, Grant>>();
     const delivery = createGrowthMediaDelivery<HostedMedia>({
         origin: origin.origin,
         limits,
@@ -104,35 +107,45 @@ function createHostedGrowthMediaDelivery(env: NodeJS.ProcessEnv) {
                 : key.byteLength !== SESSION_DATA_KEY_BYTES || media.binding.recipientKeyId === null) || lifetime.aborted) return null;
             const { artifactId, revision, blobId } = media.binding;
             const identity = JSON.stringify([artifactId, revision, blobId]);
-            const blobs = issued.get(occurrenceSignal) ?? new Set<string>();
-            if (blobs.has(identity)) return null;
-            issued.set(occurrenceSignal, blobs);
-            blobs.add(identity);
+            const blobs = issued.get(occurrenceSignal) ?? new Map<string, Grant>();
+            const existing = blobs.get(identity);
+            if (existing) {
+                // Each target has already admitted its provider. The URL serves the same
+                // bytes under the same occurrence and Artifact custody for all Meta targets.
+                const comparable = { ...media, binding: { ...media.binding, provider: existing.media.binding.provider } };
+                return isDeepStrictEqual(existing.media, comparable) ? existing.url : null;
+            }
 
-            const grant = await delivery.issue({ ...media, key }).catch(error => {
-                blobs.delete(identity);
-                throw error;
-            });
-            if (!grant) {
-                blobs.delete(identity);
-                return null;
-            }
+            // The occurrence worker prepares and publishes its targets in sequence.
+            const grant = await delivery.issue({ ...media, key });
+            if (!grant) return null;
             const storageKey = growthMediaGrantKey(grant.digest);
-            if (lifetime.aborted) {
-                await revokeGrant(storageKey);
-                return null;
-            }
             let revocation: Promise<void> | undefined;
             const revoke = () => {
                 lifetime.removeEventListener('abort', onAbort);
                 return revocation ??= revokeGrant(storageKey);
             };
             const onAbort = () => {
-                // The worker's finalizer awaits the same revocation and reports any failure.
+                // The occurrence finalizer awaits the same revocation and reports failures.
                 void revoke().catch(() => undefined);
             };
+            blobs.set(identity, { media, url: grant.url, revoke });
+            issued.set(occurrenceSignal, blobs);
+            if (lifetime.aborted) {
+                onAbort();
+                return null;
+            }
             lifetime.addEventListener('abort', onAbort, { once: true });
-            return { url: grant.url, revoke };
+            return grant.url;
+        },
+        async revokeOccurrenceMediaDeliveryGrants(occurrenceSignal: AbortSignal) {
+            const blobs = issued.get(occurrenceSignal);
+            if (!blobs) return;
+            issued.delete(occurrenceSignal);
+            const revocations = await Promise.allSettled(Array.from(blobs.values(), grant => grant.revoke()));
+            if (revocations.some(result => result.status === 'rejected')) {
+                warn({ module: 'growth-worker' }, 'Failed to revoke a scheduled Social media grant');
+            }
         },
     };
 }
@@ -146,6 +159,7 @@ export function startHostedGrowthMediaDelivery(env: NodeJS.ProcessEnv = process.
             serve: service?.delivery.serve ?? ((_request, send) => send({ status: 404 })),
         } satisfies Pick<GrowthMediaDelivery, 'serve'>,
         issueGrowthMediaDeliveryGrant: service?.issueGrowthMediaDeliveryGrant ?? (async () => null),
+        revokeOccurrenceMediaDeliveryGrants: service?.revokeOccurrenceMediaDeliveryGrants ?? (async () => {}),
         acquireMediaBody: (signal: AbortSignal) => limits
             ? waitForGrowthMediaBody(limits.concurrentBodies, signal) : Promise.resolve(null),
     };

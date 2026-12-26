@@ -59,6 +59,7 @@ import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { growthPlacementRoutes } from '@/app/api/routes/growthPlacementRoutes';
 import { GROWTH_MEDIA_DELIVERY_PATH } from '@/app/growth/growthMediaDelivery';
+import { growthMediaGrantKey } from '@/app/growth/growthMediaGrantKey';
 import { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDelivery';
 import { readConfiguredGrowthWorkerRecipientPublic } from '@/app/growth/growthWorkerRecipient';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
@@ -1995,9 +1996,11 @@ describe('Growth worker SQLite execution', () => {
     });
 
     it.each([
-        { encryptionMode: 'e2ee', teamScoped: false }, { encryptionMode: 'plain', teamScoped: false },
-        { encryptionMode: 'e2ee', teamScoped: true },
-    ] as const)('publishes admitted $encryptionMode Artifact media through one Cloud occurrence (Team scope $teamScoped)', async ({ encryptionMode, teamScoped }) => {
+        { encryptionMode: 'e2ee', teamScoped: false, grouped: false },
+        { encryptionMode: 'plain', teamScoped: false, grouped: false },
+        { encryptionMode: 'e2ee', teamScoped: true, grouped: false },
+        { encryptionMode: 'plain', teamScoped: false, grouped: true },
+    ] as const)('publishes admitted $encryptionMode Artifact media (Team scope $teamScoped, grouped $grouped)', async ({ encryptionMode, teamScoped, grouped }) => {
         await worker.stop();
         const workerKeys = tweetnacl.box.keyPair();
         const seed = tweetnacl.randomBytes(32);
@@ -2033,7 +2036,7 @@ describe('Growth worker SQLite execution', () => {
         const scheduledPostId = randomUUID();
         const artifactId = randomUUID();
         const blobId = randomUUID();
-        const resourceId = randomUUID();
+
         const image = Buffer.from([255, 216, 255, 217]);
         const sha256 = createHash('sha256').update(image).digest('hex');
         const key = tweetnacl.randomBytes(32);
@@ -2057,33 +2060,39 @@ describe('Growth worker SQLite execution', () => {
         } });
         const due = new Date(Date.now() + 60_000);
         const revision = { headerVersion: 1, bodyVersion: 1 };
-        const handoff = await prepareScheduledMediaKeyHandoff({
+        const prepareHandoff = (scheduledPostId: string) => prepareScheduledMediaKeyHandoff({
             handoff: { request: { requesterAccountId: requester.id, teamId: team?.id ?? null, scheduledPostId,
                 scheduledAt: due.getTime(), artifactId, revision, provider: 'instagram' }, prepared: () => {} },
             accountId: requester.id, recipient, randomBytes: tweetnacl.randomBytes,
             artifact: { artifactId, revision, encryptionMode, dataKey: encryptionMode === 'plain' ? null : key,
                 body: { blobId, mime: 'image/jpeg', sizeBytes: image.length, sha256 } },
         });
-        const grant = JSON.stringify({ token: 'test-token', identity: { id: 'ig-1', handle: 'pub',
-            displayName: 'Pub', profileUrl: 'https://instagram.com/pub' }, scopes: [] });
-        const storedContent = encodeSensitiveContentForAtRestStorage({
-            contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
-            content: { t: 'plain', v: { v: 1, name: 'Instagram', kind: 'token', value: grant,
-                hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_instagram_publish' }] } },
-            contentSchema: SavedSecretResourceStoredContentV1Schema,
-        });
-        await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
-            displayName: 'Instagram', kind: 'token', encryptionMode: 'plain', revision: 1, storedContent } });
-        if (team) await db.savedSecretTeamGrant.create({ data: {
-            resourceId, teamId: team.id, createdByAccountId: owner.id, allowTeamAutomations: true,
-        } });
-        const value = { id: scheduledPostId, siteId, ...(team ? { teamId: team.id } : {}),
-            account: { service: { pluginId: 'happier.social', localId: 'instagram' }, accountId: 'ig-1' },
-            parts: [{ text: 'Image from Home', media: [{ path: 'image.jpg', sha256, size: image.length,
-                mimeType: 'image/jpeg', artifactId, artifactRevision: { headerVersion: 1, bodyVersion: 1 } }] }],
-            scheduledAt: due.getTime(), automationId: null, outcome: null,
-            cloudCredential: { resourceId, revision: 1 },
-        };
+        const targets = [{ scheduledPostId, accountId: 'ig-1' },
+            ...(grouped ? [{ scheduledPostId: randomUUID(), accountId: 'ig-2' }] : [])];
+        const posts = [];
+        for (const target of targets) {
+            const resourceId = randomUUID();
+            const credential = JSON.stringify({ token: 'test-token', identity: { id: target.accountId, handle: 'pub',
+                displayName: 'Pub', profileUrl: 'https://instagram.com/pub' }, scopes: [] });
+            const storedContent = encodeSensitiveContentForAtRestStorage({
+                contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+                content: { t: 'plain', v: { v: 1, name: 'Instagram', kind: 'token', value: credential,
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_instagram_publish' }] } },
+                contentSchema: SavedSecretResourceStoredContentV1Schema,
+            });
+            await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
+                displayName: 'Instagram', kind: 'token', encryptionMode: 'plain', revision: 1, storedContent } });
+            if (team) await db.savedSecretTeamGrant.create({ data: {
+                resourceId, teamId: team.id, createdByAccountId: owner.id, allowTeamAutomations: true,
+            } });
+            posts.push({ id: target.scheduledPostId, siteId, ...(team ? { teamId: team.id } : {}),
+                account: { service: { pluginId: 'happier.social', localId: 'instagram' }, accountId: target.accountId },
+                parts: [{ text: 'Image from Home', media: [{ path: 'image.jpg', sha256, size: image.length,
+                    mimeType: 'image/jpeg', artifactId, artifactRevision: revision }] }],
+                scheduledAt: due.getTime(), automationId: null, outcome: null,
+                cloudCredential: { resourceId, revision: 1 },
+            });
+        }
         const api = createAuthenticatedTestApp({ authentication: 'real' });
         registerGrowthMediaDeliveryRoute(api, startHostedGrowthMediaDelivery(env).delivery);
         registerCloudScheduledSocialPostRoutes(api);
@@ -2092,41 +2101,49 @@ describe('Growth worker SQLite execution', () => {
             accountId, { kind: 'account', authority: 'present_user', signIn: 'new' })}` });
         let mediaUrl: URL | undefined;
         let preDeliveryArtifactQueries: string[] = [];
-        let providerPublications = 0;
+        const mediaReads: string[] = [];
+        const providerPublications: string[] = [];
         observedSql = [];
         const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname.endsWith('/content_publishing_limit')) return new Response(JSON.stringify({
                 data: [{ quota_usage: 0, config: { quota_total: 25 } }],
             }), { status: 200 });
+            const [, , targetId] = url.pathname.split('/');
             if (url.pathname.endsWith('/media')) {
                 preDeliveryArtifactQueries = observedSql?.filter(sql => /\bFROM\s+[`"]?Artifact(?:Blob|Revision)?[`"]?/i.test(sql)) ?? [];
                 const values = new URLSearchParams(String(init?.body));
-                mediaUrl = new URL(values.get('image_url')!);
+                const offeredUrl = new URL(values.get('image_url')!);
+                if (mediaUrl) expect(offeredUrl.href === mediaUrl.href).toBe(true);
+                mediaUrl = offeredUrl;
                 expect(mediaUrl.pathname).toBe(GROWTH_MEDIA_DELIVERY_PATH);
                 const fetched = await api.inject({ method: 'GET', url: mediaUrl.pathname + mediaUrl.search });
                 expect(fetched.statusCode).toBe(200);
                 expect(fetched.rawPayload).toEqual(image);
-                return new Response(JSON.stringify({ id: 'ig-container-1' }), { status: 200 });
+                mediaReads.push(targetId!);
+                return new Response(JSON.stringify({ id: `container-${targetId}` }), { status: 200 });
             }
             if (url.pathname.endsWith('/media_publish')) {
-                providerPublications += 1;
-                return new Response(JSON.stringify({ id: 'ig-post-1' }), { status: 200 });
+                providerPublications.push(targetId!);
+                return new Response(JSON.stringify({ id: `post-${targetId}` }), { status: 200 });
             }
-            if (url.pathname.endsWith('/ig-container-1')) return new Response(JSON.stringify({ status_code: 'FINISHED' }), { status: 200 });
-            return new Response(JSON.stringify({ permalink: 'https://instagram.com/p/ig-post-1' }), { status: 200 });
+            if (targetId?.startsWith('container-')) return new Response(JSON.stringify({ status_code: 'FINISHED' }), { status: 200 });
+            return new Response(JSON.stringify({ permalink: `https://instagram.com/p/${targetId}` }), { status: 200 });
         });
         try {
             const author = await signedAccount(requester.id);
-            const created = await api.inject({ method: 'POST', url: SOCIAL_SCHEDULED_POST_BODY_PATH_V1,
-                headers: author, payload: { value, serverReadableApproved: true } });
-            expect(created.statusCode, created.body).toBe(201);
-            expect(created.json()).toMatchObject({ value: { id: scheduledPostId, outcome: null }, revision: 1 });
+            for (const value of posts) {
+                const created = await api.inject({ method: 'POST', url: SOCIAL_SCHEDULED_POST_BODY_PATH_V1,
+                    headers: author, payload: { value, serverReadableApproved: true } });
+                expect(created.statusCode, created.body).toBe(201);
+                expect(created.json()).toMatchObject({ value: { id: value.id, outcome: null }, revision: 1 });
+            }
+            const [primary, ...additional] = posts;
             const workflowDefinitionId = formatWorkflowDefinitionRefV1({ kind: 'plugin', contribution: {
-                pluginId: value.account.service.pluginId, localId: 'publish-scheduled',
+                pluginId: primary!.account.service.pluginId, localId: 'publish-scheduled',
             } });
             const workflow = { workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' },
-                inputs: { scheduledPostId, account: value.account } };
+                inputs: { scheduledPostId, account: primary!.account } };
             const workflowContent = authorContent ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: Date.now() }),
                 kind: 'automation_template_payload', material: { type: 'contentRoot', contentRoot: authorContent.rotatedRoot },
@@ -2135,41 +2152,54 @@ describe('Growth worker SQLite execution', () => {
             const armed = await api.inject({ method: 'POST', url: '/v3/automations', headers: author, payload: {
                 automationId, name: 'Artifact Social', enabled: true, assignments: [], workflowDefinitionId,
                 cloudGrowth: { jobKind: 'social_publish', siteId, teamId: team?.id ?? null,
-                    scheduledPostId, mediaHandoffs: [handoff] },
+                    scheduledPostId,
+                    ...(grouped ? { additionalScheduledPostIds: additional.map(post => post.id) } : {}),
+                    mediaHandoffs: await Promise.all(posts.map(post => prepareHandoff(post.id))) },
                 triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
                     schedule: { kind: 'once', scheduledAt: due.getTime() } } }],
                 executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: workflowContent },
             } });
             expect(armed.statusCode, armed.body).toBeLessThan(300);
-            const receiptPath = `${SOCIAL_SCHEDULED_POST_BODY_PATH_V1}/${scheduledPostId}`;
-            const linked = await api.inject({ method: 'PUT', url: receiptPath, headers: author,
-                payload: { value: { ...value, automationId }, expectedRevision: 1 } });
-            expect(linked.statusCode, linked.body).toBe(200);
-            expect(linked.json()).toMatchObject({ value: { automationId, outcome: null }, revision: 2 });
+            for (const value of posts) {
+                const linked = await api.inject({ method: 'PUT', url: `${SOCIAL_SCHEDULED_POST_BODY_PATH_V1}/${value.id}`,
+                    headers: author, payload: { value: { ...value, automationId }, expectedRevision: 1 } });
+                expect(linked.statusCode, linked.body).toBe(200);
+                expect(linked.json()).toMatchObject({ value: { automationId, outcome: null }, revision: 2 });
+            }
             vi.useFakeTimers({ toFake: ['Date'] });
             vi.setSystemTime(due.getTime() + 1);
             worker = execution.startGrowthWorker({ env: { ...env, ...workerEnv } });
             expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
             const run = await db.automationRun.findFirstOrThrow({ where: { automationId }, select: { id: true } });
-            await vi.waitFor(async () => {
-                expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
-                    select: { state: true, errorCode: true } })).toEqual({ state: 'succeeded', errorCode: null });
+            const terminal = await vi.waitFor(async () => {
+                const state = await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
+                    select: { state: true, errorCode: true } });
+                expect(['queued', 'claimed', 'running']).not.toContain(state.state);
+                return state;
             }, { timeout: 3_000 });
+            expect(terminal).toEqual({ state: 'succeeded', errorCode: null });
             const reader = await signedAccount(requester.id);
             expect(reader.authorization !== author.authorization).toBe(true);
-            const reopened = await api.inject({ method: 'GET', url: receiptPath, headers: reader });
-            expect(reopened.statusCode, reopened.body).toBe(200);
-            const receipt = reopened.json();
-            expect(receipt).toMatchObject({ value: { id: scheduledPostId, ...(team ? { teamId: team.id } : {}),
-                outcome: { status: 'published', posts: [{ id: 'ig-post-1' }] } } });
-            expect(receipt.revision).toBeGreaterThan(linked.json().revision);
-            if (team) {
-                const differentAccount = await api.inject({ method: 'GET', url: receiptPath, headers: await signedAccount(owner.id) });
-                expect(differentAccount.statusCode).toBe(404);
-                expect(differentAccount.json()).toEqual({ error: 'scheduled_post_not_found' });
+            for (const value of posts) {
+                const receiptPath = `${SOCIAL_SCHEDULED_POST_BODY_PATH_V1}/${value.id}`;
+                const reopened = await api.inject({ method: 'GET', url: receiptPath, headers: reader });
+                expect(reopened.statusCode, reopened.body).toBe(200);
+                const receipt = reopened.json();
+                expect(receipt).toMatchObject({ value: { id: value.id, ...(team ? { teamId: team.id } : {}),
+                    outcome: { status: 'published', posts: [{ id: `post-${value.account.accountId}` }] } } });
+                expect(receipt.revision).toBeGreaterThan(2);
+                if (team) {
+                    const differentAccount = await api.inject({ method: 'GET', url: receiptPath, headers: await signedAccount(owner.id) });
+                    expect(differentAccount.statusCode).toBe(404);
+                    expect(differentAccount.json()).toEqual({ error: 'scheduled_post_not_found' });
+                }
             }
-            expect(providerPublications).toBe(1);
+            expect(mediaReads).toEqual(targets.map(target => target.accountId));
+            expect(providerPublications).toEqual(targets.map(target => target.accountId));
             expect(mediaUrl).toBeDefined();
+            const grantKey = growthMediaGrantKey(createHash('sha256').update(mediaUrl!.searchParams.get('capability')!).digest('hex'));
+            const withdrawn = await db.repeatKey.findUnique({ where: { key: grantKey }, select: { value: true } });
+            expect(withdrawn?.value === '').toBe(true);
             expect(preDeliveryArtifactQueries).toEqual([]);
             expect((await api.inject({ method: 'GET', url: mediaUrl!.pathname + mediaUrl!.search })).statusCode).toBe(404);
         } finally {

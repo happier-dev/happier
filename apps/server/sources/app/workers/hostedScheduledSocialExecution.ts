@@ -13,9 +13,7 @@ import { ENCRYPTED_DATA_KEY_LEGACY_TAG } from '@happier-dev/protocol/crypto/encr
 import type { ScheduledMediaWorkerRecipientTag } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { readConfiguredGrowthWorkerRecipientSecret } from '@/app/growth/growthWorkerRecipient';
 import type { AdmittedJobMedia } from '@/app/growth/hostedGrowthMediaDelivery';
-import { warn } from '@/utils/logging/log';
 
-type DeliveryGrant = Readonly<{ url: string; revoke(): Promise<void> }>;
 type AcquireGrant = (row: CloudScheduledSocialPost, purpose: string, signal: AbortSignal) => Promise<string>;
 
 const refusal = (code: string) => new PluginError({ code });
@@ -27,7 +25,7 @@ export async function executeClaimedScheduledSocial(input: Readonly<{
     signal: AbortSignal;
     occurrenceSignal: AbortSignal;
     acquireGrant: AcquireGrant;
-    issueGrowthMediaDeliveryGrant(input: AdmittedJobMedia): Promise<DeliveryGrant | null>;
+    issueGrowthMediaDeliveryGrant(input: AdmittedJobMedia): Promise<string | null>;
     acquireMediaBody(signal: AbortSignal): Promise<(() => void) | null>;
 }>) {
     const { claim, signal } = input;
@@ -38,7 +36,6 @@ export async function executeClaimedScheduledSocial(input: Readonly<{
     const readWorkerRecipient = (tag: ScheduledMediaWorkerRecipientTag) => tag === ENCRYPTED_DATA_KEY_LEGACY_TAG
         ? (legacyWorker ??= readConfiguredGrowthWorkerRecipientSecret(tag, input.env))
         : (xWingWorker ??= readConfiguredGrowthWorkerRecipientSecret(tag, input.env));
-    const grants: DeliveryGrant[] = [];
     const providerHttp = createFetchPluginHttpRuntime(globalThis.fetch);
     let providerId: string | undefined;
     const occurrence = { scheduledPostId: claim.scheduledPostId, automationId: claim.automationId,
@@ -95,11 +92,9 @@ export async function executeClaimedScheduledSocial(input: Readonly<{
                                 attempt: claim.attempt, artifactId: handoff.binding.artifactId,
                                 revision: handoff.binding.revision, blobId: handoff.binding.blobId,
                                 recipientKeyId: handoff.binding.recipientKeyId, provider: deliveryProvider } };
-                        const grant = await input.issueGrowthMediaDeliveryGrant({ media: admittedMedia, key,
-                            signal, occurrenceSignal: input.occurrenceSignal });
-                        if (!grant) throw refusal('media_delivery_unavailable');
-                        grants.push(grant);
-                        mediaDeliveryUrl = grant.url;
+                        mediaDeliveryUrl = await input.issueGrowthMediaDeliveryGrant({ media: admittedMedia, key,
+                            signal, occurrenceSignal: input.occurrenceSignal }) ?? undefined;
+                        if (!mediaDeliveryUrl) throw refusal('media_delivery_unavailable');
                     }
                     let body: Buffer | undefined;
                     let releaseBody: (() => void) | undefined;
@@ -144,11 +139,5 @@ export async function executeClaimedScheduledSocial(input: Readonly<{
             return openHostedSocialProvider(provider, grant, { http: providerHttp, signal: acquisitionSignal });
         },
     };
-    try { return await executeHostedScheduledPost(occurrence, execution); }
-    finally {
-        const revoked = await Promise.allSettled(grants.map(grant => grant.revoke()));
-        if (revoked.some(result => result.status === 'rejected')) {
-            warn({ module: 'growth-worker' }, 'Failed to revoke a scheduled Social media grant');
-        }
-    }
+    return executeHostedScheduledPost(occurrence, execution);
 }

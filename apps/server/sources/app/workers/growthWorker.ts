@@ -509,6 +509,9 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         ? { kind: 'outcome_uncertain', errorCode: 'social_partial' } : outcome;
                 } catch (error) {
                     return growthFailure(error, attemptSignal);
+                } finally {
+                    const mediaDelivery = await growthMediaDeliveryPromise?.catch(() => undefined);
+                    await mediaDelivery?.revokeOccurrenceMediaDeliveryGrants(occurrenceSignal);
                 }
             }),
         async stop() {
