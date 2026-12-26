@@ -700,7 +700,10 @@ describe('ShareSheet full presentation', () => {
             const rosterFooter = screen.findByTestId('document-share-editor:list:bodyFooter');
             expect(rosterFooter).not.toBeNull();
             expect(rosterFooter?.findAll(node => node.props?.testID === 'document-share-summary').length ?? 0).toBeGreaterThan(0);
+            expect(screen.getTextContent()).toContain(t('shareSheet.footnote'));
             await screen.pressByTestIdAsync('document-share-public-link');
+            // A link keeps what it was made with, so the note about People doesn't stand under it.
+            expect(screen.getTextContent()).not.toContain(t('shareSheet.footnote'));
             expect(screen.findByTestId('document-share-pane:link')).not.toBeNull();
             expect(screen.findByTestId('document-share-pane:link')?.findAll(node => node.props?.testID === 'document-share-summary')).toEqual([]);
         });
