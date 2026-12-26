@@ -614,7 +614,10 @@ export function readSessionRuntimeFailureCause(
   }
   // Provider launch/turn admission uses Action diagnostics; translate once at the runtime envelope owner.
   const action = ActionFailureCauseV1Schema.safeParse(cause);
-  if (phase === 'client_start' && action.success && action.data.phase === 'managed_service.establishment') {
+  if (phase === 'client_start' && action.success && (
+    action.data.phase === 'managed_service.establishment'
+    || (action.data.phase === 'managed_service.health' && action.data.errorCode === 'plugin_managed_server_process_exited')
+  )) {
     const errorCode = action.data.errorCode;
     const serviceDetails = readDataField(providerError, 'details');
     let message: string | undefined;

@@ -161,6 +161,21 @@ describe('runtime authentication recovery', () => {
       data: { name: 'PluginError', code: 'plugin_native_launch_failed', message: 'Launch refused', retryable: false, failureCause } });
     expect(readSessionRuntimeFailureCause(error, 'client_start')).toMatchObject(kind === 'native' ? native : { actionCause: action });
   });
+  it.each(['managed_service.establishment', 'managed_service.health'])(
+    'reports the managed server exit observed during %s in the startup failure',
+    phase => {
+      const actionCause = { phase, errorClass: 'Error', errorCode: 'plugin_managed_server_process_exited', httpStatus: null };
+      const error = {
+        code: 'plugin_managed_service_establishment_failed',
+        failureCause: actionCause,
+        details: { establishmentFailure: { cause: 'process_exited', exitCode: 23, lastStderrLine: 'private launch output' } },
+      };
+      expect(readSessionRuntimeFailureCause(error, 'client_start')).toEqual({
+        phase: 'client_start', code: 'agent_startup_transport_failed', failureReason: 'unknown',
+        actionCause, providerErrorCode: 'plugin_managed_server_process_exited', providerErrorMessage: 'Managed server exited with code 23',
+      });
+    },
+  );
   it('retains a typed Action cause on a wrapper without its own recovery code', () => {
     const actionCause = { phase: 'providers.materialization', errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: null };
     expect(readSessionRuntimeFailureCause({ failureCause: actionCause }, 'client_start')).toEqual({
