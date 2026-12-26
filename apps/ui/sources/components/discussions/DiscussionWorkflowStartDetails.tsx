@@ -16,9 +16,10 @@ import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepo
 import { discussionMutationBlocksComposer } from '@/sync/ops/discussions/discussionRepository';
 import { getDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 import { useDiscussionRepositorySnapshot } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
-import { getSessionComposerDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
-import { buildDiscussionContent } from './discussionComposerDocument';
-import { useDiscussionDraft } from './useDiscussionDraft';
+import { reconcileStructuredInputMentionsWithText } from '@/components/sessions/agentInput/structuredInputMentions';
+import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
+import { buildDiscussionContent, readDiscussionMentionParticipant } from './discussionComposerDocument';
+import { readCurrentDiscussionComposer, useDiscussionDraft } from './useDiscussionDraft';
 import { useDiscussionWorkflowRunStarted } from './useDiscussionManagedWorkflowRuns';
 import { useDiscussionWorkflowProject } from './useDiscussionWorkflowProject';
 import { buildDiscussionWorkflowQuestionLocalId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
@@ -72,7 +73,9 @@ function DiscussionWorkflowStartBody(props: Readonly<{
     const thread = snapshot.threads[discussionId];
     const draftAddress = React.useMemo(() => ({ kind: 'discussion' as const, discussionId }), [discussionId]);
     const draft = useDiscussionDraft({ scope: accountLifetime.scope, address: draftAddress });
-    const [retained] = React.useState(() => ({ text: draft.text, currentness: draft.captureSubmittedCurrentness().currentness }));
+    const [retained] = React.useState(() => ({
+        text: draft.text, mentions: draft.mentions, currentness: draft.captureSubmittedCurrentness().currentness,
+    }));
     const placement = useDiscussionWorkflowProject(accountLifetime);
     const publishStarted = useDiscussionWorkflowRunStarted({ discussion, accountLifetime });
     const onComplete = React.useMemo(() => ({ kind: 'originating_discussion' as const }), []);
@@ -87,22 +90,26 @@ function DiscussionWorkflowStartBody(props: Readonly<{
         if (occupied || !thread?.summary?.capabilities.postMessages || thread.summary.archivedAt !== null) throw new Error('discussion_post_unavailable');
         // Choosing a Session to answer brings it into the Discussion, exactly as Invite does.
         // Before the question is posted, so a refused Session leaves no unanswered question behind.
-        const invitations = await Promise.all(Object.values(request.inputs ?? {}).flat()
+        const askedSessionIds = [...new Set(Object.values(request.inputs ?? {}).flat()
             .map(normalizeAuthoredExecutableParticipantSelectionV1)
-            .flatMap(selection => selection?.kind === 'session' ? [selection.session.sessionId] : [])
-            .filter((sessionId, index, all) => all.indexOf(sessionId) === index)
-            .map(sessionId => repository.inviteExecutableParticipant({ discussionId,
-                selection: { kind: 'session', session: { serverId: discussion.serverId, sessionId } } })));
-        for (const invitation of invitations) {
-            if (invitation.kind === 'succeeded') continue;
-            const code = invitation.kind !== 'failed' ? 'approval_required'
-                : invitation.errorCode === 'discussion_access_forbidden' ? 'run_access_denied' : invitation.errorCode;
-            throw new WorkflowActionError({ message: code, rawCode: code });
+            .flatMap(selection => selection?.kind === 'session' ? [selection.session.sessionId] : []))];
+        const invitations = await Promise.all(askedSessionIds.map(async sessionId => ({ sessionId,
+            outcome: await repository.inviteExecutableParticipant({ discussionId,
+                selection: { kind: 'session', session: { serverId: discussion.serverId, sessionId } } }) })));
+        for (const { sessionId, outcome } of invitations) {
+            if (outcome.kind === 'succeeded') continue;
+            const code = outcome.kind === 'failed' ? outcome.errorCode : 'approval_required';
+            const participantLabel = readSessionDisplayTitle({ serverId: discussion.serverId, sessionId }) ?? sessionId;
+            throw new WorkflowActionError({ message: code, rawCode: code, rawDetails: { participantLabel } });
         }
-        // This is ordinary unaddressed content. Workflow admission owns execution; ordinary Ask must not fan out too.
-        const composerText = request.submittedDraft === null
-            ? getSessionComposerDraftSnapshot(accountLifetime.scope, draftAddress)?.composer.text.value : undefined;
-        const submittedDraft = request.submittedDraft ?? (typeof composerText === 'string' ? composerText : '');
+        const composer = request.submittedDraft === null ? readCurrentDiscussionComposer(accountLifetime.scope, draftAddress) : retained;
+        const submittedDraft = request.submittedDraft ?? composer.text;
+        const mentions = reconcileStructuredInputMentionsWithText({ previousText: composer.text, nextText: submittedDraft, mentions: composer.mentions })
+            .filter(mention => {
+                // The pattern itself asks its Sessions this question; addressing them too would ask it twice.
+                const participant = readDiscussionMentionParticipant(mention);
+                return participant?.kind === 'session' && !askedSessionIds.includes(participant.sessionId);
+            });
         const previousOrigin = request.previousOrigin;
         const postedQuestion = previousOrigin?.kind === 'discussion'
             ? thread.messages.find(message => message.id === previousOrigin.addressingMessageId
@@ -111,7 +118,7 @@ function DiscussionWorkflowStartBody(props: Readonly<{
             return { kind: 'discussion', discussion, addressingMessageId: postedQuestion.id };
         }
         let content: ReturnType<typeof buildDiscussionContent>;
-        try { content = buildDiscussionContent(submittedDraft, []); }
+        try { content = buildDiscussionContent(submittedDraft, mentions); }
         catch { throw new WorkflowActionError({ message: 'discussion_invalid_content', rawCode: 'discussion_invalid_content' }); }
         if (postedQuestion && sameStrictJsonValue(content, postedQuestion.content)) {
             return { kind: 'discussion', discussion, addressingMessageId: postedQuestion.id };
@@ -132,7 +139,7 @@ function DiscussionWorkflowStartBody(props: Readonly<{
         }
         if (!accountLifetime.isCurrent()) throw new WorkflowActionError({ message: 'action_account_scope_changed', rawCode: 'action_account_scope_changed' });
         return { kind: 'discussion', discussion, addressingMessageId: messageId };
-    }, [accountLifetime, discussion, discussionId, draft, draftAddress, repository, retained.currentness]);
+    }, [accountLifetime, discussion, discussionId, draft, draftAddress, repository, retained]);
     const onStarted = React.useCallback<React.ComponentProps<typeof WorkflowStartDetailsBody>['onStarted']>((result, serverId) => {
         publishStarted(result);
         props.input.callbacks.replaceTab?.(props.input.tab.key,

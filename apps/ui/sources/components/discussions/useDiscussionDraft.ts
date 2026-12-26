@@ -173,6 +173,10 @@ function readDiscussionComposerSnapshot(scope: ServerAccountScope, address: Disc
     return snapshot?.targetKind === address.kind ? snapshot : null;
 }
 
+export function readCurrentDiscussionComposer(scope: ServerAccountScope, address: DiscussionDraftAddress): DiscussionComposerValue {
+    return readDiscussionComposerValue(readDiscussionComposerSnapshot(scope, address));
+}
+
 function readDiscussionComposerValue(snapshot: ReturnType<typeof readDiscussionComposerSnapshot>): DiscussionComposerValue {
     const text = typeof snapshot?.composer.text.value === 'string' ? snapshot.composer.text.value : '';
     const rawAttachments = snapshot?.composer.attachments.value;

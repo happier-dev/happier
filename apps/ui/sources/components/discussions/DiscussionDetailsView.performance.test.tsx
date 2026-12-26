@@ -1933,20 +1933,31 @@ it.each([
     await screen.unmount();
 });
 
-it.each([
-    { outcome: 'are welcome', refused: false },
-    { outcome: 'may not read the Discussion', refused: true },
-])('brings the Sessions chosen to answer into the Discussion before it posts the question when they $outcome', async ({ refused }) => {
+it('keeps accepted Workflow invitations when another Session is refused and retries the same question', async () => {
     const { DiscussionWorkflowStartDetails } = await import('./DiscussionWorkflowStartDetails');
     const { WorkflowStartDetailsBody, createWorkflowStartDetailsTab } = await import('@/components/workflows/run/WorkflowStartDetails');
-    const { serverId } = await prepareLongDiscussion();
+    const { resolveWorkflowProblemPresentation } = await import('@/components/workflows/presentation/workflowProblemPresentation');
+    const { t } = await import('@/text');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { serverId, roster, setRoster, client } = await prepareLongDiscussion();
     const invitePath = '/v1/discussions/committed-thread/participants/invite';
     const messagesPath = '/v1/discussions/committed-thread/messages';
+    await act(async () => { storage.getState().applySessions(['one', 'two'].map(sessionId => createSessionFixture({ id: sessionId, serverId,
+        metadata: { path: '/repo', host: 'box', machineId: 'machine', flavor: 'codex', homeDir: '/home/a',
+            summary: { text: sessionId === 'one' ? 'First reviewer' : 'Second reviewer', updatedAt: 1 } } }))); });
+    const participants = [...roster.participants];
     const invited: unknown[] = [];
+    let secondAllowed = false;
     homes.answer(serverId, `POST ${invitePath}`, { select: body => {
         invited.push(body);
-        return refused ? { status: 403, body: { error: 'discussion_access_forbidden' } }
-            : { body: { discussionId: 'committed-thread', ownerAccountId: 'alice', access: 'owner', grants: [], changed: true } };
+        const participant = (body as { participant: { kind: 'session'; sessionId: string } }).participant;
+        if (participant.sessionId === 'two' && !secondAllowed) return { status: 403, body: { error: 'discussion_access_forbidden' } };
+        const changed = !participants.some(entry => entry.participant.kind === 'session' && entry.participant.sessionId === participant.sessionId);
+        if (changed) {
+            participants.push({ participant, answerPolicy: 'when_addressed', createdAt: 1 });
+            setRoster({ ...roster, participants: [...participants] });
+        }
+        return { body: { discussionId: 'committed-thread', ownerAccountId: 'alice', access: 'owner', grants: [], changed } };
     } });
     const tab = { ...createWorkflowStartDetailsTab({ kind: 'catalog', workflow: 'builtin:fresh-opinions' }, 'Fresh opinions',
         { kind: 'discussion', discussion: { serverId, discussionId: 'committed-thread' } }), isPinned: true, isPreview: false };
@@ -1955,17 +1966,29 @@ it.each([
         descriptor: { surfaceId: 'discussion-workflow-start', resourceKey: tab.key, scope, region: 'details', status: 'available' } }} />);
     await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowStartDetailsBody)).toHaveLength(1));
     const { prepareOrigin }: React.ComponentProps<typeof WorkflowStartDetailsBody> = screen.root.findByType(WorkflowStartDetailsBody).props;
-    const postsBefore = homes.requestsFor(messagesPath).filter(request => request.method === 'POST').length;
+    const posts = () => homes.requestsFor(messagesPath).filter(request => request.method === 'POST');
+    const postsBefore = posts().length;
     const session = (sessionId: string) => ({ kind: 'session', session: { serverId, sessionId } });
+    const request = { runId: 'chosen-sessions', retainedDraft: '', submittedDraft: 'Which one?',
+        inputs: { question: 'Which one?', participants: [session('one'), session('two')], synthesizer: session('one'), synthesis: true } };
     let failure: unknown;
-    await act(async () => { await prepareOrigin!({ runId: 'chosen-sessions', retainedDraft: '', submittedDraft: 'Which one?',
-        inputs: { question: 'Which one?', participants: [session('one'), session('two')], synthesizer: session('one'), synthesis: true },
-    }).catch(error => { failure = error; }); });
-    expect(invited).toEqual([
-        { participant: { kind: 'session', sessionId: 'one' } }, { participant: { kind: 'session', sessionId: 'two' } }]);
-    expect(homes.requestsFor(messagesPath).filter(request => request.method === 'POST')).toHaveLength(postsBefore + (refused ? 0 : 1));
-    if (refused) expect(failure).toMatchObject({ rawCode: 'run_access_denied' });
-    else expect(failure).toBeUndefined();
+    await act(async () => { await prepareOrigin!(request).catch(error => { failure = error; }); });
+    const selection = [
+        { participant: { kind: 'session', sessionId: 'one' } }, { participant: { kind: 'session', sessionId: 'two' } }];
+    expect(invited).toEqual(selection);
+    expect(posts()).toHaveLength(postsBefore);
+    await expect(client.participants('committed-thread')).resolves.toMatchObject({
+        kind: 'succeeded', value: { participants: [{ participant: selection[0]!.participant }] },
+    });
+    secondAllowed = true;
+    await act(async () => { await expect(prepareOrigin!(request)).resolves.toMatchObject({ kind: 'discussion' }); });
+    expect(invited).toEqual([...selection, ...selection]);
+    expect(posts()).toHaveLength(postsBefore + 1);
+    expect(participants.map(entry => entry.participant)).toEqual(selection.map(entry => entry.participant));
+    expect(failure).toMatchObject({ rawCode: 'discussion_access_forbidden' });
+    expect(resolveWorkflowProblemPresentation(failure)).toMatchObject({
+        message: t('session.collaboration.discussion.invite.sessionRefused', { name: 'Second reviewer' }), repair: 'none',
+    });
     await screen.unmount();
 });
 
@@ -2023,15 +2046,31 @@ it('opens a Discussion selection conversation in its original Session and Home',
     await screen.unmount();
 });
 
-it.each([false, true])('lets the mounted Workflow Start commit and rejoin its ordinary question before returning the Discussion origin (lost response=%s)', async losePost => {
+it.each([
+    { losePost: false, removeMention: false, askedByPattern: false },
+    { losePost: true, removeMention: true, askedByPattern: false },
+    { losePost: false, removeMention: false, askedByPattern: true },
+])('lets mounted Workflow Start commit its reviewed question (lost response=$losePost, mention removed=$removeMention, asked by the pattern=$askedByPattern)', async ({ losePost, removeMention, askedByPattern }) => {
     const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
     const { WorkflowStartDetailsBody, createWorkflowStartDetailsTab } = await import('@/components/workflows/run/WorkflowStartDetails');
     const { discussionWorkflowRunListFilterId, workflowRunListWindowStoreKey } = await import('@/sync/store/domains/workflowRuns');
-    const { serverId, repository, fixture, accountLifetime } = await prepareLongDiscussion(undefined, { losePost });
+    const { serverId, repository, fixture, accountLifetime, roster, setRoster } = await prepareLongDiscussion(undefined, { losePost });
+    setRoster({ ...roster, participants: [{ participant: { kind: 'session', sessionId: 'reviewer-session' },
+        answerPolicy: 'when_addressed', createdAt: 1 }] });
+    homes.answer(serverId, 'POST /v1/discussions/committed-thread/participants/invite', {
+        body: { discussionId: 'committed-thread', ownerAccountId: 'alice', access: 'owner', grants: [], changed: false } });
     const discussion = { serverId, discussionId: 'committed-thread' };
     const address = { kind: 'discussion' as const, discussionId: discussion.discussionId };
-    writeDiscussionSessionDraft({ scope: accountLifetime.scope, address, patch: { text: 'Retained question' } });
+    const inputs = askedByPattern
+        ? { participants: [{ kind: 'session', session: { serverId, sessionId: 'reviewer-session' } }] } : undefined;
+    const addressed = !removeMention && !askedByPattern;
+    const mention = { kind: 'happier.session', ref: 'session:reviewer-session',
+        label: 'Reviewer', tokenText: '@Reviewer', start: 0, end: 9 };
+    const retainedDraft = '@Reviewer What should we ship?';
+    const submittedDraft = removeMention ? 'What should we ship?' : retainedDraft;
+    writeDiscussionSessionDraft({ scope: accountLifetime.scope, address,
+        patch: { text: retainedDraft, mentions: [mention] } });
     const tab = { ...createWorkflowStartDetailsTab({ kind: 'catalog', workflow: 'builtin:plan-with-a-panel' }, 'Panel',
         { kind: 'discussion', discussion }), isPinned: true, isPreview: false };
     const paneRef: { current: ReturnType<typeof useAppPaneScope> | null } = { current: null };
@@ -2043,27 +2082,48 @@ it.each([false, true])('lets the mounted Workflow Start commit and rejoin its or
     await act(async () => paneRef.current!.openDetailsTab(tab, { intent: 'pinned', start: true }));
     await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowStartDetailsBody)).toHaveLength(1));
     const body: React.ComponentProps<typeof WorkflowStartDetailsBody> = screen.root.findByType(WorkflowStartDetailsBody).props;
-    expect(body.retainedDraft).toBe('Retained question');
+    expect(body.retainedDraft).toBe(retainedDraft);
     // The thread remains editable while Start reviews its retained question.
-    await act(async () => { writeDiscussionSessionDraft({ scope: accountLifetime.scope, address, patch: { text: 'Next unsent question' } }); });
+    await act(async () => { writeDiscussionSessionDraft({ scope: accountLifetime.scope, address,
+        patch: { text: 'Next unsent question', mentions: [] } }); });
     expect(fixture.messages.filter(message => message.localId === 'workflow-run:workflow-question')).toHaveLength(0);
     const before = homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST').length;
     let origin: Awaited<ReturnType<NonNullable<typeof body.prepareOrigin>>> | undefined;
     await act(async () => {
-        origin = await body.prepareOrigin!({ runId: 'workflow-question', inputs: undefined,
-            retainedDraft: 'Retained question', submittedDraft: 'Reviewed workflow question' });
+        origin = await body.prepareOrigin!({ runId: 'workflow-question', inputs, retainedDraft, submittedDraft });
     });
     const committed = fixture.messages.find(message => message.localId === 'workflow-run:workflow-question');
-    expect(committed).toMatchObject({ content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Reviewed workflow question' }] } } });
+    expect(committed?.content).toEqual({ t: 'plain', v: { v: 1, parts: !addressed
+        ? [{ t: 'text', text: submittedDraft }]
+        : [{ t: 'mention', participant: { kind: 'session', sessionId: 'reviewer-session' } },
+            { t: 'text', text: ' What should we ship?' }] } });
+    const posted = homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST').at(-1)?.input;
+    if (addressed) expect(posted).toMatchObject({ mentionedSessionIds: ['reviewer-session'] });
+    else expect(posted).toMatchObject({ mentionedSessionIds: [] });
     expect(origin).toEqual({ kind: 'discussion', discussion, addressingMessageId: committed!.id });
-    expect(fixture.messages.filter(message => message.localId === 'workflow-run:workflow-question')).toHaveLength(1);
-    expect(homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST')).toHaveLength(before + 1);
     expect(repository.getSnapshot().mutations['workflow-run:workflow-question']?.draftSubmission).toMatchObject({ scope: accountLifetime.scope, address });
     const { useDiscussionDraft } = await import('./useDiscussionDraft');
-    const draft = await renderHook(() => useDiscussionDraft({ scope: accountLifetime.scope, address }));
-    await act(async () => { await draft.getCurrent().clearAfterObservedSuccess(repository.getSnapshot().mutations['workflow-run:workflow-question']!.draftSubmission!); });
+    const { useDiscussionPost } = await import('./useDiscussionPost');
+    const { useDiscussionRepositorySnapshot } = await import('@/sync/ops/discussions/useDiscussionRepositorySnapshot');
+    const draft = await renderHook(() => {
+        const draft = useDiscussionDraft({ scope: accountLifetime.scope, address });
+        const { mutations, threads } = useDiscussionRepositorySnapshot(repository);
+        useDiscussionPost({ scope: accountLifetime.scope, discussionId: discussion.discussionId, repository, mutations,
+            messages: threads[discussion.discussionId]?.messages ?? [], draft, draftAddress: address, canPost: true,
+            recipientSelection: { prepareContent: content => content } });
+        return draft;
+    });
+    await vi.waitFor(() => expect(repository.getSnapshot().mutations).toEqual({}));
     expect(draft.getCurrent().text).toBe('Next unsent question');
     expect(draft.getCurrent().submitted).toBeNull();
+    if (!removeMention) {
+        await act(async () => {
+            await expect(body.prepareOrigin!({ runId: 'retry-workflow-question', inputs,
+                retainedDraft, submittedDraft, previousOrigin: origin })).resolves.toEqual(origin);
+        });
+    }
+    expect(fixture.messages.filter(message => message.localId === 'workflow-run:workflow-question')).toHaveLength(1);
+    expect(homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST')).toHaveLength(before + 1);
     await draft.unmount();
     const run = createWorkflowRunSummaryFixture({ id: 'workflow-question', ownerAccountId: 'alice', origin: {
         kind: 'direct', discussion: { discussion, messageId: committed!.id, throughSeq: committed!.seq },

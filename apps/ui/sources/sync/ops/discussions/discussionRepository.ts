@@ -1587,7 +1587,7 @@ export function createDiscussionRepository(options: Readonly<{
 
     const applyAccessOutcome = async <TOutcome extends DiscussionClientOutcome<unknown>
         | Readonly<{ kind: 'checking'; value?: unknown }>>(discussionId: string,
-        operation: () => Promise<TOutcome>, signal?: AbortSignal, refresh = true): Promise<TOutcome | DiscussionClientFailure> => {
+        operation: () => Promise<TOutcome>, signal?: AbortSignal, refresh: boolean | 'invitation' = true): Promise<TOutcome | DiscussionClientFailure> => {
         const epoch = captureOperation(discussionId);
         const outcome = await operation();
         if (!isCurrentOperation(epoch)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
@@ -1598,7 +1598,11 @@ export function createDiscussionRepository(options: Readonly<{
                 await refreshDiscussion(discussionId, signal);
                 if (!isCurrentOperation(epoch)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
             }
-        } else if (outcome.kind === 'failed' && isExplicitAccessLoss(outcome.errorCode)) purgeDiscussion(discussionId, outcome.errorCode);
+        } else if (outcome.kind === 'failed') {
+            // An invitation can refuse the destination's access while the current reader still has theirs.
+            if (refresh === 'invitation' && isDiscussionSourceContentRefusal(outcome.errorCode)) await refreshSummary(discussionId, signal);
+            else if (isExplicitAccessLoss(outcome.errorCode)) purgeDiscussion(discussionId, outcome.errorCode);
+        }
         return outcome;
     };
 
@@ -2104,8 +2108,8 @@ export function createDiscussionRepository(options: Readonly<{
         setSettings: (discussionId: string, settings: Parameters<DiscussionRepositoryClient['setSettings']>[1], signal?: AbortSignal) => applyAccessOutcome(discussionId, () => client.setSettings(discussionId, settings, signal), signal, false),
         setParticipantPolicy: (input: Parameters<DiscussionRepositoryClient['setParticipantPolicy']>[0], signal?: AbortSignal) => applyAccessOutcome(input.discussionId, () => client.setParticipantPolicy(input, signal), signal),
         listGrants: (discussionId: string, signal?: AbortSignal) => applyAccessOutcome(discussionId, () => client.listGrants(discussionId, signal), signal, false),
-        invite: (input: Parameters<DiscussionRepositoryClient['invite']>[0], signal?: AbortSignal) => applyAccessOutcome(input.discussionId, () => client.invite(input, signal), signal),
-        inviteExecutableParticipant: (input: Parameters<DiscussionRepositoryClient['inviteExecutableParticipant']>[0], signal?: AbortSignal) => applyAccessOutcome(input.discussionId, () => client.inviteExecutableParticipant(input, signal), signal),
+        invite: (input: Parameters<DiscussionRepositoryClient['invite']>[0], signal?: AbortSignal) => applyAccessOutcome(input.discussionId, () => client.invite(input, signal), signal, 'invitation'),
+        inviteExecutableParticipant: (input: Parameters<DiscussionRepositoryClient['inviteExecutableParticipant']>[0], signal?: AbortSignal) => applyAccessOutcome(input.discussionId, () => client.inviteExecutableParticipant(input, signal), signal, 'invitation'),
         removeParticipant: (input: Parameters<DiscussionRepositoryClient['removeParticipant']>[0], signal?: AbortSignal) => applyAccessOutcome(input.discussionId, () => client.removeParticipant(input, signal), signal),
         leave: (discussionId: string, signal?: AbortSignal) => applyAccessOutcome(discussionId, () => client.leave(discussionId, signal), signal),
         transferOwner: (input: Parameters<DiscussionRepositoryClient['transferOwner']>[0], signal?: AbortSignal) => applyAccessOutcome(input.discussionId, () => client.transferOwner(input, signal), signal),

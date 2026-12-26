@@ -414,10 +414,19 @@ function resolveWorkflowProblemCopy(
             ...GENERIC_SHAPE, messageKey: 'workflows.triggers.hosted.cloudReadableLogin', repair: 'none',
         });
         const discussionCode = DiscussionErrorCodeV1Schema.safeParse(error.rawCode);
-        if (discussionCode.success) return {
-            ...present(null, { ...GENERIC_SHAPE, repair: 'none' }),
-            message: discussionFailureLabel(discussionCode.data),
-        };
+        if (discussionCode.success) {
+            const details = error.rawDetails;
+            const label = discussionFailureLabel(discussionCode.data);
+            const participant = details && typeof details === 'object' && 'participantLabel' in details
+                && typeof details.participantLabel === 'string' ? details.participantLabel : null;
+            return {
+                ...present(null, { ...GENERIC_SHAPE, repair: 'none' }),
+                message: participant === null ? label
+                    : discussionCode.data === 'discussion_access_forbidden'
+                        ? t('session.collaboration.discussion.invite.sessionRefused', { name: participant })
+                        : `${participant} · ${label}`,
+            };
+        }
     }
     if (code === null && error instanceof WorkflowActionError && error.rawCode === 'preset_limit_reached') {
         const { run, serverId } = (error.rawDetails ?? {}) as WorkflowPresetBusyDetails;
