@@ -1813,6 +1813,92 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         } finally { service.dispose(); }
     });
 
+    it('uses Git worktree verdicts when Projects point at linked checkout paths', async () => {
+        const home = join(scratch, 'linked-project-home');
+        const repo = join(scratch, 'linked-project-repo');
+        const remote = join(scratch, 'linked-project-remote');
+        const checkoutPath = (name: string) => join(repo, '.dev', 'worktree', name);
+        const paths = {
+            clean: checkoutPath('clean'),
+            dirty: checkoutPath('dirty'),
+            ahead: checkoutPath('ahead'),
+            running: checkoutPath('running'),
+        };
+        const git = (cwd: string, ...args: string[]) => execute('git', [
+            '-C', cwd, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args,
+        ]);
+        await mkdir(home);
+        await mkdir(repo);
+        await mkdir(remote);
+        await git(remote, 'init', '--bare', '-b', 'main');
+        await git(repo, 'init', '-b', 'main');
+        await writeFile(join(repo, '.gitignore'), '.dev/\n');
+        await writeFile(join(repo, 'tracked.txt'), 'Fixture contents\n');
+        await git(repo, 'add', '.');
+        await git(repo, 'commit', '-m', 'Initial commit');
+        await git(repo, 'remote', 'add', 'origin', remote);
+        await git(repo, 'push', '-u', 'origin', 'main');
+        await git(repo, 'remote', 'set-head', 'origin', 'main');
+        for (const [name, checkout] of Object.entries(paths)) await git(repo, 'worktree', 'add', '-b', name, checkout);
+        await writeFile(join(paths.dirty, 'tracked.txt'), 'Unsaved changes\n');
+        await git(paths.ahead, 'commit', '--allow-empty', '-m', 'Unpublished commit');
+
+        const registration = createGitScmBackendRuntimeRegistration();
+        const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+            definition: { id: 'git', kind: 'git' },
+            qualifiedId: 'happier.scm.git/git', executableDefinition: registration.runtime!, registration,
+            hostingProviderRuntimeServices: createHostScmHostingProviderRuntimeServices({ contributes: {}, scmHostingProvidersById: new Map() }),
+        })]);
+        const actor = { accountId: 'owner', kind: 'person' as const, custodianAccountId: 'owner', assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
+        const checkoutPaths = [repo, ...Object.values(paths)];
+        const branchTip = (await git(repo, 'rev-parse', 'refs/heads/clean')).stdout.trim();
+        const activityLog = await createActivityLog({ activeServerDir: home, resourceSummary: { reportAutomaticAction() {} } });
+        const service = createStorageService({
+            machineId: 'machine', homeDir: home, scmRegistry: registry, activityLog,
+            resourcesPolicy: await createStoragePolicyFixture(),
+            catalog: {
+                happyHomeDir: home, activeServerDir: home, tempRoot: join(scratch, 'linked-project-no-temp'),
+                readProjects: () => ({ status: 'ready', projects: checkoutPaths.map(repositoryRoot => ({ repositoryRoot })) }),
+                readInUsePaths: () => ({ reliable: true, paths: [] }),
+                readTrackedSessions: () => [{ sessionId: 'running-session', cwd: paths.running, running: true }],
+                readWorktrees: () => readStorageWorktrees({ cwds: checkoutPaths, happyHomeDir: home, registry }),
+                worktreeOperations: createStorageWorktreeOperations({ happyHomeDir: home, registry }),
+            },
+            readVolumes: () => [{ id: 'fixture', label: 'Fixture', mount: scratch, totalBytes: 1_000_000, availableBytes: 500_000 }],
+        });
+        try {
+            await service.refresh();
+            const worktrees = await service.worktreesList({ machineId: 'machine' }, { actor });
+            const verdicts = Object.fromEntries(worktrees.items
+                .filter(item => checkoutPaths.includes(item.path))
+                .map(item => [item.path, [item.verdict, item.reason.code]]));
+            expect(verdicts).toEqual({
+                [repo]: ['keep', 'main_checkout'],
+                [paths.clean]: ['safe', 'merged_clean'],
+                [paths.dirty]: ['keep', 'changed_files'],
+                [paths.ahead]: ['keep', 'unpushed_commits'],
+                [paths.running]: ['keep', 'in_use'],
+            });
+            const suggestions = await service.suggestionsList({ machineId: 'machine', quickestForVolume: 'fixture' }, { actor });
+            expect(suggestions.items.map(item => item.path)).toEqual([paths.clean]);
+            expect(suggestions.items[0]?.size.freesBytes).toBeGreaterThan(0);
+            const collected = await service.pileSet({ machineId: 'machine', add: suggestions.items }, { actor });
+            const review = await service.itemsCheck(collected.items, { actor });
+            expect(review.items.map(item => [item.ref.path, item.verdict])).toEqual([[paths.clean, 'safe']]);
+            const deleted = await service.deleteNow({ machineId: 'machine', items: review.items.map(item => ({
+                ref: item.ref, expect: item.expect, claimedVerdict: item.verdict,
+            })) }, { actor });
+            expect(deleted.outcomes).toEqual([{ itemId: suggestions.items[0]?.itemId, status: 'deleted' }]);
+            await expect(lstat(paths.clean)).rejects.toMatchObject({ code: 'ENOENT' });
+            const remaining = (await git(repo, 'worktree', 'list', '--porcelain')).stdout.split('\n')
+                .filter(line => line.startsWith('worktree ')).map(line => line.slice('worktree '.length));
+            expect(remaining).toEqual(expect.arrayContaining([repo, paths.dirty, paths.ahead, paths.running]));
+            expect(remaining).toHaveLength(4);
+            expect(await readFile(join(paths.dirty, 'tracked.txt'), 'utf8')).toBe('Unsaved changes\n');
+            expect((await git(repo, 'rev-parse', 'refs/heads/clean')).stdout.trim()).toBe(branchTip);
+        } finally { service.dispose(); }
+    });
+
     it('uses filesystem cleanup for indexed worktree contents and SCM ownership for the exact indexed worktree', async () => {
         const home = join(scratch, 'indexed-worktree-home'); const repo = join(scratch, 'indexed-worktree-repo');
         const worktree = join(repo, '.dev', 'worktree', 'cleanup'); const modules = join(worktree, 'node_modules');

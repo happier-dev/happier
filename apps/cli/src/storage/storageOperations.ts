@@ -14,7 +14,7 @@ import { storagePathsEqual as canonicalAbsolutePathsEqual, storagePathContains,
     physicalStoragePathWithoutFollowingLeaf as physicalPathWithoutFollowingLeaf, realStoragePathWithAbsentSuffix, createStoragePathIndex } from './storagePath';
 import type { StorageOperationActor, StorageServiceDeps } from './storageService';
 import type { createStorageCategoryCatalog, StorageCategoryItem } from './categoryCatalog';
-import { foldStorageDescendantVerdicts, publicStorageItem } from './categoryCatalog';
+import { foldStorageDescendantVerdicts, projectRootsRequiringCheckoutProtection, publicStorageItem } from './categoryCatalog';
 import { createPileStore, minimalPileUnion } from './pileStore';
 import { PileFactError, reviewPile, type PileReviewDeps } from './reviewPile';
 import { applyPile } from './applyPile';
@@ -149,13 +149,14 @@ export function createStorageOperations(input: Readonly<{
         const discovered = await timeWebLatencyPhase('storage.protection.catalog', () => pagePaths
             ? catalog.discoverPage(pagePaths, use) : catalog.discover(paths, current, use));
         const trashRoots = trash ? (await timeWebLatencyPhase('storage.protection.trash', async () => (await trash!).roots())).map(root => root.path) : [];
+        const projectRoots = projects?.projects?.map(project => project.repositoryRoot) ?? [];
         const facts: StorageProtectionFacts = { ...environment, homeDir: deps.homeDir ?? homedir(),
             dataHomes: [deps.catalog.happyHomeDir, deps.catalog.activeServerDir],
             deploymentPaths: { serversDir: resolveCliHomeStoragePaths(deps.catalog.happyHomeDir).serversDir,
                 activeServerDir: deps.catalog.activeServerDir },
             installPaths: deps.catalog.installDir ? [deps.catalog.installDir] : [],
             volumeRoots: deps.readVolumes().map(volume => volume.mount), trashRoots,
-            mainCheckouts: projects?.projects?.map(project => project.repositoryRoot) ?? [],
+            mainCheckouts: projectRootsRequiringCheckoutProtection(projectRoots, discovered),
             inUsePaths: [...new Set(use?.paths ?? [])], inUseCwds: [...new Set(use?.cwdPaths)],
             cwdExemptWorktreePaths: discovered.filter(item => item.categoryId === 'worktrees' && item.repositoryRoot
                 && item.retirementKind !== 'main' && item.retirementKind !== 'common'
@@ -165,7 +166,7 @@ export function createStorageOperations(input: Readonly<{
             cloudSyncedFolders: [...(environment?.cloudSyncedFolders ?? []), process.env.OneDrive, process.env.OneDriveConsumer, process.env.OneDriveCommercial]
                 .filter((path): path is string => !!path),
         };
-        return { facts, discovered, use };
+        return { facts, discovered, use, projectRoots };
     }
     async function protectionFacts(): Promise<StorageProtectionFacts> { return (await protectionSnapshot()).facts; }
     async function classifyItem(item: StorageCleanupItem, path = item.path, facts?: StorageProtectionFacts): Promise<StorageCategoryVerdict> {
@@ -658,7 +659,7 @@ export function createStorageOperations(input: Readonly<{
                 .projectSnapshot(suggestions.filter(item => {
                     if (!visible(item)) return false;
                     if (!item.evidence.includes('repository_not_in_use')) return true;
-                    return storageCandidateRepositoryFacts(item.path, snapshot.facts.mainCheckouts ?? [], snapshot.use).repositoryInUse === false;
+                    return storageCandidateRepositoryFacts(item.path, snapshot.projectRoots, snapshot.use).repositoryInUse === false;
                 }), { callerKind: actor.kind }))).items : [];
             await assertActor(actor);
             policy();

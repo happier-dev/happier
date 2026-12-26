@@ -35,6 +35,25 @@ function createPublicStorageItemSchema() {
     return z.object(StorageItemV1Schema.shape);
 }
 
+/**
+ * Project Open can save a linked checkout as a Project root. Only a
+ * fingerprinted checkout from the SCM catalog can release that root hold.
+ */
+export function projectRootsRequiringCheckoutProtection(projectRoots: readonly string[],
+    items: readonly StorageCleanupItem[]): readonly string[] {
+    const linkedCheckoutKeys = new Set(items.flatMap(item => {
+        if (item.categoryId !== 'worktrees' || item.retirementKind !== undefined || !item.repositoryRoot || !item.fingerprint) return [];
+        const rootKey = resolveCanonicalAbsolutePath(item.repositoryRoot)?.comparisonKey;
+        const key = resolveCanonicalAbsolutePath(item.path)?.comparisonKey;
+        if (rootKey === undefined || key === undefined || rootKey === key) return [];
+        return [key];
+    }));
+    return projectRoots.filter(root => {
+        const key = resolveCanonicalAbsolutePath(root)?.comparisonKey;
+        return key === undefined || !linkedCheckoutKeys.has(key);
+    });
+}
+
 /** Private custody/fingerprint facts never become Machine RPC presentation fields. */
 export function publicStorageItem(item: StorageItemV1): StorageItemV1 {
     publicStorageItemSchema ??= createPublicStorageItemSchema();
@@ -217,17 +236,7 @@ export function createStorageCategoryCatalog(deps: StorageCategoryCatalogDeps) {
             const managedInstall = await managedAcpCacheCleanupLimitation(path, deps);
             if (managedInstall) return managedInstall;
             const projects = await deps.readProjects?.();
-            // Project Open also records linked checkout paths as Project roots. Only
-            // the exact catalog-bound Git item can distinguish one from a main root.
-            const linkedCheckoutKeys = new Set(items.flatMap(item => {
-                if (item.categoryId !== 'worktrees' || item.retirementKind !== undefined || !item.repositoryRoot || !item.fingerprint) return [];
-                const key = resolveCanonicalAbsolutePath(item.path)?.comparisonKey;
-                return key === undefined ? [] : [key];
-            }));
-            const projectRoots = (projects?.projects ?? []).map(project => project.repositoryRoot).filter(root => {
-                const key = resolveCanonicalAbsolutePath(root)?.comparisonKey;
-                return key === undefined || !linkedCheckoutKeys.has(key);
-            });
+            const projectRoots = projectRootsRequiringCheckoutProtection(projects?.projects?.map(project => project.repositoryRoot) ?? [], items);
             const roots = [...new Set([...projectRoots, ...items.flatMap(item => item.repositoryRoot ? [item.repositoryRoot] : [])])];
             const main = (await Promise.all(roots.map(physicalStoragePathWithoutFollowingLeaf)))
                 .find(repositoryRoot => contains(path, repositoryRoot));
