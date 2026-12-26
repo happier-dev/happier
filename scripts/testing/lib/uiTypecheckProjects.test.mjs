@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import test from 'node:test';
@@ -588,7 +589,8 @@ test('native UI serial checker derives added and removed files while preserving 
     write('package.json', JSON.stringify({ name: 'ui-compiler-input-fixture' }));
     write('app.json', JSON.stringify({ expo: { name: 'Compiler inputs', slug: 'compiler-inputs', experiments: { typedRoutes: false } } }));
     mkdirSync(join(fixtureDir, 'node_modules'), { recursive: true });
-    symlinkSync(join(uiDir, 'node_modules/expo'), join(fixtureDir, 'node_modules/expo'), process.platform === 'win32' ? 'junction' : 'dir');
+    const expoDir = dirname(createRequire(join(uiDir, 'package.json')).resolve('expo/package.json'));
+    symlinkSync(expoDir, join(fixtureDir, 'node_modules/expo'), process.platform === 'win32' ? 'junction' : 'dir');
     write('tsconfig.json', JSON.stringify({ extends: join(uiDir, 'tsconfig.json'),
       compilerOptions: { types: [], paths: {} }, include: ['*.ts'], exclude: ['cache', 'node_modules'] }));
     const names = ['foundation', 'core', 'source', 'test-components', 'test-other'];
@@ -619,10 +621,16 @@ test('native UI serial checker derives added and removed files while preserving 
     assert.equal(added.status, 0, added.stdout + added.stderr);
     assert.deepEqual(names.map(name => readFileSync(join(fixtureDir, `tsconfig.${name}.json`), 'utf8')), authoredConfigs,
       'the public runner must admit new roots without rewriting authored compiler configs');
-    rmSync(join(fixtureDir, 'cache/foundation'), { recursive: true, force: true });
+    const declarationDirs = compiler.nativeCalls().slice(0, names.length).map((args) => {
+      const config = args[args.findIndex((arg) => arg === '--project' || arg === '-p') + 1];
+      return readProject(config, fixtureDir).options.outDir;
+    });
+    const foundationDir = declarationDirs[0];
+    assert.ok(existsSync(join(foundationDir, 'base.d.ts')));
+    rmSync(foundationDir, { recursive: true });
     const rebuilt = compiler.run();
     assert.equal(rebuilt.status, 0, rebuilt.stdout + rebuilt.stderr);
-    assert.ok(readFileSync(join(fixtureDir, 'cache/foundation/base.d.ts'), 'utf8').includes('added'),
+    assert.ok(readFileSync(join(foundationDir, 'base.d.ts'), 'utf8').includes('added'),
       'missing declaration outputs must regenerate despite retained incremental metadata');
     // A rename removes an old generated root and discovers the replacement.
     rmSync(join(fixtureDir, 'added.ts'));
@@ -673,7 +681,7 @@ test('native UI serial checker derives added and removed files while preserving 
     assert.equal(cli.status, 0, cli.stdout + cli.stderr);
     const loaded = cli.stdout.trim().split(/\r?\n/u).map(file => resolve(file.trim()));
     assert.ok(loaded.includes(join(cliDir, 'consumer.test.ts')) && loaded.includes(join(cliDir, 'neighbor.test.ts')));
-    assert.ok(loaded.includes(join(fixtureDir, 'cache/source/entry.d.ts')));
+    assert.ok(loaded.includes(join(declarationDirs[2], 'entry.d.ts')));
     assert.ok(!loaded.includes(join(fixtureDir, 'entry.ts')) && !loaded.includes(join(fixtureDir, 'uiAmbient.d.ts')),
       'the CLI consumer must not recheck UI implementations or import UI globals');
     writeCli('neighbor.test.ts', 'export const neighbor: boolean = 42;\n');

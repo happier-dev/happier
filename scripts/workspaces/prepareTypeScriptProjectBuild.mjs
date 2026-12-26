@@ -5,6 +5,8 @@ import {
 } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 
+import { typecheckCompilerOptions } from './resolveTypeScriptCliInvocation.mjs';
+
 export async function verifyTypeScriptProjectCoverage({ baselinePath, baseline: selectedBaseline, projectPaths, cwd = process.cwd() }) {
   // Retain the compiler API for configuration parsing only. Native TypeScript
   // still owns every semantic diagnostic and declaration emission.
@@ -76,6 +78,7 @@ export function resolveTypeScriptProjectPathFromArgs(args, { cwd = process.cwd()
 
 export function prepareTypeScriptProjectBuild({
   tsconfigPath,
+  compilerOptions: effectiveOptions,
   existsSync = defaultExistsSync,
   readFileSync = defaultReadFileSync,
   rmSync = defaultRmSync,
@@ -92,13 +95,13 @@ export function prepareTypeScriptProjectBuild({
     return;
   }
 
-  const compilerOptions = tsconfig?.compilerOptions;
+  const compilerOptions = effectiveOptions ?? tsconfig?.compilerOptions;
   if (!compilerOptions || typeof compilerOptions !== 'object') {
     return;
   }
 
   const tsconfigDir = dirname(resolvedTsconfigPath);
-  const outDir = resolveMaybeRelativePath(tsconfigDir, compilerOptions.outDir);
+  const outDir = resolveMaybeRelativePath(tsconfigDir, compilerOptions.declarationDir ?? compilerOptions.outDir);
   const tsBuildInfoFile = resolveMaybeRelativePath(tsconfigDir, compilerOptions.tsBuildInfoFile);
   if (!outDir || !tsBuildInfoFile || existsSync(outDir) || !existsSync(tsBuildInfoFile)) {
     return;
@@ -118,5 +121,7 @@ export function prepareTypeScriptProjectBuildFromArgs(args, { cwd = process.cwd(
     return;
   }
 
-  prepareTypeScriptProjectBuild({ tsconfigPath, ...options });
+  const compilerOptions = typecheckCompilerOptions(values, cwd);
+  if (compilerOptions?.noEmit === true) return;
+  prepareTypeScriptProjectBuild({ tsconfigPath, compilerOptions, ...options });
 }

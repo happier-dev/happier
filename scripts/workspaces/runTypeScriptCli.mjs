@@ -298,16 +298,16 @@ if (!projectBatchPath && process.platform !== 'win32'
     let attempted = false;
     for (const project of orderedProjects) {
       if (cancelled) break;
-      // Output paths belong to the authored config; finite projections inherit
-      // them through extends and only replace membership and references.
-      failureStep = 'project-build-preparation';
-      for (const { authoredArgs } of project.producers ?? [project]) prepareTypeScriptProjectBuildFromArgs(authoredArgs, { cwd: process.cwd() });
       // Declaration preparation is a UI workload. Expose its actual project
       // to the existing classifier instead of charging it to the CLI consumer.
       failureStep = 'compiler-resolution';
       const invocation = resolveTypeScriptCliInvocation({ args: (project.producers?.[0] ?? project).args, admissionArgs: project.authoredArgs, repoRoot,
         workspaceDir: process.cwd(), processExecPath: process.execPath, prepareWorkspaceDeclarations: false });
       if (project.producers) { delete invocation.argsSuffix; delete invocation.compilerThreadArgs; } // both belong to one project
+      failureStep = 'project-build-preparation';
+      for (const { args } of project.producers ?? [project]) {
+        prepareTypeScriptProjectBuildFromArgs([...args, ...(invocation.argsSuffix ?? [])], { cwd: process.cwd() });
+      }
       const producer = producers.includes(project);
       failureStep = 'compiler';
       attempted = true;
