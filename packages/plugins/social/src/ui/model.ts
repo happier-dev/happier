@@ -143,11 +143,23 @@ export type SocialReply = Readonly<{
   answered?: boolean;
 }>;
 
+export type SocialInboxReadFailure = Readonly<{
+  scheduledPostId: string;
+  postId: string;
+  postUrl: string;
+  status: 'unavailable';
+  code: string;
+}>;
+
 /** One `replies/inbox` entry: a recorded post and the replies its network returned, or why it could not read them. */
-export type SocialInboxEntry = Readonly<{ scheduledPostId: string; postId: string }> & (
-  | Readonly<{ status: 'available'; replies: readonly Readonly<{ id: string; text: string; author: string }>[] }>
-  | Readonly<{ status: 'unavailable'; code: string }>
-);
+export type SocialInboxEntry =
+  | Readonly<{
+      scheduledPostId: string;
+      postId: string;
+      status: 'available';
+      replies: readonly Readonly<{ id: string; text: string; author: string }>[];
+    }>
+  | SocialInboxReadFailure;
 
 /** What the network itself reports for a post (`published-metrics`): only the counts it has, with when it read them. */
 export type SocialPostMetrics = Readonly<{
@@ -180,6 +192,7 @@ export type SocialPublishedPost = Readonly<{
   metrics: SocialPostMetrics | null;
   site: SocialSiteAttribution;
   replies: readonly SocialReply[];
+  replyReadFailures?: readonly SocialInboxReadFailure[];
   campaign?: string;
   keywordListIds?: readonly string[];
   publicToken?: string;
@@ -366,6 +379,7 @@ export function projectSocialPublished(input: Readonly<{
     const { id, url } = outcome.posts[0];
     const publishedAt = ('publishedAt' in outcome ? outcome.publishedAt : undefined) ?? post.scheduledAt;
     const inboxEntries = replies.get(post.id);
+    const replyReadFailures = inboxEntries?.filter(entry => entry.status === 'unavailable');
     const postTexts = inboxEntries && new Map(outcome.posts.map((entry, index) => [entry.id, post.parts[index]?.text]));
     return [{ id, recordId: post.id, account, parts: post.parts.slice(0, outcome.posts.length), publishedAt, url,
       metrics: null, site,
@@ -375,6 +389,7 @@ export function projectSocialPublished(input: Readonly<{
         return entry.replies.map(reply => ({ id: reply.id, postId: entry.postId, author: { name: reply.author, handle: '' },
           text: reply.text, at: publishedAt, ...(postText === undefined ? {} : { postText }) }));
       }),
+      ...(replyReadFailures?.length ? { replyReadFailures } : {}),
       ...(post.campaign === undefined ? {} : { campaign: post.campaign }),
       ...(post.keywordListIds === undefined ? {} : { keywordListIds: post.keywordListIds }),
       ...(post.publicToken === undefined ? {} : { publicToken: post.publicToken }) }];

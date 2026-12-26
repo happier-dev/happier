@@ -12,6 +12,7 @@ import { socialDraft } from '../drafts.js';
 import { attachment, closed, text, type ScheduledCalendarRange } from '../postRecords.js';
 import { readSitePage, type SocialSeoSite } from '../siteSelection.js';
 import { hostedSecretPurpose, nativeProviders } from '../providerRegistry.js';
+import type { Replies } from '../providers/contract.js';
 import { postingAccountProfiles } from '../providerProtocol.js';
 import {
   accountKey, projectSocialQueue, type SocialAccountFacts, type SocialInboxEntry, type SocialOptionalPlugin, type SocialOutcome, type SocialPartFacts, type SocialProviderFacts,
@@ -27,6 +28,18 @@ export function providerOperand(account: HistoryRow['account']): ProviderOperand
 }
 
 export const socialRef = (localId: string) => ({ pluginId: SOCIAL_PLUGIN_ID, localId });
+
+export async function readPublishedReplies(
+  host: PluginUiHostApi,
+  account: HistoryRow['account'],
+  postId: string,
+  signal?: AbortSignal,
+  cursor?: string,
+): Promise<Replies> {
+  return await host.executeAction(socialRef(SOCIAL_ACTIONS.repliesList), {
+    ...providerOperand(account), postId, ...(cursor ? { cursor } : {}),
+  }, { signal, machineAvailability: 'current' }) as Replies;
+}
 
 export type HostedCredentialChoice = Readonly<{ resourceId: string; revision: number; displayName: string;
   source: 'standalone' | 'qualified_connected_account' }>;

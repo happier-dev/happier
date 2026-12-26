@@ -4,7 +4,7 @@ import { Action, Button, ErrorState, Item, ItemGroup, LoadingState, Row, Stack, 
 import { SOCIAL_ACTIONS } from '../../actionIds.js';
 import type { Replies } from '../../providers/contract.js';
 import type { SocialAccountFacts } from '../model.js';
-import { providerOperand, socialRef, useSocialRead } from '../surfaceData.js';
+import { providerOperand, readPublishedReplies, socialRef, useSocialRead } from '../surfaceData.js';
 
 export function PublishedReplies({ host, account: connectedAccount, postId }: { host: PluginUiHostApi; account: SocialAccountFacts; postId: string }) {
   const t = usePluginTranslation();
@@ -14,9 +14,7 @@ export function PublishedReplies({ host, account: connectedAccount, postId }: { 
   const readable = constraints?.replyReadSupported !== false;
   const read = useCallback(async (host: PluginUiHostApi, signal?: AbortSignal, cursor?: string) => {
     if (!readable) return { items: [], nextCursor: null };
-    return await host.executeAction(socialRef(SOCIAL_ACTIONS.repliesList), {
-      ...providerOperand({ service: service ?? socialRef(network), accountId }), postId, ...(cursor ? { cursor } : {}),
-    }, { signal, machineAvailability: 'current' }) as Replies;
+    return readPublishedReplies(host, { service: service ?? socialRef(network), accountId }, postId, signal, cursor);
   }, [service, network, accountId, postId, readable]);
   const [first, reload] = useSocialRead(host, read);
   const [more, setMore] = useState<{ first: typeof first; page: Replies }>();

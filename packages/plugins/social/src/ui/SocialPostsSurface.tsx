@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import {
   Action, Button, defineUiSurface, ErrorState, isPluginActionConfirmationDeclined, LoadingState, Text,
@@ -8,7 +9,7 @@ import {
 import { SOCIAL_ACTIONS, SOCIAL_SETTINGS_PAGE } from '../actionIds.js';
 import { draftInput, findUnboundMedia, resolveDraft } from '../postDraft.js';
 import { exactComposeAccount, nextSlotResult, publishComposeInput, publishComposeResult, scheduleComposeResult, type PublishComposeInput } from '../composePublication.js';
-import { accountKey, projectSocialPublished, type SocialInboxEntry, type SocialQueuedPost } from './model.js';
+import { accountKey, projectSocialPublished, type SocialInboxEntry, type SocialInboxReadFailure, type SocialPublishedPost, type SocialQueuedPost } from './model.js';
 import { CampaignSiteVisits } from './posts/CampaignSiteVisits.js';
 import { PublishedMetrics } from './posts/PublishedMetrics.js';
 import { renderNetworkMark } from './posts/postWords.js';
@@ -19,7 +20,7 @@ import { PublishedReplies } from './posts/PublishedReplies.js';
 import { SOCIAL_POSTS_TABS, SocialPostsPage, type SocialPostsTab } from './posts/SocialPostsPage.js';
 import { recordedPublicationTime, scheduledCopyUpdateReceipt, type StoredAttachment } from '../postRecords.js';
 import {
-  DESIGN_HOME_SURFACE, GROWTH_SURFACE, automationProject, projectSocialReadRecovery, providerOperand, readHostedCredentials, readRepliesInbox, readSeoSites, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialDrafts, useSocialRead,
+  DESIGN_HOME_SURFACE, GROWTH_SURFACE, automationProject, projectSocialReadRecovery, providerOperand, readHostedCredentials, readPublishedReplies, readRepliesInbox, readSeoSites, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialDrafts, useSocialRead,
   type HistoryRow, type HostedCredentialChoice, type RepliesInboxPage,
 } from './surfaceData.js';
 
@@ -174,6 +175,24 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     if (inbox.loaded && inbox.nextCursor) loadInboxPage(inbox.nextCursor, true);
     else loadInboxPage(null, false);
   }, [inbox.loaded, inbox.nextCursor, loadInboxPage]);
+
+  async function recoverInboxReplyRead(post: SocialPublishedPost, failure: SocialInboxReadFailure) {
+    const account = { service: post.account.service ?? socialRef(post.account.network), accountId: post.account.id };
+    let replacement: SocialInboxEntry;
+    try {
+      if (failure.code === 'reconnect_required') {
+        const result = await hostApi.openConnectedAccounts(account);
+        reloadAccounts();
+        if (result?.kind !== 'connected') return;
+      }
+      const { items } = await readPublishedReplies(hostApi, account, failure.postId);
+      replacement = { scheduledPostId: failure.scheduledPostId, postId: failure.postId, status: 'available', replies: items };
+    } catch (error) {
+      if (!isPluginError(error) || error.code === failure.code) return;
+      replacement = { ...failure, code: error.code };
+    }
+    setInbox(current => ({ ...current, items: current.items.map(item => item === failure ? replacement : item) }));
+  }
 
   const [scheduleSitesRequested, setScheduleSitesRequested] = useState(false);
   const needSites = plugins?.seo === 'available' && scheduleSitesRequested;
@@ -399,6 +418,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     queue={queue}
     published={published}
     replyPublications={inboxPublications}
+    recoverReplyRead={recoverInboxReplyRead}
     onComposerChange={setComposerOpen}
     clock={clock}
     networkMark={renderNetworkMark}

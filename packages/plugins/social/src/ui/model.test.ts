@@ -394,7 +394,7 @@ describe('replies gathered from the inbox', () => {
       parts: post!.parts, scheduledAt: post!.publishedAt, outcome: { status: 'published' as const, posts: [{ id: post!.id, url: post!.url }] } };
     const [published] = projectSocialPublished({ posts: [record], accounts: ACCOUNTS, replies: [
       { scheduledPostId: post!.recordId, postId: post!.id, status: 'available', replies: [{ id: 'c1', author: 'Morgan', text: 'Looks good' }] },
-      { scheduledPostId: post!.recordId, postId: post!.id, status: 'unavailable', code: 'unsupported_by_provider' },
+      { scheduledPostId: post!.recordId, postId: post!.id, postUrl: post!.url, status: 'unavailable', code: 'unsupported_by_provider' },
       { scheduledPostId: 'other', postId: 'elsewhere', status: 'available', replies: [{ id: 'c2', author: 'Kai', text: 'Not this one' }] },
     ] });
     expect(published!.replies.map((reply) => [reply.id, reply.postId, reply.author.name, reply.text, reply.answered])).toEqual([

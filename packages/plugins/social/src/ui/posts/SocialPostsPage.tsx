@@ -5,6 +5,7 @@ import {
   Collection,
   ContentInset,
   EmptyState,
+  ErrorState,
   HappierStatusDot,
   LoadingState,
   PageHeader,
@@ -40,6 +41,7 @@ import {
   type SocialCondition,
   type SocialCalendarEntry,
   type SocialFilterFieldId,
+  type SocialInboxReadFailure,
   type SocialOptionalPlugin,
   type SocialPartFacts,
   type SocialPublishedPost,
@@ -84,6 +86,7 @@ export type SocialPostsPageProps = Readonly<{
   queue: readonly SocialQueuedPost[];
   published: readonly SocialPublishedPost[];
   replyPublications?: readonly SocialPublishedPost[];
+  recoverReplyRead?: (post: SocialPublishedPost, failure: SocialInboxReadFailure) => Promise<void>;
   clock: SocialClock;
   intents: SocialPostIntents;
   renderScheduledContext?: (post: SocialQueuedPost) => ReactNode;
@@ -855,12 +858,14 @@ function RepliesTab(props: TabProps): ReactElement {
     props.conditions,
     props.onConditions,
   );
+  const publications = props.replyPublications ?? props.published;
   const entries = useMemo(
-    () =>
-      (props.replyPublications ?? props.published).flatMap((post) =>
-        post.replies.map((reply) => ({ reply, post })),
-      ),
-    [props.published, props.replyPublications],
+    () => publications.flatMap(post => post.replies.map(reply => ({ reply, post }))),
+    [publications],
+  );
+  const readFailures = useMemo(
+    () => publications.flatMap(post => (post.replyReadFailures ?? []).map(failure => ({ post, failure }))),
+    [publications],
   );
   const matches = useCallback(
     (entry: ReplyEntry) =>
@@ -926,7 +931,7 @@ function RepliesTab(props: TabProps): ReactElement {
     () => new Map(entries.map((entry) => [replyEntryKey(entry), entry])),
     [entries],
   );
-  if (entries.length === 0 && props.repliesPaging?.loading) {
+  if (entries.length === 0 && readFailures.length === 0 && props.repliesPaging?.loading) {
     return <LoadingState title={t('plugins.social.replies.loading', 'Reading replies')} />;
   }
   const loadMoreButton = props.repliesPaging?.hasMore ? (
@@ -975,7 +980,7 @@ function RepliesTab(props: TabProps): ReactElement {
             />
           );
         }}
-        empty={
+        empty={readFailures.length === 0 ? (
           <SurfaceState
             kind="empty"
             placement="start"
@@ -986,8 +991,22 @@ function RepliesTab(props: TabProps): ReactElement {
             )}
             testID="social.replies.empty"
           />
-        }
+        ) : null}
       />
+      {readFailures.map(({ post, failure }) => {
+        const key = JSON.stringify([post.recordId, failure.postId]);
+        if (failure.code === 'unsupported_by_provider') {
+          return <ErrorState key={key} layout="line" kind="unavailable"
+            title={t('plugins.social.replies.scope', 'This connection cannot read comments. Open the post to see the conversation.')}
+            action={<Button title={failure.postUrl} variant="plain" size="small" onPress={() => intents.openLink(failure.postUrl)} />} />;
+        }
+        const recover = props.recoverReplyRead;
+        return <ErrorState key={key} layout="line"
+          title={t('plugins.social.replies.error', 'Could not load replies')}
+          description={failure.postUrl}
+          onRetry={recover ? () => recover(post, failure) : undefined}
+          retryLabel={failure.code === 'reconnect_required' ? t('plugins.social.settings.reconnect', 'Reconnect') : undefined} />;
+      })}
       {loadMoreButton}
     </Stack>
   );

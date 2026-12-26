@@ -2699,7 +2699,8 @@ describe('Growth: Social live published posts', () => {
     automation: { automationId: 'a-1', enabled: false, missedSchedules: [], project: { machineId: 'machine-1', directory: '/work/lumen' } } };
 
   async function livePublished(actions: Readonly<Record<string, (input: unknown) => unknown>>, analytics = false, launchInput?: JsonValue,
-    openSideChat?: PluginUiTestkitHostHandlers['openSideChat']) {
+    openSideChat?: PluginUiTestkitHostHandlers['openSideChat'],
+    recoveryHandlers?: Pick<PluginUiTestkitHostHandlers, 'openConnectedAccounts' | 'openExternalLink'>) {
     const { default: surface } = await import('./SocialPostsSurface.js');
     return mountNative(surface, {
       executeAction: ({ action, input }) => {
@@ -2718,6 +2719,7 @@ describe('Growth: Social live published posts', () => {
         return null;
       },
       ...(openSideChat ? { openSideChat } : {}),
+      ...recoveryHandlers,
     }, launchInput, undefined, createSurfaceContextFixture({
       locale: 'en-US', platform: 'web', accountScope: { serverId: 'social-test-home', accountId: nativeAccount.accountId },
     }));
@@ -2837,6 +2839,51 @@ describe('Growth: Social live published posts', () => {
     expect(listReplies).toHaveBeenLastCalledWith(expect.objectContaining({ postId: 'thread-part-two', cursor: 'thread-continuation' }));
     expect(byTestId('social.published.detail.thread-root')?.textContent).toContain('Reply from the next page');
   });
+
+  it.each(['reconnect_required', 'provider_rejected', 'unsupported_by_provider'] as const)(
+    'shows Inbox recovery for %s alongside the replies it could read', async code => {
+      const firstUrl = sent.outcome.posts[0]!.url;
+      const secondUrl = 'https://x.com/alice/status/thread-second';
+      const hasReplies = code !== 'reconnect_required';
+      const publication = { ...sent, parts: [{ text: 'Unread part' }, { text: 'Readable part' }],
+        outcome: { ...sent.outcome, posts: [...sent.outcome.posts, { id: 'thread-second', url: secondUrl }] } };
+      const listReplies = vi.fn(() => ({
+        items: [{ id: 'recovered', author: 'Back Online', text: 'Recovered reply' }], nextCursor: null,
+      }));
+      const openConnectedAccounts = vi.fn();
+      const openExternalLink = vi.fn();
+      const page = await livePublished({
+        [SOCIAL_ACTIONS.repliesInbox]: () => ({ publications: [publication], items: [
+          { scheduledPostId: sent.id, account: nativeAccount, postId: 'tweet', postUrl: firstUrl,
+            status: 'unavailable', code },
+          { scheduledPostId: sent.id, account: nativeAccount, postId: 'thread-second', postUrl: secondUrl,
+            status: 'available', replies: hasReplies ? [{ id: 'visible', author: 'Already Read', text: 'Visible reply' }] : [],
+            nextCursor: null },
+        ], nextCursor: null }),
+        [SOCIAL_ACTIONS.repliesList]: listReplies,
+      }, false, { view: 'replies' }, undefined, { openConnectedAccounts, openExternalLink });
+      await page.getByRole('tab', { name: 'Replies', state: { selected: true } });
+      if (hasReplies) {
+        await vi.waitFor(() => expect(byTestId('social.reply.visible')?.textContent).toContain('Visible reply'));
+      } else {
+        expect(byTestId('social.replies.empty')).toBeNull();
+      }
+      if (code === 'reconnect_required') {
+        await page.press(await page.getByRole('button', { name: 'Reconnect' }));
+        expect(openConnectedAccounts).toHaveBeenCalledWith(expect.objectContaining({ request: nativeAccount }));
+      } else if (code === 'unsupported_by_provider') {
+        expect(document.body.textContent).toContain('This connection cannot read comments.');
+        await page.press(await page.getByRole('button', { name: firstUrl }));
+        expect(openExternalLink).toHaveBeenCalledWith(expect.objectContaining({ url: firstUrl }));
+        expect(listReplies).not.toHaveBeenCalled();
+      } else {
+        await page.press(await page.getByRole('button', { name: 'Retry' }));
+        expect(listReplies).toHaveBeenCalledExactlyOnceWith({ account: nativeAccount, postId: 'tweet' });
+        await vi.waitFor(() => expect(byTestId('social.reply.recovered')?.textContent).toContain('Recovered reply'));
+        expect(byTestId('social.reply.visible')?.textContent).toContain('Visible reply');
+      }
+    },
+  );
 
   it('fills the Replies tab lazily from the reply inbox, avoids fetching on Queue, and loads continuation pages on request', async () => {
     const reads: unknown[] = [];
