@@ -145,7 +145,7 @@ describe("Automation current transport and retained 0.2 data", () => {
                 definitionEnvelope: JSON.stringify({ t: "plain", v: { defaultApprovalProfileId: "builtin:external_restricted" } }) } },
         } });
         const signIn = (accountId: string, kind: "account" | "terminal") =>
-            createAccountTokenForTests(accountId, { kind, authority: AUTH_TOKEN_KIND_AUTHORITIES[kind], signIn: "new" });
+            createAccountTokenForTests(accountId, { kind, authority: kind === "account" ? "present_user" : "account_automation", signIn: "new" });
         const [app, command, other] = [await signIn(account.id, "account"), await signIn(account.id, "terminal"), await signIn(somebodyElse.id, "account")];
         const elsewhere = await auth.createToken(account.id, { otherComputer: { v: 1, machineId: "another-persons-computer" } },
             { kind: "terminal", authority: AUTH_TOKEN_KIND_AUTHORITIES.terminal, signIn: "new" });

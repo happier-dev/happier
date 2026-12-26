@@ -60,7 +60,7 @@ describe('Automation HTTP transport', () => {
     const address = await server.listen({ host: '127.0.0.1', port: 0 });
     try {
       const actions = createCliWorkflowTriggerActions({ credentials: { token: 'test-token', encryption: null }, serverHttpBaseUrl: address,
-        resolveWorkflow: async () => null });
+        resolveWorkflow: async () => { throw new Error('Run now needs no Workflow'); } });
       await expect(actions.runNow({ automationId: 'trigger-set' }, caller as Parameters<typeof actions.runNow>[1])).rejects.toBeDefined();
       expect(authorities).toEqual([ceiling]);
     } finally { await server.close(); }
