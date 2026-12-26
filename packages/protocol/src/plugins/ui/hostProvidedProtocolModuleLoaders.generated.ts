@@ -3758,6 +3758,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/workflows/workflowRunDataKeyV1': () => require('@happier-dev/protocol/workflows/workflowRunDataKeyV1'),
     '@happier-dev/protocol/workflows/workflowRunDisplayMetadataV1': () => require('@happier-dev/protocol/workflows/workflowRunDisplayMetadataV1'),
     '@happier-dev/protocol/workflows/workflowRunKeyV1': () => require('@happier-dev/protocol/workflows/workflowRunKeyV1'),
+    '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1': () => require('@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1'),
     '@happier-dev/protocol/workflows/workflowRunProvidersV1': () => require('@happier-dev/protocol/workflows/workflowRunProvidersV1'),
     '@happier-dev/protocol/workflows/workflowRunSignInsV1': () => require('@happier-dev/protocol/workflows/workflowRunSignInsV1'),
     '@happier-dev/protocol/workflows/workflowRunSourcesV1': () => require('@happier-dev/protocol/workflows/workflowRunSourcesV1'),
