@@ -170,6 +170,36 @@ describe('composed connected-service pool recovery (synthetic boundaries)', () =
     await expectSettledAfterProviderOutput(fixture);
   });
 
+  it('continues every parked session as soon as the user switches the pool to a usable account', async () => {
+    const fixture = await setup({ allExhausted: true });
+    await fixture.fail();
+    const [waiting] = fixture.scheduler().hydratePassive();
+    expect(waiting).toMatchObject({ status: 'waiting', nextRetryAtMs: fixture.resetAt });
+
+    fixture.reopenMember('B');
+    await advanceClock(60_000);
+    expect(fixture.prompts).toEqual([]);
+    await fixture.switchManually('B');
+    await vi.waitFor(() => expect(fixture.prompts.map(prompt => prompt.sessionId).sort(), JSON.stringify({
+      results: fixture.results.slice(-1), intents: fixture.scheduler().hydratePassive() }))
+      .toEqual(fixture.sessions.map(session => session.happySessionId).sort()),
+    { timeout: 5_000, interval: 20 });
+    expect(Date.now()).toBeLessThan(fixture.resetAt);
+    expect(fixture.group().activeProfileId).toBe('B');
+    await expectSettledAfterProviderOutput(fixture);
+  });
+
+  it('leaves a parked session waiting when the pool re-applies the account that failed', async () => {
+    const fixture = await setup({ allExhausted: true });
+    await fixture.fail();
+    const [waiting] = fixture.scheduler().hydratePassive();
+    const resultCount = fixture.results.length;
+    await fixture.switchManually(fixture.failedProfile);
+    await advanceClock(1_000);
+    expect(fixture.results).toHaveLength(resultCount);
+    expect(fixture.scheduler().hydratePassive()[0]).toEqual(waiting);
+  });
+
   it('records a missing usage limiter on Check limit now without extending the original wait', async () => {
     const fixture = await setup({ allExhausted: true, failedResetsFirst: true });
     await fixture.fail();

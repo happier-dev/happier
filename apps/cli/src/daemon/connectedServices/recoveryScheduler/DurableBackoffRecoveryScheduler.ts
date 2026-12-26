@@ -502,6 +502,11 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     return cancelled;
   }
 
+  /** The current intents that `wakeMatching` considers. */
+  list(): ReadonlyArray<TIntent> {
+    return this.readAllEntries().flatMap(([, value]) => this.deps.normalizeIntent(value) ?? []);
+  }
+
   /** Wake matching local intents through the same claim and settlement path as a targeted wake. */
   async wakeMatching(input: Readonly<{
     reason: string;

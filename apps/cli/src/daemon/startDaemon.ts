@@ -507,7 +507,7 @@ import { persistExplicitSessionStopUsageLimitRecoveryCancellation } from '@/sess
 import { UsageLimitRecoveryScheduler } from './connectedServices/usageLimitRecovery/UsageLimitRecoveryScheduler';
 import { createInactiveUsageLimitRecoveryCheckOwner } from './connectedServices/usageLimitRecovery/inactiveUsageLimitRecoveryCheckOwner';
 import { resolveInactiveUsageLimitRecoverySchedulerResult } from './connectedServices/usageLimitRecovery/resolveInactiveUsageLimitRecoverySchedulerResult';
-import { readQuotaRecoveryTrigger } from './connectedServices/usageLimitRecovery/selectEarlyQuotaRecovery';
+import { listQuotaUsablePoolMembers, readQuotaRecoveryTrigger } from './connectedServices/usageLimitRecovery/selectEarlyQuotaRecovery';
 import { readUsageLimitIssueFingerprintAgentId } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFingerprintAgentId';
 import { resolveUsageLimitRecoveryFeatureEnabled } from '@/features/usageLimitRecoveryFeatureGate';
 import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
@@ -1935,6 +1935,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       let connectedServiceQuotaRuntime: ConnectedServiceQuotasCoordinator | null = null;
       const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
       const connectedServiceRuntimeQuotaSnapshots = new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore();
+      let wakeParkedRecoveryAfterPoolSwitch: (input: Parameters<RuntimeAuthRecoveryScheduler['wakeAfterPoolSwitch']>[0]) => void = () => {};
       let onQuotaRecoveryObservation: NonNullable<Parameters<typeof createProviderAccountUsageStore>[0]>['onSnapshotAdvanced'];
       const providerAccountUsageStore = createProviderAccountUsageStore({
         onSnapshotAdvanced: (previous, current) => onQuotaRecoveryObservation?.(previous, current),
@@ -6952,6 +6953,12 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         const logEarlyQuotaRecoveryError = (error: unknown) => {
           logger.warn('[DAEMON RUN] Early quota recovery could not progress', serializeAxiosErrorForLog(error));
         };
+        wakeParkedRecoveryAfterPoolSwitch = (input) => {
+          void (async () => {
+            if (shutdownInitiated || !await resolveUsageLimitRecoveryFeatureEnabled()) return;
+            await runtimeAuthRecoveryScheduler?.wakeAfterPoolSwitch(input);
+          })().catch(logEarlyQuotaRecoveryError);
+        };
         onQuotaRecoveryObservation = (previous, snapshot) => {
           const isAvailable = () => !shutdownInitiated && daemonServerWorkOnline && !connectedServiceQuotaProducersQuiesced;
           if (!isAvailable()) return;
@@ -6960,6 +6967,17 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           void (async () => {
             if (!await resolveUsageLimitRecoveryFeatureEnabled() || !isAvailable()) return;
             const provider = resolveAgentIdFromFlavor(snapshot.providerId);
+            const usableMembersByPool = new Map<string, readonly string[]>();
+            await Promise.all((runtimeAuthRecoveryScheduler?.listParkedUsageLimitPools() ?? []).map(async (pool) => {
+              const serviceId = ConnectedServiceIdSchema.safeParse(pool.serviceId);
+              if (!serviceId.success) return;
+              const group = await api.getConnectedServiceAuthGroup({ serviceId: serviceId.data, groupId: pool.groupId })
+                .catch((error) => { logEarlyQuotaRecoveryError(error); return null; });
+              if (!group) return;
+              usableMembersByPool.set(JSON.stringify([pool.serviceId, pool.groupId]),
+                listQuotaUsablePoolMembers({ group, snapshot, accountUsageStore: providerAccountUsageStore }));
+            }));
+            if (!isAvailable()) return;
             await Promise.all([
               inactiveUsageLimitRecoveryScheduler.wakeMatchingQuotaRecoveries({
                 fetchedAtMs: snapshot.fetchedAtMs,
@@ -6998,6 +7016,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   return !linked || linked.recordId === snapshot.recordId;
                 },
                 matchesAllowance,
+                matchesRecoveredPoolMember: ({ serviceId, groupId, profileId }) => {
+                  const members = usableMembersByPool.get(JSON.stringify([serviceId, groupId])) ?? [];
+                  // The failed account itself is matched by its exact source and allowance above.
+                  return members.length > 0 && !members.some(member => member === profileId);
+                },
               }),
             ]);
           })().catch(logEarlyQuotaRecoveryError);
@@ -8563,7 +8586,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           profileId: input.target.profileId,
           generation: input.target.generation,
         };
-        await connectedServiceContinuationApplicationCorrelation.settle(
+        const continued = await connectedServiceContinuationApplicationCorrelation.settle(
           correlationKey,
           async (correlatedContinuation) => {
             const normalizedBindings = {
@@ -8598,6 +8621,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             });
           },
         );
+        // No recovery asked for this switch (the user made it, or another session did). A session still
+        // parked on the previous account resumes through its own recovery, outside this application:
+        // that recovery may apply a generation itself.
+        if (!continued) wakeParkedRecoveryAfterPoolSwitch(input);
       };
 
       connectedServiceAuthGroupGenerationConsumer = new ConnectedServiceAuthGroupGenerationConsumer({

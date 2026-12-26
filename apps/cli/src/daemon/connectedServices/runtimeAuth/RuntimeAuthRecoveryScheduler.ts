@@ -1148,6 +1148,22 @@ function mergeRuntimeAuthRecoveryWakeWrite(input: Readonly<{
   };
 }
 
+/** A usage-limit wait that may end before its reset. A user who turned continuation off keeps the wait. */
+function isParkedUsageLimitIntent(intent: RuntimeAuthRecoveryIntent): boolean {
+  return intent.status === 'waiting' && Boolean(intent.attemptId)
+    && intent.classification.kind === 'usage_limit' && intent.resumePromptMode !== 'off';
+}
+
+/**
+ * A parked wait that another member of the pool can end. Without a deadline the first attempt still
+ * runs: it probes and switches the pool itself, so those events must not start it a second time.
+ */
+function isParkedPoolIntent(
+  intent: RuntimeAuthRecoveryIntent,
+): intent is RuntimeAuthRecoveryIntent & Readonly<{ groupId: string }> {
+  return intent.groupId !== null && intent.nextRetryAtMs !== null && isParkedUsageLimitIntent(intent);
+}
+
 function isRuntimeAuthDurableWaitIntent(intent: RuntimeAuthRecoveryIntent): boolean {
   return intent.lastError === 'no_eligible_member'
     || intent.lastError === 'quota_proof_unavailable'
@@ -1918,21 +1934,51 @@ export class RuntimeAuthRecoveryScheduler {
     matchesSource: (classification: ConnectedServiceRuntimeFailureClassification) => boolean;
     matchesProfile?: (classification: ConnectedServiceRuntimeFailureClassification) => boolean;
     matchesAllowance: (providerLimitId: string | null) => boolean;
+    /** The observed account serves another member of the failed member's pool and now has quota there. */
+    matchesRecoveredPoolMember?: (classification: ConnectedServiceRuntimeFailureClassification) => boolean;
   }>): Promise<void> {
     await this.scheduler.wakeMatching({
       reason: 'quota_observed',
       matches: (intent) => {
         const source = intent.classification;
         const sourceOrganizationId = source.sourceProviderOrganizationId ?? null;
-        if (intent.status !== 'waiting' || !intent.attemptId || source.kind !== 'usage_limit'
-          || intent.resumePromptMode === 'off' || input.fetchedAtMs <= intent.armedAtMs
-          || !input.matchesAllowance(source.providerLimitId ?? null)) return false;
+        if (!isParkedUsageLimitIntent(intent) || input.fetchedAtMs <= intent.armedAtMs) return false;
+        if (isParkedPoolIntent(intent) && input.matchesRecoveredPoolMember?.(source)) return true;
+        if (!input.matchesAllowance(source.providerLimitId ?? null)) return false;
         if (intent.groupId === null) return Boolean(this.deps.continueAfterUsageLimitReset && input.matchesProfile?.(source));
         return input.providerAccountId !== null && source.sourceProviderAccountId === input.providerAccountId
           && sourceOrganizationId === input.providerOrganizationId
           && (source.quotaScope !== 'organization' || sourceOrganizationId !== null)
           && input.matchesSource(source);
       },
+      isSameAttempt: (observed, current) => observed.attemptId === current.attemptId,
+    });
+  }
+
+  /** Pools with a session that waits for quota; another member of the pool can end that wait. */
+  listParkedUsageLimitPools(): ReadonlyArray<Readonly<{ serviceId: string; groupId: string }>> {
+    const pools = new Map<string, Readonly<{ serviceId: string; groupId: string }>>();
+    for (const intent of this.scheduler.list()) {
+      if (!isParkedPoolIntent(intent)) continue;
+      const pool = { serviceId: intent.serviceId, groupId: intent.groupId };
+      pools.set(JSON.stringify([pool.serviceId, pool.groupId]), pool);
+    }
+    return [...pools.values()];
+  }
+
+  /**
+   * The session now runs on another account of its pool, for example because the user switched it.
+   * The wait for the failed account is over, so its recovery owner decides again now.
+   */
+  async wakeAfterPoolSwitch(input: Readonly<{
+    sessionId: string;
+    target: Readonly<{ serviceId: string; groupId: string; profileId: string }>;
+  }>): Promise<void> {
+    await this.scheduler.wakeMatching({
+      reason: 'pool_switched',
+      matches: (intent, sessionId) => sessionId === input.sessionId && isParkedPoolIntent(intent)
+        && intent.serviceId === input.target.serviceId && intent.groupId === input.target.groupId
+        && intent.profileId !== input.target.profileId,
       isSameAttempt: (observed, current) => observed.attemptId === current.attemptId,
     });
   }

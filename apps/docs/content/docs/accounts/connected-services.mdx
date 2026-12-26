@@ -627,6 +627,10 @@ When a session does hit a wall, what happens next is configurable:
 When it resumes, it can send Happier's standard continuation prompt, a prompt
 you write, or nothing at all.
 
+In development source, a waiting session does not always wait for the reset. It
+checks again as soon as another account in the pool has quota, or when you switch
+the pool to another account yourself.
+
 ### Freshness
 
 Quota snapshots older than **five minutes** are re-probed before a turn. By
