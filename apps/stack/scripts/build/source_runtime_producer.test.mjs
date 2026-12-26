@@ -153,7 +153,7 @@ for (const recover of [false, true]) {
   test(recover ? 'dev daemon recovery launches the selected source across checkout edits without building a replacement'
     : 'a failed daemon launch reclaims the old bundle after the runtime launch pin moves',
   { skip: process.platform !== 'linux' }, async t => {
-    const { fixture, native, repoDir, entry, env: producerEnv } = await createProducerFixture(t);
+    const { fixture, native, repoDir, entry, env: producerEnv, stacks } = await createProducerFixture(t);
     const env = {
       ...sanitizeStackTestRunnerEnv(producerEnv, { isolatedStackRoot: fixture.root, repoDir }),
       HAPPIER_STACK_MIGRATE_CREDENTIALS: '0',
@@ -174,10 +174,14 @@ for (const recover of [false, true]) {
     const prior = await native.build({ ...sourceRuntimeOptions, component: 'daemon', env });
     await writeFile(runtimeStatePath, JSON.stringify({ ...await startRunningStackOwner(t, stackBaseDir),
       sourceRuntimeLaunch: { entrypoint: prior.entrypoint, cliDir: prior.cliDir } }));
+    // The newest bundle and the one before it always stay, so only the launch
+    // pin can hold a third one.
+    await writeFile(entry, daemon('between'));
+    await native.build({ ...sourceRuntimeOptions, stackBaseDir: stacks[1], component: 'daemon', env });
     await writeFile(entry, daemon('current'));
     const result = await startDevDaemon({ startDaemon: true, restart: !recover, preserveExistingRunning: recover,
       stackName: 'repo-producer', cliHomeDir: join(stackBaseDir, 'cli'), internalServerUrl: 'http://127.0.0.1:1',
-      runtimeStatePath, env, sourceRuntimeOptions }, {
+      publicServerUrl: 'http://happier.localhost:1', runtimeStatePath, env, sourceRuntimeOptions }, {
       prepareDevDaemonSourceRuntimeImpl: options => prepareDevDaemonSourceRuntime(options, { buildSourceRuntimeBundleImpl: native.build }),
     });
     assert.deepEqual(result, { started: false, reason: 'daemon-start-failed' });
@@ -185,7 +189,7 @@ for (const recover of [false, true]) {
     const { sourceRuntimeLaunch } = JSON.parse(await readFile(runtimeStatePath, 'utf8'));
     assert.ok(existsSync(sourceRuntimeLaunch.entrypoint), 'the selected graph is available to recovery');
     assert.equal(existsSync(prior.entrypoint), recover, 'only a superseded graph is retired at settlement');
-    assert.equal((await readdir(fixture.path('stacks/source-bundles'))).filter(name => name.startsWith('runtime-')).length, 1);
+    assert.equal((await readdir(fixture.path('stacks/source-bundles'))).filter(name => name.startsWith('runtime-')).length, 2);
   });
 }
 
@@ -381,7 +385,7 @@ test('an explicit-cutoff remote server start prepares without a last-green captu
   const args = execFileSync('/bin/bash', ['-c', `set -- ${startArgs}; printf '%s\\n' "$@"`], { encoding: 'utf8' }).trim().split('\n');
   let capture;
   await native.prepareReload({ repoDir, stackName: 'qa-one', stackBaseDir: stacks[0], onHost: true, args,
-    env: { ...env, HAPPIER_STACK_DAEMON: '0', HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light' },
+    env: { ...env, HAPPIER_STACK_SOURCE_TREES: '0', HAPPIER_STACK_DAEMON: '0', HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light' },
     onPrepared({ sourceCaptures }) { capture = sourceCaptures.server; } });
   assert.ok(Date.parse(capture.capturedAt) >= Date.parse(sourceCapturedAfter));
 });
@@ -998,7 +1002,7 @@ test('a plain reload adopts the latest built revision after HEAD moves; --rev=HE
   const reload = async args => {
     let capture;
     await native.prepareReload({ repoDir, stackName: 'qa-one', stackBaseDir: stacks[0], onHost: true,
-      args: ['--no-ui', '--no-server', ...args], env: { ...env, HAPPIER_STACK_DAEMON: '1', HAPPIER_SERVER_URL: 'http://127.0.0.1:45454' },
+      args: ['--no-ui', '--no-server', ...args], env: { ...env, HAPPIER_STACK_SOURCE_TREES: '0', HAPPIER_STACK_DAEMON: '1', HAPPIER_SERVER_URL: 'http://127.0.0.1:45454' },
       onPrepared({ sourceCaptures }) { capture = sourceCaptures.daemon; } });
     return capture;
   };
