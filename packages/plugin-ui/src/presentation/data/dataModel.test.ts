@@ -63,6 +63,7 @@ describe('shared data presentation rules', () => {
     expect(formatHappierDataShare(0.001, 'en-US')).toBe('<1%');
     expect(formatHappierDataShare(0.009, 'en-US')).toBe('<1%');
     expect(formatHappierDataShare(0.01, 'en-US')).toBe('1%');
+    expect(formatHappierDataShare(0.9997, 'en-US')).toBe('>99%');
     expect(formatHappierDataShare(1, 'en-US')).toBe('100%');
     // A popover's exact share is the share's precision, never the ratio's float noise.
     expect(formatHappierDataExactShare(321_623_614 / 321_690_778, 'en-US')).toBe('99.98%');

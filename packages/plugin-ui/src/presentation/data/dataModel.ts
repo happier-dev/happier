@@ -1,3 +1,4 @@
+import { formatUsageSharePercent } from '@happier-dev/protocol/usage/usageFormatting';
 import { resolveHappierCollectionTableColumns } from '../collection/collectionTable.js';
 import { HAPPIER_CLOCK_TIME_FORMAT } from '../state/asOfTime.js';
 import { createNumberFormatter } from './numberFormatter.js';
@@ -120,13 +121,14 @@ export function formatHappierDataExactShare(
   }
 }
 
-/** A whole-number percentage; a positive part below one percent never reads as zero. */
+/** A localized whole-number percentage that keeps partial shares distinct from none or all. */
 export function formatHappierDataShare(share: number, locale?: string): string {
   if (share > 0 && share < 0.01) return `<${formatHappierDataShare(0.01, locale)}`;
+  const usageShare = formatUsageSharePercent(share);
   try {
-    return formatWholeShare(share, locale);
+    return usageShare === '>99%' ? `>${formatWholeShare(0.99, locale)}` : formatWholeShare(share, locale);
   } catch {
-    return `${Math.round(share * 100)}%`;
+    return usageShare;
   }
 }
 
