@@ -87,6 +87,9 @@ import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/appr
 import { MachineWorkSummaryReader } from '@/components/sharing/machines/MachineWorkSummaryReader';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import sodium from 'libsodium-wrappers';
@@ -3391,7 +3394,7 @@ describe('managed Machine detail', () => {
                     custodian: { accountId: 'foreign-owner' } };
             }
         }
-        const nativeRequests: unknown[] = [];
+        const nativeRequests: Array<{ input: unknown }> = [];
         const additionalConfirmations: string[] = [];
         const deleted: unknown[] = [];
         const tailnetNode = 'paid-guest.fixture.ts.net';
@@ -3476,27 +3479,39 @@ describe('managed Machine detail', () => {
             if (url.pathname === '/v1/actions/machines.managed.delete') {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
                 nativeCarriers.push(request);
-                nativeRequests.push(request.envelope);
                 const envelope = request.envelope;
-                if ((authority === 'record-changed' || authority === 'joined-anew') && nativeRequests.length === 1) return Response.json({ v: 1,
-                    requestId: envelope.requestId, actionId: 'machines.managed.delete', execution: { ok: false, errorCode: 'intent_changed', error: 'intent_changed' } });
-                if (authority === 'controller-refusal') return Response.json({ v: 1, requestId: envelope.requestId,
-                    actionId: 'machines.managed.delete', execution: { ok: false, errorCode: 'managed_controller_request_failed',
-                        error: 'managed_controller_request_failed', details: { kind: 'managedControllerRequest',
-                            path: '/v1/machines/managed/controller/submit-intent', category: 'status', status: 409, code: 'intent_changed' } } });
-                if (envelope.v !== 1 || envelope.target?.kind !== 'machine') throw new Error('Expected the plain controller request');
+                if (envelope.v !== 2 || envelope.target?.kind !== 'machine' || !authentication) {
+                    throw new Error('Expected the sealed controller request');
+                }
                 const context = { authorization: request.executionAuthorization, machineId: controller.machineId,
                     installationId: controller.installationId, serverIdentityId: machine.homeId, installationXWing: installationXWingFixture(installation.privateKey) };
                 const codec = openManagedControllerActionCodecV1({ ...context, includeInvocation: true });
-                expect(codec?.material.machineKey).toHaveLength(32);
+                if (!codec) throw new Error('Expected the controller codec');
                 expect(openExternalActionRequesterAccountContextV1({ ...context, purpose: { kind: 'external_action' } })).toBeNull();
-                const invocation = codec?.invocation;
-                const execution = await nativeExecutor.execute('machines.managed.delete', envelope.input, {
+                const binding = { serverIdentityId: machine.homeId, accountId: 'owner', authentication,
+                    actionId: 'machines.managed.delete' as const, target: envelope.target, requestId: envelope.requestId };
+                const opened = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                    envelope, binding, material: codec.material });
+                if (!opened) throw new Error('Expected the reviewed Delete input');
+                nativeRequests.push({ input: opened.input });
+                const reply = (execution: Awaited<ReturnType<typeof nativeExecutor.execute>>) =>
+                    Response.json(prepareExternalActionResponseV2({ request: envelope, binding, material: codec.material,
+                        executedMachineId: controller.machineId, execution, randomBytes: getRandomBytes }).response);
+                if ((authority === 'record-changed' || authority === 'joined-anew') && nativeRequests.length === 1) {
+                    return reply({ ok: false, errorCode: 'intent_changed', error: 'intent_changed' });
+                }
+                if (authority === 'controller-refusal') {
+                    return reply({ ok: false, errorCode: 'managed_controller_request_failed',
+                        error: 'managed_controller_request_failed', details: { kind: 'managedControllerRequest',
+                            path: '/v1/machines/managed/controller/submit-intent', category: 'status', status: 409, code: 'intent_changed' } });
+                }
+                const invocation = codec.invocation;
+                const execution = await nativeExecutor.execute('machines.managed.delete', opened.input, {
                     surface: 'ui', authority: 'present_user', actionCaller: invocation?.caller ?? { kind: 'host' },
                     runtimeAccountId: 'owner', serverId: machine.homeId, actionRequestId: envelope.requestId,
                     externalActionTarget: envelope.target, presentUserConfirmation: invocation?.presentUserConfirmation,
                 });
-                return Response.json({ v: 1, requestId: request.envelope.requestId, actionId: 'machines.managed.delete', execution });
+                return reply(execution);
             }
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
@@ -3616,7 +3631,7 @@ describe('managed Machine detail', () => {
         if (authority === 'record-changed') {
             await waitForHomeGovernance(async () => {
                 await flushHookEffects();
-                expect(nativeRequests.map(request => (request as { input?: unknown }).input)).toEqual([8, 9].map(expectedRevision =>
+                expect(nativeRequests.map(request => request.input)).toEqual([8, 9].map(expectedRevision =>
                     ({ homeId: machine.homeId, managedId: machine.id, when: 'now', expectedRevision, intent: 'delete', reviewedDependencies: true })));
                 expect(deleted).toHaveLength(1);
             });
