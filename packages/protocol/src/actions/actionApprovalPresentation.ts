@@ -37,7 +37,7 @@ import { PluginLocalInstallActionInputSchema } from './specs/pluginDevelopment.j
 import type { ApprovalTechnicalInputPath } from './specs/definition.js';
 import { matchesConfidentialInputPath, resolveEffectiveActionInputFields } from './actionInputHintsRuntime.js';
 import { actionInputFieldAcceptsNull } from './actionInputSchemaPath.js';
-import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ActionIdSchema, isAccountApiTokenApprovalProfileActionIdV1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, type ActionId } from './actionIds.js';
+import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ActionIdSchema, isAccountApiTokenApprovalProfileActionIdV1, PROMPT_DOC_CREATE_ACTION_ID_V1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import { VoiceConversationTargetSchema } from './voiceConversationActionFamily.js';
 import type { ActionInputFieldHint, ActionInputOption } from './actionInputHintsRuntime.js';
 import { readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
@@ -64,6 +64,10 @@ import { HomeGovernancePolicySetInputV1Schema } from '../home/governance/policy.
 import { SERVER_CONFIG_REGISTRY_BASE } from '../serverConfig/registry.js';
 import { MACHINE_PRESET_ACTION_IDS_V1, MACHINE_PRESET_CREATE_ACTION_ID_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
 import { ARTIFACT_CREATE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
+import { CREW_CREATE_ACTION_ID_V1 } from '../sessions/crews/crewActionIdsV1.js';
+import { ROLE_CREATE_ACTION_ID_V1 } from '../prompts/roles/roleActionIdsV1.js';
+import { PROFILE_CREATE_ACTION_ID_V1 } from '../profiles/profileActionIdsV1.js';
+import { ARTIFACT_FOLDER_CREATE_ACTION_ID_V1 } from '../prompts/library/artifactFolderActionIdsV1.js';
 import { MACHINE_POOL_ACTION_IDS_V1, MACHINE_POOL_CREATE_ACTION_ID_V1 } from '../machines/pools/actionIdsV1.js';
 import { MachinePoolUpdateActionInputV1Schema } from '../machines/pools/v1.js';
 import {
@@ -490,13 +494,13 @@ function describeApprovalOperandReference(path: string, value: unknown, inputTyp
 function describeCreatedIdentityPath(actionId: string): string | undefined {
   switch (actionId) {
     case ARTIFACT_CREATE_ACTION_ID_V1: return 'artifactId';
-    case 'crews.create': return 'crewId';
-    case 'roles.create': return 'roleId';
-    case 'launch_profiles.create': return 'profile.id';
+    case CREW_CREATE_ACTION_ID_V1: return 'crewId';
+    case ROLE_CREATE_ACTION_ID_V1: return 'roleId';
+    case PROFILE_CREATE_ACTION_ID_V1: return 'profile.id';
     case MACHINE_PRESET_CREATE_ACTION_ID_V1:
-    case 'artifact.folders.create': return 'id';
+    case ARTIFACT_FOLDER_CREATE_ACTION_ID_V1: return 'id';
     case MACHINE_POOL_CREATE_ACTION_ID_V1: return 'poolId';
-    case 'prompt_doc.create': return 'createFolder.id';
+    case PROMPT_DOC_CREATE_ACTION_ID_V1: return 'createFolder.id';
     default: return undefined;
   }
 }
