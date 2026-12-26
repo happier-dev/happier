@@ -11846,6 +11846,8 @@ const enSession = {
         'This pending message changed while the action was being applied. Review its current status and try again.',
       discardFailed: 'Failed to discard pending delivery',
       markHandledFailed: 'Failed to mark pending delivery handled',
+      editedMessageGoneTitle: "Message no longer queued",
+      editedMessageGoneBody: "It was sent or removed before you saved. Your changes are now a draft in the message box.",
       editStructuredInputUnsupported:
         'This pending message has structured content that can’t be safely edited yet.',
     },

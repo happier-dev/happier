@@ -9384,6 +9384,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     },
                 },
                 errors: {
+                    editedMessageGoneTitle: "訊息已不在佇列中",
+                    editedMessageGoneBody: "它在您儲存之前已傳送或移除。您的變更現已作為草稿保留在訊息框中。",
                     updateFailed: '更新待傳送訊息失敗',
                     deleteFailed: '刪除待傳送訊息失敗',
                     sendFailed: '傳送待傳送訊息失敗',

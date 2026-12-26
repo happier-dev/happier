@@ -2151,7 +2151,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
-    it('restores the draft and ignores a retired editor submit when the computer takes the queued row', async () => {
+    it('keeps changed text as the draft and ignores a retired editor submit when the queued row goes away', async () => {
         const queuedMessage: PendingMessage = {
             id: 'p-edit',
             localId: 'p-edit',
@@ -2241,7 +2241,11 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 localId: queuedMessage.localId!,
             })).toBeNull();
             agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
-            expect(readComposerText(agentInput)).toBe('');
+            expect(readComposerText(agentInput)).toBe('Edited queued text');
+            expect(modalAlertSpy.mock.calls).toEqual([[
+                'session.pendingMessages.errors.editedMessageGoneTitle',
+                'session.pendingMessages.errors.editedMessageGoneBody',
+            ]]);
             expect(agentInput.props.attachmentRowItems).toEqual([
                 expect.objectContaining({ label: 'draft-note.txt', status: 'pending' }),
             ]);
@@ -2671,6 +2675,53 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             act(() => {
                 tree?.unmount();
             });
+            pendingFireAndForget.length = 0;
+        }
+    });
+
+    it('keeps no second copy of an edit that is accepted after its queued row went away', async () => {
+        const queuedMessage: PendingMessage = {
+            id: 'p-edit-accepted-late', localId: 'p-edit-accepted-late', text: 'Queued edit text',
+            displayText: 'Queued edit text', createdAt: 0, updatedAt: 0, deliveryStatus: 'accepted', rawRecord: {},
+        };
+        sessionPendingMessagesState.current = [queuedMessage];
+        let releaseUpdate!: () => void;
+        pendingPatchRespondAfter = new Promise<void>((resolve) => { releaseUpdate = resolve; });
+        let refreshPendingMessages!: () => void;
+        const PendingMessageHarness = () => {
+            const [refresh, setRefresh] = React.useState(0);
+            refreshPendingMessages = () => setRefresh((current) => current + 1);
+            return <AppPaneProvider><SessionView id="s1" jumpToSeq={refresh} /></AppPaneProvider>;
+        };
+        let tree: renderer.ReactTestRenderer | undefined;
+        try {
+            tree = (await renderScreen(<PendingMessageHarness />)).tree;
+            pendingFireAndForget.length = 0;
+            const input = () => findTestInstanceByTypeWithProps(tree!, 'AgentInput' as any, {}) as any;
+            await act(async () => { invokeTestInstanceHandler(input(), 'onChangeText', 'Existing draft', 'AgentInput'); });
+            await act(async () => {
+                await chatListPropsSpy.mock.calls.at(-1)?.[0].onEditPendingMessage({ id: queuedMessage.id,
+                    text: queuedMessage.text, displayText: queuedMessage.displayText, message: queuedMessage });
+            });
+            await act(async () => {
+                invokeTestInstanceHandler(input(), 'onChangeText', 'Edited queued text', 'AgentInput');
+                invokeTestInstanceHandler(input(), 'onSend', undefined, 'AgentInput');
+            });
+            expect(updatePendingMessageSpy).toHaveBeenCalledTimes(1);
+            sessionPendingMessagesState.current = [];
+            await act(async () => {
+                originalStorageModule!.storage.getState().applyPendingMessages('s1', []);
+                refreshPendingMessages();
+                await Promise.resolve();
+            });
+            await act(async () => {
+                releaseUpdate();
+                await pendingFireAndForget[0];
+            });
+            expect(readComposerText(input())).toBe('Existing draft');
+            expect(modalAlertSpy).not.toHaveBeenCalled();
+        } finally {
+            act(() => { tree?.unmount(); });
             pendingFireAndForget.length = 0;
         }
     });

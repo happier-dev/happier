@@ -10737,6 +10737,8 @@ export const zhHans: TranslationStructure = {
           actionConflict: "应用操作时，这条待处理消息的状态已发生变化。请检查其当前状态后重试。",
           discardFailed: "丢弃待投递失败",
           markHandledFailed: "无法将待投递标记为已处理",
+          editedMessageGoneTitle: "消息已不在队列中",
+          editedMessageGoneBody: "它在您保存之前已发送或移除。您的更改现已作为草稿保留在消息框中。",
           editStructuredInputUnsupported: '此待发送消息含有结构化内容，目前无法安全编辑。',
         },
       },

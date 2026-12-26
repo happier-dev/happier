@@ -10417,6 +10417,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                   },
               },
               errors: {
+                  editedMessageGoneTitle: "El missatge ja no és a la cua",
+                  editedMessageGoneBody: "S’ha enviat o eliminat abans que desessis. Els teus canvis són ara un esborrany al quadre de missatge.",
                   editStructuredInputUnsupported: 'Aquest missatge pendent té contingut estructurat que encara no es pot editar de manera segura.',
                   updateFailed: 'No s’ha pogut actualitzar el missatge pendent',
                   deleteFailed: 'No s’ha pogut eliminar el missatge pendent',

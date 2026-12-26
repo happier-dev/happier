@@ -122,7 +122,7 @@ import { PluginContextualResourceStoreProvider } from "@/components/plugins/surf
 import { projectComposerAttachmentRowItems } from "@/components/sessions/composer/composerAttachmentProjection";
 import { createExistingSessionComposerDocumentOwner } from "@/components/sessions/composer/existingSessionComposerDocumentOwner";
 import { insertComposerAttachmentReferences, removeMountedComposerAttachmentReferences } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
-import { createPendingMessageComposerDocumentOwner, withdrawPendingMessageToComposerWithActionApproval } from "@/components/sessions/composer/pendingMessageComposerDocumentOwner";
+import { appendMessageToComposer, createPendingMessageComposerDocumentOwner, withdrawPendingMessageToComposerWithActionApproval } from "@/components/sessions/composer/pendingMessageComposerDocumentOwner";
 import { executePendingMessageEditWithActionApproval } from "@/components/sessions/composer/pendingMessageEditAction";
 import { useActionApprovalContinuation } from "@/components/approvals/useActionApprovalContinuation";
 import type { ComposerDraftFieldCurrentness, MutableComposerDocumentOwner } from "@/components/sessions/composer/composerDocumentOwner";
@@ -4185,18 +4185,29 @@ export function useSessionComposerController({
     ]);
     React.useEffect(() => {
         const edit = pendingMessageEditRef.current;
-        if (!edit) return;
+        // A Save under way settles first: an accepted one clears the editor itself.
+        if (!edit || isComposerSending) return;
         const stillQueued = pendingMessages.some((pending) =>
             pending.id === edit.pendingId || pending.localId === edit.pendingId
         );
         if (stillQueued) return;
 
+        const editedRef = pendingComposerDocumentOwnerRef.current?.ref;
         pendingMessageEditRef.current = null;
         pendingComposerDocumentOwnerRef.current = null;
         pendingComposerEditExposedSuccessorRef.current = null;
         setPendingMessageEdit(null);
         clearPendingMessageEditDrainHold(edit);
-    }, [clearPendingMessageEditDrainHold, pendingMessages]);
+        // Somebody else removed the message, or it was sent: changes typed here stay as the Session's draft.
+        const { document, admittedDocument, accountLifetime } = edit;
+        if (editedRef?.kind !== 'pendingMessage' || editedRef.sessionId !== sessionId
+            || accountLifetime?.isCurrent() !== true || (document.text === admittedDocument.text
+            && sameStrictJsonValue(document.attachments, admittedDocument.attachments))) return;
+        if (appendMessageToComposer(existingSessionComposerOwner, { text: document.text,
+            structuredInputMentions: document.mentions, composerAttachments: document.attachments }).status !== 'applied') return;
+        setComposerDocumentRenderEpoch((current) => current + 1);
+        Modal.alert(t('session.pendingMessages.errors.editedMessageGoneTitle'), t('session.pendingMessages.errors.editedMessageGoneBody'));
+    }, [clearPendingMessageEditDrainHold, existingSessionComposerOwner, isComposerSending, pendingMessages, sessionId]);
     React.useEffect(() => {
         if (!pendingMessageEdit) return;
         publishPendingMessageEditDrainHold(pendingMessageEdit);

@@ -44,7 +44,26 @@ export type PendingMessageWithdrawRecoveryResult = Readonly<{
     failure?: ActionExecuteFailure;
 }>;
 
-/** Withdrawal settles pending custody first, then the text goes below whatever draft the composer holds by then. */
+/** Puts a message's text below whatever draft the composer holds by then. */
+export function appendMessageToComposer(composer: ComposerDocumentOwner, document: ComposerDraftDocument) {
+    const { document: draft, revision } = composer.read();
+    const { text, references } = planComposerAttachmentAppend({
+        snapshot: { text: draft.text, references: composerReferencesFromStructuredMentions({
+            text: draft.text, mentions: draft.structuredInputMentions }) },
+        items: document.text ? [{ text: document.text }] : [],
+    });
+    const offset = text.length - document.text.length;
+    return composer.apply(revision, {
+        text,
+        references: [...references, ...composerReferencesFromStructuredMentions({
+            text: document.text,
+            mentions: document.structuredInputMentions,
+        }).map((reference) => ({ ...reference, start: reference.start + offset, end: reference.end + offset }))],
+        attachments: [...draft.composerAttachments, ...document.composerAttachments].map((attachment) => composerAttachmentDraftToView(attachment, { entriesById: null })),
+    });
+}
+
+/** Withdrawal settles pending custody first, then the text goes back to the composer. */
 export async function withdrawPendingMessageToComposer(input: Readonly<{
     composer: ComposerDocumentOwner;
     document: ComposerDraftDocument;
@@ -55,21 +74,7 @@ export async function withdrawPendingMessageToComposer(input: Readonly<{
     const outcome = await input.withdraw();
     if (outcome !== 'removed') return { outcome, status: 'not_removed' };
     if (!input.isCurrent()) return { outcome, status: 'context_retired' };
-    const { document: draft, revision } = input.composer.read();
-    const { text, references } = planComposerAttachmentAppend({
-        snapshot: { text: draft.text, references: composerReferencesFromStructuredMentions({
-            text: draft.text, mentions: draft.structuredInputMentions }) },
-        items: input.document.text ? [{ text: input.document.text }] : [],
-    });
-    const offset = text.length - input.document.text.length;
-    const result = input.composer.apply(revision, {
-        text,
-        references: [...references, ...composerReferencesFromStructuredMentions({
-            text: input.document.text,
-            mentions: input.document.structuredInputMentions,
-        }).map((reference) => ({ ...reference, start: reference.start + offset, end: reference.end + offset }))],
-        attachments: [...draft.composerAttachments, ...input.document.composerAttachments].map((attachment) => composerAttachmentDraftToView(attachment, { entriesById: null })),
-    });
+    const result = appendMessageToComposer(input.composer, input.document);
     return {
         outcome,
         status: result.status === 'applied' ? 'restored'

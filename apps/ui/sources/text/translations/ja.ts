@@ -11361,6 +11361,8 @@ localTailscale: {
           actionConflict: "操作の適用中に保留中のメッセージの状態が変わりました。現在の状態を確認して、もう一度お試しください。",
           discardFailed: "保留中配信の破棄に失敗しました",
           markHandledFailed: "保留中配信を対応済みにできませんでした",
+          editedMessageGoneTitle: "メッセージはもうキューにありません",
+          editedMessageGoneBody: "保存する前に送信または削除されました。変更内容は下書きとしてメッセージ欄に残っています。",
           editStructuredInputUnsupported: 'この保留中メッセージには構造化された内容が含まれているため、まだ安全に編集できません。',
         },
       },
