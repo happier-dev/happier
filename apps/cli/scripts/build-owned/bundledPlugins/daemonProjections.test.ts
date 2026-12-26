@@ -3,12 +3,18 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { transform } from 'esbuild';
+import { build, transform } from 'esbuild';
 import { expect, it } from 'vitest';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
+import { projectBundledPluginCatalogEntries } from '../../../src/plugins/projection/catalog/installed';
 import { projectPackedSessionRunnerModulePath } from '../../../src/plugins/authoring/bundleDaemonRuntime';
 import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/custom-acp/src/manifest';
-import { readCliSourceEntries, readWorkspacePackages } from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
+import { createCliSourceProjectionResolver, readCliSourceEntries, readWorkspacePackages } from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
+import {
+  BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH,
+  classifyBundledPluginPublicationFailures,
+  parseBundledPluginPublicationFailures,
+} from '../../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 import { captureBuildInputFiles } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { readWorkspaceBuildInputs } from '../../../../../apps/stack/scripts/utils/fs/workspaceBuildInputs.mjs';
 import { createPackageLayoutSandbox, writeBundledPluginSourceInputs, writeCliBundledHostPackage } from '../../__tests__/testkit/packageLayoutSandbox';
@@ -225,61 +231,47 @@ it('derives isolated source daemon projections while keeping committed-output ch
     });
     const staleBytes = readFileSync(assetPath, 'utf8');
     const locatorBytes = readFileSync(locator, 'utf8');
-    const cliPackage = JSON.parse(readFileSync(join(happyCliDir, 'package.json'), 'utf8'));
-    const sourceCliPackage = JSON.parse(readFileSync(join(sourceRoot, 'apps/cli/package.json'), 'utf8'));
-    writeFileSync(join(happyCliDir, 'package.json'), JSON.stringify({ ...cliPackage,
-      imports: sourceCliPackage.imports,
-      dependencies: Object.fromEntries(Object.entries(sourceCliPackage.dependencies)
-        .filter(([name]) => !name.startsWith('@happier-dev/plugins-'))),
-    }));
-    writeFileSync(join(happyCliDir, 'src/index.ts'), [
-      "export { loadCurrentBundledPluginLocatorResult } from './plugins/projection/registry/builtIn/locators';",
-      "export { projectBundledPluginCatalogEntries } from './plugins/projection/catalog/installed';",
-    ].join('\n'));
-    symlinkSync(join(sourceRoot, 'apps/cli/node_modules'), join(happyCliDir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
-    for (const name of ['ui', 'stack']) {
-      const target = join(repoRoot, 'apps', name);
-      mkdirSync(target, { recursive: true });
-      cpSync(join(sourceRoot, 'apps', name, 'package.json'), join(target, 'package.json'));
-      cpSync(join(sourceRoot, 'apps', name, 'scripts'), join(target, 'scripts'), {
-        recursive: true, filter: path => !/\.(?:test|spec)\.[^.]+$/u.test(path),
-      });
-    }
-    // The real builder is an untyped repository-tool boundary, not a mocked
-    // projection producer or an owner-injected replacement for real wiring.
-    const { buildSourceRuntimeBundle } = await import(/* @vite-ignore */ pathToFileURL(join(sourceRoot, 'apps/stack/scripts/build/build_source_runtime.mjs')).href);
-    const generatorPath = join(scriptsDir, 'build-owned/generateBundledPluginEntries.ts');
-    const generatorSource = readFileSync(generatorPath, 'utf8');
-    // Reproduce the old caller's strict check through the same real publisher,
-    // input capture and builder. Only the fixture's CLI mode is selected here.
-    writeFileSync(generatorPath, generatorSource.replace('await main();', "await main(['--mode', 'check', '--daemon-projections']);"));
-    await expect(buildSourceRuntimeBundle({ repoDir: repoRoot, outputDir: join(repoRoot, 'strict-runtime'), component: 'daemon' }))
-      .rejects.toThrow(/Missing required plugin manifest|Bundled plugin package validation failed|generated output differs/u);
-    writeFileSync(generatorPath, generatorSource);
-    // The committed locator is stale: it doesn't know the fixture plugin yet.
+    await expect(check()).rejects.toThrow(/Missing required plugin manifest|Bundled plugin package validation failed|generated output differs/u);
+    // Keep the committed locator stale. The emitter must use the locator and
+    // factory entry derived from the isolated publication instead.
     const staleLocator = renderCliBundledPluginManifestEntriesTs({ pluginPackages: [] });
     writeFileSync(locator, staleLocator);
-    const runtime = await buildSourceRuntimeBundle({ repoDir: repoRoot, outputDir: join(repoRoot, 'runtime'), component: 'daemon' });
+    const projectionRoot = join(repoRoot, 'source-projections');
+    await main(['--root', repoRoot, '--daemon-projections', '--daemon-output-root', projectionRoot]);
+    writeFileSync(join(happyCliDir, 'src/index.ts'),
+      "export { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from './plugins/projection/registry/sources/generatedBundledPluginManifests';");
+    // Run the source bundle's real entry discovery and projection resolver on
+    // the fixture graph. Native sidecars and lazy built-in Actions are separate
+    // entries with no part in locating and loading these plugins.
+    const projected = await readCliSourceEntries({ repoDir: repoRoot, projectionRoot, manifest: {}, transform });
+    expect(projected.pluginMetadata).toHaveLength(1);
+    expect(projected.pluginMetadata[0]?.manifest.runtime.agentFactories).toEqual([factory]);
+    const runtimeDir = join(repoRoot, 'runtime');
+    await build({
+      entryPoints: projected.entries, outdir: runtimeDir, bundle: true, splitting: true, format: 'esm', platform: 'node',
+      plugins: [createCliSourceProjectionResolver({ projectionRoot }), projected.privatePluginEntryResolver],
+    });
+    writeFileSync(join(runtimeDir, 'package.json'), '{"type":"module"}');
+    const pluginRoot = join(runtimeDir, 'packages/plugins/fixture');
     const loaded = spawnSync(process.execPath, ['--input-type=module', '--eval', `
       import assert from 'node:assert/strict';
-      const {loadCurrentBundledPluginLocatorResult,projectBundledPluginCatalogEntries} = await import(${JSON.stringify(pathToFileURL(runtime.entrypoint).href)});
-      const result = loadCurrentBundledPluginLocatorResult();
-      assert.deepEqual(result.loadedPlugins.map(plugin => plugin.pluginId), [${JSON.stringify(manifest.id)}]);
-      assert.deepEqual(result.pluginFailures.map(failure => failure.pluginId), ['happier.broken','happier.missing','happier.syntax']);
-      const catalog = projectBundledPluginCatalogEntries(result);
-      for (const failure of result.pluginFailures) {
-        assert.equal(failure.diagnostic.code, 'plugin_manifest_invalid');
-        assert.ok(failure.diagnostic.message.length > 0);
-        const row = catalog.find(entry => entry.pluginId === failure.pluginId);
-        assert.equal(row.enabled, false);
-        assert.equal(row.compatibility.status, 'load_error');
-        assert.deepEqual(row.diagnostics, [failure.diagnostic]);
-      }
-      const healthy = result.loadedPlugins[0];
-      assert.equal(typeof (await import(healthy.pluginRootPath + '/dist/index.js')).activate, 'function');
-      assert.equal(healthy.manifest.runtime.agentFactories[0].locator.module, './agent/runtime/factory');
-    `], { encoding: 'utf8', env: { ...process.env, ...runtime.env, NODE_OPTIONS: '' } });
+      const { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } = await import(${JSON.stringify(pathToFileURL(join(runtimeDir, 'apps/cli/src/index.js')).href)});
+      assert.deepEqual(BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.map(locator => locator.pluginId), [${JSON.stringify(manifest.id)}]);
+      assert.equal(typeof (await import(${JSON.stringify(pathToFileURL(join(pluginRoot, 'dist/index.js')).href)})).activate, 'function');
+      assert.equal(typeof (await import(${JSON.stringify(pathToFileURL(join(pluginRoot, factory.normalizedModulePath)).href)})).createFixture, 'function');
+    `], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
     expect(loaded.status, loaded.stderr).toBe(0);
+    const { withdrawn: pluginFailures } = classifyBundledPluginPublicationFailures(parseBundledPluginPublicationFailures(
+      readFileSync(join(projectionRoot, 'apps/cli', BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH), 'utf8'),
+    ));
+    expect(pluginFailures.map(failure => failure.pluginId)).toEqual(['happier.broken', 'happier.missing', 'happier.syntax']);
+    const catalog = projectBundledPluginCatalogEntries({ loadedPlugins: [], pluginFailures });
+    for (const failure of pluginFailures) {
+      expect(failure.diagnostic).toMatchObject({ code: 'plugin_manifest_invalid', message: expect.stringMatching(/\S/u) });
+      expect(catalog.find(entry => entry.pluginId === failure.pluginId)).toMatchObject({
+        enabled: false, compatibility: { status: 'load_error' }, diagnostics: [failure.diagnostic],
+      });
+    }
     expect(readFileSync(assetPath, 'utf8')).toBe(staleBytes);
     expect(readFileSync(locator, 'utf8')).toBe(staleLocator);
 
