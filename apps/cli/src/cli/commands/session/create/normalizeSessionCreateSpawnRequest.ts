@@ -4,7 +4,8 @@ import { getProfileDefaultBackendTarget } from '@happier-dev/protocol/profiles/p
 import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
 import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 import { assertProfileCompatibleWithBackendTarget, resolveAccountProfileForSessionStart } from '@/settings/profiles/resolveProfileForAgent';
-import { DEFAULT_AGENT_ID } from '@happier-dev/agents';
+import { DEFAULT_AGENT_ID, normalizeBundledAgentRoutingId, resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happier-dev/agents/agent-ids';
 import { SessionSpawnNewMachineActionInputV2Schema, type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -35,9 +36,11 @@ type SpawnAgentDefinition = Readonly<{
   identity?: SessionSpawnNewInputV2['agentTarget']['identity'];
 }>;
 
+type SpawnUnavailableAgent = Pick<UnavailableAgentPlugin, 'pluginId' | 'code' | 'unavailableCode' | 'unavailableCause' | 'unavailableRequestId'>;
+
 type SpawnAgentCatalog = Readonly<{
   definitions: Iterable<SpawnAgentDefinition>;
-  unavailableAgentPluginsByBackendId?: Readonly<Record<string, Pick<UnavailableAgentPlugin, 'pluginId' | 'code' | 'unavailableCode' | 'unavailableCause' | 'unavailableRequestId'>>>;
+  unavailableAgentPluginsByBackendId?: Readonly<Record<string, SpawnUnavailableAgent>>;
 }>;
 
 type SpawnAgentDefinitions = Iterable<SpawnAgentDefinition> | SpawnAgentCatalog;
@@ -214,33 +217,49 @@ async function resolveAgentTarget(
   }
   if (requestedTarget?.kind === 'agent') {
     const requestedTargetKey = buildBackendTargetKeyV2(requestedTarget);
+    const bundledAgentId = resolveBundledAgentIdFromContributionIdentity(requestedTarget.identity);
+    if (bundledAgentId) {
+      return { agentId: bundledAgentId, agentTarget: requestedTarget, backendTargetKey: requestedTargetKey };
+    }
     if (request.backendTargetKey === requestedTargetKey) {
       // An exact identity needs no local alias lookup. The selected Machine
       // supplies its declaration when the authored request is prepared.
       return { agentTarget: requestedTarget, backendTargetKey: requestedTargetKey };
     }
   }
-  const catalog = await deps.readAgentDefinitions();
-  const isCatalog = isSpawnAgentCatalog(catalog);
-  const definitions = [...(isCatalog ? catalog.definitions : catalog)];
-  const resolvedAgentId = requestedTarget?.kind === 'agent'
-    ? readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(definitions), requestedTarget.identity)
-    : selectedAgentId;
-  const agent = definitions.find((candidate) => candidate.id === resolvedAgentId);
-  if (!agent?.identity) {
-    const unavailable = isCatalog
-      ? [
-          resolvedAgentId,
-          requestedTarget?.kind === 'backend' ? requestedTarget.backendId : null,
-          requestedTarget?.kind === 'agent' ? requestedTarget.identity.localId : null,
-        ].map((agentId) => agentId ? catalog.unavailableAgentPluginsByBackendId?.[agentId] : undefined)
+  const bundledAgentId = !requestedTarget && selectedAgentId
+    ? normalizeBundledAgentRoutingId(selectedAgentId) : null;
+  let agent: SpawnAgentDefinition | undefined;
+  if (bundledAgentId && isBundledAgentId(bundledAgentId)) {
+    agent = { id: bundledAgentId, identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[bundledAgentId] };
+  } else {
+    const catalog = await deps.readAgentDefinitions();
+    const isCatalog = isSpawnAgentCatalog(catalog);
+    const definitions = [...(isCatalog ? catalog.definitions : catalog)];
+    const resolvedAgentId = requestedTarget?.kind === 'agent'
+      ? readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(definitions), requestedTarget.identity)
+      : selectedAgentId;
+    agent = definitions.find((candidate) => candidate.id === resolvedAgentId);
+    if (!agent?.identity && isCatalog) {
+      const entries = catalog.unavailableAgentPluginsByBackendId ?? {};
+      // The registry projects a refusal of the entire Account census onto its unavailable Agents.
+      const censusRefusal = Object.values(entries).find((entry) =>
+        entry.code === 'plugin_account_census_failed' && entry.unavailableCause?.errorCode === 'present_user_required');
+      if (censusRefusal) {
+        throw createPluginEnablementUnavailableError(censusRefusal,
+          "This token can't read your plugins. Use the full Agent name with --agent agent:<plugin-id>/<agent-id>.");
+      }
+      const unavailable = [resolvedAgentId, requestedTarget?.kind === 'agent' ? requestedTarget.identity.localId : null]
+        .map((agentId) => agentId ? entries[agentId] : undefined)
         .find((entry) => entry !== undefined
-          && (requestedTarget?.kind !== 'agent' || entry.pluginId === requestedTarget.identity.pluginId))
-      : undefined;
-    if (unavailable) {
-      throw createPluginEnablementUnavailableError(unavailable,
-        describeUnavailableAgentPlugin(unavailable, 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.'));
+          && (requestedTarget?.kind !== 'agent' || entry.pluginId === requestedTarget.identity.pluginId));
+      if (unavailable) {
+        throw createPluginEnablementUnavailableError(unavailable,
+          describeUnavailableAgentPlugin(unavailable, 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.'));
+      }
     }
+  }
+  if (!agent?.identity) {
     invalidSessionCreateAgent(requestedTarget?.kind === 'agent' ? requestedTarget.identity.localId : selectedAgentId, 'agent_identity_unavailable');
   }
   const agentTarget = requestedTarget?.kind === 'agent'

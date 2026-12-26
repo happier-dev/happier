@@ -93,7 +93,7 @@ describe('normalizeSessionCreateSpawnRequest', () => {
 
   it.each([
     ['not-a-target', 'claude', [], 'agent_target_parse_failed', 'not-a-target'],
-    ['backend:pi', 'pi', [{ id: 'pi' }], 'agent_identity_unavailable', '"pi"'],
+    ['backend:installed-agent', 'installed-agent', [{ id: 'installed-agent' }], 'agent_identity_unavailable', '"installed-agent"'],
     [null, 'custom-acp', [{ id: 'custom-acp', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 }], 'agent_execution_target_unavailable', 'custom-acp'],
   ] as const)('names the Agent it refuses %s / %s', async (backendTargetKey, defaultAgentId, definitions, reason, named) => {
     await expect(normalizeSessionCreateSpawnRequest({ directory: '/repo/project', backendTargetKey }, createDeps({
@@ -371,12 +371,12 @@ describe('normalizeSessionCreateSpawnRequest', () => {
   it('preserves the catalog refusal when the selected Agent is unavailable', async () => {
     await expect(normalizeSessionCreateSpawnRequest({
       directory: '/repo/project',
-      backendTargetKey: 'backend:pi',
+      backendTargetKey: 'backend:installed-agent',
     }, createDeps({
       readAgentDefinitions: () => ({
         definitions: [],
         unavailableAgentPluginsByBackendId: {
-          pi: { pluginId: 'happier.agent.pi', code: 'plugin_account_execution_unavailable', unavailableCause: { phase: 'plugins.account_census', errorClass: 'AxiosError', errorCode: 'ECONNRESET', httpStatus: null } },
+          'installed-agent': { pluginId: 'com.acme.review', code: 'plugin_account_execution_unavailable', unavailableCause: { phase: 'plugins.account_census', errorClass: 'AxiosError', errorCode: 'ECONNRESET', httpStatus: null } },
         },
       }),
     }))).rejects.toMatchObject({

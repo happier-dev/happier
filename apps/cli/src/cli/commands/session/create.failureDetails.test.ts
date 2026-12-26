@@ -198,12 +198,12 @@ it('names the mismatched serverId and allowed profile in the P0-DATA recipe refu
   } finally { process.exitCode = previousExitCode; }
 });
 
-it('reports Account plugin census failure in Session-create JSON before dispatch', async () => {
+it.each(['opencode', 'installed-agent'])('resolves %s for a token whose Account plugin census is refused', async agent => {
   const censusPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'];
   const machinePath = '/v1/machines';
   const requestId = '0b54db2b-c37b-4cc0-9ad3-a8c54aab2616';
   const requests: string[] = [];
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
     requests.push(`${request.method} ${request.url}`);
     response.setHeader('content-type', 'application/json');
     if (request.method === 'GET' && request.url?.split('?')[0] === machinePath) {
@@ -218,8 +218,22 @@ it('reports Account plugin census failure in Session-create JSON before dispatch
       return;
     }
     if (request.method === 'POST' && request.url === censusPath) {
-      response.writeHead(503).end(JSON.stringify({ error: 'unavailable', errorCode: 'database_connection_unavailable', requestId }));
+      response.writeHead(403).end(JSON.stringify({ error: 'forbidden', errorCode: 'present_user_required', requestId }));
       return;
+    }
+    if (request.method === 'POST' && request.url === '/v1/actions/session.spawn_new') {
+      let body = '';
+      for await (const chunk of request) body += String(chunk);
+      const envelope = JSON.parse(body);
+      if (envelope.input.agentTarget?.identity?.pluginId === 'happier.agent.opencode'
+        && envelope.input.agentTarget?.identity?.localId === 'opencode') {
+        response.writeHead(200).end(JSON.stringify({ v: 1, actionId: 'session.spawn_new', requestId: envelope.requestId,
+          execution: { ok: true, result: { type: 'success', sessionId: 'token-short-agent-session', disposition: 'created',
+            executionTarget: { serverId: configuration.activeServerId, machineId: '4af70cb8-88bb-4f41-86d7-94455e4f7e29' },
+            organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } } },
+        }));
+        return;
+      }
     }
     response.writeHead(404).end(JSON.stringify({ error: 'not_found' }));
   });
@@ -237,16 +251,21 @@ it('reports Account plugin census failure in Session-create JSON before dispatch
     } }, async ({ homeDir }) => {
       const output = captureConsoleJsonOutput();
       try {
-        await cmdSessionCreate(['--path', homeDir, '--agent', 'pi', '--json'], { readCredentialsFn: readStoredCredentials });
-        expect(output.json()).toMatchObject({ ok: false, kind: 'session_create', error: {
-          code: 'plugin_account_census_failed',
-          requestId,
-          details: { reason: 'plugin_account_census_failed' },
-          failureCause: { phase: 'plugins.account_census', errorClass: 'AxiosError', errorCode: 'database_connection_unavailable', httpStatus: 503 },
-        } });
-        expect(() => JSON.parse(output.logs.join('\n'))).not.toThrow();
-        expect(process.exitCode).toBe(1);
-        expect(requests.filter(request => !request.startsWith(`GET ${machinePath}`))).toEqual([`POST ${censusPath}`]);
+        await cmdSessionCreate(['--path', homeDir, '--agent', agent, '--json'], { readCredentialsFn: readStoredCredentials });
+        if (agent === 'opencode') {
+          expect(requests).not.toContain(`POST ${censusPath}`);
+          expect(output.json(), JSON.stringify(output.json())).toMatchObject({ ok: true, data: { session: { id: 'token-short-agent-session' } } });
+        } else {
+          expect(requests.filter(request => request.startsWith('POST '))).toEqual([`POST ${censusPath}`]);
+          expect(output.json()).toMatchObject({ ok: false, kind: 'session_create', error: {
+            code: 'plugin_account_census_failed',
+            message: expect.stringMatching(/token can.t read your plugins.*full Agent name/i),
+            requestId,
+            details: { reason: 'plugin_account_census_failed' },
+            failureCause: { phase: 'plugins.account_census', errorClass: 'AxiosError', errorCode: 'present_user_required', httpStatus: 403 },
+          } });
+          expect(process.exitCode).toBe(1);
+        }
       } finally { output.restore(); }
     });
   } finally {
