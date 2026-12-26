@@ -744,6 +744,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/agents/antigravity/oauth-profile',
     '@happier-dev/protocol/agents/antigravity/oauthProfile',
     '@happier-dev/protocol/agents/claude',
+    '@happier-dev/protocol/agents/claude/assistantModel',
     '@happier-dev/protocol/agents/claude/connected-account-materialization',
     '@happier-dev/protocol/agents/claude/connectedAccountMaterialization',
     '@happier-dev/protocol/agents/claude/index',
