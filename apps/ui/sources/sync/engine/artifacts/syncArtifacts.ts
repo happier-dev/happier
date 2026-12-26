@@ -1,6 +1,7 @@
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { ApprovalProfileRulesChangeV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey, sealResourceRecipientKeyEnvelopesV1, type OwnAccountSealActorV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { lendHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
@@ -197,15 +198,12 @@ export type ArtifactDataKeyCache = Map<string, ArtifactDataKeyCacheEntry>;
  * never served from a stale unwrap. Plaintext-mode artifacts carry a marker rather
  * than an envelope and never reach the batch.
  */
-export const artifactCatalogKeyOpening = { workClass: 'interactive', catalogHistory: true } as const;
-
 async function resolveArtifactDataKeys(params: {
     artifacts: readonly Pick<Artifact, 'id' | 'dataEncryptionKey' | 'provenanceDataEncryptionKey' | 'kindHint'>[];
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
     provenanceKeys?: Map<string, Uint8Array | null>;
     workClass?: CryptoWorkerWorkClass;
-    catalogHistory?: true;
 }): Promise<Map<string, Uint8Array | null>> {
     const { artifacts, encryption, artifactDataKeys, provenanceKeys } = params;
     const resolved = new Map<string, Uint8Array | null>();
@@ -260,7 +258,6 @@ async function resolveArtifactDataKeys(params: {
             const keys = encryption ? await encryption.decryptEncryptionKeys(batch.map(entry => entry.envelope), {
                 dataKeyPurpose: purpose,
                 workClass: purpose === 'account-notice' ? 'interactive' : params.workClass,
-                ...(params.catalogHistory ? { catalogHistory: params.catalogHistory } : {}),
             }) : [];
             batch.forEach((entry, index) => {
                 const key = keys[index] ?? null;
@@ -348,7 +345,11 @@ async function readArtifactOwnerSealRecipient(params: Readonly<{
     const isCurrent = params.isCurrent ?? lifetime?.isCurrent;
     if (!accountId || !homeId || !isCurrent) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     return await readAccountResourceSealRecipient({
-        request: (path, init) => transport(path, { ...init, headers: { Authorization: `Bearer ${params.credentials.token}` } }, { includeAuth: false }),
+        request: lendHttpConditionalTransportScope((path: string, init?: RequestInit) => {
+            const headers = new Headers(init?.headers);
+            headers.set('Authorization', `Bearer ${params.credentials.token}`);
+            return transport(path, { ...init, headers }, { includeAuth: false });
+        }, transport),
         homeId, accountId, signal: params.signal,
         readLocalXWingPublicKey: async () => await params.encryption?.readOwnAccountXWingPublicKey(),
         assertCurrent: () => { if (!isCurrent()) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent'); },
@@ -537,7 +538,6 @@ export async function decryptArtifactListItems(params: {
     artifactDataKeys: ArtifactDataKeyCache;
     includeBody?: boolean;
     workClass?: CryptoWorkerWorkClass;
-    catalogHistory?: true;
     /** Background indexes do not consume private attribution. Exact readers keep it by default. */
     includeProvenance?: boolean;
     /** Captured by the scoped producer before its read; never a second inventory. */
@@ -989,7 +989,7 @@ export async function fetchAndApplyArtifactsList(params: {
                 }
                 const opened = await decryptArtifactListItems({ artifacts: reads.flatMap(item => item.ok ? [item.artifact] : []),
                     encryption, artifactDataKeys, credentials, request: params.request, readTransport: params.readTransport, signal: params.signal, previousArtifacts: params.inventoryReadStartedWith,
-                    includeProvenance: params.includeProvenance === true, ...artifactCatalogKeyOpening });
+                    includeProvenance: params.includeProvenance === true });
                 if (!shouldContinue()) return;
                 const byId = new Map(rows.map(row => [row.id, row]));
                 const changedHeaders = new Map<string, ArtifactInventoryWarmCache['artifacts'][number]>();
@@ -1051,7 +1051,7 @@ export async function fetchAndApplyArtifactsList(params: {
                     const opened = await decryptArtifactListItems({ artifacts: page.items, encryption, artifactDataKeys,
                         credentials, request: params.request, readTransport: params.readTransport, signal: params.signal,
                         previousArtifacts: params.inventoryReadStartedWith,
-                        includeProvenance: params.includeProvenance === true, ...artifactCatalogKeyOpening });
+                        includeProvenance: params.includeProvenance === true });
                     if (!shouldContinue()) return { items: [] };
                     // Preserve the same locked structural observations as the full read.
                     // The selector still owns which readable rows match and whether legacy discovery is required.
@@ -1141,7 +1141,7 @@ export async function fetchAndApplyArtifactsList(params: {
                 }
                 const opened = await decryptArtifactListItems({ artifacts: reads.flatMap(item => item.ok ? [item.artifact] : []),
                     encryption, artifactDataKeys, credentials, request: params.request, readTransport: params.readTransport, signal: params.signal, previousArtifacts: params.getCurrentArtifacts?.() ?? params.inventoryReadStartedWith,
-                    includeProvenance: params.includeProvenance === true, ...artifactCatalogKeyOpening });
+                    includeProvenance: params.includeProvenance === true });
                 if (!shouldContinue()) return;
                 decryptedArtifacts.push(...opened.filter((row): row is DecryptedArtifact => row !== null));
             }
@@ -1272,7 +1272,7 @@ export async function fetchAndApplyArtifactChanges(params: Readonly<{
         encryption: params.encryption,
         artifactDataKeys: params.artifactDataKeys,
         previousArtifacts: current,
-        ...artifactCatalogKeyOpening,
+        workClass: 'bulk',
     });
     if (!shouldContinue()) return;
     const openedById = new Map(opened.flatMap(artifact => artifact ? [[artifact.id, artifact] as const] : []));
@@ -1288,7 +1288,7 @@ export async function fetchAndApplyArtifactChanges(params: Readonly<{
             // unreadable rows first; this one bounded body batch then preserves terminal
             // receipts without making another Artifact's refusal block the publication.
             const details = await fetchArtifactsWithBodiesFromApi({ ...params, artifactIds: approvalIds,
-                previousArtifacts: current, prepareRecipientKeys: false, ...artifactCatalogKeyOpening });
+                previousArtifacts: current, prepareRecipientKeys: false, workClass: 'bulk' });
             if (!shouldContinue()) return;
             for (const [index, detail] of details.entries()) {
                 const artifactId = approvalIds[index]!;
@@ -1350,7 +1350,6 @@ type ArtifactBodyBatchReadParams = Readonly<{
     prepareRecipientKeys?: boolean;
     shouldContinue?: () => boolean;
     workClass?: CryptoWorkerWorkClass;
-    catalogHistory?: true;
     readShareAdmissions?: ReadArtifactShareAdmissions;
 }>;
 
@@ -1387,11 +1386,9 @@ async function openArtifactReadBatchFromApi(params: Omit<ArtifactBodyBatchReadPa
     const { encryption, artifactDataKeys, detailReads } = params;
     if (!shouldContinue()) return [];
     const artifacts = detailReads.flatMap(item => item.ok && (!params.ownerOnly || item.artifact.access === 'owner') ? [item.artifact] : []);
-    // Use the demanded opener unless the calling path explicitly requests background work.
     const workClass = params.workClass ?? 'interactive';
     const provenanceKeys = new Map<string, Uint8Array | null>();
-    const contentKeys = await resolveArtifactDataKeys({ artifacts, encryption, artifactDataKeys, provenanceKeys,
-        workClass, catalogHistory: params.catalogHistory });
+    const contentKeys = await resolveArtifactDataKeys({ artifacts, encryption, artifactDataKeys, provenanceKeys, workClass });
     throwIfAborted(params.signal);
     if (!shouldContinue()) return [];
     const readShareAdmissions = params.readShareAdmissions ?? readRecordedArtifactShares(params);

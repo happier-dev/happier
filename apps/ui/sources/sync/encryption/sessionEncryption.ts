@@ -15,6 +15,7 @@ import type { RawRecord } from "@happier-dev/session-core/raw";
 import { DecryptedMessage } from '../domains/state/storageTypes';
 import { Metadata, MetadataSchema, AgentState, AgentStateSchema } from '@happier-dev/session-core/state';
 import type { OwnSessionKeyRefresh } from './encryption';
+import { AccountEncryptionMaterialUnavailableError } from './accountEncryptionMaterialUnavailable';
 import { EncryptionCache } from './encryptionCache';
 import { Decryptor, Encryptor, SecretBoxEncryption, type DecryptOptions } from './encryptor';
 import { runWithInFlightDedupe } from '../runtime/orchestration/runWithInFlightDedupe';
@@ -70,9 +71,9 @@ export class SessionEncryption {
         equalityKeyMaterial: Uint8Array | null = null,
         private readonly isCurrent: () => boolean = () => true,
         readonly historicalReadOnly: boolean = false,
-        private readonly readHistoricalSecretbox?: (
-            read: (key: Uint8Array, signal: AbortSignal) => Promise<MessageReactionV1 | null>,
-        ) => Promise<MessageReactionV1 | null>,
+        private readonly readHistoricalSecretbox?: <T>(
+            read: (key: Uint8Array, signal: AbortSignal) => Promise<T>,
+        ) => Promise<T | null>,
         private readonly ownKeyRefresh?: OwnSessionKeyRefresh,
     ) {
         this.sessionId = sessionId;
@@ -100,11 +101,11 @@ export class SessionEncryption {
         );
     }
 
-    openMessageReaction(fact: ReactionFactV1) {
-        if (!this.isCurrent() || fact.targetKind !== 'session_message') return Promise.resolve(null);
+    async openMessageReaction(fact: ReactionFactV1): Promise<MessageReactionV1 | null> {
+        if (!this.isCurrent() || fact.targetKind !== 'session_message') return null;
         if (this.readHistoricalSecretbox) {
-            if (fact.encryptedPayload.t !== 'encrypted') return Promise.resolve(null);
-            return this.readHistoricalSecretbox((key, signal) => openReactionWithContentContext(fact, {
+            if (fact.encryptedPayload.t !== 'encrypted') return null;
+            const opened = await this.readHistoricalSecretbox(async (key, signal) => ({ reaction: await openReactionWithContentContext(fact, {
                 mode: 'e2ee',
                 encryption: {
                     encryptRaw: data => this.encryptRaw(data),
@@ -115,7 +116,9 @@ export class SessionEncryption {
                         return opened ?? null;
                     },
                 },
-            }, key)).catch(() => null);
+            }, key) }));
+            if (!opened && this.isCurrent()) throw new AccountEncryptionMaterialUnavailableError('The historical Session key is unavailable');
+            return opened?.reaction ?? null;
         }
         return openReactionWithContentContext(fact, { mode: 'e2ee', encryption: this }, this.equalityKeyMaterial);
     }

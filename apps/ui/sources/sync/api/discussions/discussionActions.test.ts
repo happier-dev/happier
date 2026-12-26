@@ -736,16 +736,18 @@ describe('Discussion UI Action adapter', () => {
                 const page = DiscussionListResponseV1Schema.parse(await response.json());
                 const row = page.discussions[0]!;
                 return json({ ...page, discussions: [row, { ...row, id: 'older-unreadable',
-                    dataEncryptionKey: unopenableEnvelope, firstMessage: { ...row.firstMessage!, discussionId: 'older-unreadable' } }] });
+                    dataEncryptionKey: unopenableEnvelope, ...(row.firstMessage ? { firstMessage: { ...row.firstMessage, discussionId: 'older-unreadable' } } : {}) }] });
             }, accountMode: 'e2ee', encryption, availability: 'available' });
-            const readPage = () => read({ actionId: 'discussion.list', context,
-                input: { state: 'active', anchorDocArtifactId: doc.ref.artifactId } });
-            for (const result of [await readPage(), await readPage()]) {
-                expect(result).toMatchObject({ discussions: [
-                    { title: input.title, firstMessage: { content: comment } },
-                    { id: 'older-unreadable', firstMessage: { content: null } },
-                ] });
-            }
+            const readPage = (anchorDocArtifactId?: string) => read({ actionId: 'discussion.list', context,
+                input: anchorDocArtifactId ? { state: 'active', anchorDocArtifactId } : {} });
+            expect.soft(await readPage()).toMatchObject({ discussions: [
+                { title: input.title, latestMessage: { content: comment } },
+                { id: 'older-unreadable', latestMessage: { content: null } },
+            ] });
+            expect(await readPage(doc.ref.artifactId)).toMatchObject({ discussions: [
+                { title: input.title, firstMessage: { content: comment } },
+                { id: 'older-unreadable', firstMessage: { content: null } },
+            ] });
             expect(historyReads).toBe(1);
         } finally {
             resetRuntimeFetch();

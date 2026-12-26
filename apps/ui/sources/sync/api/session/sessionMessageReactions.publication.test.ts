@@ -27,8 +27,8 @@ it('keeps unchanged page reactions stable while publishing a changed actor and c
     const siblingFirst = readSessionMessageReactions(scope, 'session', 'sibling');
     const targetCount = createRenderCommitCounter();
     const siblingCount = createRenderCommitCounter();
-    const target = await renderHook(() => { useRenderCommitCounter(targetCount); return useSessionMessageReactions(scope, 'session', 'target'); });
-    const sibling = await renderHook(() => { useRenderCommitCounter(siblingCount); return useSessionMessageReactions(scope, 'session', 'sibling'); });
+    const target = await renderHook(() => { useRenderCommitCounter(targetCount); return useSessionMessageReactions(scope, 'session', 'target').reactions; });
+    const sibling = await renderHook(() => { useRenderCommitCounter(siblingCount); return useSessionMessageReactions(scope, 'session', 'sibling').reactions; });
     targetCount.reset(); siblingCount.reset();
     try {
         await act(async () => { await publishSessionMessagePageReactions(lifetime, 'session', page('👍'), null); });

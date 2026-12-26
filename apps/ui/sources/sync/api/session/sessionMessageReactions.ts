@@ -17,6 +17,7 @@ import { SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protoco
 
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { AccountEncryptionMaterialUnavailableError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
 import {
     openMessageReactions,
     openReactionWithContentContext,
@@ -31,13 +32,18 @@ import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scop
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 
+type SessionMessageReactionState = Readonly<{
+    reactions: readonly OpenedMessageReactionV1[];
+    availability: 'ready' | 'encrypted_content_unavailable';
+}>;
 const EMPTY_REACTIONS: readonly OpenedMessageReactionV1[] = Object.freeze([]);
+const EMPTY_STATE: SessionMessageReactionState = Object.freeze({ reactions: EMPTY_REACTIONS, availability: 'ready' });
 
 type Listener = () => void;
 const listenersByKey = new Map<string, Set<Listener>>();
 const reactionsByScope = new Map<string, Readonly<{
     lifetime: ServerAccountScopeLifetime;
-    values: Map<string, readonly OpenedMessageReactionV1[]>;
+    values: Map<string, SessionMessageReactionState>;
     dispose: () => void;
 }>>();
 
@@ -57,10 +63,14 @@ function notifyKey(key: string): void {
 }
 
 export function readSessionMessageReactions(scope: ServerAccountScope | null, sessionId: string, messageId: string): readonly OpenedMessageReactionV1[] {
-    if (!scope) return EMPTY_REACTIONS;
+    return readSessionMessageReactionState(scope, sessionId, messageId).reactions;
+}
+
+export function readSessionMessageReactionState(scope: ServerAccountScope | null, sessionId: string, messageId: string): SessionMessageReactionState {
+    if (!scope) return EMPTY_STATE;
     return reactionsByScope.get(serverAccountScopeKeySuffix(scope))?.values.get(
         serverAccountScopedResourceKey(scope, sessionId, messageId),
-    ) ?? EMPTY_REACTIONS;
+    ) ?? EMPTY_STATE;
 }
 
 function readOwnedSessionMessageReactions(
@@ -71,7 +81,7 @@ function readOwnedSessionMessageReactions(
     if (!lifetime) return EMPTY_REACTIONS;
     const entry = reactionsByScope.get(serverAccountScopeKeySuffix(lifetime.scope));
     if (entry?.lifetime !== lifetime) return EMPTY_REACTIONS;
-    return entry.values.get(serverAccountScopedResourceKey(lifetime.scope, sessionId, messageId)) ?? EMPTY_REACTIONS;
+    return entry.values.get(serverAccountScopedResourceKey(lifetime.scope, sessionId, messageId))?.reactions ?? EMPTY_REACTIONS;
 }
 
 export function setSessionMessageReactions(
@@ -79,16 +89,17 @@ export function setSessionMessageReactions(
     sessionId: string,
     messageId: string,
     reactions: readonly OpenedMessageReactionV1[],
+    availability: SessionMessageReactionState['availability'] = 'ready',
 ): void {
     if (!lifetime?.isCurrent()) return;
     const scopeKey = serverAccountScopeKeySuffix(lifetime.scope);
     const key = serverAccountScopedResourceKey(lifetime.scope, sessionId, messageId);
     const values = reactionsByScope.get(scopeKey)?.values;
-    if (reactions.length === 0) {
+    if (reactions.length === 0 && availability === 'ready') {
         if (!values?.delete(key)) return;
     } else {
         const previous = values?.get(key);
-        const retained = retainDeep(previous, reactions);
+        const retained = retainDeep(previous, { reactions, availability });
         if (retained === previous) return;
         if (!values) {
             const ownedValues = new Map([[key, retained]]);
@@ -109,7 +120,7 @@ export function clearSessionMessageReactions(): void {
 }
 
 /** Narrow per-message subscription so reacting on one message never re-renders sibling transcript rows. */
-export function useSessionMessageReactions(scope: ServerAccountScope | null, sessionId: string, messageId: string): readonly OpenedMessageReactionV1[] {
+export function useSessionMessageReactions(scope: ServerAccountScope | null, sessionId: string, messageId: string): SessionMessageReactionState {
     const key = scope ? serverAccountScopedResourceKey(scope, sessionId, messageId) : null;
     return React.useSyncExternalStore(
         React.useCallback((listener: Listener) => {
@@ -125,8 +136,8 @@ export function useSessionMessageReactions(scope: ServerAccountScope | null, ses
                 if (set && set.size === 0) listenersByKey.delete(key);
             };
         }, [key]),
-        () => readSessionMessageReactions(scope, sessionId, messageId),
-        () => EMPTY_REACTIONS,
+        () => readSessionMessageReactionState(scope, sessionId, messageId),
+        () => EMPTY_STATE,
     );
 }
 
@@ -173,8 +184,14 @@ export async function publishSessionMessagePageReactions(
                 setSessionMessageReactions(lifetime, sessionId, message.id, EMPTY_REACTIONS);
                 return;
             }
-            const opened = await openSessionFacts(message.id, message.reactions, encryption);
-            setSessionMessageReactions(lifetime, sessionId, message.id, opened);
+            try {
+                const opened = await openSessionFacts(message.id, message.reactions, encryption);
+                setSessionMessageReactions(lifetime, sessionId, message.id, opened);
+            } catch (error) {
+                if (!(error instanceof AccountEncryptionMaterialUnavailableError)) throw error;
+                setSessionMessageReactions(lifetime, sessionId, message.id,
+                    readOwnedSessionMessageReactions(lifetime, sessionId, message.id), 'encrypted_content_unavailable');
+            }
         }),
     );
 }

@@ -2,6 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import type { MessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 
+import { StatusPill } from '@/components/ui/status/StatusPill';
+import { t } from '@/text';
 import { SESSION_QUICK_REACTIONS } from '@/components/expressions/quickReactions';
 import { useDiscussionParticipantProfiles } from '@/components/discussions/useDiscussionParticipantProfiles';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
@@ -49,7 +51,7 @@ export function SessionMessageReactionsStrip(props: Readonly<{
     onCloseReactPicker?: () => void;
     reactionAnchorRef?: React.RefObject<View | null>;
 }>): React.ReactElement | null {
-    const reactions = useSessionMessageReactions(props.viewerScope, props.sessionId, props.messageId);
+    const { reactions, availability } = useSessionMessageReactions(props.viewerScope, props.sessionId, props.messageId);
     const {
         sessionId,
         messageId,
@@ -104,7 +106,8 @@ export function SessionMessageReactionsStrip(props: Readonly<{
     }, [readOnly, replace, replacementToken]);
     const replacing = !readOnly && replacementToken !== null
         && pills.some((pill) => pill.viewerToken === replacementToken);
-    if (pills.length === 0 && !showQuickPopover && !showPickerPopover) return null;
+    const unavailable = availability === 'encrypted_content_unavailable';
+    if (pills.length === 0 && !showQuickPopover && !showPickerPopover && !unavailable) return null;
     return (
         <>
             {pills.length > 0 ? (
@@ -119,6 +122,7 @@ export function SessionMessageReactionsStrip(props: Readonly<{
                     />
                 </View>
             ) : null}
+            {unavailable ? <StatusPill variant="neutral" labelVariant="phrase" label={t('session.access.unavailable')} /> : null}
             {reactorsTab && pickerLifetime && pills.length > 0 ? (
                 <SessionMessageReactorList
                     testID={`session-message-reactors:${messageId}`}

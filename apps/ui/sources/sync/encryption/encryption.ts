@@ -107,8 +107,6 @@ export type EncryptionScopeInput = Readonly<{
 }>;
 
 export type DataKeyOpeningScopeInput = EncryptionScopeInput & Readonly<{
-    /** A visible catalog can reuse the bound reader's verified ciphertext across pages. */
-    catalogHistory?: true;
     /** Undefined explicitly restricts the opener to predecessor envelopes. */
     dataKeyPurpose: ResourceDataKeyPurpose | undefined;
 }>;
@@ -346,6 +344,7 @@ export class Encryption {
         private readonly loadRotatedContentRoot?: () => Promise<Uint8Array>,
         private readonly rotatedContentKeyFingerprint?: string,
     ) {
+        this.readRecoveryHistory?.bindAccountLifetime?.(this.accountMaterialLifetime.signal);
         this.anonID = anonID;
         this.contentKeyPair = contentKeyPair;
         this.dataKeyOpeningRecipient = contentKeyPair?.privateKey.slice();
@@ -677,7 +676,11 @@ export class Encryption {
         try {
             const root = await this.readRotatedContentRoot();
             if (!root || cancellation.signal.aborted || !isReaderCurrent()) return null;
-            const key = await readSecretbox(cancellation.signal);
+            const key = await readSecretbox(cancellation.signal).catch((error: unknown) => {
+                if (cancellation.signal.aborted || !isReaderCurrent()) return null;
+                if (error instanceof AccountEncryptionMaterialUnavailableError) throw error;
+                throw new AccountEncryptionMaterialUnavailableError('Account recovery history could not be read');
+            });
             if (!key) return null;
             try {
                 if (cancellation.signal.aborted || !isReaderCurrent()) return null;
@@ -1204,8 +1207,7 @@ export class Encryption {
             && this.dataKeyOpeningRecipient === recipient
             && (!recipient || recipient.every((byte, index) => byte === currentRecipient?.[index]));
         const currentDataKeyOnly = this.readRecoveryHistory !== undefined && scopeInput.currentDataKeyOnly === true;
-        const catalog = this.readRecoveryHistory !== undefined && scopeInput.catalogHistory === true;
-        const custodyScope = currentDataKeyOnly ? '\u0000current' : catalog ? '\u0000catalog' : '';
+        const custodyScope = currentDataKeyOnly ? '\u0000current' : '';
         const scopeKey = `${getScopeKey(scope)}\u0000${scope.generation}\u0000${scopeInput.dataKeyPurpose ?? ''}${custodyScope}`;
         return await this.dataKeyOpenings.open(encryptedValues, {
             scopeKey, isScopeCurrent, signal: scopeInput.signal,
@@ -1213,7 +1215,6 @@ export class Encryption {
             open: (values, signal) => this.openDataKeyEnvelopes(values, {
                 ...scope, signal, shouldContinue: isScopeCurrent, workClass: scopeInput.workClass,
                 dataKeyPurpose: scopeInput.dataKeyPurpose, currentDataKeyOnly, recoveryHistory: scopeInput.recoveryHistory,
-                catalogHistory: scopeInput.catalogHistory,
             }),
         });
     }
@@ -1245,17 +1246,14 @@ export class Encryption {
                 scatter(other, await this.runDataKeyEnvelopeBatch(other.map(({ encoded }) => encoded), batchScope, { kind: 'other', purpose }));
             }
 
-            if (scopeInput.workClass !== 'interactive' || scopeInput.currentDataKeyOnly
-                || !this.readRecoveryHistory) return opened;
+            if (scopeInput.currentDataKeyOnly || !this.readRecoveryHistory) return opened;
             const pending = entries.filter(({ index }) => !opened[index]);
             if (pending.length === 0) return opened;
             const root = await this.readRotatedContentRoot();
             if (!root || cancellation.signal.aborted || scopeInput.shouldContinue?.() === false) {
                 throw new DataKeyOpeningCancelledError();
             }
-            const recoveryRead = scopeInput.recoveryHistory ?? (scopeInput.catalogHistory
-                ? this.readRecoveryHistory.catalogRead?.(this.accountMaterialLifetime.signal) : undefined);
-            const history = await borrowRecoveryHistoryReader(this.readRecoveryHistory, recoveryRead, true)
+            const history = await borrowRecoveryHistoryReader(this.readRecoveryHistory, scopeInput.recoveryHistory, true)
                 .readContent(root, cancellation.signal);
             try {
                 if (cancellation.signal.aborted || scopeInput.shouldContinue?.() === false) {
@@ -1366,7 +1364,7 @@ export class Encryption {
             const history = await this.readRecoveryHistory.readContent(rotatedRoot, cancellation.signal).catch(async (error: unknown) => {
                 const { readHomeTransportFailure } = await import('@/sync/http/client');
                 checkCurrent();
-                if (!readHomeTransportFailure(error)) throw error;
+                if (!(error instanceof AccountEncryptionMaterialUnavailableError) && !readHomeTransportFailure(error)) throw error;
                 return null;
             });
             try {
@@ -1388,7 +1386,7 @@ export class Encryption {
     }
 
     beginSessionRecoveryHistoryRead(): SessionRecoveryHistoryRead | undefined {
-        return this.readRecoveryHistory?.beginSessionRead?.(this.accountMaterialLifetime.signal);
+        return this.readRecoveryHistory?.beginSessionRead?.();
     }
 
     async readAdmittedAccountResealHistory(fingerprint: string, signal?: AbortSignal,

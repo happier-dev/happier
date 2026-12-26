@@ -253,7 +253,7 @@ describe('resolveArtifactDataKeys real-boundary account-notice batching and curr
                 {
                     values: [...legacyArtifacts, ...regularOtherArtifacts].map(artifact => artifact.dataEncryptionKey),
                     dataKeyPurpose: 'artifact',
-                    workClass: 'interactive',
+                    workClass: undefined,
                 },
                 {
                     values: noticeArtifacts.map(artifact => artifact.dataEncryptionKey),

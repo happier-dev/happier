@@ -11,6 +11,7 @@ import {
 import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
 import { decodeBase64 } from '@/encryption/base64';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
+import { AccountEncryptionMaterialUnavailableError } from './accountEncryptionMaterialUnavailable';
 import { DataKeyOpeningCancelledError } from './dataKeyOpenings';
 
 type RecoveryHistoryOpeners = Readonly<{
@@ -27,8 +28,8 @@ export type SessionRecoveryHistoryRead = Readonly<{
 }>;
 
 export type ScopedRecoveryHistoryReader = RecoveryHistoryOpeners & Readonly<{
-    beginSessionRead?: (accountSignal: AbortSignal) => SessionRecoveryHistoryRead;
-    catalogRead?: (accountSignal: AbortSignal) => SessionRecoveryHistoryRead;
+    bindAccountLifetime?: (signal: AbortSignal) => void;
+    beginSessionRead?: () => SessionRecoveryHistoryRead;
 }>;
 
 export function borrowRecoveryHistoryReader(
@@ -55,7 +56,9 @@ export function createScopedRecoveryHistoryReader(input: Readonly<{
             method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ homeId: input.homeId, accountId: input.accountId, locator: input.recovery?.locator }),
         }, { retry: 'none' }, async response => {
-            if (!response.ok || !input.isCurrent() || signal?.aborted) return null;
+            if (!input.isCurrent() || signal?.aborted) return null;
+            if (response.status >= 500) throw new AccountEncryptionMaterialUnavailableError('Account recovery history could not be read');
+            if (!response.ok) return null;
             const parsed = AccountRecoveryHistoryReadResponseV1Schema.safeParse(await response.json());
             if (!parsed.success) return null;
             const { historyCapsule, ...proof } = parsed.data;
@@ -101,12 +104,12 @@ export function createScopedRecoveryHistoryReader(input: Readonly<{
             },
         } : {}),
     });
-    const beginRead = (accountSignal: AbortSignal): SessionRecoveryHistoryRead => {
-        let pending: ReturnType<typeof readVerifiedCapsule> | undefined;
-        let scoped: RecoveryHistoryOpeners | undefined = makeOpeners(async signal => {
-            if (!input.isCurrent() || accountSignal.aborted || signal?.aborted) return null;
-            // Share the signed ciphertext. Each opener owns and clears the keys it opens.
-            // Only a read that succeeded is kept; the next opening asks again after an outage.
+    let accountSignal: AbortSignal | undefined;
+    let pending: ReturnType<typeof readVerifiedCapsule> | undefined;
+    const owner: ScopedRecoveryHistoryReader = {
+        ...makeOpeners(async signal => {
+            if (!input.isCurrent() || accountSignal?.aborted || signal?.aborted) return null;
+            // Share only the verified ciphertext. Each opener owns and clears the keys it opens.
             const request = pending ??= readVerifiedCapsule(accountSignal).then(capsule => {
                 if (!capsule) pending = undefined;
                 return capsule;
@@ -115,24 +118,20 @@ export function createScopedRecoveryHistoryReader(input: Readonly<{
                 throw error;
             });
             const admitted = await (signal ? waitForAccountEncryptionObservation(request, signal) : request);
-            return input.isCurrent() && !accountSignal.aborted && !signal?.aborted ? admitted : null;
-        });
-        return {
-            dispose() { scoped = undefined; },
-            [borrowHistory](reader, sharedOpening) {
-                if (reader !== owner) return reader;
-                if (scoped) return scoped;
-                // A shared pure DEK opening can outlive the view that first queued it.
-                if (sharedOpening) return owner;
-                throw new DataKeyOpeningCancelledError();
-            },
-        };
-    };
-    let catalog: SessionRecoveryHistoryRead | undefined;
-    const owner: ScopedRecoveryHistoryReader = {
-        ...makeOpeners(readVerifiedCapsule),
-        beginSessionRead: beginRead,
-        catalogRead: accountSignal => catalog ??= beginRead(accountSignal),
+            return input.isCurrent() && !accountSignal?.aborted && !signal?.aborted ? admitted : null;
+        }),
+        bindAccountLifetime(signal) { accountSignal = signal; },
+        beginSessionRead() {
+            let disposed = false;
+            return {
+                dispose() { disposed = true; },
+                [borrowHistory](reader, sharedOpening) {
+                    // A shared pure DEK opening can outlive the view that first queued it.
+                    if (reader === owner && disposed && !sharedOpening) throw new DataKeyOpeningCancelledError();
+                    return reader;
+                },
+            };
+        },
     };
     return owner;
 }

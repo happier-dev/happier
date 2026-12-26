@@ -1,3 +1,7 @@
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
+import { createScopedRecoveryHistoryReader } from '@/sync/encryption/readScopedRecoveryHistory';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { addSealingAccountHomeForTests, captureFixtureServerCredentialScope } from '@/dev/testkit/harness/accountResourceRecipient';
@@ -89,6 +93,38 @@ describe('App Artifacts and the owner\'s own record of whom they shared with', (
         expect([chosen, unchosen, team].map(f.holders)).toEqual([['carol'], [], ['carol', 'dave']]);
         expect(f.record.reads() - reads).toBe(1);
         expect(f.paths.filter(path => path === '/v1/artifacts/read')).toHaveLength(1);
+    });
+
+    it('delivers an earlier Document to a new member of the Team recorded by its owner', async () => {
+        const f = await fixture();
+        const recorded = await f.create('Earlier Team document', true);
+        const unrecorded = await f.create('Earlier private document');
+        f.grants.add('carol');
+        const previousSecret = new Uint8Array(32).fill(41);
+        const currentSecret = new Uint8Array(32).fill(42);
+        const rotation = await createRotatedRecoveryAccountFixture({ homeId, accountId: 'owner', previousSecret, currentSecret });
+        const encryption = Encryption.createForRotatedAccount({
+            readContentRoot: async () => deriveAccountContentRootV2(currentSecret),
+            readHistory: createScopedRecoveryHistoryReader({ homeId, accountId: 'owner', isCurrent: () => true,
+                signingKeyFingerprint: rotation.currentness.signingKeyFingerprint,
+                rotatedContentKeyFingerprint: rotation.currentness.rotatedContentKeyFingerprint,
+                transport: { key: homeId, read: async (path, _init, _options, consume) => {
+                    expect(path).toBe(ACCOUNT_RECOVERY_HISTORY_PATH_V1);
+                    return consume(Response.json(rotation.historyResponse));
+                } },
+            }),
+        });
+        await prepareOwedArtifactRecipientKeys({ ...f.shared, encryption, artifactDataKeys: new Map() });
+        expect([recorded, unrecorded].map(f.holders)).toEqual([['carol'], []]);
+
+        const delivered = f.held.get(`${recorded}:carol`)!;
+        const carol = await Encryption.create(new Uint8Array(32).fill(91));
+        const recoveredKey = await carol.decryptEncryptionKey(delivered.encryptedDataKey!, { dataKeyPurpose: 'artifact' });
+        if (!recoveredKey) throw new Error('Expected the Team member to open the Document key');
+        const reader = new ArtifactEncryption(recoveredKey);
+        const row = f.rows.get(recorded)!;
+        await expect(reader.decryptHeader(String(row.header))).resolves.toMatchObject({ title: 'Earlier Team document' });
+        await expect(reader.decryptBody(String(row.body))).resolves.toMatchObject({ body: 'Earlier Team document' });
     });
 
     it('delivers no key of another item that the Home serves under a recorded item\'s id', async () => {

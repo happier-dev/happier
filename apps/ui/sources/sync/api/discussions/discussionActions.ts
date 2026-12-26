@@ -248,11 +248,11 @@ async function readMutationKey(options: AdapterOptions, discussionId: string, si
 }
 
 async function resourceKey(options: AdapterOptions, row: Pick<DiscussionSummaryV1, 'id' | 'encryptionMode' | 'keyReadiness' | 'dataEncryptionKey' | 'taskKey' | 'artifactKey'>,
-    workClass: CryptoWorkerWorkClass = 'interactive', catalogHistory?: true): Promise<ResourceDataKey | null> {
+    workClass: CryptoWorkerWorkClass = 'interactive'): Promise<ResourceDataKey | null> {
     if (!row.keyReadiness) return null;
     try {
         const encryption = row.encryptionMode === 'e2ee' ? await options.resolveEncryption?.() ?? options.encryption : null;
-        const openingScope = { ...options.scope, workClass, ...(catalogHistory ? { catalogHistory } : {}) };
+        const openingScope = { ...options.scope, workClass };
         if (row.taskKey) {
             if (!encryption || row.dataEncryptionKey !== null) return null;
             const { encryptedTaskKey, wrappedDiscussionKey } = row.taskKey;
@@ -676,11 +676,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
             }
             if (actionId === 'discussion.list') {
                 const value = DiscussionListResponseV1Schema.parse(payload);
-                const discussions = await Promise.all(value.discussions.map(async row => {
-                    if (listRead?.anchorDocArtifactId === undefined) return openSummary(options, row, serverId, context, 'bulk');
-                    const key = await resourceKey(options, row, 'interactive', true);
-                    return openSummary(options, row, serverId, context, 'interactive', key);
-                }));
+                const discussions = await Promise.all(value.discussions.map(row => openSummary(options, row, serverId, context, 'bulk')));
                 return DiscussionListResultV1Schema.parse({ ...envelope, discussions, nextCursor: value.nextCursor,
                     ...(value.hasArchived === undefined ? {} : { hasArchived: value.hasArchived }),
                     incomplete: discussions.some(row => row.title === null || row.latestMessage.content === null) });

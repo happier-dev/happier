@@ -1,3 +1,7 @@
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
+import { createScopedRecoveryHistoryReader } from '@/sync/encryption/readScopedRecoveryHistory';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ApiUpdateContainer } from '@/sync/api/types/apiTypes';
@@ -651,6 +655,63 @@ describe('socket update handling: update-machine (missing encryption)', () => {
                 expect(storage.getState().machines[machineId]?.access?.role).toBe('use');
             }
         } finally { release.resolve(); await pending; }
+    });
+
+    it('opens older Machine metadata on a cold socket hint and census with the replacement key', async () => {
+        const accountId = 'account-1';
+        const homeId = 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z';
+        const previousSecret = new Uint8Array(32).fill(17);
+        const currentSecret = new Uint8Array(32).fill(18);
+        const rotation = await createRotatedRecoveryAccountFixture({ homeId, accountId, previousSecret, currentSecret });
+        let historyReads = 0;
+        const encryption = Encryption.createForRotatedAccount({
+            readContentRoot: async () => deriveAccountContentRootV2(currentSecret),
+            readHistory: createScopedRecoveryHistoryReader({ homeId, accountId, isCurrent: () => true,
+                signingKeyFingerprint: rotation.currentness.signingKeyFingerprint,
+                rotatedContentKeyFingerprint: rotation.currentness.rotatedContentKeyFingerprint,
+                transport: { key: homeId, read: async (path, _init, _options, consume) => {
+                    expect(path).toBe(ACCOUNT_RECOVERY_HISTORY_PATH_V1);
+                    historyReads++;
+                    return consume(Response.json(rotation.historyResponse));
+                } },
+            }),
+        });
+        const previous = await Encryption.create(previousSecret);
+        const access = { custodian: { accountId, displayName: 'Owner' }, role: 'manage' as const,
+            resourceMode: 'e2ee' as const, accessState: 'ready' as const };
+        const build = async (id: string, host: string, offset: number) => {
+            const key = new Uint8Array(32).fill(offset);
+            const envelope = encodeBase64(await previous.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }));
+            const keyBasis = { dataEncryptionKey: envelope, metadataVersion: 1, daemonStateVersion: 1 };
+            const machine = createMachineFixture({ id, dataEncryptionKey: envelope, keyBasis, access,
+                storageMode: 'e2ee', activeAt: Date.now() });
+            await previous.initializeMachines(new Map([[id, key]]));
+            const writer = previous.getMachineEncryption(id)!;
+            return { ...machine, metadata: await writer.encryptMetadata({ ...machine.metadata!, host }),
+                daemonState: await writer.encryptDaemonState({ status: 'running', httpPort: 3121 }) };
+        };
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+            secret: encodeBase64(currentSecret, 'base64url'), recoveryLocator: rotation.recoveryLocator };
+        const sourceServerId = getActiveServerSnapshot().serverId;
+        const pushed = await build('earlier-socket-machine', 'Earlier socket computer', 23);
+        const inventoried = await build('earlier-census-machine', 'Earlier census computer', 24);
+        await handleUpdateContainer({ ...buildBaseParams({ encryption, credentials, sourceServerId }), updateData: {
+            id: 'earlier-machine-update', seq: 2, createdAt: pushed.updatedAt + 1,
+            body: { ...pushed, t: 'new-machine', machineId: pushed.id },
+        } });
+        await handleUpdateContainer({ ...buildBaseParams({ encryption, credentials, sourceServerId }), updateData: {
+            id: 'earlier-machine-metadata', seq: 3, createdAt: pushed.updatedAt + 2,
+            body: { t: 'update-machine', machineId: pushed.id,
+                metadata: { version: pushed.metadataVersion + 1, value: pushed.metadata } },
+        } });
+        const socketHost = storage.getState().machines[pushed.id]?.metadata?.host;
+        await fetchAndApplyMachines({ credentials, encryption, expectedAccountMode: 'e2ee',
+            sourceServerId, machineDataKeys: new Map(), request: async () => Response.json([inventoried]),
+            applyMachines: (rows, _replace) => storage.getState().applyMachines(rows),
+        });
+        expect([socketHost, storage.getState().machines[inventoried.id]?.metadata?.host])
+            .toEqual(['Earlier socket computer', 'Earlier census computer']);
+        expect(historyReads).toBe(1);
     });
 
     it('opens current metadata after a newer socket hint during key admission, without admitting the old daemon state', async () => {

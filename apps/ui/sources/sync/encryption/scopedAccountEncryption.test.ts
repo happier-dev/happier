@@ -53,7 +53,7 @@ describe('Home Account encryption material lifetime', () => {
         const locks = installWebLockManagerMock();
         const oldSecret = new Uint8Array(32).fill(54);
         const currentSecret = new Uint8Array(32).fill(55);
-        const accountId = 'rotated-material-account';
+        const accountId = `rotated-material-${journey.toLowerCase().replaceAll(' ', '-')}`;
         const homeId = 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z';
         const url = 'https://rotated-material.example.test';
         const claims = btoa(JSON.stringify({ sub: accountId }));
@@ -124,14 +124,15 @@ describe('Home Account encryption material lifetime', () => {
                 const tokenContext = { serverIdentityId: homeId, accountId, tokenId: '11111111-1111-4111-8111-111111111111' };
                 const issuance = { credentials: pairedCredentials, currentness: accountCurrentness,
                     serverId: home.id, serverUrl: url, ...tokenContext };
+                historyCapsule = encodeBase64(new Uint8Array(capsule.length).fill(1), 'base64url');
+                await expect(prepareApiTokenEncryptionAccess(issuance)).rejects.toThrow('api_token_encryption_not_ready');
+                historyCapsule = encodeBase64(capsule, 'base64url');
                 const prepared = await prepareApiTokenEncryptionAccess(issuance);
                 expect(await openApiTokenEncryptionAccessV2({
                     context: { ...tokenContext, contentPublicKey: encodeBase64(nacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey),
                         accountXWingPublicKey: binding.xWingDraft11Pk },
                     wrappingSecret: prepared.wrappingSecret, encryptionAccess: prepared.encryptionAccess,
                 })).toEqual({ contentPrivateKey: legacyContentKey, contentRoot: root });
-                historyCapsule = encodeBase64(new Uint8Array(capsule.length).fill(1), 'base64url');
-                await expect(prepareApiTokenEncryptionAccess(issuance)).rejects.toThrow('api_token_encryption_not_ready');
                 return;
             }
             const encryption = await resolveScopedAccountEncryption({ serverId: home.id, serverUrl: url, credentials });
@@ -171,13 +172,6 @@ describe('Home Account encryption material lifetime', () => {
                         }, getRandomBytes),
                     ]);
                     const review = [legacy, undefined, current, historical];
-                    await expect(encryption.openPublicShareReviewEmails(review))
-                        .resolves.toEqual(['legacy@example.test', null, 'current@example.test', 'predecessor@example.test']);
-                    expect(requests.splice(1)).toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
-                    expect(nativeOpen.mock.calls.map(([, material]) => material.otherRecipientPublicKeyBase64)).toEqual([
-                        encodeBase64(recipient.publicKey), encodeBase64(recipient.publicKey), encodeBase64(await deriveAccountXWingDraft11PublicKey(oldRoot)),
-                    ]);
-
                     historyCapsule = encodeBase64(new Uint8Array(capsule.length).fill(1), 'base64url');
                     await expect(encryption.openPublicShareReviewEmails(review))
                         .resolves.toEqual([null, null, 'current@example.test', null]);
@@ -195,12 +189,20 @@ describe('Home Account encryption material lifetime', () => {
                     await expect(opening).rejects.toBe(cancelled);
                     expect(requests).toEqual(['/v1/account/encryption/currentness']);
 
-                    // The worker retains a failed platform capability, so exercise its failure last.
                     historyCapsule = encodeBase64(capsule, 'base64url');
                     historyUnreachable = false;
+                    nativeOpen.mockClear();
+                    await expect(encryption.openPublicShareReviewEmails(review))
+                        .resolves.toEqual(['legacy@example.test', null, 'current@example.test', 'predecessor@example.test']);
+                    expect(requests.splice(1)).toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
+                    expect(nativeOpen.mock.calls.map(([, material]) => material.otherRecipientPublicKeyBase64)).toEqual([
+                        encodeBase64(recipient.publicKey), encodeBase64(recipient.publicKey), encodeBase64(await deriveAccountXWingDraft11PublicKey(oldRoot)),
+                    ]);
+
+                    // Exercise the worker failure last because its platform capability stays retired.
                     nativeOpen.mockRejectedValueOnce(new Error('Native bridge unavailable'));
                     await expect(encryption.openPublicShareReviewEmails([legacy, current])).resolves.toEqual(['legacy@example.test', null]);
-                    expect(requests.splice(1)).toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
+                    expect(requests.splice(1)).toEqual([]);
                     return;
                 } finally {
                     Platform.OS = originalPlatform;
@@ -265,13 +267,13 @@ describe('Home Account encryption material lifetime', () => {
                         encryptedContentAvailability: 'encrypted_access_needs_repair', metadata: null,
                         ownerMetadataView: { name: owned.id },
                     } });
-                    expect(requests.splice(before), 'only owner metadata may read history without Session demand')
-                        .toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
+                    expect(requests.splice(before), 'owner metadata can reuse verified history without opening the Session key')
+                        .toEqual([]);
                     await expect(open(recipient, envelope(), true)).resolves.toMatchObject({ ok: true, session: {
                         ...readable, historicalContentReadOnly: true, access: { role: 'recipient' },
                     } });
-                    expect(requests.splice(before), 'recipient-only demand still opens its independently admitted historical key')
-                        .toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
+                    expect(requests.splice(before), 'recipient-only demand opens its independently admitted key from the verified history')
+                        .toEqual([]);
                 } finally {
                     dataKey.fill(0);
                 }
@@ -432,16 +434,14 @@ describe('Home Account encryption material lifetime', () => {
                     release = retain([...ready, unavailable.id]);
                     const before = historyReads();
 
-                    // Allow one speculative row through the existing background admission. It
-                    // can try current material but must stay outside the viewport's history read.
+                    // Allow one speculative row through the existing background admission.
                     await list(1);
                     expect.soft(ready.map(id => readRow(id)?.metadata?.summaryText)).toEqual(ready.map(id => `${id} revision 2`));
                     expect.soft(readRow(retained.id)?.metadata?.name).toBe(`${retained.id} private revision 2`);
                     expect.soft(readRow(inline.id)?.metadata?.name).toBe(`${inline.id} private revision 2`);
                     expect.soft(readRow(unavailable.id)?.encryptedContentAvailability).toBe('encrypted_access_pending');
-                    // The Account's own copy names the offscreen row; its Session content stays closed.
-                    expect.soft(readRow(offscreen.id)).toMatchObject({ encryptedContentAvailability: 'encrypted_access_needs_repair',
-                        metadata: { name: `${offscreen.id} private revision 2`, summaryText: null } });
+                    expect.soft(readRow(offscreen.id)).toMatchObject({ encryptedContentAvailability: 'ready',
+                        metadata: { name: `${offscreen.id} private revision 2`, summaryText: `${offscreen.id} revision 2` } });
                     expect.soft(historyReads() - before, 'one Home history POST for predecessor owner display, owner metadata and Session keys').toBe(1);
                     expect.soft(listReads).toHaveLength(1);
                     // One full read for the wanted rows, one owner-only read for the row nothing asked for.
@@ -480,7 +480,7 @@ describe('Home Account encryption material lifetime', () => {
                     for (const [index, id] of ready.entries()) {
                         if (id !== changed.id) expect.soft(readRow(id), `unchanged after edit ${id}`).toBe(unchanged[index]);
                     }
-                    expect.soft(historyReads() - beforeChange, 'changed predecessor envelope').toBe(1);
+                    expect.soft(historyReads() - beforeChange, 'changed predecessor envelope reuses verified history').toBe(0);
                     expect.soft(listReads).toHaveLength(3);
                     expect.soft(batches).toEqual([]);
                     expect.soft(dispatches.flatMap(dispatch => dispatch.rows)).toEqual([changed.id]);
@@ -503,7 +503,7 @@ describe('Home Account encryption material lifetime', () => {
                         });
                     }
                     expect.soft(batches.slice(beforeLateBatches).flat().sort()).toEqual([...lateIds].sort());
-                    expect.soft(historyReads() - beforeLate, 'one Home history read for two late entrants').toBe(1);
+                    expect.soft(historyReads() - beforeLate, 'two late entrants reuse verified history').toBe(0);
 
                     const previousRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(oldRoot));
                     const retainedShareEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
@@ -528,11 +528,11 @@ describe('Home Account encryption material lifetime', () => {
                         metadata: { summaryText: `${visibleRecipient.id} revision 2` },
                     });
                     expect.soft(readRow(offscreenOwner.id)?.metadata).toMatchObject({
-                        name: `${offscreenOwner.id} private revision 2`, summaryText: null });
+                        name: `${offscreenOwner.id} private revision 2`, summaryText: `${offscreenOwner.id} revision 2` });
                     expect.soft(dispatches.filter(dispatch => dispatch.workClass === 'interactive').flatMap(dispatch => dispatch.rows))
                         .toEqual([visibleRecipient.id, visibleRecipient.id]);
                     expect.soft(historyReads() - beforeRecipient,
-                        'one Home history POST for offscreen owner metadata and a visible recipient Session key').toBe(1);
+                        'offscreen owner metadata and a visible recipient reuse verified history').toBe(0);
                 } finally {
                     release?.();
                     unsubscribe();
@@ -613,7 +613,7 @@ describe('Home Account encryption material lifetime', () => {
                 sessionDataKeys: new Map(), request: async () => Response.json({ session: retainedV1 }),
                 applySessions: () => {}, log: { log: () => {} },
             })).resolves.toMatchObject({ ok: true, session: { ownerMetadataView: { name: retainedV1.id, path: `/workspace/${retainedV1.id}` } } });
-            expect(requests.splice(beforeSessionOwnerReads)).toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1, ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
+            expect(requests.splice(beforeSessionOwnerReads)).toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
 
             const predecessor = await Encryption.create(oldSecret);
             try {
@@ -647,12 +647,12 @@ describe('Home Account encryption material lifetime', () => {
                     ok: true, metadataTupleMutationSnapshot: null,
                     session: { historicalContentReadOnly: true, metadata: { path: '/old', host: 'released-device' }, agentState: { controlledByUser: true } },
                 });
-                expect(requests.slice(priorRequests)).toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
+                expect(requests.slice(priorRequests)).toEqual([]);
                 await expect(historical.encryptMetadata({ path: '/write', host: 'current-device' }))
                     .rejects.toMatchObject({ code: 'encryption-material-unavailable' });
                 requests.splice(priorRequests);
                 const v0 = encodeBase64(await predecessor.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }));
-                expect(await encryption.decryptEncryptionKeys([v0, self(oldRoot)], { dataKeyPurpose: 'session' })).toEqual([null, null]);
+                expect(await encryption.decryptEncryptionKeys([v0, self(oldRoot)], { dataKeyPurpose: 'session' })).toEqual([dataKey, dataKey]);
                 expect(requests).toEqual(['/v1/account/encryption/currentness']);
                 const historicalKey = await encryption.decryptEncryptionKey(v0, demand);
                 expect(historicalKey).toEqual(dataKey);
@@ -661,10 +661,9 @@ describe('Home Account encryption material lifetime', () => {
                 // A successfully cached read must not transfer its key for a new grant.
                 const currentOnly = { ...demand, currentDataKeyOnly: true };
                 expect(await encryption.decryptEncryptionKey(v0, currentOnly)).toBeNull();
-                expect(requests.filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(1);
+                expect(await encryption.decryptEncryptionKey(self(oldRoot), currentOnly)).toBeNull();
+                expect(requests.filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(0);
                 expect(await encryption.decryptEncryptionKey(self(oldRoot), demand)).toEqual(dataKey);
-                historyCapsule = encodeBase64(new Uint8Array(capsule.length).fill(1), 'base64url');
-                expect(await encryption.decryptEncryptionKey(self(oldRoot), demand)).toBeNull();
                 await expect(encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' })).rejects.toMatchObject({ code: 'encryption-material-unavailable' });
                 const requestsBeforeBirth = requests.length;
                 const newSessionKey = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'self', purpose: 'session' }));
@@ -696,8 +695,10 @@ describe('Home Account encryption material lifetime', () => {
                     kem: await loadXWingDraft11(), randomBytes: getRandomBytes,
                 }));
                 previousRecipient.secretKey.fill(0);
+                const mixedEncryption = await resolveScopedAccountEncryption({ serverId: home.id, serverUrl: url, credentials: pairedCredentials });
+                if (!mixedEncryption) throw new Error('Expected the paired Account reader for a cold mixed read');
                 const newEnvelope = async (key: Uint8Array, purpose: 'session' | 'machine') =>
-                    encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'self', purpose }));
+                    encodeBase64(await mixedEncryption.encryptEncryptionKey(key, { suite: 'self', purpose }));
                 const rows = [
                     { id: 'legacy', dataEncryptionKey: encodeBase64(await predecessor.encryptEncryptionKey(legacyKey, { suite: 'legacy', purpose: 'session' })) },
                     { id: 'shared', dataEncryptionKey: shared, viewerRole: 'recipient' as const },
@@ -723,13 +724,13 @@ describe('Home Account encryption material lifetime', () => {
                     return {
                         sessionDataKeys, sessionDataKeyEnvelopes,
                         result: hydrateSessionDataKeys({
-                            plan, encryption, sessionDataKeys, sessionDataKeyEnvelopes, scope: { ...scope, signal },
+                            plan, encryption: mixedEncryption, sessionDataKeys, sessionDataKeyEnvelopes, scope: { ...scope, signal },
                         }),
                     };
                 };
                 const worker = createFakeCryptoWorker();
                 const dispatches: { other: boolean; rows: string[] }[] = [];
-                encryption.configureNativeCryptoWorker({
+                mixedEncryption.configureNativeCryptoWorker({
                     routing: { mode: 'require' },
                     worker: { ...worker, decryptDataKeyEnvelopeV1: request => {
                         dispatches.push({
@@ -817,7 +818,7 @@ describe('Home Account encryption material lifetime', () => {
                 const attached = await resolveScopedAccountEncryption({ serverId: home.id, serverUrl: url, credentials: wrongCustody });
                 if (!attached) throw new Error('Expected the scoped reader to attach without proving unused crypto material');
                 const startupRequests = requests.length;
-                expect(await attached.decryptEncryptionKeys([v0], { dataKeyPurpose: 'session' })).toEqual([null]);
+                expect(await attached.decryptEncryptionKeys([v0], { dataKeyPurpose: 'session', currentDataKeyOnly: true })).toEqual([null]);
                 expect(requests).toHaveLength(startupRequests);
                 // Even genuine ciphertext built from the wrong root cannot authorize that root.
                 await expect(attached.decryptEncryptionKey(self(deriveAccountContentRootV2(wrongSecret)), demand))

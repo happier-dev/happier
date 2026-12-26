@@ -39,6 +39,47 @@ async function createArtifactOwnerFixture(name: string) {
 }
 
 describe('createArtifactWithHeaderViaApi', () => {
+  it('creates Documents across unchanged and changed Account recipient currentness', async () => {
+    const owner = await createArtifactOwnerFixture('document-recipient-currentness');
+    const { createArtifactWithHeaderViaApi } = await import('./syncArtifacts');
+    const statuses: number[] = [];
+    const validators: (string | null)[] = [];
+    const documents: DecryptedArtifact[] = [];
+    let version = 1;
+    const request = async (path: string, init?: RequestInit) => {
+      if (path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) {
+        const headers = new Headers(init?.headers);
+        expect(headers.get('Authorization')).toBe(`Bearer ${owner.credentials.token}`);
+        const validator = headers.get('If-None-Match');
+        validators.push(validator);
+        const etag = `"document-recipient-${version}"`;
+        const response = validator === etag
+          ? new Response(null, { status: 304, headers: { etag } })
+          : Response.json({ ...owner.currentness, version, updatedAt: version }, { headers: { etag } });
+        statuses.push(response.status);
+        return response;
+      }
+      if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 0 });
+      expect(path).toBe('/v1/artifacts');
+      const input = JSON.parse(String(init?.body)) as ArtifactCreateRequest;
+      return Response.json({ ...input, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+    };
+    const createDocument = (title: string) => createArtifactWithHeaderViaApi({ ...owner, accountMode: 'e2ee',
+      header: { kind: PROMPT_DOC_ARTIFACT_KIND_V2, title }, body: title, artifactDataKeys: new Map(),
+      request, addArtifact: document => documents.push(document) });
+    await createDocument('First document');
+    await createDocument('Second document');
+    version++;
+    await createDocument('Third document');
+
+    expect(validators).toEqual([null, '"document-recipient-1"', '"document-recipient-1"']);
+    expect(statuses).toEqual([200, 304, 200]);
+    expect(documents.map(document => [document.title, document.body])).toEqual([
+      ['First document', 'First document'], ['Second document', 'Second document'], ['Third document', 'Third document'],
+    ]);
+  });
+
   it('honors explicit provenance omission for a portable release on create and update', async () => {
     const writes: Record<string, unknown>[] = [];
     let current: DecryptedArtifact | undefined;
