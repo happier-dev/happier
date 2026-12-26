@@ -38,9 +38,9 @@ export async function readMuseViewPage(client: ReadClient, request: Readonly<{
 
 /** Lifecycle resume and external reads consume this same demanded page owner. */
 export async function replayMusePagedHistory(client: ReadClient, request: Readonly<{
-  sessionId: string; signal?: AbortSignal; replay(message: NativeMessage): Promise<void>;
+  sessionId: string; cursor?: string; signal?: AbortSignal; replay(message: NativeMessage): Promise<void>;
 }>): Promise<void> {
-  let cursor: string | undefined;
+  let cursor = request.cursor;
   do {
     const page = await readMuseViewPage(client, { sessionId: request.sessionId, ...(cursor ? { cursor } : {}) }, request.signal);
     for (const event of page.events) await request.replay(event);

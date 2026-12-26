@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createMuseAgentRuntime } from '../../../../../packages/plugins/muse/src/agent/runtime';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import type { VendorAnswer, VendorPrompt, WithSimulatedEngine } from './types';
+import type { SimulatedEngine, VendorAnswer, VendorPrompt } from './types';
 
 const PROVIDER = 'meta';
 const DEFAULT_MODEL = 'muse-wonder-1.0';
@@ -19,11 +19,14 @@ const ANSWERS: Readonly<Record<string, VendorAnswer>> = { allow_once: 'allowed',
 type Message = Readonly<{ id?: number | string; method?: string; params?: any }>;
 
 /** Muse's `serve` process, which speaks MSP (JSON-RPC lines on stdio). The process only relays its bytes to this test. */
-export const withMuseEngine: WithSimulatedEngine = run => withTempDir('happier-engine-muse-', async cwd => {
+export const withMuseEngine = (run: (engine: SimulatedEngine & {
+  vendor: SimulatedEngine['vendor'] & { finishAcrossGap(text: string): void };
+}) => Promise<void>) => withTempDir('happier-engine-muse-', async cwd => {
   const prompts: VendorPrompt[] = [];
   const steers: string[] = [];
   const conversations = new Map<string, { model: string; effort: string }>();
   const approvals = new Map<string, (choiceId: string) => void>();
+  const recoveredHistory = new Map<string, { item: object; terminal: object }>();
   const sockets = new Set<Socket>();
   let stops = 0;
   let calls = 0;
@@ -63,6 +66,17 @@ export const withMuseEngine: WithSimulatedEngine = run => withTempDir('happier-e
         write(socket, { id, result: { session: describe(started) } });
       } else if (method === 'session/resume') write(socket, { id, result: { session: describe(resumed = sessionId), history: { mode: 'inline', items: [], snapshot: null } } });
       else if (method === 'approval/listPending') write(socket, { id, result: { approvals: [], userInputs: [] } });
+      else if (method === 'session/read') {
+        const history = recoveredHistory.get(sessionId);
+        write(socket, { id, result: { session: describe(sessionId),
+          history: { mode: 'inline', items: history ? [history.item] : [], snapshot: null },
+          pendingRequests: [], viewCursor: 'after-gap' } });
+      } else if (method === 'view/page') {
+        const history = recoveredHistory.get(sessionId);
+        write(socket, { id, result: { nextCursor: null, events: history ? [
+          { method: 'turn/completed', params: history.terminal },
+        ] : [] } });
+      }
       else if (method === 'session/setModel') { conversations.get(sessionId)!.model = params.model.modelId; accept(); }
       else if (method === 'session/setReasoningEffort') { conversations.get(sessionId)!.effort = params.reasoningEffort; accept(); }
       else if (method === 'session/setPermissionProfile') accept({ applyOutcome: 'completed', permissionState: { profileId: params.profileId } });
@@ -112,6 +126,15 @@ export const withMuseEngine: WithSimulatedEngine = run => withTempDir('happier-e
           notify('item/completed', { item: { ...item, revision: 2, status: 'completed', text } });
         },
         async finishTurn() { endTurn({ terminal: 'completed' }); },
+        finishAcrossGap(text) {
+          const { sessionId, turnId } = readLive();
+          recoveredHistory.set(sessionId, {
+            item: { itemId: `message-${++calls}`, revision: 2, kind: 'agentMessage', turnId, status: 'completed', text },
+            terminal: { sessionId, turnId, terminal: 'completed', viewCursor: 'after-gap' },
+          });
+          notify('view/gap', { after: 'before-gap', next: 'after-gap' });
+          live = null;
+        },
         askForTool({ name, input }) {
           const { socket, sessionId, turnId } = readLive();
           const approvalId = `approval-${++calls}`;

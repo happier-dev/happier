@@ -12,6 +12,9 @@ export async function reconcileMuseHistoryNotification(message: NativeMessage, o
   msp: MuseMsp;
   nativeSessionId: string;
   projection: Readonly<{
+    observeSession(session: JsonValue | undefined): void;
+    readOwningTurn(): string | undefined;
+    observe(message: NativeMessage): void | Promise<void>;
     replayItems(items: readonly JsonValue[]): Promise<void>;
     replayHistoryEvent(message: NativeMessage): Promise<void>;
   }>;
@@ -21,13 +24,17 @@ export async function reconcileMuseHistoryNotification(message: NativeMessage, o
   const params = readMuseRecord(message.params);
   if (params.sessionId !== options.nativeSessionId
     || message.method === 'session/viewHealthChanged' && params.health !== 'unavailable') return;
+  const turnId = options.projection.readOwningTurn();
+  let idle = false;
   let reason: string | undefined;
   try {
     const result = readMuseRecord(await options.msp.client.request('session/read', {
       sessionId: options.nativeSessionId, excludeItems: false,
     }, { signal: options.context.signal }));
-    if (readMuseRecord(result.session).sessionId !== options.nativeSessionId) reason = 'PLUGIN_EXEC_PROTOCOL_ERROR';
+    const session = readMuseRecord(result.session);
+    if (session.sessionId !== options.nativeSessionId) reason = 'PLUGIN_EXEC_PROTOCOL_ERROR';
     else {
+      idle = session.status === 'idle';
       const history = readMuseRecord(result.history);
       // These native pull reasons mean the projection itself is unavailable;
       // paging it cannot establish a complete repaired history.
@@ -36,8 +43,20 @@ export async function reconcileMuseHistoryNotification(message: NativeMessage, o
       else {
         const items = readMuseHistoryItems(result.history);
         if (items) await options.projection.replayItems(items);
-        else await replayMusePagedHistory(options.msp.client, { sessionId: options.nativeSessionId,
-          signal: options.context.signal, replay: options.projection.replayHistoryEvent });
+        if (!items || idle && turnId) {
+          await replayMusePagedHistory(options.msp.client, {
+            sessionId: options.nativeSessionId,
+            signal: options.context.signal,
+            ...(items && typeof params.after === 'string' ? { cursor: params.after } : {}),
+            async replay(event) {
+              const restored = readMuseRecord(event.params);
+              if (turnId && event.method === 'turn/completed'
+                && restored.turnId === turnId && restored.sessionId === options.nativeSessionId) {
+                await options.projection.observe(event);
+              } else if (!items) await options.projection.replayHistoryEvent(event);
+            },
+          });
+        }
       }
     }
   } catch (error) {
@@ -46,8 +65,20 @@ export async function reconcileMuseHistoryNotification(message: NativeMessage, o
       ? `JSON-RPC ${error.code}` : 'PLUGIN_EXEC_FAILED';
   }
   if (options.context.signal.aborted) return;
+  if (idle && turnId && options.projection.readOwningTurn() === turnId) {
+    // The session is idle, but no authoritative terminal outcome was readable.
+    await options.projection.observe({ method: 'turn/completed', params: {
+      sessionId: options.nativeSessionId, turnId, terminal: 'failed',
+      error: { message: 'Muse stopped working on this turn, but its outcome could not be recovered.' },
+    } });
+  }
+  if (idle) options.projection.observeSession({ sessionId: options.nativeSessionId, status: 'idle' });
   const text = reason ? `Muse history is incomplete (${reason}). Reopen the Session to retry history recovery.` : null;
   if (text && reason) options.context.services.logger.diagnostic({ code: 'PLUGIN_EXEC_FAILED', severity: 'warning',
     message: text, details: { method: message.method, reason } });
-  await options.context.ui?.status.set('muse.history', text, { signal: options.context.signal });
+  try {
+    await options.context.ui?.status.set('muse.history', text, { signal: options.context.signal });
+  } catch {
+    options.context.services.logger.debug('Muse history status publication unavailable');
+  }
 }
