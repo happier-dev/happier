@@ -2019,10 +2019,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     const info = asRecord(rawInfo);
     const childSessionId = readNonBlankOpaqueIdentifier(info?.id);
     const parentSessionId = readNonBlankOpaqueIdentifier(info?.parentID);
-    const subagents = params.ctx.sessions.current.subagents;
     if (
-      !subagents
-      || !info
+      !info
       || !childSessionId
       || !parentSessionId
       || parentSessionId !== state.providerSessionId
@@ -2040,7 +2038,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     providerNativeChildSessions.set(childSessionId, { info, status, attentionAbortController });
     const title = typeof info?.title === 'string' ? info.title : undefined;
     const agentKind = readNonBlankOpaqueIdentifier(info?.agent);
-    await subagents.observe({
+    await params.ctx.sessions.current.subagents?.observe({
       observationId: childSessionId,
       status,
       nativeChild: {
@@ -2154,7 +2152,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     expectedStatus?: 'running' | 'completed' | 'failed' | 'aborted',
   ): Promise<void> => {
     const parentSessionId = state.providerSessionId;
-    if (!parentSessionId || !params.ctx.sessions.current.subagents) return;
+    if (!parentSessionId) return;
     if (!expectedChildSessionId) await restoreEarlierLaunches(parentSessionId);
     const requestedChild = expectedChildSessionId ? providerNativeChildSessions.get(expectedChildSessionId) : undefined;
     const reconnectChildren = expectedChildSessionId ? undefined : new Map(providerNativeChildSessions);
