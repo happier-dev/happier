@@ -66,6 +66,15 @@ describe('scoped CI controller placement', () => {
     ]);
   });
 
+  it('carries Home’s CI token refusal in the command error', async () => {
+    const message = 'This deploy token has been revoked. Create a new deploy token.';
+    home(() => ({ status: 401, body: { error: 'invalid_token', details: { message } } }));
+    await expect(readApiTokenDeploymentController(
+      { serverApiUrl: 'https://ci.example.test', bearer },
+      { serverId: homeId, environmentId },
+    )).resolves.toMatchObject({ ok: false, errorCode: 'invalid_token', error: message, details: { message } });
+  });
+
   it.each([
     [
       'the grant excludes it',

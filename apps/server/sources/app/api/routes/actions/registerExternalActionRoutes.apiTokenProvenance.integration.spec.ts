@@ -35,6 +35,7 @@ import { inTx } from '@/storage/inTx';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createDeploymentEnvironmentInTx, loadDeploymentEnvironmentInTx,
     projectDeploymentEnvironmentHeader } from '@/app/deployments/deploymentEnvironmentService';
+import { registerDeploymentRoutes } from '../deployments/deploymentRoutes';
 import { readDeploymentEnvironmentControllerInTx } from '@/app/deployments/deploymentReadService';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -272,7 +273,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
                 prepareExternalActionResponseEnvelopeV1({ v: 1, actionId: request.actionId,
                     requestId: request.envelope.requestId, execution })) };
         };
-        const app = createTestApp(createExternalActionDaemonDispatcher({ io, forwardRpc }));
+        const app = createTestApp(createExternalActionDaemonDispatcher({ io, forwardRpc }), registerDeploymentRoutes);
         io.attach(app.server);
         await app.listen({ host: '127.0.0.1', port: 0 });
         try {
@@ -345,6 +346,13 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
                 error: 'invalid_token',
                 details: { message: 'The deploy token is invalid, expired, or has been revoked. Check the token or create a new one.' },
             });
+            const revokedPlacement = await app.inject({ method: 'GET',
+                url: `/v1/deployments/environments/${environmentId}/controller?serverId=${serverId}`,
+                headers: { authorization: `Bearer ${pat.token}` } });
+            expect(revokedPlacement.statusCode).toBe(401);
+            expect(ExternalActionHttpErrorSchema.parse(revokedPlacement.json())).toEqual(
+                ExternalActionHttpErrorSchema.parse(revoked.json()),
+            );
             expect(forwarded).toEqual(forwardedBeforeMove);
             expect(admittedShas).toEqual(['a'.repeat(40), 'b'.repeat(40), 'a'.repeat(40)]);
         } finally {

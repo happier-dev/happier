@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { DeploymentEnvironmentControllerResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { projectUnsignedHomeAuthorizationHttpFailure } from '@/api/client/homeAuthorizationHttpFailure';
@@ -42,6 +43,12 @@ export async function readApiTokenDeploymentController(
     response.data,
   );
   if (!parsed.success) {
+    if (response.status === 401) {
+      const refusal = ExternalActionHttpErrorSchema.safeParse(response.data);
+      if (refusal.success && refusal.data.error === 'invalid_token') {
+        return projectExternalActionHttpFailureV1(refusal.data);
+      }
+    }
     if (response.status === 401 || response.status === 403)
       return projectUnsignedHomeAuthorizationHttpFailure(response.status);
     return failure(

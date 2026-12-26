@@ -230,7 +230,10 @@ export function projectExternalActionHttpFailureV1(refusal: ExternalActionHttpEr
       ? refusal.diagnostic
       : 'phase' in refusal || 'managedAdmission' in refusal || 'diagnostic' in refusal || 'authorizationRefusal' in refusal
         ? refusal : failure.details;
+  const tokenMessage = code === 'invalid_token' && details && typeof details === 'object'
+    && 'message' in details && typeof details.message === 'string' ? details.message : undefined;
   return { ...failure,
+    ...(tokenMessage === undefined ? {} : { error: tokenMessage }),
     ...(requestId === undefined ? {} : { requestId }),
     ...(failureCause === undefined ? {} : { failureCause }),
     ...(details === undefined ? {} : { details }),

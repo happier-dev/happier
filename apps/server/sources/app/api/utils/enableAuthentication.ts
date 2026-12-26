@@ -35,6 +35,7 @@ import {
 } from "./apiTokenRouteAdmission";
 import { resolveCommittedExternalActionInputMachine } from "@/app/api/socket/externalActionDispatcher";
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from "@happier-dev/protocol/deployments/deploymentActionIdsV1";
+import { DEPLOYMENT_ENVIRONMENT_CONTROLLER_HTTP_PATH_TEMPLATE_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { recordRequestMachineDriveReach } from "@/app/machines/machineDriveReach";
 import { readBearerCredential, verifyRequestPrincipal, type RequestPrincipalVerification } from "./verifyRequestPrincipal";
 import { isApiTokenRequestOriginAllowed } from "./isApiTokenRequestOriginAllowed";
@@ -130,8 +131,10 @@ function sendInvalidConnectionCredentialFailure(request: FastifyRequest, reply: 
         : "invalid_token";
     if (authorizationRefusal === undefined && failure === undefined) {
         const actionId = (request.params as { actionId?: string } | undefined)?.actionId;
-        if (error === "invalid_token" && request.routeOptions.url === `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}:actionId`
-            && actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1) {
+        const route = request.routeOptions.url;
+        const isCiDeploy = route === `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}:actionId` && actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1;
+        const isCiControllerLookup = request.method === "GET" && route === DEPLOYMENT_ENVIRONMENT_CONTROLLER_HTTP_PATH_TEMPLATE_V1;
+        if (error === "invalid_token" && (isCiDeploy || isCiControllerLookup)) {
             return reply.code(401).serializer(JSON.stringify).send({ error, details: {
                 message: "The deploy token is invalid, expired, or has been revoked. Check the token or create a new one.",
             } });
