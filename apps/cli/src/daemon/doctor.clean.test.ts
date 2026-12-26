@@ -1,86 +1,41 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync } from 'node:fs';
+import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
+import { expect, it, vi } from 'vitest';
 
-import { createEnvKeyScope } from '@/testkit/env/envScope';
-import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
-import { spawnInlineNodeTestProcess, waitForProcessExit } from '@/testkit/process/spawn';
+import { configuration } from '@/configuration';
+import { writeDaemonState } from '@/persistence';
+import { stopStaleDaemonForDoctor } from './doctor';
+import { spawnSleepyDaemonProcess, withConfiguredDaemonTestHome } from './testkit/fakeDaemonLifecycle.testkit';
 
-const { crossSpawnSyncMock } = vi.hoisted(() => ({
-  crossSpawnSyncMock: vi.fn(),
-}));
-
-vi.mock('cross-spawn', () => ({
-  default: {
-    sync: (...args: unknown[]) => crossSpawnSyncMock(...args),
-  },
-}));
-
-describe('doctor clean process custody', { concurrent: false }, () => {
-  let envScope = createEnvKeyScope([
-    'HAPPIER_HOME_DIR',
-    'HAPPIER_ACTIVE_SERVER_ID',
-    'HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID',
-    'HAPPIER_SERVER_URL',
-  ]);
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.resetModules();
-    crossSpawnSyncMock.mockReset();
-    envScope.restore();
-    envScope = createEnvKeyScope([
-      'HAPPIER_HOME_DIR',
-      'HAPPIER_ACTIVE_SERVER_ID',
-      'HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID',
-      'HAPPIER_SERVER_URL',
-    ]);
-  });
-
-  it('does not signal a discovered daemon PID after its exact lifecycle proof is no longer available', async () => {
-    const homeDir = createTempDirSync('happier-doctor-clean-pid-reuse-');
+it('does not signal a starting daemon whose published state lacks matching lock ownership', async () => {
+  await withConfiguredDaemonTestHome({ prefix: 'happier-doctor-clean-pid-reuse-' }, async () => {
+    const daemon = spawnSleepyDaemonProcess();
     const realKill = process.kill.bind(process);
-    envScope.patch({
-      HAPPIER_HOME_DIR: homeDir,
-      HAPPIER_ACTIVE_SERVER_ID: 'cloud',
-      HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID: 'cloud',
-      HAPPIER_SERVER_URL: 'https://api.happier.dev',
-    });
-    const child = spawnInlineNodeTestProcess('/* /opt/happier-test/cli-dist-snapshot/src/index.ts daemon start-sync */ setInterval(() => {}, 1000)');
-    const daemonPid = child.pid!;
-
     try {
-      vi.resetModules();
-      const { configuration } = await import('@/configuration');
-      mkdirSync(dirname(configuration.daemonStateFile), { recursive: true });
-      writeFileSync(configuration.daemonStateFile, JSON.stringify({
-        pid: daemonPid,
-        httpPort: 43210,
-        startedAt: 1,
-        startedWithCliVersion: '0.0.0-test',
-        controlToken: 'test-token',
-      }), 'utf-8');
-      mkdirSync(dirname(configuration.daemonLockFile), { recursive: true });
-      writeFileSync(configuration.daemonLockFile, String(daemonPid), 'utf-8');
-      const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals | 0) => {
-        if (pid !== daemonPid) return realKill(pid as any, signal as any);
-        if (signal === 0) return undefined as any;
-        throw Object.assign(new Error(`reused daemon PID received ${String(signal)}`), { code: 'ESRCH' });
-      }) as any);
-      const { stopStaleDaemonForDoctor } = await import('./doctor');
+      writeDaemonState({
+        pid: daemon.pid,
+        httpPort: 0,
+        startedAt: Date.now(),
+        startedWithCliVersion: configuration.currentCliVersion,
+        startedWithPublicReleaseChannel: getReleaseRingCatalogEntry(configuration.publicReleaseRing).publicLabel,
+        startupSource: 'manual',
+        machineControlReady: false,
+      });
+      const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+        if (pid === daemon.pid && signal !== 0) throw new Error('Unverified fixture PID was signaled');
+        return realKill(pid, signal);
+      });
 
-      const result = await stopStaleDaemonForDoctor();
-
-      expect(result.stopped).toBe(0);
-      expect(result.errors).toEqual(expect.arrayContaining([expect.objectContaining({ pid: daemonPid })]));
-      expect(killSpy.mock.calls.map(([, signal]) => signal)).not.toContain('SIGTERM');
-      expect(killSpy.mock.calls.map(([, signal]) => signal)).not.toContain('SIGKILL');
-      expect(crossSpawnSyncMock).not.toHaveBeenCalled();
+      expect(await stopStaleDaemonForDoctor()).toMatchObject({
+        stopped: 0,
+        errors: [expect.objectContaining({ pid: daemon.pid })],
+      });
+      expect(kill.mock.calls.filter(([pid, signal]) => pid === daemon.pid && signal !== 0)).toEqual([]);
+      expect(existsSync(configuration.daemonStateFile)).toBe(true);
+      expect(realKill(daemon.pid, 0)).toBe(true);
     } finally {
       vi.restoreAllMocks();
-      child.kill();
-      await waitForProcessExit(daemonPid);
-      removeTempDirSync(homeDir);
+      await daemon.kill();
     }
   });
 });
