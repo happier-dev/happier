@@ -230,7 +230,7 @@ describe('saved New Session draft Action', () => {
             { surface: 'ui', authority: 'present_user', serverId, runtimeAccountId: accountId });
         expect(result).toMatchObject({ ok: true, result: { status: 'opened', draftId } });
         expect(navigation.pushes).toEqual([{ pathname: '/new', params: {
-            draftId, spawnServerId: serverId, draftServerId: serverId, draftAccountId: accountId,
+            draftId, draftServerId: serverId, draftAccountId: accountId,
         } }]);
         expect(getSessionDraftSnapshot({ serverId, accountId }, { kind: 'newSession', draftId })).toEqual(before);
     });

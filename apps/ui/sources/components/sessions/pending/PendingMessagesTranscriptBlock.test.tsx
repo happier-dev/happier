@@ -7,6 +7,7 @@ import { Modal } from '@/modal';
 import { parseToken } from '@/utils/auth/parseToken';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { writeNewSessionDraft, getSessionDraftSnapshot, resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -1917,6 +1918,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         const draftId = '00000000-0000-4000-8000-000000000081';
         const account = await captureLazyActionAccountContext(homeA);
         const scope = account.accountLifetime.scope;
+        await prepareSessionDraftPersistenceStorage();
         writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: { text: 'Start here' } });
         const savedDraft = getSessionDraftSnapshot(scope, { kind: 'newSession', draftId });
         const launchRow = (pendingLaunch: PendingMessage['pendingLaunch']): PendingMessage => ({
@@ -1953,7 +1955,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         // Open draft is the public `session.draft.open` Action agents reach too, never a private route push.
         await failed.pressByTestIdAsync('pendingMessages.openDraft:first-turn');
         await vi.waitFor(() => expect(navigation.pushes).toEqual([{ pathname: '/new', params: {
-            draftId, spawnServerId: homeA, draftServerId: homeA, draftAccountId: 'account-a',
+            draftId, draftServerId: homeA, draftAccountId: 'account-a',
         } }]));
         expect(getSessionDraftSnapshot(scope, { kind: 'newSession', draftId })).toEqual(savedDraft);
         expect(pendingWrites.filter(request => request.method === 'POST' && request.path.endsWith('/pending'))).toEqual([]);
