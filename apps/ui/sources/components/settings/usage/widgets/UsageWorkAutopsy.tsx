@@ -13,7 +13,7 @@ import {
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { qualifyUsageRecapTotal, readUsageRecapTotals } from '@/sync/domains/usage/recap/buildUsageRecapCardModels';
@@ -175,7 +175,7 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
       ? t('usage.board.work.turn')
       : t('usage.board.work.turnNumber', { number: ordinal });
   };
-  const gitTime = (atMs: number) => formatWithCachedDateTimeFormatter(atMs, getPreferredLanguage(),
+  const gitTime = (atMs: number) => formatWithCachedDateTimeFormatter(atMs, undefined,
     { dateStyle: 'medium', timeStyle: 'short' });
   const evidenceLine = (turn: UsageWorkTurnRow) =>
     [

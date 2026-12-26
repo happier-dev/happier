@@ -70,7 +70,7 @@ import {
 import { readUsagePersonalPaceTarget, selectUsageWindowsAboveTarget } from './plans/usagePacingTarget';
 import { UsageDailyQuotaHistory } from './plans/UsageDailyQuotaHistory';
 import { formatMoment } from '@/utils/datetime/formatMoment';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatWithCachedDateTimeFormatter, getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
@@ -354,8 +354,8 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
       })
     : null;
   const exactRange = pace?.empiricalRange ? t('usage.board.plans.rangeAtReset', {
-    min: formatHappierDataExactShare(pace.empiricalRange.min, getPreferredLanguage()),
-    max: formatHappierDataExactShare(pace.empiricalRange.max, getPreferredLanguage()), count: pace.sampleCount,
+    min: formatHappierDataExactShare(pace.empiricalRange.min, getAppFormattingLocale()),
+    max: formatHappierDataExactShare(pace.empiricalRange.max, getAppFormattingLocale()), count: pace.sampleCount,
   }) : null;
   // The chart says where this window stands and where this pace lands at the point it draws them (lab p2burn B1).
   const burnMarks = pace ? readBurnUpMarks(series, pace.depletesAtMs, projectionNowMs) : undefined;
@@ -693,8 +693,8 @@ function ProjectionHeadline(props: Readonly<{ window: UsagePlanWindow; nowMs: nu
   const projectedPercent = Math.round(pace.projectedUsedFraction * 100);
   const value = runsOut ? formatMoment(pace.depletesAtMs!, props.nowMs) : `~${projectedPercent}%`;
   const label = t(runsOut ? 'usage.board.plans.projectionRunsOutLabel' : 'usage.board.plans.projectionUsedAtReset');
-  const exact = runsOut ? formatWithCachedDateTimeFormatter(pace.depletesAtMs!, getPreferredLanguage(), FULL_DEPLETION_TIME_OPTIONS)
-    : formatHappierDataExactShare(pace.projectedUsedFraction, getPreferredLanguage());
+  const exact = runsOut ? formatWithCachedDateTimeFormatter(pace.depletesAtMs!, undefined, FULL_DEPLETION_TIME_OPTIONS)
+    : formatHappierDataExactShare(pace.projectedUsedFraction, getAppFormattingLocale());
   const hasExactTooltip = runsOut || exact !== `${projectedPercent}%` || exactBasis !== basis;
   // "~60% at reset" reads as one phrase beside the figure (lab p2burn B1); a run-out time keeps its label above it.
   const figure = <HappierDataMetric testID={props.testID} theme={chartTheme} size="stat"
@@ -845,7 +845,7 @@ function PastCycleRow(props: Readonly<{ cycle: UsagePlanPastCycle; nowMs: number
         ].join(' · ')
       : t('usage.board.plans.pastCycleNotMeasured', { reason: planPaceReasonText(value.reason, 'ended') });
   const visual = (
-    <View testID={props.testID} style={styles.cycle} accessible accessibilityLabel={`${ended}, ${detail}${value.status === 'available' ? ` · ${formatHappierDataExactShare(value.usedFraction, getPreferredLanguage())}` : ''}`}>
+    <View testID={props.testID} style={styles.cycle} accessible accessibilityLabel={`${ended}, ${detail}${value.status === 'available' ? ` · ${formatHappierDataExactShare(value.usedFraction, getAppFormattingLocale())}` : ''}`}>
       <Text style={[styles.cycleWhen, text.detail, { width: PAST_CYCLE_DATE_WIDTH_PX * textScale }]} numberOfLines={1}>
         {ended}
       </Text>
@@ -860,7 +860,7 @@ function PastCycleRow(props: Readonly<{ cycle: UsagePlanPastCycle; nowMs: number
       </View>
     </View>
   );
-  const exact = value.status === 'available' ? formatHappierDataExactShare(value.usedFraction, getPreferredLanguage()) : null;
+  const exact = value.status === 'available' ? formatHappierDataExactShare(value.usedFraction, getAppFormattingLocale()) : null;
   return exact !== null && value.status === 'available' && formatPlanPercent(value.usedFraction) !== exact
     ? <ChartDatum testID={`${props.testID}.detail`} datum={{ keyboard: false, label: ended, value: exact, subtitle: detail }}>{visual}</ChartDatum> : visual;
 }
@@ -902,7 +902,7 @@ const ProjectionRow = React.memo(function ProjectionRow(
   const pace = window.pace;
   const detail = pace && statement.kind === 'at_reset'
     ? t('usage.board.plans.projectionAtReset', {
-        percent: formatHappierDataExactShare(pace.projectedRemainingFraction, getPreferredLanguage()),
+        percent: formatHappierDataExactShare(pace.projectedRemainingFraction, getAppFormattingLocale()),
       })
     : statement.text;
   const visual = (

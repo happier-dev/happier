@@ -12,8 +12,8 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { Typography } from '@/constants/Typography';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
-import { getPreferredLanguage, t } from '@/text';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { t } from '@/text';
+import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter, getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { projectProviderAccountSubscriptionMonetaryFacts } from '@happier-dev/protocol/connect/accountSubscription';
@@ -329,7 +329,7 @@ function PlanRow(
     : price.list
       ? t('usage.board.plans.planList', {
           amount: formatUsageCost(price.list.amount, price.list.currency),
-          date: formatWithCachedDateTimeFormatter(price.list.asOfMs, getPreferredLanguage(), {
+          date: formatWithCachedDateTimeFormatter(price.list.asOfMs, undefined, {
             day: 'numeric',
             month: 'short',
             year: 'numeric',
@@ -371,7 +371,7 @@ function PlanRow(
   const value = props.insights?.value;
   const multiple = value?.status === 'available' && value.priceMultiple.status === 'available' ? value.priceMultiple.multiple : null;
   const known = Boolean(entered || price.paid || price.list);
-  const shownMultiple = multiple?.toLocaleString(getPreferredLanguage(), { maximumFractionDigits: 1 });
+  const shownMultiple = multiple === null ? undefined : formatWithCachedNumberFormatter(multiple, undefined, { maximumFractionDigits: 1 });
   const selectedPrice = entered ?? price.paid ?? price.list;
   // The row's end holds one short figure ("4×", "$17.00"); what kind of price it is joins the line under the name,
   // so a dated list price never squeezes the name to a sliver on a phone (review 77B V3).
@@ -380,10 +380,10 @@ function PlanRow(
   const priceLabel = entered ? t('usage.board.plans.planEnteredBasis')
     : price.paid ? t('usage.board.plans.planPaidBasis')
       : price.list ? t('usage.board.plans.planListBasis', { date: formatWithCachedDateTimeFormatter(price.list.asOfMs,
-        getPreferredLanguage(), { day: 'numeric', month: 'short', year: 'numeric' }) }) : null;
+        undefined, { day: 'numeric', month: 'short', year: 'numeric' }) }) : null;
   const priceBasis = multiple === null ? priceLabel : null;
-  const exactPrice = selectedPrice ? formatHappierDataExactValue(selectedPrice.amount, getPreferredLanguage()) : null;
-  const exactFigure = multiple !== null ? `${formatHappierDataExactValue(multiple, getPreferredLanguage())}×`
+  const exactPrice = selectedPrice ? formatHappierDataExactValue(selectedPrice.amount, getAppFormattingLocale()) : null;
+  const exactFigure = multiple !== null ? `${formatHappierDataExactValue(multiple, getAppFormattingLocale())}×`
     : selectedPrice && exactPrice && !(amountText ?? '').includes(exactPrice) ? `${selectedPrice.currency} ${exactPrice}` : null;
   const figure = keyFact === null ? null : (
     <Text style={[styles.price, text.title]} numberOfLines={1}>
@@ -461,8 +461,8 @@ function PlanFacts(props: Readonly<{ facts: React.ComponentProps<typeof HappierM
   insights?: UsagePlanInsights['accounts'][number]; testID: string }>) {
   const theme = useUsagePluginTheme();
   const { testID, insights } = props;
-  const exactValue = (amount: number) => formatHappierDataExactValue(amount, getPreferredLanguage());
-  const percent = (fraction: number) => formatHappierDataExactShare(fraction, getPreferredLanguage());
+  const exactValue = (amount: number) => formatHappierDataExactValue(amount, getAppFormattingLocale());
+  const percent = (fraction: number) => formatHappierDataExactShare(fraction, getAppFormattingLocale());
   const money = (amount: number, currency: string) => `${currency} ${exactValue(amount)}`;
   const value = insights?.value.status === 'available' ? insights.value : null;
   const multiple = value?.priceMultiple.status === 'available' ? value.priceMultiple : null;

@@ -20,7 +20,7 @@ import { Typography } from '@/constants/Typography';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useSessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { usageSignatureAccent } from '../usageAccent';
 import {
   leadingUsageRows,
@@ -52,7 +52,7 @@ import {
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import { summarizeConnectedServiceQuotaRecoveryCredits } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatWithCachedDateTimeFormatter, getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 
 // Resets are real future events. Advance through the reader's calendar as on the
 // existing reset lanes; analytics query offsets describe fixed accounting buckets.
@@ -81,9 +81,9 @@ const RESET_EXACT_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ dat
 /** The moment's exact precision and the current allowance stay in domain units, never generic milliseconds. */
 function resetEventDatum(event: UsagePlanEvent, title: string): HappierChartDatum | null {
   const remaining = event.kind === 'reset' ? event.window?.remainingFraction : null;
-  const percent = remaining == null ? null : formatHappierDataExactShare(remaining, getPreferredLanguage());
+  const percent = remaining == null ? null : formatHappierDataExactShare(remaining, getAppFormattingLocale());
   if (event.atMs % 60_000 === 0 && (percent === null || formatPlanPercent(remaining!) === percent)) return null;
-  return { keyboard: false, label: [title, eventText(event)].filter(Boolean).join(' · '), value: [formatWithCachedDateTimeFormatter(event.atMs, getPreferredLanguage(), RESET_EXACT_TIME_OPTIONS),
+  return { keyboard: false, label: [title, eventText(event)].filter(Boolean).join(' · '), value: [formatWithCachedDateTimeFormatter(event.atMs, undefined, RESET_EXACT_TIME_OPTIONS),
     percent === null ? null : t('usage.board.plans.listLeftNow', { percent })].filter(Boolean).join(' · ') };
 }
 
@@ -415,7 +415,7 @@ function ResetTimeline(
     }
   }
   const dayLabel = (value: number) => value === start ? t('usage.today')
-    : value === end ? null : formatWithCachedDateTimeFormatter(value, getPreferredLanguage(), { weekday: 'short', day: 'numeric' });
+    : value === end ? null : formatWithCachedDateTimeFormatter(value, undefined, { weekday: 'short', day: 'numeric' });
   const byKey = new Map(props.accounts.map(account => [account.key, account]));
   const eventsByKey = new Map(props.events.map(event => [event.key, event]));
   const kinds = [...new Set(props.events.map(event => event.kind))];
@@ -546,7 +546,7 @@ function ResetWeekStrip(
   const tickColor = theme.colors.border.default;
   const quiet = theme.colors.text.tertiary;
   const dayLabel = (day: number) => day === 0 ? t('usage.today')
-    : formatWithCachedDateTimeFormatter(days[day]!, getPreferredLanguage(), { weekday: 'short' });
+    : formatWithCachedDateTimeFormatter(days[day]!, undefined, { weekday: 'short' });
   const firstLater = later[0];
   const laterName = firstLater ? nameOfEvent(firstLater) : null;
   return (
@@ -555,7 +555,7 @@ function ResetWeekStrip(
       {firstLater ? (
         <Text testID={`${props.testID}.later`} numberOfLines={1} style={[styles.listEvent, text.detail, styles.weekLater]}>
           {t('usage.board.plans.resetsLater', { count: later.length, name: laterName?.title ?? '',
-            when: formatWithCachedDateTimeFormatter(firstLater.atMs, getPreferredLanguage(), { day: 'numeric', month: 'short' }) })}
+            when: formatWithCachedDateTimeFormatter(firstLater.atMs, undefined, { day: 'numeric', month: 'short' }) })}
         </Text>
       ) : null}
       <View testID={`${props.testID}.plot`} style={{ height: plotHeight }} onLayout={event => setWidth(event.nativeEvent.layout.width)}>

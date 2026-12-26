@@ -41,8 +41,8 @@ import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionE
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
-import { getPreferredLanguage, t } from '@/text';
-import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { t } from '@/text';
+import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter, getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { UsagePlanDisclosure, formatPlanResetPhrase } from './plans/UsagePlanParts';
 import { accountKeyOf, useUsagePlans, useUsagePlansNowMs } from './plans/useUsagePlans';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
@@ -107,10 +107,10 @@ const EMPTY_SNAPSHOT: UsageCoachSnapshot = {
 const COACH_LINE_MEASUREMENTS = 3;
 
 function formatExactCoachValue(value: number, unit: UsageCoachFinding['measurements'][number]['unit'], currency?: string): string {
-  return unit === 'currency' ? `${currency ?? 'USD'} ${formatHappierDataExactValue(value, getPreferredLanguage())}`
+  return unit === 'currency' ? `${currency ?? 'USD'} ${formatHappierDataExactValue(value, getAppFormattingLocale())}`
     : unit === 'milliseconds' ? formatUsageDurationExact(value)
-      : unit === 'bytes' ? formatWithCachedNumberFormatter(value, getPreferredLanguage(), { style: 'unit', unit: 'byte', maximumSignificantDigits: 15 })
-        : formatHappierDataExactValue(value, getPreferredLanguage());
+      : unit === 'bytes' ? formatWithCachedNumberFormatter(value, undefined, { style: 'unit', unit: 'byte', maximumSignificantDigits: 15 })
+        : formatHappierDataExactValue(value, getAppFormattingLocale());
 }
 
 type CoachMetric = UsageCoachFinding['measurements'][number]['metric'];
@@ -132,7 +132,7 @@ function formatMeasurement(
   precision?: 'exact',
 ): string {
   if (precision === 'exact') {
-    const value = isShareCoachMetric(measurement.metric) ? formatHappierDataExactShare(measurement.value, getPreferredLanguage())
+    const value = isShareCoachMetric(measurement.metric) ? formatHappierDataExactShare(measurement.value, getAppFormattingLocale())
       : formatExactCoachValue(measurement.value, measurement.unit, measurement.currency);
     return `${value} ${coachMetricLabel(measurement)}`;
   }
@@ -171,7 +171,7 @@ function formatMeasurementValue(measurement: UsageCoachFinding['measurements'][n
 function measurementHidesPrecision(measurement: UsageCoachFinding['measurements'][number]) {
   const value = measurement.unit === 'milliseconds' ? measurement.value / 1000
     : isShareCoachMetric(measurement.metric) ? measurement.value * 100 : measurement.value;
-  return !formatMeasurement(measurement).includes(formatHappierDataExactValue(value, getPreferredLanguage()));
+  return !formatMeasurement(measurement).includes(formatHappierDataExactValue(value, getAppFormattingLocale()));
 }
 
 /** One point per 5 px of the 180 px trend column: a dense series reads as its envelope, not a solid block. */
@@ -526,7 +526,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
             clear={clear}
             reading={reading}
             facts={[
-              ...(sessionsChecked !== undefined ? [`${t('usage.board.coach.summarySessions')} ${formatWithCachedNumberFormatter(sessionsChecked, getPreferredLanguage())}${period ? ` · ${period}` : ''}`] : []),
+              ...(sessionsChecked !== undefined ? [`${t('usage.board.coach.summarySessions')} ${formatWithCachedNumberFormatter(sessionsChecked, undefined)}${period ? ` · ${period}` : ''}`] : []),
               ...(!reading && insufficient.length ? [`${t('usage.board.coach.summaryNeedEvidence')} ${insufficient.length}`] : []),
             ].join(' · ')}
             testID={`${props.testID}.checks`}
@@ -774,12 +774,12 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
       : formatHappierDataBytes(estimate.value, { kind: 'storage' })
     : null;
   const withEstimateDetail = (visual: React.ReactNode) => estimate && estimateValue
-    && !estimateValue.includes(formatHappierDataExactValue(estimate.value, getPreferredLanguage()))
+    && !estimateValue.includes(formatHappierDataExactValue(estimate.value, getAppFormattingLocale()))
     ? <ChartDatum testID={`${props.testID}.estimate.detail`} datum={{ label: t(`usage.board.coach.estimate_${estimate.kind}`, { value: '' }),
       value: formatExactCoachValue(estimate.value, estimate.unit, estimate.currency),
       subtitle: [t(`usage.board.coach.method_${estimate.method}`), ...estimate.assumptions].join(' · ') }}>{visual}</ChartDatum> : visual;
   const withModelDetail = (visual: React.ReactNode) => comparison && [comparison.modelCost, comparison.candidateCost].some(value =>
-    !formatUsageCost(value, comparison.currency).includes(formatHappierDataExactValue(value, getPreferredLanguage())))
+    !formatUsageCost(value, comparison.currency).includes(formatHappierDataExactValue(value, getAppFormattingLocale())))
     ? <ChartDatum testID={`${props.testID}.model.detail`} datum={{ label: title,
       value: `${usageDimensionLabel('model', comparison.modelId)}: ${formatExactCoachValue(comparison.modelCost, 'currency', comparison.currency)} · ${usageDimensionLabel('model', comparison.candidateModelId)}: ${formatExactCoachValue(comparison.candidateCost, 'currency', comparison.currency)}`,
       subtitle: qualifiedModel ?? undefined }}>{visual}</ChartDatum> : visual;
@@ -1056,7 +1056,7 @@ function UsageCoachFindingMethod({ finding, line, textStyle, testID, children }:
       <Text style={[styles.whyHeading, textStyle]}>{t('usage.board.coach.observationsTitle')}</Text>
       {children}
       {records.rows.map(reference => <Text selectable key={`${reference.kind}:${reference.id}`} testID={`${testID}.${reference.id}`} style={[styles.evidence, textStyle]}>
-        {`${t(`usage.board.coach.evidence_${reference.kind}`)} · ${formatWithCachedDateTimeFormatter(reference.observedAtMs, getPreferredLanguage(), {
+        {`${t(`usage.board.coach.evidence_${reference.kind}`)} · ${formatWithCachedDateTimeFormatter(reference.observedAtMs, undefined, {
           year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
         })}`}<Text style={styles.quiet}>{` · ${reference.id}`}</Text>
       </Text>)}

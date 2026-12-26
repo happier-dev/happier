@@ -1,10 +1,11 @@
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { compareUsageMeasurementsDescending } from '@happier-dev/protocol/usage/usageAggregation';
 import { formatUsageDurationCompact, formatUsageUtcOffset } from '@happier-dev/protocol/usage/usageFormatting';
 import { formatUsageClockLabel } from '@/sync/api/account/formatUsageRhythmLabel';
 import type { UsageRecapComposed } from '@happier-dev/protocol/usage/usageRecap';
 import { formatHappierDataShare } from '@happier-dev/plugin-ui/presentation';
 import { formatAgentNameListFolded } from '@/components/capabilities/identity/agentNameList';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import type { UsageCacheSavingsViewModel } from '@/sync/api/account/usageAnalytics';
 import { formatTokenCount, formatTokenCountLong } from '@/utils/format/usageNumbers';
 
@@ -80,7 +81,7 @@ function appendComposedSlides(slides: RecapStorySlide[], recap: UsageRecapCompos
         slides.push({ id: 'night', label: t('usage.board.recap.field_night'), visual: null,
             ...(night.recordedActivityCount !== null
                 ? { value: formatTokenCountLong(night.recordedActivityCount), sentence: t('usage.board.recap.story.nightEvents', { window }) }
-                : { value: formatUsageDurationCompact(night.observedBusyMs!, getPreferredLanguage()),
+                : { value: formatUsageDurationCompact(night.observedBusyMs!, getAppFormattingLocale()),
                     sentence: t('usage.board.howYouWork.nightBusySub', { window }) }) });
     }
     if (parallel && parallel.maximumConcurrency > 0) {
@@ -126,7 +127,7 @@ function modelSlide(card: UsageRecapCardModel): RecapStorySlide {
     if (card.value === t('usage.board.page.unattributed')) return { id: card.id, label: card.label, value: card.value, sentence: card.subtitle, visual: null };
     return { id: card.id, label: card.label, value: card.value, note: card.subtitle,
         sentence: ratio === null ? t('usage.board.recap.story.model')
-            : t('usage.board.recap.story.modelShare', { share: formatHappierDataShare(ratio, getPreferredLanguage()) }),
+            : t('usage.board.recap.story.modelShare', { share: formatHappierDataShare(ratio, getAppFormattingLocale()) }),
         visual: ratio === null ? null : { kind: 'share', ratio } };
 }
 

@@ -1,3 +1,4 @@
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -19,7 +20,7 @@ import {
   formatTokenCountLong,
   formatUsageCost,
 } from '@/utils/format/usageNumbers';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { usageSeriesColor } from '../usageAccent';
 import { usagePageCostCaption } from '../usageCostPresentation';
 import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -125,15 +126,15 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
       ? t('usage.board.page.cacheListPriceDifference', { amount: formatUsageCost(view.cacheSavings.cacheSavingsUsd, 'USD') })
       : t('usage.board.page.cacheReadTokens', { tokens: formatTokenCount(efficiency.cachedReadTokens) });
   const cacheCaption = joinUsageCaption(cacheDetail, efficiency.cacheHitRatePct !== null ? breakdownCaption : null) || undefined;
-  const exactCacheRate = efficiency.cacheHitRatePct === null ? null : formatHappierDataExactShare(efficiency.cacheHitRatePct / 100, getPreferredLanguage());
+  const exactCacheRate = efficiency.cacheHitRatePct === null ? null : formatHappierDataExactShare(efficiency.cacheHitRatePct / 100, getAppFormattingLocale());
   const exactCacheBasis = view.cacheSavings?.cacheSavingsUsd != null
-    ? `USD ${formatHappierDataExactValue(view.cacheSavings.cacheSavingsUsd, getPreferredLanguage())}` : `${formatTokenCountLong(efficiency.cachedReadTokens)} ${t('usage.board.page.tokensUnit')}`;
+    ? `USD ${formatHappierDataExactValue(view.cacheSavings.cacheSavingsUsd, getAppFormattingLocale())}` : `${formatTokenCountLong(efficiency.cachedReadTokens)} ${t('usage.board.page.tokensUnit')}`;
   const figures = [efficiency.cacheHitRatePct, efficiency.costPerMtokUsd, perMergedPr?.costUsd ?? null].filter(value => value !== null).length;
   const cacheFigure = <HappierDataMetric testID={`${props.testID}.cacheHit`} theme={chartTheme} size="stat" showLabel
     label={t('usage.board.page.cacheHit')} value={efficiency.cacheHitRatePct ?? 0}
     valueFormatter={value => `${Math.round(value)}%`} caption={cacheCaption} />;
   const cacheHidden = exactCacheRate !== null && (`${Math.round(efficiency.cacheHitRatePct!)}%` !== exactCacheRate
-    || !cacheDetail.includes(formatHappierDataExactValue(view.cacheSavings?.cacheSavingsUsd ?? efficiency.cachedReadTokens!, getPreferredLanguage())));
+    || !cacheDetail.includes(formatHappierDataExactValue(view.cacheSavings?.cacheSavingsUsd ?? efficiency.cachedReadTokens!, getAppFormattingLocale())));
   return (
     <View style={usageEfficiencyStyles.body} testID={`${props.testID}.efficiency`}>
       {/* A figure this query did not produce gets no slot (82B B2, as `usageKnownStats` decides for stat lists): the
@@ -230,7 +231,7 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
             columns: [{ label: t('usage.context.tokenMixTitle') }, { label: t('usage.tokens') }, { label: '%' }],
             rows: composition.segments.map(segment => [t(`usage.tokenMix.${segment.key}`), segment.tokens === null ? unknownValue : formatTokenCountLong(segment.tokens),
               composition.total !== null && composition.total > 0 && segment.tokens !== null
-                ? formatHappierDataExactShare(segment.tokens / composition.total, getPreferredLanguage(), 'compact') : unknownValue]),
+                ? formatHappierDataExactShare(segment.tokens / composition.total, getAppFormattingLocale(), 'compact') : unknownValue]),
           })} />
         </View>
       ) : (

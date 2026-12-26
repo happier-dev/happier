@@ -8,7 +8,7 @@ import type { UsageQueryResultSlice, UsageQuerySourceState } from '@happier-dev/
 import type { ScmPullRequestSummary } from '@happier-dev/protocol/scm';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
 import { usageSourceTitle } from '@/sync/domains/usage/usageLabels';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import {
   UsageWorkProjectionSchema,
   type UsageWorkAllocation as UsageWorkAllocationRef,
@@ -221,7 +221,7 @@ export function usageWorkCauseLabel(cause: UsageWorkUnreadCause): string {
   }
   return t(cause.kind === 'unreachable' ? 'usage.board.work.workUnreadUnreachable' : 'usage.board.work.workUnreadOther', {
     count: cause.count,
-    formattedCount: formatWithCachedNumberFormatter(cause.count, getPreferredLanguage()),
+    formattedCount: formatWithCachedNumberFormatter(cause.count, undefined),
   });
 }
 

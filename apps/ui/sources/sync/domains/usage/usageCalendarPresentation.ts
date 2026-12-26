@@ -4,7 +4,7 @@ import { type UsageAnalyticsCoverage, type UsageAnalyticsGranularity, type Usage
 import { resolveUsageQueryPeriod, type UsageQuery, type UsageRelativePeriod } from '@happier-dev/protocol/inputs/usageQuery';
 import { getUsagePeriodDefinition } from '@/sync/api/account/usagePeriods';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatUsageCalendarDate as formatSharedUsageCalendarDate, formatUsageCalendarRange }
     from '@happier-dev/protocol/usage/usageFormatting';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
@@ -105,7 +105,7 @@ const USAGE_OBSERVED_OTHER_YEAR_OPTIONS: Intl.DateTimeFormatOptions = Object.fre
 export function formatUsageCalendarDate(timestampMs: number, timeZoneOffsetMinutes: number,
     options: Intl.DateTimeFormatOptions = DEFAULT_USAGE_CALENDAR_DATE_OPTIONS,
     locales?: Intl.LocalesArgument): string {
-    return formatSharedUsageCalendarDate(timestampMs, timeZoneOffsetMinutes, options, locales ?? getPreferredLanguage(), formatWithCachedDateTimeFormatter);
+    return formatSharedUsageCalendarDate(timestampMs, timeZoneOffsetMinutes, options, locales, formatWithCachedDateTimeFormatter);
 }
 
 export function formatUsageWeeklyBucketLabel(startMs: number, range: UsageCalendarRange): string {
@@ -135,7 +135,7 @@ export function formatUsageObservedAt(timestampMs: number, nowMs = Date.now(), l
         : thisYear
             ? USAGE_OBSERVED_THIS_YEAR_OPTIONS
             : USAGE_OBSERVED_OTHER_YEAR_OPTIONS;
-    return formatWithCachedDateTimeFormatter(timestampMs, locales ?? getPreferredLanguage(), options);
+    return formatWithCachedDateTimeFormatter(timestampMs, locales, options);
 }
 
 /** Exact selected dates; a named rolling preset cannot be recovered from a range's duration. */
@@ -146,5 +146,5 @@ export function formatUsageCalendarPeriod(period: Readonly<{ relative?: UsageRel
     if (period.startMs === undefined) return period.endMs === undefined ? t('usage.allTime')
         : `${t('usage.allTime')} – ${formatUsageCalendarDate(period.endMs - 1, offset, undefined, locales)}`;
     if (period.endMs === undefined) return `${formatUsageCalendarDate(period.startMs, offset, undefined, locales)} – ${t('usage.today')}`;
-    return formatUsageCalendarRange(period.startMs, period.endMs, offset, locales ?? getPreferredLanguage(), formatWithCachedDateTimeFormatter);
+    return formatUsageCalendarRange(period.startMs, period.endMs, offset, locales, formatWithCachedDateTimeFormatter);
 }

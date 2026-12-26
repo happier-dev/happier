@@ -91,7 +91,7 @@ const DAY_MS = 24 * HOUR_MS;
  */
 export function formatUsageLookbackPeriod(ms: number): string {
   const unit = (value: number, name: 'day' | 'hour') =>
-    formatWithCachedNumberFormatter(value, getPreferredLanguage(), { style: 'unit', unit: name, unitDisplay: 'long' });
+    formatWithCachedNumberFormatter(value, undefined, { style: 'unit', unit: name, unitDisplay: 'long' });
   return ms >= DAY_MS ? unit(Math.ceil(ms / DAY_MS), 'day') : unit(Math.max(1, Math.ceil(ms / HOUR_MS)), 'hour');
 }
 

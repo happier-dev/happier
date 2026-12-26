@@ -1,10 +1,11 @@
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { formatHappierDataShare, type CompositionSegment } from '@happier-dev/plugin-ui/presentation';
 
 import type { UsageComposition } from '@/sync/api/account/usageAnalytics';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 
 export function usageCompositionShareLabel(share: number): string {
-    return formatHappierDataShare(share, getPreferredLanguage());
+    return formatHappierDataShare(share, getAppFormattingLocale());
 }
 
 /** Translate domain facts without recomputing their supplied whole or shares. */

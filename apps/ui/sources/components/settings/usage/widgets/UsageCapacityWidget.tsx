@@ -1,3 +1,4 @@
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -566,14 +567,14 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   ) : pooledHeadline !== null && pooledPercent !== null && pooledUnit !== null ? (
     <ChartDatum testID={`${props.testID}.pooledHeadline.datum`}
       datum={{ keyboard: false, label: pooledHeadline.windowLabel,
-        value: formatHappierDataExactShare(pooledHeadline.remainingFraction, getPreferredLanguage()), subtitle: pooledUnit }}>
+        value: formatHappierDataExactShare(pooledHeadline.remainingFraction, getAppFormattingLocale()), subtitle: pooledUnit }}>
       <WidgetSummary testID={`${props.testID}.pooledHeadline`} figure={`${pooledPercent}%`} unit={pooledUnit}
         sentence={cardSentence([provisionalReading ? t('usage.board.plans.capacityReading', { count: pendingAccounts }) : null, pooledLine])} />
     </ChartDatum>
   ) : tightest && tightestName && heroPercent !== null ? (
     <ChartDatum testID={`${props.testID}.tightest-datum`}
       datum={{ keyboard: false, label: `${tightestName.title} · ${tightest.window.label}`,
-        value: formatHappierDataExactShare(tightest.window.remainingFraction!, getPreferredLanguage()),
+        value: formatHappierDataExactShare(tightest.window.remainingFraction!, getAppFormattingLocale()),
         subtitle: tightest.window.resetAtMs === null ? undefined : formatPlanResetPhrase(tightest.window.resetAtMs, nowMs) ?? undefined }}>
       <WidgetSummary testID={`${props.testID}.tightest`} figure={`${heroPercent}%`} unit={heroUnit}
         {...(capacityTone(tightest.window, tightestBlocked) === 'warning' ? { tone: 'warning' as const } : {})}
@@ -633,7 +634,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
             <Text style={visuallyHiddenStyle}>{`${pooledPercent}%`}</Text>
             <ChartDatum testID={`${props.testID}.pooledHeadline.datum`}
               datum={{ keyboard: false, label: pooledHeadline.windowLabel,
-                value: formatHappierDataExactShare(pooledHeadline.remainingFraction, getPreferredLanguage()), subtitle: pooledUnit }}>
+                value: formatHappierDataExactShare(pooledHeadline.remainingFraction, getAppFormattingLocale()), subtitle: pooledUnit }}>
               <HappierDataMetric testID={`${props.testID}.pooledHeadline.figure`} theme={chartTheme} size="hero" label={pooledUnit}
                 decorative value={pooledPercent} valueFormatter={(value) => `${value}%`} />
             </ChartDatum>
@@ -661,7 +662,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
             <Text style={visuallyHiddenStyle}>{`${heroPercent}%`}</Text>
             <ChartDatum testID={`${props.testID}.tightest-datum`}
               datum={{ keyboard: false, label: `${tightestName.title} · ${tightest.window.label}`,
-                value: formatHappierDataExactShare(tightest.window.remainingFraction!, getPreferredLanguage()),
+                value: formatHappierDataExactShare(tightest.window.remainingFraction!, getAppFormattingLocale()),
                 subtitle: tightest.window.resetAtMs === null ? undefined : formatPlanResetPhrase(tightest.window.resetAtMs, nowMs) ?? undefined }}>
             <HappierDataMetric
               testID={`${props.testID}.tightest`}
@@ -943,7 +944,7 @@ function CapacityExactValues(props: Readonly<{
       `${props.nameOf(account).title} · ${window.label}`,
       [formatConnectedServiceQuotaAllowance(window.reportedAmount)
         ?? (window.remainingFraction === null ? t('usage.board.plans.cellUnknown')
-          : t('usage.board.plans.cellLeft', { percent: formatHappierDataExactShare(window.remainingFraction, getPreferredLanguage()) })),
+          : t('usage.board.plans.cellLeft', { percent: formatHappierDataExactShare(window.remainingFraction, getAppFormattingLocale()) })),
         window.resetAtMs === null ? null : formatPlanResetPhrase(window.resetAtMs, props.nowMs)].filter(Boolean).join(' · '),
     ]))} />;
 }
@@ -1004,7 +1005,7 @@ function CapacityPooledBar(props: Readonly<{
                   {props.unlabelled && window?.remainingFraction != null ? (
                     <ChartDatum testID={`${props.testID}.segment.${cell.account.accountId}.datum`}
                       datum={{ label: `${name.title} · ${window.label}`, ...(fillColor ? { color: fillColor } : {}),
-                        value: formatHappierDataExactShare(window.remainingFraction, getPreferredLanguage()),
+                        value: formatHappierDataExactShare(window.remainingFraction, getAppFormattingLocale()),
                         subtitle: [name.qualifier || null, window.resetAtMs === null ? null : formatPlanResetPhrase(window.resetAtMs, props.nowMs)]
                           .filter(Boolean).join(' · ') || undefined }}>
                       {meter}
@@ -1142,7 +1143,7 @@ function CapacityCell(
     </Text>
   );
   const valueText = remaining === null || !window ? valueInk : <ChartDatum testID={`${props.testID}.datum`}
-    datum={{ keyboard: false, label: `${props.name.title} · ${window.label}`, value: figure?.amount ?? formatHappierDataExactShare(remaining, getPreferredLanguage()),
+    datum={{ keyboard: false, label: `${props.name.title} · ${window.label}`, value: figure?.amount ?? formatHappierDataExactShare(remaining, getAppFormattingLocale()),
       subtitle: [resetPhrase,
         ...otherWindows.map(other => windowNote(other))].filter(Boolean).join(' · ') }}>{valueInk}</ChartDatum>;
   const detailLine = detail === null && props.listed ? null : (

@@ -1,3 +1,4 @@
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { USAGE_EXPORT_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { CLIPBOARD_ACTION_IDS } from '@happier-dev/protocol/actions/clipboardActionIdsV1';
 import * as React from 'react';
@@ -23,7 +24,7 @@ import type { UsageFilterState } from '@/sync/api/account/usageAnalytics';
 import { qualifyUsageRecapTotal, readUsageRecapTotals, readUsageRecapViewStreak, buildUsageRecapCardModels } from '@/sync/domains/usage/recap/buildUsageRecapCardModels';
 import { ClipboardWriteResultSchema } from '@happier-dev/protocol/actions/clipboardActionFamily';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { deliverUsageExportDocument, deliverUsageTextDocument } from '../usageExportFile';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -194,8 +195,8 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
             : formatIdentifierLabel(highlight.value), detail: highlight.subtitle };
         if (highlight.id === 'usage') {
           const totals = readUsageRecapTotals(viewModel);
-          const tokens = formatHappierDataExactValue(totals.tokens, getPreferredLanguage());
-          const money = totals.cost === null ? null : formatHappierDataExactValue(totals.cost, getPreferredLanguage());
+          const tokens = formatHappierDataExactValue(totals.tokens, getAppFormattingLocale());
+          const money = totals.cost === null ? null : formatHappierDataExactValue(totals.cost, getAppFormattingLocale());
           const subtitle = `${qualifyUsageRecapTotal(tokens, totals.tokensQualifier)} ${t('usage.tokens')}`;
           const value = filters.metric === 'cost' && money !== null
             ? qualifyUsageRecapTotal(`${totals.currency} ${money}`, totals.costQualifier)
@@ -206,7 +207,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
         const count = highlight.id === 'model' ? highlight.modelSwitchCount
           : highlight.id === 'rhythm' && highlight.visual?.kind === 'rankBars' ? highlight.visual.rows[0]?.value : undefined;
         if (count == null) return base;
-        const exact = formatHappierDataExactValue(count, getPreferredLanguage());
+        const exact = formatHappierDataExactValue(count, getAppFormattingLocale());
         return !highlight.subtitle.includes(exact)
           ? { ...base, datum: { label: highlight.value, value: t(highlight.id === 'model' ? 'usage.modelSwitchesCount' : 'usage.eventsCount', { count, shown: exact }), subtitle: highlight.label } }
           : base;
@@ -234,7 +235,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
     if (total === null || total <= 0) return undefined;
     return new Map((props.slice.accounting?.breakdowns?.agent ?? []).flatMap((row): [string, string][] => {
       const tokens = resolveUsageMeasuredTokens(row.tokens).total;
-      return tokens === null || tokens <= 0 ? [] : [[row.key, formatHappierDataShare(tokens / total, getPreferredLanguage())]];
+      return tokens === null || tokens <= 0 ? [] : [[row.key, formatHappierDataShare(tokens / total, getAppFormattingLocale())]];
     }));
   }, [viewModel, filters.metric, props.slice.accounting]);
   const bests = React.useMemo((): UsageRecapHighlight[] => {

@@ -1,6 +1,7 @@
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { formatHappierDataShare } from '@happier-dev/plugin-ui/presentation';
 
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { joinList } from '@/utils/text/joinList';
 
@@ -36,7 +37,7 @@ export function buildUsageRecapHeadline(facts: UsageRecapHeadlineFacts): string 
         const lead = measured.reduce<(typeof measured)[number] | null>((best, agent) => best === null || agent.tokens > best.tokens ? agent : best, null);
         if (measured.length > 1 && lead !== null && lead.tokens < facts.tokens) {
             clauses.push(t('usage.board.recap.headlineLeadAgent', {
-                share: formatHappierDataShare(lead.tokens / facts.tokens, getPreferredLanguage()),
+                share: formatHappierDataShare(lead.tokens / facts.tokens, getAppFormattingLocale()),
                 agent: usageAgentTitle(lead.agentId, lead.label),
             }));
         }

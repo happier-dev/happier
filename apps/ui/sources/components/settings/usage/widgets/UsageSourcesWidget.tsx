@@ -49,7 +49,6 @@ import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { UsageAgentMark, UsageShowAllRows, usageAgentTitle } from './usageBodyKit';
 import { formatUsageCalendarDate, formatUsageObservedAt } from '@/sync/domains/usage/usageCalendarPresentation';
-import { getPreferredLanguage } from '@/text/i18n';
 import type {
   UsageSourcesController,
   UsageSourcesSnapshot,
@@ -284,7 +283,7 @@ export function UsageSourcesMachines(
           const machine = offlineById.get(row.machineId);
           if (!machine) return null;
           const label = t('usage.board.sources.importedRecords', {
-            count: formatWithCachedNumberFormatter(row.recordCount, getPreferredLanguage()), records: row.recordCount,
+            count: formatWithCachedNumberFormatter(row.recordCount, undefined), records: row.recordCount,
           });
           return <View key={JSON.stringify([row.machineId, row.agentId])} style={[styles.source, styles.imported]}>
             <View style={styles.sourceMark}><UsageAgentMark agentId={row.agentId} serverId={props.serverId} /></View>
@@ -361,7 +360,7 @@ export function resolveUsageSourceRowStatus(source: Pick<UsageSourceV1, 'consent
   const notCounted = source.pendingCount;
   // A read in progress says how many are left in its own words.
   if (source.status === 'reading') return { kind: 'reading', tone: 'active', notCounted: 0, label: notCounted > 0
-    ? t('usage.board.sources.reading', { count: formatWithCachedNumberFormatter(notCounted, getPreferredLanguage()), records: notCounted })
+    ? t('usage.board.sources.reading', { count: formatWithCachedNumberFormatter(notCounted, undefined), records: notCounted })
     : t('usage.board.sources.readingStarted') };
   if (source.status === 'error' || source.status === 'unavailable') return { kind: 'failed', tone: 'warning', notCounted,
     label: usageSourceFailureLabel(source.errorCode, source.status === 'error' ? 'failed' : 'unavailable') };
@@ -377,7 +376,7 @@ export function resolveUsageSourceRowStatus(source: Pick<UsageSourceV1, 'consent
 /** A status in words: what it is, then how many records the usage numbers are still short by. */
 function usageSourceStatusText(label: string | null, notCounted: number): string {
   return [label, notCounted > 0 ? t('usage.board.sources.recordsNotCounted', {
-    count: formatWithCachedNumberFormatter(notCounted, getPreferredLanguage()), records: notCounted,
+    count: formatWithCachedNumberFormatter(notCounted, undefined), records: notCounted,
   }) : null].filter(Boolean).join(' · ');
 }
 
@@ -412,7 +411,7 @@ function HappierSessionsSource(props: Readonly<{ wide: boolean; offlineCount: nu
 }
 
 function usageSourceImportLabel(run: UsageSourceImportV1): string {
-  const count = formatWithCachedNumberFormatter(run.sessionCount, getPreferredLanguage());
+  const count = formatWithCachedNumberFormatter(run.sessionCount, undefined);
   if (run.status === 'reading') return t('usage.board.sources.importReading', { count, sessions: run.sessionCount });
   if (run.status === 'failed') return usageSourceFailureLabel(run.errorCode, 'failed');
   const label = t('usage.board.sources.importComplete', { count, sessions: run.sessionCount });

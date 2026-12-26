@@ -1,3 +1,4 @@
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { formatHappierDataExactValue, type HappierChartDatum } from '@happier-dev/plugin-ui/presentation';
 import { UsageAccountingMetricSchema, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -13,7 +14,7 @@ import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import {
   summarizeUsageWork,
   type UsageWorkSummary,
@@ -97,7 +98,7 @@ export function useUsageWork(
     qualifier?: string,
   ): HappierChartDatum | null => {
     if (value === null || query.metric === 'cost' && moneyBasis === null) return null;
-    const exact = formatHappierDataExactValue(value, getPreferredLanguage());
+    const exact = formatHappierDataExactValue(value, getAppFormattingLocale());
     const visible = format(value, moneyBasis);
     if (!qualifier && visible.includes(exact)) return null;
     const exactAmount = query.metric === 'cost' ? `${moneyBasis!.currency} ${exact}` : `${exact} ${t('usage.board.page.tokensUnit')}`;

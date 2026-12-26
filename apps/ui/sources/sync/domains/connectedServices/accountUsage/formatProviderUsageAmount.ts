@@ -1,26 +1,15 @@
-import { formatUsageCost } from '@happier-dev/protocol/usage/usageFormatting';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatUsageCost } from '@/utils/format/usageNumbers';
 
 import { t } from '@/text';
 
 import type { ConnectedServiceQuotaReportedAmount, ProviderUsageAmount, ProviderUsageMeterPresentation } from './presentProviderConnectionUsage';
 
-let cachedDefaultNumberFormatCtor: typeof Intl.NumberFormat | undefined;
-let cachedDefaultNumberFormat: Intl.NumberFormat | null = null;
-
-function getDefaultNumberFormat(): Intl.NumberFormat {
-    const Ctor = Intl.NumberFormat;
-    if (cachedDefaultNumberFormatCtor !== Ctor || cachedDefaultNumberFormat === null) {
-        cachedDefaultNumberFormatCtor = Ctor;
-        cachedDefaultNumberFormat = new Ctor();
-    }
-    return cachedDefaultNumberFormat;
-}
-
 function formatMoney(value: number, unit: ProviderUsageMeterPresentation['unit'], currency?: string): string {
     const magnitude = Math.abs(value);
     const text = currency || unit === 'usd'
         ? formatUsageCost(magnitude, currency ?? 'USD')
-        : getDefaultNumberFormat().format(magnitude);
+        : formatWithCachedNumberFormatter(magnitude);
     return value < 0 ? `−${text}` : text;
 }
 

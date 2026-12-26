@@ -1,3 +1,4 @@
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { formatHappierDataExactValue, UsageFootprintBody } from '@happier-dev/plugin-ui/presentation';
@@ -5,7 +6,7 @@ import { Typography } from '@/constants/Typography';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import {
   UsageBodyInsufficient,
   UsageBodyNoUsage,
@@ -40,7 +41,7 @@ export function UsageFootprintWidget(props: UsageBodyProps) {
   }
   const tokens = resolveUsageMeasuredTokens(footprint.coverage.accountedTokens).total;
   const accountedTokens = formatTokenCount(tokens);
-  const exact = tokens === null ? null : formatHappierDataExactValue(tokens, getPreferredLanguage());
+  const exact = tokens === null ? null : formatHappierDataExactValue(tokens, getAppFormattingLocale());
   return (
     <UsageFootprintBody theme={chartTheme} testID={props.testID} accountedTokens={accountedTokens}
       accountedTokensDatum={exact === null || accountedTokens.includes(exact) ? undefined : { label: t('usage.board.howYouWork.footprintAccounted'),
