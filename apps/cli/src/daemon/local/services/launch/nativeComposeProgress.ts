@@ -6,7 +6,7 @@ const containerPrefix = Buffer.from(' Container ');
 
 export const nativeComposeActivationPhases = {
     build: 'Build images',
-    pull: 'Acquire images',
+    pull: 'Get images',
     create: 'Create containers',
     start: 'Start containers',
     health: 'Check health',

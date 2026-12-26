@@ -89,7 +89,7 @@ describe('native Compose resource progress', () => {
 
     it('publishes all planned Compose steps with upcoming phases pending from deploy start (R4-4)', () => {
         expect(planNativeComposeActivationSteps([], 'pull', 'running')).toEqual([
-            { id: 'pull', label: 'Acquire images', state: 'running' },
+            { id: 'pull', label: 'Get images', state: 'running' },
             { id: 'create', label: 'Create containers', state: 'pending' },
             { id: 'start', label: 'Start containers', state: 'pending' },
             { id: 'health', label: 'Check health', state: 'pending' },
@@ -103,7 +103,7 @@ describe('native Compose resource progress', () => {
         );
         expect(afterCreate).toEqual([
             { id: 'backup', label: 'Back up data', state: 'succeeded' },
-            { id: 'pull', label: 'Acquire images', state: 'succeeded' },
+            { id: 'pull', label: 'Get images', state: 'succeeded' },
             { id: 'create', label: 'Create containers', state: 'running' },
             { id: 'start', label: 'Start containers', state: 'pending' },
             { id: 'health', label: 'Check health', state: 'pending' },
@@ -113,7 +113,7 @@ describe('native Compose resource progress', () => {
         const atStart = planNativeComposeActivationSteps(afterCreate, 'start', 'running');
         expect(settleNativeComposeActivationSteps(atStart, 'start', 'unverified')).toEqual([
             { id: 'backup', label: 'Back up data', state: 'succeeded' },
-            { id: 'pull', label: 'Acquire images', state: 'succeeded' },
+            { id: 'pull', label: 'Get images', state: 'succeeded' },
             { id: 'create', label: 'Create containers', state: 'running' },
             { id: 'start', label: 'Start containers', state: 'succeeded' },
             { id: 'health', label: 'Check health', state: 'skipped' },
