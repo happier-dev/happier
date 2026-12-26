@@ -217,11 +217,11 @@ describe('useWorkflowRunRows', () => {
                 renders: collectionRenders - rendersBeforeOpen,
             }).toEqual({ projections: 0, renders: 0 });
 
-            await act(async () => publishOpenedWorkflowRunDetail({
+            await act(async () => publishOpenedWorkflowRunDetail(WorkflowRunGetResultV1Schema.parse({
                 ...detail,
                 run: newlyOpened,
                 acceptedContext: { ...detail.acceptedContext, machineId: newlyOpened.machineId },
-            }, null));
+            }), null));
             const updated = collection.getCurrent()[1];
             expect(updated?.metadata).toEqual({ kind: 'available', value: metadata });
             expect(updated?.callerAccess).toEqual(callerAccess);
