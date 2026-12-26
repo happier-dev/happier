@@ -1,3 +1,4 @@
+import type { TeamArtifactCustodyLossV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import {
     ACCOUNT_RECOVERY_ROTATION_PATH_V1,
     AccountRecoveryRotationErrorResponseV1Schema,
@@ -24,7 +25,10 @@ import { deriveLegacyAccountContentKey } from '@/sync/encryption/encryption';
 import type { ServerFetch } from '@/sync/http/client';
 
 export class AccountRecoveryRotationError extends Error {
-    constructor(readonly code: AccountRecoveryRotationErrorCodeV1 | 'invalid_backup' | 'history_unavailable' | 'action_outcome_unknown') {
+    constructor(
+        readonly code: AccountRecoveryRotationErrorCodeV1 | 'invalid_backup' | 'history_unavailable' | 'action_outcome_unknown',
+        readonly details?: Readonly<{ items: readonly TeamArtifactCustodyLossV1[] }>,
+    ) {
         super(code);
         this.name = 'AccountRecoveryRotationError';
     }
@@ -46,7 +50,11 @@ export async function prepareAccountRecoveryKeyRotation(input: Readonly<{
         }, { retry: 'none' });
         if (!response.ok) {
             const error = AccountRecoveryRotationErrorResponseV1Schema.safeParse(await response.json().catch(() => null));
-            if (error.success) throw new AccountRecoveryRotationError(error.data.error);
+            if (error.success) {
+                const { data } = error;
+                const details = 'items' in data && data.items ? { items: data.items } : undefined;
+                throw new AccountRecoveryRotationError(data.error, details);
+            }
             throw new Error('account_recovery_rotation_failed');
         }
         return AccountRecoveryRotationResponseV1Schema.parse(await response.json());

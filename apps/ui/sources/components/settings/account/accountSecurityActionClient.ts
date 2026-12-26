@@ -44,6 +44,7 @@ function actionFailure(result: Extract<ActionExecuteResult, Readonly<{ ok: false
     return new HappyError(result.error || 'Account security request failed', true, {
         kind: 'auth',
         code,
+        details: result.details,
     });
 }
 

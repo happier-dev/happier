@@ -267,7 +267,12 @@ it('delivers on return only to proved Embeds and named people, once per due gran
     expect(deliveries).toHaveLength(3);
 });
 
-it.each([false, true])('keeps a limited token on its named Sessions and an Embed on its computers, with the current computers and the rules its person saved (Embed: %s)', async embed => {
+it.each([
+    { embed: false, failure: null },
+    { embed: true, failure: null },
+    { embed: true, failure: 'census' },
+    { embed: true, failure: 'statement' },
+])('delivers current grants and renews the computer statement (Embed: $embed, failure: $failure)', async ({ embed, failure }) => {
     const [{ Encryption }, { updateCurrentAccountApiToken }] = await Promise.all([import('./encryption/encryption'), import('./api/account/apiTokens')]);
     const serverIdentityId = 'srv_limited_token_fixture';
     const tokenId = '8746a868-aaa3-4f91-bb19-ebf18fa36392';
@@ -285,18 +290,26 @@ it.each([false, true])('keeps a limited token on its named Sessions and an Embed
         recipientPublicKey: publicKey, proofPublicKey: encodeBase64(new Uint8Array(32).fill(9), 'base64url'), grant: stated(storedGrant), expiresAt: null,
         computers: [computer(laptop)] } }) };
     const writer = await Encryption.create(secret);
-    const createDetail = async (sessionId: string, fill: number) => {
+    const person = await createReadyPerson(serverIdentityId, 'person');
+    const shareStatement = { v: 1, teamIds: [], accountIds: ['person'] } satisfies ShareStatementV1;
+    const directGrantId = 'grant-shared-with-person';
+    const createDetail = async (sessionId: string, fill: number, statement?: ShareStatementV1) => {
         const dataKey = new Uint8Array(32).fill(fill);
         await writer.initializeSessions(new Map([[sessionId, dataKey]]));
         return V2SessionByIdResponseSchema.parse({ session: { ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId }),
             encryptionMode: 'e2ee', metadataLayoutVersion: 1, agentState: null,
-            metadata: await writer.getSessionEncryption(sessionId)!.encryptRaw({ v: 1 }),
+            metadata: await writer.getSessionEncryption(sessionId)!.encryptRaw({ v: 1, ...(statement ? { teamShareStatementV1: statement } : {}) }),
             ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 ownerMetadata: { v: 1, sessionId, workspace: { machineId: 'laptop' } }, material: { type: 'legacy', secret },
                 randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }),
             dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(dataKey, { suite: 'self', purpose: 'session' })) } });
     };
-    const sessions = new Map([['chosen', await createDetail('chosen', 31)], ['same-computer', await createDetail('same-computer', 32)]]);
+    const sessions = new Map([
+        ['chosen', await createDetail('chosen', 31)],
+        ['same-computer', await createDetail('same-computer', 32)],
+        ['shared-with-person', await createDetail('shared-with-person', 33, shareStatement)],
+        ['withdrawn', await createDetail('withdrawn', 34, removeAccountFromShareStatementV1(shareStatement, 'person') ?? undefined)],
+    ]);
     const readToken = () => ({
         tokenId, grant: stored.grant, label: { content: { t: 'plain', v: 'Script' }, recipientEnvelope: null },
         embedConfig: embed ? DEFAULT_EMBED_DRAFT.config : null, displayPrefix: 'hap_v1_8746a868', createdAt: '2026-12-20T12:00:00.000Z', lastUsedAt: null, expiresAt: null,
@@ -304,30 +317,48 @@ it.each([false, true])('keeps a limited token on its named Sessions and an Embed
         embedSessionRecipient: { publicKey, binding: stored.binding },
     });
     const deliveries: string[] = [];
+    const directKeys: string[] = [];
     const updates: unknown[] = [];
+    let passFailure = failure;
+    let failed = false;
+    const unavailable = () => {
+        failed = true;
+        return Promise.resolve(Response.json({ error: 'unavailable' }, { status: 503 }));
+    };
     let started = false;
     await restoreTestAccount({
         serverIdentityId, accountMode: 'e2ee', connectedSocket: true,
         credentials: { token: ACCOUNT_TOKEN, secret: encodeBase64(secret, 'base64url') },
         physicalRequest: (url, init) => {
             const { pathname } = new URL(url);
+            if (started && pathname === '/v1/machines' && passFailure === 'census') return unavailable();
             const machines = started ? createOwnMachineReadResponseFixture([laptop, added], url, init) : null;
             if (machines) return Promise.resolve(machines);
             if (pathname === SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1) {
                 const recipient = { kind: 'embed', embedTokenId: tokenId, recipientPublicKey: publicKey };
                 return Promise.resolve(jsonResponse(started ? {
-                    items: ['chosen', 'same-computer'].filter(id => !deliveries.includes(id)).map(sessionId => ({ sessionId, recipient })),
+                    items: [
+                        ...['shared-with-person', 'withdrawn'].filter(id => !deliveries.includes(id)).map(sessionId => ({
+                            sessionId, recipient: { kind: 'account', directGrantId, accountId: 'person', currentRecipient: person },
+                        })),
+                        ...['chosen', 'same-computer'].filter(id => !deliveries.includes(id)).map(sessionId => ({ sessionId, recipient })),
+                    ],
                     embeds: [{ embedTokenId: tokenId, recipientPublicKey: publicKey, binding: stored.binding, targets: stored.grant.targets }], nextCursor: null,
                 } : NOTHING_DUE));
             }
             const delivered = /^\/v2\/sessions\/([^/]+)\/data-key\/envelopes$/u.exec(pathname);
             if (delivered && init?.method === 'PATCH') {
+                const { entries } = PatchSessionDataKeyEnvelopeRequestV1Schema.parse(JSON.parse(String(init.body))) as {
+                    entries?: Array<{ encryptedDataKey: string }>;
+                };
+                if (delivered[1] === 'shared-with-person' && entries) directKeys.push(entries[0]!.encryptedDataKey);
                 deliveries.push(delivered[1]!);
                 return Promise.resolve(jsonResponse({ appliedCount: 1 }));
             }
             if (pathname === ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1) return Promise.resolve(jsonResponse({ tokens: [readToken()] }));
             if (pathname === ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1 && init?.method === 'POST') {
                 const body = JSON.parse(String(init.body)) as { grant?: typeof storedGrant; embedSessionRecipientBinding?: string };
+                if (passFailure === 'statement') return unavailable();
                 updates.push(body);
                 // The Home refuses new rules without a new statement.
                 if (body.embedSessionRecipientBinding === undefined) return Promise.resolve(Response.json({ error: 'embed_session_binding_required' }, { status: 409 }));
@@ -345,8 +376,31 @@ it.each([false, true])('keeps a limited token on its named Sessions and an Embed
     await syncRuntime.resumeSync('changes-catch-up');
     started = true;
     await syncRuntime.resumeSync('socket-reconnect');
-    const delivered = embed ? ['chosen', 'same-computer'] : ['chosen'];
+    if (failure) {
+        await waitForHomeGovernance(() => expect(failed).toBe(true));
+        await waitForHomeGovernance(() => expect(deliveries).toEqual(['shared-with-person']));
+        // Let the first pass settle before the ordinary change catch-up consumes pending work.
+        await flushHookEffects({ cycles: 20, turns: 5 });
+        expect(deliveries).toEqual(['shared-with-person']);
+        expect(updates).toEqual([]);
+        passFailure = null;
+        await syncRuntime.resumeSync('changes-catch-up');
+    }
+    const delivered = embed ? ['chosen', 'same-computer', 'shared-with-person'] : ['chosen', 'shared-with-person'];
     await waitForHomeGovernance(() => expect([...deliveries].sort()).toEqual(delivered));
+    expect(directKeys).toHaveLength(1);
+    const viewer = await Encryption.create(new Uint8Array(32).fill(91));
+    // Open the delivered envelope as the reader, then open the Session's shared metadata with it.
+    const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const { deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const viewerKey = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(new Uint8Array(32).fill(91))));
+    const key = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(directKeys[0]!), purpose: 'session', recipient: viewerKey, kem: await loadXWingDraft11() });
+    expect(key).not.toBeNull();
+    if (!key) throw new Error('The reader could not open the delivered key');
+    await viewer.initializeSessions(new Map([['shared-with-person', key]]));
+    const metadata = sessions.get('shared-with-person')!.session.metadata;
+    if (typeof metadata !== 'string') throw new Error('Expected encrypted Session metadata');
+    expect(await viewer.getSessionEncryption('shared-with-person')!.decryptRaw(metadata)).toMatchObject({ teamShareStatementV1: shareStatement });
     await waitForHomeGovernance(() => expect(updates).toEqual([{ tokenId, embedSessionRecipientBinding: stored.binding }]));
     const read = () => verifyEmbedSessionRecipientBindingV2({ binding: stored.binding, expected, contentRoot });
     expect(read()).toMatchObject({ grant: stated(storedGrant), computers: [computer(added), computer(laptop)] });

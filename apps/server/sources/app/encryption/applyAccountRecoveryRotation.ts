@@ -30,9 +30,9 @@ import { completeAccountContentRootUpgradeInTx } from './completeAccountContentR
 
 export class AccountRecoveryRotationRevisionConflict extends Error {}
 
-type RotationResult = AccountRecoveryRotationResponseV1 | Readonly<{
-    status: 'unavailable' | Exclude<AccountRecoveryRotationErrorCodeV1, 'not_found'>;
-}>;
+type RotationResult = AccountRecoveryRotationResponseV1
+    | Readonly<{ status: TeamArtifactKeyHandoffRequiredError['code']; items: TeamArtifactKeyHandoffRequiredError['items'] }>
+    | Readonly<{ status: 'unavailable' | Exclude<AccountRecoveryRotationErrorCodeV1, 'not_found' | TeamArtifactKeyHandoffRequiredError['code']> }>;
 
 type RotationPrincipal = Readonly<{ accountId: string; tokenEpoch: number; signInId: string }>;
 
@@ -79,7 +79,7 @@ export async function applyAccountRecoveryRotation(
     try {
         return await inTx(tx => applyAccountRecoveryRotationInTx(tx, principal, request, env, verifiedPasswordDigest));
     } catch (error) {
-        if (error instanceof TeamArtifactKeyHandoffRequiredError) return { status: error.code };
+        if (error instanceof TeamArtifactKeyHandoffRequiredError) return { status: error.code, items: error.items };
         throw error;
     }
 }

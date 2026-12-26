@@ -325,9 +325,16 @@ it.each([
     { reply: 'lost' },
     { reply: 'stale' },
     { reply: 'handoff' },
+    { reply: 'handoff_with_items' },
 ])('prepares under the current Home and commits once after the new backup is saved with a $reply reply', async ({ reply }) => {
     await prepare({ email: null, localSecret: true });
     const path = '/v1/account/encryption/recovery/rotation';
+    const items = ['readable', 'keyless'].map(artifactId => ({ artifactId, teamId: 'team', kind: null }));
+    if (reply === 'handoff_with_items') {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        storage.getState().applyArtifacts([{ id: 'readable', title: 'Launch notes', isDecrypted: true, header: { title: 'Launch notes' },
+            headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }]);
+    }
     const oldSecret = new Uint8Array(32).fill(7);
     const locator = deriveAccountSigningPublicKey(oldSecret);
     const oldRoot = deriveAccountContentRootV2(oldSecret);
@@ -352,6 +359,7 @@ it.each([
                 if (reply === 'lost') return { dispatchThenFail: true };
                 if (reply === 'stale') return { status: 409, body: { error: 'stale_binding' } };
                 if (reply === 'handoff') return { status: 409, body: { error: 'artifact_key_handoff_required' } };
+                if (reply === 'handoff_with_items') return { status: 409, body: { error: 'artifact_key_handoff_required', items } };
                 return { body: { status: 'rotated' } };
         }
     } });
@@ -371,12 +379,13 @@ it.each([
     await act(async () => await backup.props.onSaved());
     expect(homes.requestsFor(path).map(request => AccountRecoveryRotationRequestV1Schema.parse(request.input).operation))
         .toEqual(['read', 'challenge', 'commit']);
-    if (reply === 'stale' || reply === 'handoff') {
-        await vi.waitFor(() => expect(modal.alert).toHaveBeenCalledWith(
-            'common.error',
-            // Only this person can open an encrypted Team item: the message says how to pass its key on first.
-            reply === 'stale' ? 'settingsAccount.rotateRecoveryKeyBackupStale' : 'teams.members.keyHandoffRequired(count=1,names=null)',
-        ));
+    const refusal = {
+        stale: 'settingsAccount.rotateRecoveryKeyBackupStale',
+        handoff: 'teams.members.keyHandoffRequired(count=1,names=null)',
+        handoff_with_items: 'teams.members.keyHandoffRequired(count=2,names=Launch notes)',
+    };
+    if (reply === 'stale' || reply === 'handoff' || reply === 'handoff_with_items') {
+        await vi.waitFor(() => expect(modal.alert).toHaveBeenCalledWith('common.error', refusal[reply]));
         expect(getCurrentAuth()?.credentials).toEqual(priorCredentials);
     } else if (reply === 'lost') {
         await vi.waitFor(() => expect(modal.alert).toHaveBeenCalled());

@@ -27,6 +27,7 @@ import { DISCUSSION_UPLOAD_CONTENT_TYPE_V1 } from '@happier-dev/transfers';
 import {
     ACCOUNT_RECOVERY_HISTORY_PATH_V1,
     AccountRecoveryHistoryReadResponseV1Schema,
+    AccountRecoveryRotationErrorResponseV1Schema,
     AccountRecoveryRotationResponseV1Schema,
     computeAccountRecoveryHistoryDigestV1,
     computeAccountRecoveryPasswordEnvelopeDigestV1,
@@ -71,6 +72,8 @@ import { registerAccountDirectoryRoutes } from '@/app/accountDirectory/accountDi
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { taskRoutes } from '@/app/api/routes/todos/taskRoutes';
 import { auth } from '@/app/auth/auth';
+import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { listTaskResourcesInTx } from '@/app/todos/taskResourceService';
 import { transitionMachineContentKeyInTx } from '@/app/machines/transitionMachineContentKeyInTx';
@@ -554,7 +557,7 @@ describe('Account recovery key rotation', () => {
         'https://rotation.example.test',
         '',
     ])('preserves admitted Task and Discussion reads after replacing a passwordless Account recovery key at the address "%s"', async (address) => {
-        harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: address });
+        harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: address, HAPPIER_FEATURE_TEAMS__ENABLED: '1' });
         const fixture = await createRotationAccountFixture(false);
         const { accountId, accountSigningPublicKey, token, enrollment, recoverySecret, contentRoot, legacySecret } = fixture;
         const locator = decodeBase64(accountSigningPublicKey, 'base64url');
@@ -686,12 +689,39 @@ describe('Account recovery key rotation', () => {
                 proofSuite: 'ml-dsa-65', purpose: operation.kind, credentialKind: 'account', locator,
                 continuation: operation.digest, challenge: { ...challenge, expectedAccountId: accountId },
             });
-            const committed = await postRotation({
+            const commit = {
                 operation: 'commit', binding: facts, challengeId: challenge.challengeId,
                 historyCapsule: toWire(history), passwordEnvelope: null,
                 signature: toWire(await signAccountMlDsa65(signingInput, deriveAccountSigningSeedV2(recoverySecret), randomBytes)),
                 possessionSignature: toWire(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(facts), seed, randomBytes)),
-            });
+            };
+            if (address) {
+                const team = await db.team.create({ data: { name: 'Rotation custody' } });
+                await db.teamMembership.create({ data: { teamId: team.id, accountId, role: 'owner' } });
+                const recipients = await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]));
+                const current = recipients.get(accountId);
+                if (!current) throw new Error('Expected the Team owner to have a current key');
+                const sealItemKey = () => sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: current.recipient },
+                    purpose: 'artifact', dataKey: randomBytes(32), randomBytes });
+                const content = await sealItemKey();
+                const provenance = await sealItemKey();
+                const artifactId = randomUUID();
+                expect(await createArtifact({
+                    actorUserId: accountId, artifactId, owner: { kind: 'team', teamId: team.id },
+                    header: new Uint8Array([1, 2, 3, 4]), body: new Uint8Array([5, 6, 7, 8]),
+                    dataEncryptionKey: decodeBase64(content.encryptedDataKey),
+                    provenanceDataEncryptionKey: decodeBase64(provenance.encryptedDataKey),
+                    expectedOwnerContentPublicKeyFingerprint: content.recipientContentPublicKeyFingerprint,
+                    recipientKeyEnvelopes: [], authentication: createPresentUserSessionAccessAuthentication(),
+                })).toMatchObject({ ok: true });
+                const refused = await postRotation(commit);
+                expect(refused.statusCode, refused.body).toBe(409);
+                expect(AccountRecoveryRotationErrorResponseV1Schema.parse(refused.json())).toEqual({
+                    error: 'artifact_key_handoff_required', items: [{ artifactId, teamId: team.id, kind: null }],
+                });
+                await db.artifact.delete({ where: { id: artifactId } });
+            }
+            const committed = await postRotation(commit);
             expect(committed.statusCode, committed.body).toBe(200);
             expect(committed.json()).toEqual({ status: 'rotated' });
 

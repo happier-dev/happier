@@ -145,8 +145,9 @@ async function renewStatedComputers(bound: BoundEnvelopeAuthority, embeds: reado
             expected: { homeId: owner.homeId, accountId, tokenId } });
         if (!embedSessionRecipientBinding || embedSessionRecipientBinding === binding) continue;
         // The Home refuses it when the token's rules changed meanwhile; the next pass reads the new statement.
-        await authority.request(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        const response = await authority.request(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, { method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ tokenId, embedSessionRecipientBinding } satisfies AccountApiTokensUpdateHttpInputV1), signal: guard.signal });
+        if (!response.ok) throw new Error(`Embed computer statement update failed (${response.status})`);
     }
 }
 
@@ -159,14 +160,14 @@ type OwnerProof = Readonly<{ shareStatement: ShareStatementV1 | undefined; readM
  */
 function isChosenByOwner(
     item: SessionDataKeyEnvelopeDuePageV1['items'][number],
-    provenEmbeds: ReadonlyMap<string, ProvenEmbed>,
+    provenEmbeds: ReadonlyMap<string, ProvenEmbed> | undefined,
     owner: OwnerProof,
 ): boolean {
     const { sessionId, recipient } = item;
     if (recipient.kind === 'account') {
         return shareStatementNamesRecipientV1(owner.shareStatement, { kind: 'account', accountId: recipient.accountId });
     }
-    const embed = provenEmbeds.get(recipient.embedTokenId);
+    const embed = provenEmbeds?.get(recipient.embedTokenId);
     if (embed?.recipientPublicKey !== recipient.recipientPublicKey) return false;
     const session = { kind: 'session', sessionId } as const;
     return isApiTokenGrantTargetMemberV1(embed, session)
@@ -196,28 +197,22 @@ export function deliverDueSessionDataKeyEnvelopes(
             if (!page) return;
             check();
             if (page.items.length > 0 || page.embeds.length > 0) {
-                const contentRoot = page.embeds.length > 0 ? await encryption.copyCurrentAccountContentRoot() : undefined;
-                try {
-                    check();
-                    const owner = contentRoot && homeId ? { contentRoot, homeId } : null;
-                    const provenEmbeds = new Map(page.embeds.flatMap(embed => {
-                        const proven = owner && proveEmbed(embed, { ...owner, accountId: authority.scope.accountId });
-                        return proven ? [[embed.embedTokenId, proven] as const] : [];
-                    }));
-                    if (owner) await renewStatedComputers(bound, page.embeds, owner);
-                    check();
-                    if (page.items.length === 0) { cursor = page.nextCursor; continue; }
-                    const sessionIds = [...new Set(page.items.map(item => item.sessionId))];
-                    const rows = await readSessionBatchForAuthority({ authority, sessionIds, ownerMetadataOnly: true,
-                        includeSnapshot: true, includeTurns: false, includeMessages: false, signal: guard.signal,
-                        accessProjectionVersion: readSessionDetailAccessProjectionVersion(authority.scope.serverId), assertCurrent: check });
-                    const keys = new Map<string, ReturnType<typeof readTransferableSessionKey>>();
-                    const prepared = await mapAsyncCryptoBatchWithYield(page.items, async (item): Promise<Readonly<{
+                const sessionIds = [...new Set(page.items.map(item => item.sessionId))];
+                const rows = sessionIds.length > 0 ? await readSessionBatchForAuthority({ authority, sessionIds, ownerMetadataOnly: true,
+                    includeSnapshot: true, includeTurns: false, includeMessages: false, signal: guard.signal,
+                    accessProjectionVersion: readSessionDetailAccessProjectionVersion(authority.scope.serverId), assertCurrent: check }) : undefined;
+                const keys = new Map<string, ReturnType<typeof readTransferableSessionKey>>();
+                const deliver = async (
+                    items: SessionDataKeyEnvelopeDuePageV1['items'],
+                    provenEmbeds?: ReadonlyMap<string, ProvenEmbed>,
+                    contentRoot?: Uint8Array,
+                ) => {
+                    const prepared = await mapAsyncCryptoBatchWithYield(items, async (item): Promise<Readonly<{
                         sessionId: string;
                         request: PatchSessionDataKeyEnvelopeRequestV1;
                     }> | null> => {
                         const { sessionId, recipient } = item;
-                        const detail = rows.get(sessionId)?.detail;
+                        const detail = rows?.get(sessionId)?.detail;
                         if (detail?.status !== 200 || detail.body.session.encryptionMode !== 'e2ee') return null;
                         let pending = keys.get(sessionId);
                         if (!pending) {
@@ -269,9 +264,34 @@ export function deliverDueSessionDataKeyEnvelopes(
                     })] : []));
                     const failure = submissions.find(result => result.status === 'rejected');
                     if (failure?.status === 'rejected') throw failure.reason;
-                } finally {
-                    contentRoot?.fill(0);
-                }
+                };
+
+                const deliverEmbeds = async () => {
+                    if (page.embeds.length === 0 || !homeId) return;
+                    const contentRoot = await encryption.copyCurrentAccountContentRoot();
+                    if (!contentRoot) return;
+                    try {
+                        check();
+                        const owner = { contentRoot, homeId };
+                        const provenEmbeds = new Map(page.embeds.flatMap(embed => {
+                            const proven = proveEmbed(embed, { ...owner, accountId: authority.scope.accountId });
+                            return proven ? [[embed.embedTokenId, proven] as const] : [];
+                        }));
+                        await renewStatedComputers(bound, page.embeds, owner);
+                        check();
+                        await deliver(page.items.filter(item => item.recipient.kind === 'embed'), provenEmbeds, contentRoot);
+                    } finally {
+                        contentRoot.fill(0);
+                    }
+                };
+
+                // A failed Embed census or statement must never prevent a direct grant from settling.
+                const results = await Promise.allSettled([
+                    deliver(page.items.filter(item => item.recipient.kind === 'account')),
+                    deliverEmbeds(),
+                ]);
+                const failure = results.find(result => result.status === 'rejected');
+                if (failure?.status === 'rejected') throw failure.reason;
             }
             cursor = page.nextCursor;
         } while (cursor !== null);
