@@ -414,7 +414,10 @@ describe('WorkspaceShell retained member layer', () => {
             .map(node => String(node.props.tabId)).filter(id => id.startsWith('s')).sort();
         for (let index = 0; index < 6; index++) {
             await act(async () => { navigation.activateTab('group:1', `s${index}`); });
-            await settle(() => { expect(stateOf(screen).groups['group:1'].activeTabId).toBe(`s${index}`); });
+            await settle(() => {
+                expect(stateOf(screen).groups['group:1'].activeTabId).toBe(`s${index}`);
+                expect(mountedSessions()).toContain(`s${index}`);
+            });
         }
         await settle(() => { expect(mountedSessions()).toEqual(['s2', 's3', 's4', 's5']); });
         // Non-Session tabs keep their retained layer.
