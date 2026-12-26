@@ -3083,12 +3083,7 @@ describe('createActionExecutor (session control)', () => {
 
     await executor.execute(
       'session.usageLimit.waitResume.enable' as any,
-      { sessionId: 's1', issueFingerprint: 'usage-limit:s1:reset', remember: true, resumePromptMode: 'off' },
-      { surface: 'cli' },
-    );
-    await executor.execute(
-      'session.usageLimit.waitResume.enable' as any,
-      { sessionId: 's1', issueFingerprint: 'usage-limit:s1:alias', rememberPreference: true },
+      { sessionId: 's1', issueFingerprint: 'usage-limit:s1:reset', resumePromptMode: 'off' },
       { surface: 'cli' },
     );
     await executor.execute(
@@ -3111,14 +3106,7 @@ describe('createActionExecutor (session control)', () => {
     expect(sessionUsageLimitWaitResumeEnable).toHaveBeenCalledWith({
       sessionId: 's1',
       issueFingerprint: 'usage-limit:s1:reset',
-      remember: true,
       resumePromptMode: 'off',
-      serverId: 'server-a',
-    });
-    expect(sessionUsageLimitWaitResumeEnable).toHaveBeenNthCalledWith(2, {
-      sessionId: 's1',
-      issueFingerprint: 'usage-limit:s1:alias',
-      remember: true,
       serverId: 'server-a',
     });
     expect(sessionUsageLimitWaitResumeCancel).toHaveBeenCalledWith({

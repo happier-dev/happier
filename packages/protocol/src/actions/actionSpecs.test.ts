@@ -3121,27 +3121,16 @@ describe('Action Spec Registry', () => {
     expect(enable.inputSchema.parse({
       sessionId: 's1',
       issueFingerprint: 'usage-limit:s1:123',
-      remember: true,
       resumePromptMode: 'off',
     })).toEqual({
       sessionId: 's1',
       issueFingerprint: 'usage-limit:s1:123',
-      remember: true,
       resumePromptMode: 'off',
     });
     expect(enable.inputSchema.safeParse({
       sessionId: 's1',
       resumePromptMode: 'invalid',
     }).success).toBe(false);
-    expect(enable.inputSchema.parse({
-      sessionId: 's1',
-      issueFingerprint: 'usage-limit:s1:123',
-      rememberPreference: true,
-    })).toEqual({
-      sessionId: 's1',
-      issueFingerprint: 'usage-limit:s1:123',
-      rememberPreference: true,
-    });
     expect(cancel.inputSchema.parse({
       sessionId: 's1',
       issueFingerprint: null,

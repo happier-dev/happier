@@ -270,7 +270,7 @@ describe('sessionUsageLimitRecoveryControlRouter', () => {
       ctx: null,
       mode: 'plain',
       stageUsageLimitRecoveryMutation,
-      request: { sessionId: 'sess_1', remember: true, resumePromptMode: 'off' },
+      request: { sessionId: 'sess_1', resumePromptMode: 'off' },
       callLiveSessionRpc,
       resolveAdapter: vi.fn(),
     });
@@ -345,7 +345,7 @@ describe('sessionUsageLimitRecoveryControlRouter', () => {
       ctx: null,
       mode: 'plain',
       stageUsageLimitRecoveryMutation,
-      request: { sessionId: 'sess_1', remember: true },
+      request: { sessionId: 'sess_1' },
       callLiveSessionRpc: vi.fn(),
       resolveAdapter: vi.fn(),
     });
@@ -557,7 +557,7 @@ describe('sessionUsageLimitRecoveryControlRouter', () => {
       ctx: null,
       mode: 'plain',
       stageUsageLimitRecoveryMutation,
-      request: { sessionId: 'sess_1', remember: true },
+      request: { sessionId: 'sess_1' },
       callLiveSessionRpc,
       resolveAdapter: vi.fn(),
     });
@@ -594,7 +594,7 @@ describe('sessionUsageLimitRecoveryControlRouter', () => {
       ctx: null,
       mode: 'plain',
       stageUsageLimitRecoveryMutation,
-      request: { sessionId: 'sess_1', remember: true },
+      request: { sessionId: 'sess_1' },
       callLiveSessionRpc: vi.fn(),
       resumePromptTierSources: {
         accountSettings: { usageLimitRecoverySettingsV1: { resumePromptMode: 'custom' } },
@@ -632,7 +632,7 @@ describe('sessionUsageLimitRecoveryControlRouter', () => {
       ctx: null,
       mode: 'plain',
       stageUsageLimitRecoveryMutation,
-      request: { sessionId: 'sess_1', remember: true },
+      request: { sessionId: 'sess_1' },
       callLiveSessionRpc: vi.fn(),
       resolveAdapter: vi.fn(),
     });

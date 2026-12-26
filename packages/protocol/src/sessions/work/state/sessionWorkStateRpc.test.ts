@@ -449,7 +449,7 @@ describe('session work-state RPC contracts', () => {
         });
     });
 
-    it('exports shared usage-limit request and response schemas with rememberPreference compatibility', () => {
+    it('exports shared usage-limit request and response schemas', () => {
         const exports = sessionWorkStateRpc as Record<string, unknown>;
 
         expect(typeof (exports.SessionUsageLimitWaitResumeEnableRequestV1Schema as { safeParse?: unknown } | undefined)?.safeParse).toBe('function');
@@ -477,12 +477,10 @@ describe('session work-state RPC contracts', () => {
         expect(enableRequestSchema.parse({
             sessionId: 's1',
             issueFingerprint: 'usage-limit:s1:123',
-            rememberPreference: true,
             resumePromptMode: 'off',
         })).toEqual({
             sessionId: 's1',
             issueFingerprint: 'usage-limit:s1:123',
-            rememberPreference: true,
             resumePromptMode: 'off',
         });
         expect(enableRequestSchema.safeParse({

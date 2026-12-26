@@ -148,8 +148,6 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
           const issueFingerprint = typeof data.issueFingerprint === 'string'
             ? data.issueFingerprint
             : undefined;
-          const remember = data.remember === true
-            || data.rememberPreference === true;
           const resumePromptMode = data.resumePromptMode === 'off'
             ? 'off'
             : data.resumePromptMode === 'standard'
@@ -160,7 +158,6 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
           const res = await deps.sessionUsageLimitWaitResumeEnable({
             sessionId,
             ...(issueFingerprint ? { issueFingerprint } : {}),
-            ...(remember ? { remember } : {}),
             ...(resumePromptMode ? { resumePromptMode } : {}),
             ...(serverId ? { serverId } : {}),
             ...requesterContext,

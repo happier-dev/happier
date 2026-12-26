@@ -159,7 +159,7 @@ export function createCliUsageLimitRecoveryActionDeps(
   };
   return {
 
-    sessionUsageLimitWaitResumeEnable: async ({ sessionId, issueFingerprint, remember, resumePromptMode, ...caller }) => {
+    sessionUsageLimitWaitResumeEnable: async ({ sessionId, issueFingerprint, resumePromptMode, ...caller }) => {
       if (!await isUsageLimitRecoveryEnabled()) {
         const [{ normalizeUsageLimitRecoveryOperationResult }, { usageLimitRecoveryDisabledResult }] = await Promise.all([import("@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult"), import("@/features/usageLimitRecoveryFeatureGate")]);
         return normalizeUsageLimitRecoveryOperationResult(usageLimitRecoveryDisabledResult(), { sessionId });
@@ -168,7 +168,6 @@ export function createCliUsageLimitRecoveryActionDeps(
       const request = {
         sessionId,
         ...(typeof issueFingerprint === 'string' ? { issueFingerprint } : {}),
-        ...(remember === true ? { rememberPreference: true } : {}),
         ...(normalizedResumePromptMode ? { resumePromptMode: normalizedResumePromptMode } : {}),
       };
       return await callRoutedUsageLimitRecoveryControl(sessionId, 'enable', request, caller);

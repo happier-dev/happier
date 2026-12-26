@@ -26,7 +26,6 @@ const STALE_ACTIVE_SESSION_RPC_FALLBACK_ERRORS = new Set<string>([
 type UsageLimitRecoveryPayload = Readonly<{
     sessionId: string;
     issueFingerprint?: string | null;
-    remember?: boolean;
     provider?: string;
     operation?: 'check_now' | 'switch_account_now' | 'consume_reset_credit';
     resumePromptMode?: UsageLimitRecoveryResumePromptMode;
@@ -225,7 +224,6 @@ export async function sessionUsageLimitWaitResumeEnable(
     sessionId: string,
     params: Readonly<{
         issueFingerprint?: string | null;
-        remember?: boolean;
         resumePromptMode?: UsageLimitRecoveryResumePromptMode;
     }>,
     opts?: UsageLimitRecoveryOperationOptions,
@@ -234,7 +232,6 @@ export async function sessionUsageLimitWaitResumeEnable(
     const payload = {
         sessionId,
         issueFingerprint: params.issueFingerprint ?? null,
-        remember: params.remember === true,
         ...(resumePromptMode ? { resumePromptMode } : {}),
     };
     if (isInactiveSession(sessionId)) {

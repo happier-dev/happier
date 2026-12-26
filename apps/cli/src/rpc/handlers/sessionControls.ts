@@ -119,7 +119,6 @@ export type SessionRuntimeControls = {
   enableUsageLimitWaitResume?: (request: Readonly<{
     sessionId: string;
     issueFingerprint?: string;
-    rememberPreference?: boolean;
     resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
   }>) => Promise<unknown> | unknown;
   cancelUsageLimitWaitResume?: (request: Readonly<{
@@ -264,16 +263,13 @@ function readCatalogRuntimeOptions(rawCwd: string | undefined): Readonly<{ cwd?:
 function readUsageLimitWaitResumeEnableRequest(raw: unknown): Readonly<{
   sessionId: string;
   issueFingerprint?: string;
-  rememberPreference?: boolean;
   resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
 }> | null {
   const parsed = SessionUsageLimitWaitResumeEnableRequestV1Schema.safeParse(raw);
   if (!parsed.success) return null;
-  const rememberPreference = parsed.data.remember === true || parsed.data.rememberPreference === true;
   return {
     sessionId: parsed.data.sessionId,
     ...(typeof parsed.data.issueFingerprint === 'string' ? { issueFingerprint: parsed.data.issueFingerprint } : {}),
-    ...(rememberPreference ? { rememberPreference: true } : {}),
     ...(parsed.data.resumePromptMode ? { resumePromptMode: parsed.data.resumePromptMode } : {}),
   };
 }
@@ -718,8 +714,7 @@ export function registerSessionControlHandlers(
         { sessionId: request.sessionId },
       );
     }
-    const { rememberPreference: _ownersPreference, ...wait } = request;
-    return await settleUsageLimitWait('enable', await opts.sessionRuntimeControls.enableUsageLimitWaitResume(request), wait);
+    return await settleUsageLimitWait('enable', await opts.sessionRuntimeControls.enableUsageLimitWaitResume(request), request);
   });
 
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, async (raw: unknown) => {

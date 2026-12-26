@@ -3410,7 +3410,6 @@ export type ActionExecutorDeps = Readonly<{
   sessionUsageLimitWaitResumeEnable?: (args: Readonly<{
     sessionId: string;
     issueFingerprint?: string;
-    remember?: boolean;
     resumePromptMode?: 'standard' | 'off' | 'custom';
     serverId?: string | null;
     context?: ActionExecutorContext;

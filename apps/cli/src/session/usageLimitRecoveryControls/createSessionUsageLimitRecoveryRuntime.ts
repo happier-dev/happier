@@ -1,11 +1,10 @@
-import { accountSettingsParse, type AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
+import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import {
   isSessionUsageLimitRecoveryForIssue, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema,
   type SessionUsageLimitRecoveryV1,
 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { AccountSettingMutationV1Schema } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
 import type { Metadata } from '@/api/types';
 import type { SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import type { StoredCredentials } from '@/persistence';
@@ -17,7 +16,6 @@ import { UsageLimitRecoveryScheduler } from '@/daemon/connectedServices/usageLim
 import { resolveInactiveUsageLimitRecoverySchedulerResult } from '@/daemon/connectedServices/usageLimitRecovery/resolveInactiveUsageLimitRecoverySchedulerResult';
 import { continueSessionAfterUsageLimitReset } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
 import { resolveRoutedUsageLimitRecoveryResumePromptMode } from './resolveRoutedUsageLimitRecoveryResumePromptMode';
-import { isAccountSettingsMutationSuccess, updateAccountSettingsV2WithRetry } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { logger } from '@/ui/logger';
 import { routeSessionUsageLimitRecoveryCheckNow } from './sessionUsageLimitRecoveryControlRouter';
@@ -160,14 +158,6 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
       connectedServices: context.metadata.connectedServices, resumePromptMode,
       ...(request.issueFingerprint ? { issueFingerprint: request.issueFingerprint } : {}) });
     if (!intent) return { ok: false, errorCode: 'usage_limit_issue_unavailable' };
-    if (request.rememberPreference) {
-      const saved = await updateAccountSettingsV2WithRetry({ credentials: context.credentials,
-        prepareMutation: (raw) => AccountSettingMutationV1Schema.parse({ operations: [{ op: 'set', key: 'usageLimitRecoverySettingsV1',
-          value: { ...accountSettingsParse(raw).usageLimitRecoverySettingsV1, v: 1, mode: 'auto_wait' } }] }) });
-      if (!isAccountSettingsMutationSuccess(saved)) {
-        return { ok: false, errorCode: ('reason' in saved && saved.reason) || saved.status };
-      }
-    }
     return await arm(intent, probeUnknownTiming && intent.nextCheckAtMs === null);
     });
   }

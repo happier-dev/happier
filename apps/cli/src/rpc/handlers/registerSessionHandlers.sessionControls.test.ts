@@ -151,7 +151,7 @@ describe('registerSessionHandlers session controls', () => {
     expect(checkUsageLimitRecoveryNow).not.toHaveBeenCalled();
   });
 
-  it("passes a daemon-kept wait on without the owner's preference, and keeps its own answer for its own wait", async () => {
+  it("forwards daemon-kept waits and answers Session-kept waits locally", async () => {
     const { registerSessionControlHandlers } = await import('./sessionControls');
     const { handlers, registrar } = createRegistrar();
     const forwarded: unknown[] = [];
@@ -175,7 +175,7 @@ describe('registerSessionHandlers session controls', () => {
       },
     });
     const enable = () => handlers.get(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE)?.({
-      sessionId: 'session-1', issueFingerprint: 'usage-limit:kept', remember: true });
+      sessionId: 'session-1', issueFingerprint: 'usage-limit:kept' });
     await expect(enable()).resolves.toEqual({ ok: true, status: 'waiting', sessionId: 'session-1' });
     expect(forwarded).toEqual([['enable', { sessionId: 'session-1', issueFingerprint: 'usage-limit:kept' }]]);
     runtimeAuthRecoveryAttemptId = undefined;
@@ -837,7 +837,6 @@ describe('registerSessionHandlers session controls', () => {
     await expect(handlers.get(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE)?.({
       sessionId: 'sess_1',
       issueFingerprint: 'usage-limit:sess_1:reset',
-      rememberPreference: true,
       resumePromptMode: 'off',
     })).resolves.toEqual({ ok: true, status: 'waiting', sessionId: 'sess_1' });
     await expect(handlers.get(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL)?.({
@@ -855,7 +854,6 @@ describe('registerSessionHandlers session controls', () => {
     expect(enableUsageLimitWaitResume).toHaveBeenCalledWith({
       sessionId: 'sess_1',
       issueFingerprint: 'usage-limit:sess_1:reset',
-      rememberPreference: true,
       resumePromptMode: 'off',
     });
     expect(cancelUsageLimitWaitResume).toHaveBeenCalledWith({
@@ -930,7 +928,6 @@ describe('registerSessionHandlers session controls', () => {
 
     await expect(handlers.get(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE)?.({
       sessionId: 'sess_1',
-      rememberPreference: true,
     })).resolves.toEqual(expected);
     await expect(handlers.get(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL)?.({
       sessionId: 'sess_1',

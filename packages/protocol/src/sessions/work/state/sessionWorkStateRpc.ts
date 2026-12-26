@@ -330,8 +330,6 @@ function normalizeLegacyUsageLimitAgentIdentity(value: unknown): unknown {
 export const SessionUsageLimitWaitResumeEnableRequestV1Schema = lazyZodSchema(() => z.looseObject({
     sessionId: SessionIdRequestFieldSchema,
     issueFingerprint: z.optional(IssueFingerprintFieldSchema),
-    remember: z.optional(z.boolean()),
-    rememberPreference: z.optional(z.boolean()),
     resumePromptMode: z.optional(SessionUsageLimitRecoveryResumePromptModeV1Schema),
   }));
 export type SessionUsageLimitWaitResumeEnableRequestV1 = z.infer<typeof SessionUsageLimitWaitResumeEnableRequestV1Schema>;

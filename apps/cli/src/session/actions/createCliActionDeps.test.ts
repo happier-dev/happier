@@ -5342,7 +5342,6 @@ describe('createCliActionDeps hook dispatch', () => {
     await expect(deps.sessionUsageLimitWaitResumeEnable?.({
       sessionId: 'sess-remote',
       issueFingerprint: 'usage-limit:sess-remote:reset',
-      remember: true,
       resumePromptMode: 'off',
     })).resolves.toMatchObject({ ok: true, status: 'waiting', sessionId: 'sess-remote' });
     await expect(deps.sessionUsageLimitWaitResumeCancel?.({
@@ -5359,7 +5358,6 @@ describe('createCliActionDeps hook dispatch', () => {
       request: {
         sessionId: 'sess-remote',
         issueFingerprint: 'usage-limit:sess-remote:reset',
-        rememberPreference: true,
         resumePromptMode: 'off',
       },
     });

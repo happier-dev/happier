@@ -325,7 +325,7 @@ describe('native usage-limit recovery composition', () => {
     } finally { recovery.dispose(); }
   });
 
-  it.each(['saved', 'denied'] as const)('reports whether explicit auto-wait was remembered (%s)', async outcome => {
+  it('starts a Session wait from a legacy request without writing Account settings', async () => {
     const sessionId = 'remember-quota-preference';
     const credentials = { token: 'remember-quota-test', encryption: null };
     const issue: SessionRuntimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
@@ -333,7 +333,7 @@ describe('native usage-limit recovery composition', () => {
       usageLimit: { v: 1, resetAtMs: 200, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } };
     let metadata = createTestMetadata({ flavor: 'codex', machineId: 'machine-local' });
     const raw = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain',
-      metadata: JSON.stringify(metadata), latestTurnStatus: 'failed', latestTurnId: 'failed-turn', lastRuntimeIssue: issue });
+      metadata: JSON.stringify(metadata), latestTurnStatus: 'failed', latestTurnId: 'interrupted-turn', lastRuntimeIssue: issue });
     const recovery = createSessionUsageLimitRecoveryRuntime({ sessionId, currentMachineId: 'machine-local',
       getMetadata: () => metadata, updateMetadata: async update => { metadata = update(metadata); },
       readContext: async () => ({ credentials, rawSession: raw, metadata, mode: 'plain', ctx: null }),
@@ -341,12 +341,12 @@ describe('native usage-limit recovery composition', () => {
       getAccountSettings: () => null,
     });
     // Account Settings HTTP is the external boundary; mutation preparation and retry stay real.
-    let stored: Record<string, unknown> = { usageLimitRecoverySettingsV1: { v: 1, mode: 'ask', customResumePrompt: 'Keep going.' } };
+    let stored = { usageLimitRecoverySettingsV1: { v: 1, mode: 'ask', customResumePrompt: 'Keep going.' } };
     let version = 4;
     vi.spyOn(axios, 'get').mockImplementation(async url => {
-      if (String(url).endsWith('/v2/account/settings')) return outcome === 'denied'
-        ? { status: 403, data: { error: 'account_access_revoked' } }
-        : { status: 200, data: { content: { t: 'plain', v: stored }, version } };
+      if (String(url).endsWith('/v2/account/settings')) {
+        return { status: 200, data: { content: { t: 'plain', v: stored }, version } };
+      }
       if (String(url).endsWith('/v1/account/encryption/currentness')) {
         return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
       }
@@ -354,23 +354,23 @@ describe('native usage-limit recovery composition', () => {
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url, input: unknown) => {
       if (!String(url).endsWith('/v2/account/settings')) throw new Error(`Unexpected Home write: ${url}`);
-      const body = input as { content: { t: 'plain'; v: Record<string, unknown> } };
+      const body = input as { content: { t: 'plain'; v: typeof stored } };
       stored = body.content.v;
       version += 1;
       return { status: 200, data: { success: true, version } };
     });
+    const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' });
+    registerSessionControlHandlers(rpc, { getSessionMetadata: () => metadata,
+      sessionRuntimeControls: recovery.controls, isUsageLimitRecoveryEnabled: () => true });
+    const issueFingerprint = buildUsageLimitIssueFingerprint(issue);
     try {
-      const result = await recovery.controls.enableUsageLimitWaitResume({ sessionId, rememberPreference: true });
-      if (outcome === 'saved') {
-        expect(result).toMatchObject({ ok: true, status: 'waiting' });
-        expect(accountSettingsParse(stored).usageLimitRecoverySettingsV1).toMatchObject({
-          v: 1, mode: 'auto_wait', customResumePrompt: 'Keep going.' });
-      } else {
-        expect(result).toMatchObject({ ok: false, errorCode: 'account_access_revoked' });
-        expect(metadata.sessionUsageLimitRecoveryV1).toBeUndefined();
-        expect(accountSettingsParse(stored).usageLimitRecoverySettingsV1.mode).toBe('ask');
-      }
-    } finally { recovery.dispose(); }
+      await expect(rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, {
+        sessionId, issueFingerprint, rememberPreference: true,
+      })).resolves.toMatchObject({ ok: true, status: 'waiting' });
+      expect(metadata.sessionUsageLimitRecoveryV1).toMatchObject({ status: 'waiting', issueFingerprint });
+      expect(version).toBe(4);
+      expect(stored.usageLimitRecoverySettingsV1.mode).toBe('ask');
+    } finally { recovery.dispose(); rpc.clearHandlers(); }
   });
 
   it('delivers auto-wait continuation through Pending into the next real Codex turn', async () => {

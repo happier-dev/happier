@@ -89,7 +89,7 @@ it('binds the recovery Action to the existing Session RPC adapter for an agent',
 
 const controls = [
     ['Check', 'session.usageLimit.checkNow', RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW, {}],
-    ['Wait', 'session.usageLimit.waitResume.enable', RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, { remember: true }],
+    ['Wait', 'session.usageLimit.waitResume.enable', RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, { issueFingerprint: 'usage-limit:one' }],
     ['Cancel', 'session.usageLimit.waitResume.cancel', RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL,
         { issueFingerprint: 'usage-limit:one', armedAtMs: 123, runtimeAuthRecoveryAttemptId: 'attempt-1' }],
     ['Credit', 'session.usageLimit.consumeResetCredit', RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT,

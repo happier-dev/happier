@@ -964,8 +964,6 @@ describe('SessionView (control switch timeout)', () => {
       expect(sessionUsageLimitWaitResumeEnableSpy).toHaveBeenCalledWith(expect.objectContaining({
         sessionId: 's1',
         issueFingerprint: `usage-limit:unknown-agent:unknown-turn:1700000000000:${futureResetAtMs}`,
-        // A true value would overwrite a newer Account preference at the runner.
-        remember: false,
       }));
       expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session.usageLimitRecovery.operationErrors.session_unreachable', undefined);
     }

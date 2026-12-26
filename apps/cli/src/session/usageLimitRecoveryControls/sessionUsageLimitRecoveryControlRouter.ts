@@ -88,8 +88,6 @@ type RouteSessionUsageLimitRecoveryWaitResumeEnableParams =
     request: Readonly<{
       sessionId: string;
       issueFingerprint?: string;
-      remember?: boolean;
-      rememberPreference?: boolean;
       resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
     }>;
   }>;

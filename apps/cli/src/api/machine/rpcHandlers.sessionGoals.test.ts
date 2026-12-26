@@ -275,7 +275,6 @@ describe('rpcHandlers.sessionGoals', () => {
     await expect(handlers.get(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE)?.({
       sessionId: 'session-prefix',
       issueFingerprint: 'usage-limit:session-prefix:reset',
-      rememberPreference: true,
       resumePromptMode: 'custom',
     })).resolves.toEqual({ ok: true, status: 'waiting', sessionId: 'resolved-session' });
     await expect(handlers.get(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL)?.({

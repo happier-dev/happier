@@ -317,7 +317,7 @@ function createSessionRecoveryActionSpecs() {
     placements: [],
     bindings: { mcpToolName: 'session_usage_limit_wait_resume_enable' },
     examples: {
-      mcp: { argsExample: '{"sessionId":"{{sessionId}}","remember":true}' },
+      mcp: { argsExample: '{"sessionId":"{{sessionId}}"}' },
     },
     surfaces: {
       ui: true,
@@ -333,7 +333,6 @@ function createSessionRecoveryActionSpecs() {
       fields: [
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
         { path: 'issueFingerprint', title: 'Issue fingerprint', widget: 'text' },
-        { path: 'remember', title: 'Remember', widget: 'boolean' },
         {
           path: 'resumePromptMode',
           title: 'Resume prompt mode',

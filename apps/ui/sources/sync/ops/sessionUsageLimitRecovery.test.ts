@@ -49,7 +49,6 @@ describe('sessionUsageLimitRecovery ops', () => {
 
         await expect(sessionUsageLimitWaitResumeEnable('session-1', {
             issueFingerprint: 'usage-limit:session-1:1',
-            remember: true,
             resumePromptMode: 'off',
         })).resolves.toEqual({ ok: true, status: 'waiting', sessionId: 'session-1' });
 
@@ -60,7 +59,6 @@ describe('sessionUsageLimitRecovery ops', () => {
             payload: {
                 sessionId: 'session-1',
                 issueFingerprint: 'usage-limit:session-1:1',
-                remember: true,
                 resumePromptMode: 'off',
             },
         });
@@ -72,7 +70,6 @@ describe('sessionUsageLimitRecovery ops', () => {
 
         await expect(sessionUsageLimitWaitResumeEnable('session-1', {
             issueFingerprint: 'usage-limit:session-1:1',
-            remember: true,
             resumePromptMode: 'custom',
         })).resolves.toEqual({ ok: true, status: 'waiting', sessionId: 'session-1' });
 
@@ -83,7 +80,6 @@ describe('sessionUsageLimitRecovery ops', () => {
             payload: {
                 sessionId: 'session-1',
                 issueFingerprint: 'usage-limit:session-1:1',
-                remember: true,
                 resumePromptMode: 'custom',
             },
         });
@@ -95,7 +91,6 @@ describe('sessionUsageLimitRecovery ops', () => {
 
         await expect(sessionUsageLimitWaitResumeEnable('session-1', {
             issueFingerprint: 'usage-limit:session-1:1',
-            remember: true,
         })).resolves.toEqual({ ok: true, status: 'waiting', sessionId: 'session-1' });
     });
 
@@ -107,7 +102,6 @@ describe('sessionUsageLimitRecovery ops', () => {
             'session-1',
             {
                 issueFingerprint: 'usage-limit:session-1:2',
-                remember: false,
             },
             { serverId: 'server-route' },
         )).resolves.toEqual({ ok: true, status: 'waiting', sessionId: 'session-1' });
@@ -119,7 +113,6 @@ describe('sessionUsageLimitRecovery ops', () => {
             payload: {
                 sessionId: 'session-1',
                 issueFingerprint: 'usage-limit:session-1:2',
-                remember: false,
             },
         });
     });
@@ -311,7 +304,6 @@ describe('sessionUsageLimitRecovery ops', () => {
         machineRpcWithServerScopeMock.mockResolvedValueOnce({ ok: true, status: 'waiting' });
         await expect(sessionUsageLimitWaitResumeEnable('session-1', {
             issueFingerprint: 'usage-limit:session-1:1',
-            remember: false,
         }, { refreshMachineTargets })).resolves.toEqual({
             ok: true,
             status: 'waiting',
@@ -628,7 +620,6 @@ describe('sessionUsageLimitRecovery ops', () => {
 
         await expect(sessionUsageLimitWaitResumeEnable('session-1', {
             issueFingerprint: 'usage-limit:session-1:1',
-            remember: true,
         })).resolves.toEqual({
             ok: true,
             status: 'waiting',
@@ -642,7 +633,6 @@ describe('sessionUsageLimitRecovery ops', () => {
             payload: {
                 sessionId: 'session-1',
                 issueFingerprint: 'usage-limit:session-1:1',
-                remember: true,
             },
         });
     });
