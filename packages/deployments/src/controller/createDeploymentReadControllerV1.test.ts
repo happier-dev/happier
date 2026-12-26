@@ -952,6 +952,48 @@ describe('deployment demand read controller', () => {
             await vi.waitFor(() => expect(lease.getSnapshot().value?.environment.revision).toBe(2));
         } finally { lease.release(); controller.retire(); }
     });
+    it.each(['visible', 'hidden before the wake', 'hidden after the wake'] as const)(
+        'shows the first serving deployment when two older Environment reads are pending (%s)',
+        async presentation => {
+            const { environment, environmentDetail, receipt, transport } = networkBoundary();
+            const targetLink = createDeploymentTargetLinkHeaderV1({ environmentId: environment.id,
+                id: receipt.targetLinkId, state: 'configured', activeDeploymentId: undefined });
+            const before = { ...environmentDetail, environment: { ...environment, runtimeTargetLinkId: targetLink.id },
+                targetLinks: [{ targetLink }] };
+            const after = { ...before, targetLinks: [{ targetLink: { ...targetLink, state: 'deployed' as const,
+                activeDeploymentId: receipt.id, revision: targetLink.revision + 1 } }] };
+            const pending: (() => void)[] = [];
+            const readBeforeSettlement = () => new Promise<Awaited<ReturnType<DeploymentReadTransportV1['readEnvironment']>>>(resolve => {
+                pending.push(() => resolve({ ok: true, value: before }));
+            });
+            transport.readEnvironment.mockImplementationOnce(readBeforeSettlement).mockImplementationOnce(readBeforeSettlement);
+            transport.readEnvironment.mockResolvedValue({ ok: true, value: after });
+            const controller = createDeploymentReadControllerV1({ scope, transport });
+            const lease = controller.acquireEnvironment(environment.id, active);
+            const hint = { projectSourceId: scope.projectSourceId, environmentId: environment.id };
+            try {
+                const initial = lease.refresh();
+                const overlap = controller.refreshDemanded();
+                expect(pending).toHaveLength(2);
+                if (presentation === 'hidden before the wake') lease.setDemand(hidden);
+                controller.invalidate([hint, { ...hint, deploymentId: receipt.id }, { ...hint, activityChanged: true }]);
+                if (presentation === 'hidden after the wake') lease.setDemand(hidden);
+
+                pending[0]!();
+                pending[1]!();
+                await Promise.all([initial, overlap]);
+                if (presentation !== 'visible') {
+                    expect(transport.readEnvironment).toHaveBeenCalledTimes(2);
+                    expect(lease.getSnapshot().value?.runtimeTargetLink).toMatchObject({ id: targetLink.id });
+                    expect(lease.getSnapshot().value?.runtimeTargetLink?.activeDeploymentId).toBeUndefined();
+                    lease.setDemand(active);
+                }
+                await vi.waitFor(() => expect(lease.getSnapshot().value?.runtimeTargetLink?.activeDeploymentId).toBe(receipt.id));
+                expect(transport.readEnvironment).toHaveBeenCalledTimes(3);
+            } finally { lease.release(); controller.retire(); }
+        },
+    );
+
     it('keeps the serving receipt through a presentation remount instead of returning to Loading', async () => {
         // QA #64: the serving receipt showed at 1440, then every switch to 390 remounted the page, the released receipt
         // record was dropped, and "Serving now" went back to Loading for data the page already held.

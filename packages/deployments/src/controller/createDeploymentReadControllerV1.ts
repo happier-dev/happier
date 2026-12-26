@@ -50,8 +50,8 @@ type Entry = {
     dirty: boolean;
     /** A newer read started by a wake while `request` is still in flight. */
     overlap: { abort: AbortController; request: Promise<void> } | undefined;
-    /** A wake arrived while both reads were in flight: read once more after they settle. */
-    rereadWhenSettled: boolean;
+    /** A wake no read has started for yet, including while presentation is inactive. */
+    pendingWake: boolean;
 };
 const invalidResponse: DeploymentReadFailureV1 = { code: 'invalid_response', retryable: false };
 const unavailable: DeploymentReadFailureV1 = { code: 'deployment_read_failed', retryable: true };
@@ -134,7 +134,6 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
             if (!previous || (incoming && incoming.revision <= previous.revision)) continue;
             // A settlement may change the serving link. A failed exact read requires the collection's own admission.
             if (!incoming || !presentation || incoming.state !== previous.state) {
-                entry.dirty = true;
                 void revalidate(entry);
                 continue;
             }
@@ -159,7 +158,6 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
             if (detail && detail.deployment.revision <= tracked.first.revision) continue;
             const title = detail?.collectionReceipt?.title;
             if (!detail?.content || title === undefined || detail.deployment.state !== tracked.first.state) {
-                entry.dirty = true;
                 void revalidate(entry);
                 continue;
             }
@@ -238,7 +236,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         }
     }
     function stopRead(entry: Entry) {
-        entry.rereadWhenSettled = false;
+        entry.pendingWake = false;
         if (entry.request) entry.dirty = true;
         entry.overlap?.abort.abort();
         entry.overlap = undefined;
@@ -253,9 +251,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
      * Loading; letting it land means the next borrower joins it and sees the admitted value.
      */
     function pauseRead(entry: Entry) {
-        const unreadReceiptWake = entry.resource.kind === 'receipt' && entry.rereadWhenSettled;
-        entry.rereadWhenSettled = false;
-        if (unreadReceiptWake) publishReceiptObservation(entry, null);
+        if (entry.resource.kind === 'receipt' && entry.pendingWake) publishReceiptObservation(entry, null);
     }
     function receipt(entry: Entry): DeploymentReceiptDetailV1 | null {
         if (entry.resource.kind !== 'receipt') return null;
@@ -352,9 +348,9 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         previous?.abort.abort();
         previous?.stop?.();
     }
-    function publishValue(entry: Entry, value: unknown, settled = true) {
+    function publishValue(entry: Entry, value: unknown, settled: boolean) {
         const observedReceipt = entry.resource.kind === 'receipt' ? value as DeploymentObservedReceiptV1 : null;
-        if (settled) entry.dirty = false;
+        if (settled && !entry.pendingWake) entry.dirty = false;
         if (entry.resource.kind === 'domains') {
             const page = value as DeploymentDomainReadPageV1;
             const previous = entry.projection.getSnapshot().value as DeploymentDomainReadPageV1 | null;
@@ -428,6 +424,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         return request;
     }
     function startRead(entry: Entry, abort: AbortController): Promise<void> {
+        entry.pendingWake = false;
         const current = () => !retired && !abort.signal.aborted && (entry.abort === abort || entry.overlap?.abort === abort);
         /** The newer read speaks for the record: an older one still running is abandoned, never published later. */
         const settle = () => {
@@ -454,7 +451,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 let value: unknown;
                 try { value = entry.resource.admit(response.value); }
                 catch { fail(entry, invalidResponse); return; }
-                publishValue(entry, value);
+                publishValue(entry, value, entry.overlap === undefined);
             } catch {
                 if (!current() || (entry.abort === abort && entry.overlap)) return;
                 settle();
@@ -466,7 +463,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
             // The newer read that was overlapping this one now owns the record.
             if (entry.overlap) { entry.abort = entry.overlap.abort; entry.request = entry.overlap.request; entry.overlap = undefined; return; }
             entry.abort = undefined; entry.request = undefined;
-            if (entry.rereadWhenSettled) { entry.rereadWhenSettled = false; void refresh(entry); }
+            if (entry.pendingWake) void refresh(entry);
         });
     }
     /**
@@ -476,21 +473,32 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
      * recovery back or speak after the newer one. Further wakes coalesce into one re-read when those settle.
      */
     function revalidate(entry: Entry): Promise<void> {
+        entry.dirty = true;
+        entry.pendingWake = true;
         if (!active(entry)) return Promise.resolve();
         if (!entry.request) return refresh(entry);
-        if (entry.overlap) { entry.rereadWhenSettled = true; return entry.overlap.request; }
+        if (entry.overlap) return entry.overlap.request;
         const abort = new AbortController();
         const overlap: NonNullable<Entry['overlap']> = { abort, request: Promise.resolve() };
         entry.overlap = overlap;
         overlap.request = startRead(entry, abort);
         return overlap.request;
     }
+    function readOnDemand(entry: Entry, wasActive: boolean) {
+        // A clean ready record needs no read on return. A pending wake can race a pre-wake request.
+        if (!wasActive && entry.pendingWake) {
+            void revalidate(entry);
+            return;
+        }
+        const status = entry.projection.getSnapshot().status;
+        if (status === 'idle' || (!wasActive && (entry.dirty || status !== 'ready'))) void refresh(entry);
+    }
     function acquire<T>(resource: Resource, initialDemand: DeploymentReadDemandV1, consumeHealth: boolean | string = false): DeploymentReadLeaseV1<T> {
         let entry = entries.get(resource.key);
         if (!entry) {
             entry = { resource, projection: createDeploymentProjectionV1(), demands: new Set(), abort: undefined, request: undefined,
                 healthObservation: undefined,
-                nextCursor: null, dirty: true, overlap: undefined, rereadWhenSettled: false };
+                nextCursor: null, dirty: true, overlap: undefined, pendingWake: false };
             entries.set(resource.key, entry);
         }
         const held = entry;
@@ -500,10 +508,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         let released = false;
         held.demands.add(demand);
         if (retired) held.projection.publish(retiredSnapshot);
-        // Changes arrive as pushed hints (invalidate/refreshDemanded mark the record dirty), so returning to a clean ready
-        // record reads nothing (QA #65: each detail return repeated the held receipt's GET).
-        else if (active(held) && ((!wasActive && (held.dirty || held.projection.getSnapshot().status !== 'ready'))
-            || held.projection.getSnapshot().status === 'idle')) void refresh(held);
+        else if (active(held)) readOnDemand(held, wasActive);
         syncHealthObservation(held);
         return {
             getSnapshot: () => (released ? releasedSnapshot : held.projection.getSnapshot()) as DeploymentReadSnapshotV1<T>,
@@ -526,13 +531,13 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 const entryWasActive = active(held);
                 demand.current = { ...next };
                 syncHealthObservation(held);
-                if (!active(held)) pauseRead(held);
-                else if (!wasActive && isDeploymentReadDemandActiveV1(next)) {
+                if (!active(held)) {
+                    if (entryWasActive) pauseRead(held);
+                } else if (!wasActive && isDeploymentReadDemandActiveV1(next)) {
                     // Deliver the current shared value when presentation resumes,
                     // even if the following read returns an equal ready snapshot.
                     for (const listener of subscriptions.values()) listener();
-                    if ((!entryWasActive && (held.dirty || held.projection.getSnapshot().status !== 'ready'))
-                        || held.projection.getSnapshot().status === 'idle') void refresh(held);
+                    readOnDemand(held, entryWasActive);
                 }
             },
             release() {
@@ -540,11 +545,12 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 released = true;
                 for (const unsubscribe of subscriptions.keys()) unsubscribe();
                 subscriptions.clear();
+                const entryWasActive = active(held);
                 held.demands.delete(demand);
                 syncHealthObservation(held);
                 // Records stay with this Home/Source controller so a remount shows the admitted value while it
                 // re-reads (QA #63, #64). A retained receipt only adds to member versions, which take the newest first.
-                if (!active(held)) pauseRead(held);
+                if (entryWasActive && !active(held)) pauseRead(held);
             },
         };
     }
@@ -896,7 +902,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                         : resource.kind === 'history' ? !exactReceiptSuppliesAttempt(entry, hint.environmentId, hint.deploymentId)
                             : resource.kind === 'receipt' && resource.deploymentId === hint.deploymentId
                                 && (hint.revision === undefined || admittedRevision === undefined || hint.revision > admittedRevision)));
-                if (affected) { entry.dirty = true; void revalidate(entry); }
+                if (affected) void revalidate(entry);
             }
         },
         invalidateUnavailableDatabaseContent() {
@@ -922,14 +928,10 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                     const reference = parseSavedSecretRefV1(binding.source.ref);
                     return reference.kind === 'shared_resource' && (ids === undefined || ids.has(reference.resourceId));
                 }))) continue;
-                entry.dirty = true;
                 void revalidate(entry);
             }
         },
-        refreshDemanded: () => Promise.all([...entries.values()].map(entry => {
-            entry.dirty = true;
-            return revalidate(entry);
-        })).then(() => {}),
+        refreshDemanded: () => Promise.all([...entries.values()].map(entry => revalidate(entry))).then(() => {}),
         retire() {
             if (retired) return;
             retired = true;
