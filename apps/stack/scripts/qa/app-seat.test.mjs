@@ -235,7 +235,7 @@ test('seat list and stop are scoped to the recorded owner and exact unit', t => 
   assert.match(execFileSync('cat', [join(root, 'stops')], { encoding: 'utf8' }), /^app-seat-mine-metro\.service\n$/);
 });
 
-test('seat stop preserves its checkout and ingress while an outside process uses them', { skip: process.platform !== 'linux' }, t => {
+test('seat stop lists all outside holders and preserves checkout and ingress', { skip: process.platform !== 'linux' }, t => {
   const root = mkdtempSync(join(tmpdir(), 'app-seat-stop-consumers-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const seat = join(root, 'app-seats', 'mine');
@@ -267,21 +267,24 @@ test('seat stop preserves its checkout and ingress while an outside process uses
     env: { ...process.env, PATH: bin + ':' + process.env.PATH, TEST_STOPS: join(root, 'stops'), HAPPIER_QA_SEAT_PROC_ROOT: proc },
     encoding: 'utf8',
   });
-  for (const [unit, args, resource] of [
+  const holders = [
     ['independent-home.service', ['node', join(bundle, 'apps/server/index.mjs')], 'checkout'],
     ['app-seat-peer-server.service', ['node', '/elsewhere/index.mjs'], 'endpoint'],
     ['independent-browser.service', ['chrome', 'https://worker.test:9480/session/one'], 'endpoint'],
-  ]) {
-    const exit = addProcess('22345', unit, args);
-    const blocked = stop();
-    assert.notEqual(blocked.status, 0, 'stop must refuse ' + unit);
-    assert.match(blocked.stderr, new RegExp('HSTACK_SEAT_IN_USE.*' + unit + '.*' + resource));
-    assert.equal(existsSync(join(seat, 'stopped')), false);
-    assert.equal(existsSync(join(root, 'stops')), false);
-    assert.equal(existsSync(checkout), true);
-    assert.equal(readFileSync(join(seat, 'urls'), 'utf8'), '- https://worker.test:9480\n');
-    exit();
+  ].map(([unit, args, resource], index) => {
+    const pid = String(22345 + index);
+    return { pid, unit, resource, exit: addProcess(pid, unit, args) };
+  });
+  const blocked = stop();
+  assert.notEqual(blocked.status, 0);
+  for (const { pid, unit, resource } of holders) {
+    assert.ok(blocked.stderr.includes(`HSTACK_SEAT_IN_USE: PID ${pid} (${unit}) uses seat ${resource}`), blocked.stderr);
   }
+  assert.equal(existsSync(join(seat, 'stopped')), false);
+  assert.equal(existsSync(join(root, 'stops')), false);
+  assert.equal(existsSync(checkout), true);
+  assert.equal(readFileSync(join(seat, 'urls'), 'utf8'), '- https://worker.test:9480\n');
+  for (const { exit } of holders) exit();
   const result = stop();
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFileSync(join(root, 'stops'), 'utf8'), 'app-seat-mine-metro.service\n');

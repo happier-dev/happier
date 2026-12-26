@@ -1,5 +1,8 @@
+import { setTimeout as delay } from 'node:timers/promises';
+
 import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
 
+import { observePidLiveness } from '../utils/proc/pids.mjs';
 import { pingDaemon, requestDaemonSessionDrain } from '../utils/stack/daemonControlClient.mjs';
 import { withStackDaemonLifecycleLock } from '../utils/stack/daemon_lifecycle_lock.mjs';
 import { recordStackRuntimeDaemonDesiredState } from '../utils/stack/runtime_daemon_state.mjs';
@@ -35,7 +38,9 @@ export async function retireDaemonIdentity({ cliHomeDir, internalServerUrl, stac
       return failure(result.status, { sessionResults });
     }
     await recordStackRuntimeDaemonDesiredState(runtimePath, 'stopped', { cliIdentity: identity });
-    return { ok: true, retired: true, sessionResults, status: 'Session cleanup complete. Daemon shutdown accepted.' };
+    // The daemon joins its Session host and that host's custody process before it exits.
+    while (observePidLiveness(control.pid).status === 'alive') await delay(100);
+    return { ok: true, retired: true, sessionResults, status: 'Session cleanup complete. Daemon exited.' };
   });
 
   let outcome = await drain();

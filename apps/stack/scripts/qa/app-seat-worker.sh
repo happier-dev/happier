@@ -106,11 +106,10 @@ require_unused_seat_resources() {
     const [processSource, consumerSource, seat, ownerUid, procRoot, ...ownUnits] = process.argv.slice(1);
     const load = source => import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
     try {
-      const { findSeatConsumer } = await load(consumerSource);
-      const consumer = findSeatConsumer({
+      const { findSeatConsumers } = await load(consumerSource);
+      for (const consumer of findSeatConsumers({
         seat, ownerUid: ownerUid === "-" ? undefined : Number(ownerUid), ownUnits, procRoot,
-      }, await load(processSource));
-      if (consumer) {
+      }, await load(processSource))) {
         const unit = consumer.unit ? " (" + consumer.unit + ")" : "";
         console.error("HSTACK_SEAT_IN_USE: PID " + consumer.pid + unit + " uses seat " + consumer.resource);
         process.exitCode = 1;

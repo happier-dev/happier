@@ -52,12 +52,12 @@ function dependencyMountUsesCheckout(modules, checkout, scoped = false) {
   });
 }
 
-export function findSeatConsumer({ seat, ownerUid, ownUnits, procRoot }, {
+export function* findSeatConsumers({ seat, ownerUid, ownUnits, procRoot }, {
   linuxProcesses, linuxProcessUnits, linuxProcessPathnameTasks, visitLinuxProcessPathnameTask, refuseIncompleteTask,
 }) {
   const checkout = missingIsAbsent(() => realpathSync(join(seat, 'checkout')), null);
   const endpoints = new Set(readOrigins(seat).slice(0, 2).map(commandOrigin).filter(Boolean));
-  if (!checkout && !endpoints.size) return null;
+  if (!checkout && !endpoints.size) return;
   const bundleMatches = new Map();
   const usesCheckout = rawPath => {
     if (!checkout || !rawPath) return false;
@@ -90,16 +90,17 @@ export function findSeatConsumer({ seat, ownerUid, ownUnits, procRoot }, {
         const args = missingIsAbsent(() => readFileSync(join(task, 'cmdline'), 'utf8').split('\0'), []);
         if (endpoints.size && (args.some(arg => endpoints.has(commandOrigin(arg)))
           || (peerSeat && endpoints.has(commandOrigin(readOrigins(join(seat, '..', peerSeat))[2] ?? ''))))) {
-          return consumer('endpoint');
+          yield consumer('endpoint');
+          break;
         }
         if (checkout && (args.some(arg => usesCheckout(commandPath(arg)))
           || visitLinuxProcessPathnameTask(task, usesCheckout, task !== root))) {
-          return consumer('checkout');
+          yield consumer('checkout');
+          break;
         }
       } catch (error) {
         refuseIncompleteTask(task, basename(task), error);
       }
     }
   }
-  return null;
 }

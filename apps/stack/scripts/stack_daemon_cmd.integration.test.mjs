@@ -21,6 +21,7 @@ import { recordStackRuntimeDaemonDesiredState } from './utils/stack/runtime_daem
 import { resolveDevTargetMutagenRuntime } from './utils/dev_targets/mutagen_runtime.mjs';
 import { resolveMutagenSessionName } from './utils/dev_targets/mutagen_project.mjs';
 import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
+import { observePidLiveness } from './utils/proc/pids.mjs';
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const rootDir = dirname(scriptsDir);
@@ -652,10 +653,11 @@ test('hstack stack daemon <name> start/stop with --identity uses an isolated cli
 });
 
 const stoppedSession = { sessionId: 'session-a', result: { status: 'stopped' } };
-for (const { name, running, retire, reply, expectedCode, expectedError } of [
+for (const { name, running, retire, reply, expectedCode, expectedError, shutdownDelayMs } of [
   { name: 'plain stop preserves Sessions', running: true, retire: false, expectedCode: 0 },
   { name: 'retires a running identity', running: true, retire: true, expectedCode: 0,
-    reply: { status: 'stopping', sessionResults: [stoppedSession] } },
+    reply: { status: 'stopping', sessionResults: [stoppedSession] },
+    shutdownDelayMs: 2000 },
   { name: 'recovers an offline identity before retiring', running: false, retire: true, expectedCode: 0,
     reply: { status: 'stopping', sessionResults: [stoppedSession] } },
   { name: 'preserves the daemon on incomplete retirement', running: true, retire: true, expectedCode: 1,
@@ -691,15 +693,17 @@ for (const { name, running, retire, reply, expectedCode, expectedError } of [
     await writeDummyAuth({ cliHomeDir: identityHome });
     const env = {
       ...fixture.baseEnv,
-      HAPPIER_TEST_SESSION_DRAIN_FIXTURE: JSON.stringify({ log, result: reply }),
+      HAPPIER_TEST_SESSION_DRAIN_FIXTURE: JSON.stringify({ log, result: reply, shutdownDelayMs }),
     };
     registerDaemonCleanup(t, { env, stackName: fixture.stackName, identity });
     const command = (action, ...options) => runHstack(
       ['stack', 'daemon', fixture.stackName, action, '--source', `--identity=${identity}`, '--json', ...options], { env },
     );
     const statePath = join(identityHome, 'daemon.state.json');
+    let daemonPid;
     if (running) {
       assertExitOk(await command('start'), 'start fixture identity');
+      ({ pid: daemonPid } = JSON.parse(await readFile(statePath, 'utf8')));
     } else {
       await recordStackRuntimeDaemonDesiredState(runtimePath, 'stopped', { cliIdentity: identity });
       assert.equal(existsSync(statePath), false);
@@ -708,6 +712,9 @@ for (const { name, running, retire, reply, expectedCode, expectedError } of [
     const result = await command('stop', ...(retire ? ['--retire'] : []));
 
     assert.equal(result.code, expectedCode, result.stdout + result.stderr);
+    if (shutdownDelayMs) {
+      assert.equal(observePidLiveness(daemonPid).status, 'dead', 'retire returned before its daemon exited');
+    }
     const requests = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse);
     assert.deepEqual(requests, [retire ? { stopSessions: true } : {}]);
     const outcome = JSON.parse(result.stdout);

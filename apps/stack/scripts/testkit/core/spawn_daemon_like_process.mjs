@@ -73,7 +73,15 @@ export async function startDaemonLikeProcess({
           appendFileSync(sessionDrainFixture.log, JSON.stringify(body) + '\n');
           const result = body.stopSessions === true
             ? sessionDrainFixture.result : { status: 'stopping' };
-          if (result === null || result.status === 'stopping') res.once('finish', () => server.close());
+          if (result === null || result.status === 'stopping') {
+            res.once('finish', () => {
+              if (sessionDrainFixture.shutdownDelayMs) {
+                setTimeout(() => server.close(), sessionDrainFixture.shutdownDelayMs);
+              } else {
+                server.close();
+              }
+            });
+          }
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(result === null ? '' : JSON.stringify(result));
         });
