@@ -142,7 +142,7 @@ describe('OpenCode external-session transcript messages', () => {
       {
         id: 'opencode:sess-1:msg-visible',
         messageRole: 'agent',
-        data: { type: 'message', message: 'visible step visible text' },
+        data: { type: 'message', message: 'visible step\n\n visible text' },
       },
       {
         id: expect.stringMatching(/:tool-call:/u),
