@@ -20,11 +20,13 @@ async function createDatabaseUpgradeProgress(input: BackfilledMigrationStage & R
     provider: DbProvider;
     databaseUrl?: string;
     createClient?: CreatePrismaMigrationLedgerClient;
+    accountsConfirmed: boolean;
 }>): Promise<(DatabaseUpgradeProgress & { complete(): void }) | undefined> {
     if (!input.databaseUrl) return;
     const pending = await (async () => {
         const migrationNames = await listMigrationDirectoryNames(input.migrationsDir);
-        const finished = await readFinishedPrismaMigrationNames({ ...input, migrationNames, populatedOnly: true });
+        const finished = await readFinishedPrismaMigrationNames({ ...input, migrationNames,
+            ...(input.accountsConfirmed ? {} : { populatedOnly: true }) });
         return finished && migrationNames.filter(name => !finished.has(name));
     })().catch(() => null); // The migrator owns the actual connection and ledger errors.
     if (!pending?.length) return;
@@ -81,7 +83,7 @@ export async function deployServerMigrations<T>(input: BackfilledMigrationStage 
         }
     }
 
-    const progress = await createDatabaseUpgradeProgress(input);
+    const progress = await createDatabaseUpgradeProgress({ ...input, accountsConfirmed: usesSampleMasterSecret });
     const deployAll = async (): Promise<T[]> => {
         const results: T[] = [];
         await runSessionSystemRecordMigrationDeployment({
