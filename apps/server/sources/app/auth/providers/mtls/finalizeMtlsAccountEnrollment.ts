@@ -85,7 +85,7 @@ export async function resolveMtlsAccountEnrollmentInTx(
         env, requestIp, methodId: 'mtls', mode: 'keyed',
     }))) throw new MtlsFinalizationAbort('not-eligible');
 
-    const newMapping = await resolveNewMtlsMappingAdmissionInTx(tx, mapping);
+    const newMapping = await resolveNewMtlsMappingAdmissionInTx(tx, env, settings, mapping);
     if (newMapping === 'inherited') throw new MtlsFinalizationAbort('not-eligible');
     return { kind: 'new_enrollment', ...(newMapping === 'first_link' ? { firstMapping: settings } : {}) };
 }

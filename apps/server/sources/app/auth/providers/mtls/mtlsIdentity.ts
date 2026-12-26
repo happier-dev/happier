@@ -110,12 +110,23 @@ export function readMtlsMappingAdmission(env: NodeJS.ProcessEnv, settings = read
 
 /**
  * An inherited Home must explicitly establish its prior mapping before automatic enrollment.
- * The provider lookup is needed only for a deployment override without a recorded baseline.
+ * The provider lookup is needed only without a recorded baseline. The default stays unrecorded, but links
+ * that all disagree with it were made under another rule: a newcomer could be one of those people.
  */
 export async function resolveNewMtlsMappingAdmissionInTx(
     tx: Tx,
-    mapping: ReturnType<typeof readMtlsMappingAdmission>,
+    env: NodeJS.ProcessEnv,
+    settings: AuthMtlsFeatureEnv,
+    mapping = readMtlsMappingAdmission(env, settings),
 ): Promise<"compatible" | "changed" | "inherited" | "first_link"> {
+    if (mapping === "compatible" && readRecordedHomeCertificateMapping(env).source === undefined) {
+        const links = await tx.accountIdentity.findMany({ where: { provider: "mtls" }, select: { providerUserId: true, profile: true } });
+        const readable = links.flatMap(({ providerUserId, profile }) => {
+            const evidence = MtlsIdentityProfileSchema.safeParse(profile);
+            return evidence.success ? [projectMtlsIdentity(evidence.data, settings)?.providerUserId === providerUserId] : [];
+        });
+        return readable.length > 0 && !readable.includes(true) ? "inherited" : "compatible";
+    }
     if (mapping !== "unrecorded") return mapping;
     const existing = await tx.accountIdentity.findFirst({ where: { provider: "mtls" }, select: { id: true } });
     return existing ? "inherited" : "first_link";

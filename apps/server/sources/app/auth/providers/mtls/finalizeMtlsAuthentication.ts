@@ -170,7 +170,7 @@ export async function finalizeMtlsAuthenticationInTx(
             }))) abort("not-eligible");
         const eligibility = resolveKeylessAutoProvisionEligibility(env);
         if (!eligibility.ok) abort(eligibility.error);
-        const newMapping = await resolveNewMtlsMappingAdmissionInTx(tx, mapping);
+        const newMapping = await resolveNewMtlsMappingAdmissionInTx(tx, env, settings, mapping);
         if (newMapping === "inherited") abort("not-eligible");
         if (newMapping === "first_link") await recordFirstMtlsMappingInTx(tx, settings);
         accountId = randomUUID();

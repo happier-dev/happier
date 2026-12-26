@@ -100,10 +100,10 @@ describe("authRoutes (mTLS) (integration)", () => {
         });
         const app = createTestApp();
         registerMtlsAuthRoutes(app);
-        const enter = (subject: string) => app.inject({
+        const enter = (subject: string, upn = subject) => app.inject({
             method: "POST",
             url: "/v1/auth/mtls",
-            headers: { "x-happier-client-cert-email": subject, "x-happier-client-cert-upn": subject },
+            headers: { "x-happier-client-cert-email": subject, "x-happier-client-cert-upn": upn },
             ...(mode === "keyed" ? {
                 payload: { purpose: "mtls_account_enrollment", proofHash: createHash("sha256").update(subject).digest("hex") },
             } : {}),
@@ -151,6 +151,60 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(changed.statusCode).toBe(403);
         expect(changed.json()).toEqual({ error: "not-eligible" });
         expect(await db.accountIdentity.count({ where: { provider: "mtls" } })).toBe(1);
+    });
+
+    it.each(["keyless", "keyed"] as const)("refuses a second %s Account while the default matches none of the inherited links", async (mode) => {
+        const { app, enter } = useDeploymentCertificateMapping(mode);
+        const key = "HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE";
+        delete process.env[key];
+        const alice = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
+        await db.accountIdentity.create({ data: {
+            accountId: alice.id, provider: "mtls", providerUserId: "alice@directory.example.com",
+            profile: { email: "alice@example.com", upn: "alice@directory.example.com", subject: null, fingerprint: null, issuer: null },
+        } });
+        await app.ready();
+
+        const refused = await enter("alice@example.com", "alice@directory.example.com");
+        expect(refused.statusCode).toBe(403);
+        expect(refused.json()).toEqual({ error: "not-eligible" });
+        expect(await db.account.count()).toBe(1);
+
+        process.env[key] = "san_upn";
+        const restored = await enter("alice@example.com", "alice@directory.example.com");
+        if (mode === "keyless") {
+            expect(restored.statusCode).toBe(200);
+            expect(await auth.verifyToken(restored.json().token)).toMatchObject({ userId: alice.id });
+        }
+        expect(await db.account.count()).toBe(1);
+    });
+
+    it("admits newcomers under the default when the owner saves it or one inherited link uses it", async () => {
+        const { app, enter } = useDeploymentCertificateMapping("keyless");
+        const key = "HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE";
+        delete process.env[key];
+        const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), homeRole: "owner" } });
+        const retain = async (providerUserId: string, profile: object) => {
+            const { id: accountId } = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
+            await db.accountIdentity.create({ data: { accountId, provider: "mtls", providerUserId, profile } });
+        };
+        const evidence = { upn: null, subject: null, issuer: null };
+        await retain("unreadable", {});
+        await app.ready();
+        expect((await enter("bob@example.com")).statusCode).toBe(200);
+        await db.accountIdentity.deleteMany({ where: { providerUserId: "bob@example.com" } });
+        await retain("aa11", { ...evidence, email: "alice@example.com", fingerprint: "aa11" });
+        expect((await enter("carol@example.com")).statusCode).toBe(403);
+        await retain("alice@example.com", { ...evidence, email: "alice@example.com", fingerprint: null });
+        expect((await enter("carol@example.com")).statusCode).toBe(200);
+        // The default is not recorded for the owner: returning to another rule stays as easy as before.
+        expect(await db.homeSettings.count()).toBe(0);
+
+        await db.accountIdentity.deleteMany({ where: { providerUserId: { not: "aa11" } } });
+        expect((await enter("dana@example.com")).statusCode).toBe(403);
+        expect(await setHomeSettings({
+            actorAccountId: owner.id, write: { expectedRevision: 0, values: { [key]: "san_email" } },
+        })).toMatchObject({ status: "applied" });
+        expect((await enter("dana@example.com")).statusCode).toBe(200);
     });
 
     it("protects the member password when the deployed certificate mapping disagrees with the saved mapping", async () => {
