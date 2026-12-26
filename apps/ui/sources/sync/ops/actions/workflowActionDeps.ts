@@ -54,7 +54,7 @@ import { createMachinePresetActionClient } from '@/sync/api/machines/managedMach
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { isServerFeaturesProbeRetryable } from '@/sync/api/capabilities/serverFeaturesProbeRetryability';
-import { isExplicitlyRetryableError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { isExplicitlyRetryableError, readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { createWorkflowRunAccountStorage } from '@/sync/api/automations/apiWorkflowRunStorage';
 import { createUiDeploymentActionDeps } from '@/sync/api/deployments/deploymentActions';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
@@ -533,7 +533,11 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             },
         });
         account.assertCurrent();
-        if (resolved.kind === 'unavailable' && 'cause' in resolved && isExplicitlyRetryableError(resolved.cause)) throw resolved.cause;
+        if (resolved.kind === 'unavailable' && 'cause' in resolved) {
+            const code = readServerUnreachableFetchCode(resolved.cause);
+            if (code) throw Object.assign(new Error(code, { cause: resolved.cause }), { code });
+            if (isExplicitlyRetryableError(resolved.cause)) throw resolved.cause;
+        }
         if (resolved.kind !== 'available') {
             throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
         }

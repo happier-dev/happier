@@ -87,6 +87,15 @@ describe('workflowProblemPresentation', () => {
             failure, actionFailure: failure, rawDetails: details })).message).toBe(message);
     });
 
+    it('names the unreachable Home when a waiting Workflow step cannot read currentness', () => {
+        const failure = normalizeWorkflowActionThrownError(
+            Object.assign(new Error('server_unreachable'), { code: 'server_unreachable' }),
+            undefined, true, 'workflow.run.invocations.complete_review');
+        expect(resolveWorkflowProblemPresentation(new WorkflowActionError({
+            message: failure.error, rawCode: failure.errorCode, failure, actionFailure: failure,
+        }), 'run')).toMatchObject({ message: 'settingsPlugins.targetSelection.unreachableThisHome', repair: 'retry' });
+    });
+
     it('explains why a Plain Account cannot open an encrypted Workflow', () => {
         const failure = normalizeWorkflowActionThrownError(new AccountRecipientKeyUnavailableError('plain_account'),
             undefined, true, 'workflow.run.start');

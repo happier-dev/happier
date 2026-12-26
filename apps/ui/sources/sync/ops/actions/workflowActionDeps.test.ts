@@ -1080,6 +1080,35 @@ describe('UI Workflow Action front door', () => {
             expect(currentnessReads - beforeDetail).toBe(0);
         } finally { h.account.dispose(); await connection?.dispose(); }
     });
+    it.each([
+        { outcome: 'Home unreachable', code: 'server_unreachable', error: 'storage_unavailable' },
+        { outcome: 'missing key', code: null, error: 'content_unavailable' },
+    ])('continues a waiting Workflow with the real cause when $outcome', async ({ code, error }) => {
+        const h = await createHarness('e2ee');
+        const { ServerReachabilityOfflineError } = await import('@/sync/runtime/connectivity/transientConnectivityErrors');
+        const request = runtimeFetch.getMockImplementation()!;
+        let currentnessAttempted = false;
+        runtimeFetch.mockImplementation(async (url, init) => {
+            if (new URL(String(url)).pathname === '/v1/account/encryption/currentness'
+                && h.operations.some(operation => operation.operation === 'get')) {
+                currentnessAttempted = true;
+                if (code === 'server_unreachable') throw new ServerReachabilityOfflineError('Home offline');
+                const currentness = await (await request(url, init)).json();
+                const differentKey = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+                    material: { type: 'legacy', secret: new Uint8Array(32).fill(25) } });
+                return json({ ...currentness, contentKeyFingerprint:
+                    convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(differentKey.contentPublicKeyFingerprint) });
+            }
+            return request(url, init);
+        });
+        try {
+            const result = await h.execute('workflow.run.invocations.complete_review', {
+                runId, invocation: { recordId: 'held-review' }, expectedContentRevision: '1', mode: 'use_result',
+            }, h.context);
+            expect(currentnessAttempted).toBe(true);
+            expect(result).toMatchObject({ ok: false, errorCode: error, failureCause: { errorCode: code } });
+        } finally { h.account.dispose(); }
+    });
     it('keeps concurrent Automation set selections distinct at the shared read transport', async () => {
         const h = await createHarness();
         const held = createDeferred<void>();

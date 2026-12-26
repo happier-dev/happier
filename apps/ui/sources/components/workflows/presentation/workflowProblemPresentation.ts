@@ -38,7 +38,10 @@ import { readWorkflowStepRefusedNameV1 } from '@happier-dev/protocol/workflows/w
 import { WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { describeMachinePoolUnavailable } from '@/components/machines/pools/machinePoolRowPresentation';
 import { describeManagedCreationFailureCode } from '@/components/settings/machines/managed/managedCreationPresentation';
-import { describeActionExecutionPrerequisite, presentActionExecutionFailure, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import {
+    describeActionExecutionPrerequisite, isHomeUnreachableFailureCode, isMachineUnreachableFailureCode,
+    presentActionExecutionFailure, resolveActionExecutionFailureMessage,
+} from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 /**
  * The one place a Workflow failure becomes something a person can read.
@@ -333,7 +336,10 @@ export function resolveWorkflowProblemPresentation(
     const problem = resolveWorkflowProblemCopy(error, scope);
     const actionFailure = error instanceof WorkflowActionError ? error.actionFailure : undefined;
     const refusedAtAuthorization = actionFailure?.failureCause?.phase === 'execution_authorization';
-    if (problem.code === null && actionFailure && (refusedAtAuthorization || problem.repair === 'retry')) {
+    const causeCode = actionFailure?.failureCause?.errorCode;
+    const connectionUnavailable = problem.code === 'storage_unavailable'
+        && (isHomeUnreachableFailureCode(causeCode) || isMachineUnreachableFailureCode(causeCode));
+    if (actionFailure && (connectionUnavailable || (problem.code === null && (refusedAtAuthorization || problem.repair === 'retry')))) {
         const presented = presentActionExecutionFailure(actionFailure, problem.message, { closedCodesOnly: true });
         const refused = isActionTurnedOffErrorCode(actionFailure.errorCode)
             || describeActionExecutionPrerequisite(actionFailure.errorCode) !== null
