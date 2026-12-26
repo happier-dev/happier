@@ -1852,7 +1852,8 @@ describe('hosted Design editor mounted observation', () => {
             ] };
         const otherGuest = { ...guest, id: 'c2', createdAt: 2, content: { ...guest.content,
             publicReview: { ...guest.content.publicReview, name: 'Another guest' } } };
-        let comments: unknown[] = [guest, otherGuest];
+        let comments: unknown[] = [];
+        let listChanged: (() => void) | undefined;
         const sticker = { kind: 'pack_asset' as const, packId: 'party', assetId: 'ship', version: '1', label: 'Ship it' };
         const refused = new PluginError({ code: 'plugin_operation_aborted', message: 'Not posted.' });
         let replyOutcome: 'refused' | 'approval' | 'lost' | 'posted' = 'refused';
@@ -1868,7 +1869,7 @@ describe('hosted Design editor mounted observation', () => {
                 publicShares: (input as { artifactId: string }).artifactId === 'preview-1' ? [share] : [],
                 unsplashPhotoDelivery: 'embedded',
             };
-            if (id === 'artifact.public_link.comments.list') return { discussionId: 'review', nextBeforeSeq: null,
+            if (id === 'artifact.public_link.comments.list') return { discussionId: comments.length ? 'review' : null, nextBeforeSeq: null,
                 comments: (input as { messageSeq?: number }).messageSeq === 1
                     ? [{ ...guest, reactions: guest.reactions.slice(0, 1) }]
                     : comments };
@@ -1907,6 +1908,7 @@ describe('hosted Design editor mounted observation', () => {
             opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work }, canEdit: true,
             selfAccountId: 'mika', expressionHost: { mutateDiscussionReaction, openExpressionPicker: async () => sticker },
             presentFailure, hostApi: { openSideChat, publishCurrentUiContext() {} },
+            watchDiscussions: async (_artifactId, listener) => { listChanged = listener; return { dispose() {} }; },
             watchDiscussion: async (discussionId, listener) => {
                 expect(discussionId).toBe('review');
                 pushReviewChange = listener;
@@ -1925,6 +1927,14 @@ describe('hosted Design editor mounted observation', () => {
             ['artifact.public_link.list', { artifactId: 'preview-1' }, expect.anything()],
             ['artifact.public_link.list', { artifactId: 'older-preview' }, expect.anything()],
         ]);
+        expect(host.querySelector('.dce-cms')?.textContent).not.toContain('Jules Roche');
+        expect(pushReviewChange).toBeUndefined();
+        comments = [guest];
+        await act(async () => listChanged?.());
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Jules Roche');
+        expect(pushReviewChange).toBeDefined();
+        comments = [guest, otherGuest];
+        await act(async () => pushReviewChange?.());
         expect(host.querySelector('.dce-cms')?.textContent).toContain('Guest (unverified)');
         // Guests' comments follow the order of everybody's: the newest thread first.
         expect([...host.querySelectorAll('.dce-cms .dce-cm b')].map(name => name.textContent)).toEqual(['Another guest', 'Jules Roche']);

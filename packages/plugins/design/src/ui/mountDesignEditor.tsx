@@ -578,6 +578,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (readingChanges) { changedAgain = true; return; }
     readingChanges = true;
     try {
+      // A plain link's Discussion does not exist until the first guest posts.
+      if (linkReviewReading) linkReviewInvalidated = true;
+      await Promise.all(linkReview.filter(({ link, discussionId }) => !link.cloudDestination && !discussionId)
+        .map(({ link }) => refreshLinkReviewComments(link, undefined, undefined, observationSignal)));
+      if (!root || observationSignal.aborted) return;
       const page = await readDesignCanvasDiscussions(input.executeAction, artifact.ref, { state: 'active', cursor: null }, observationSignal);
       if (!root || observationSignal.aborted || !page) return;
       for (const thread of page.threads) adoptListedDiscussion(thread);
@@ -842,67 +847,78 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       for (const { link, comments, observedDiscussionId } of outcome.entries) {
         if (observedDiscussionId) activeDiscussions.set(observedDiscussionId, link);
-        if (comments.length) reviews.push({ link, comments, ...(observedDiscussionId ? { discussionId: observedDiscussionId } : {}) });
+        if (!link.cloudDestination || comments.length) {
+          reviews.push({ link, comments, ...(observedDiscussionId ? { discussionId: observedDiscussionId } : {}) });
+        }
       }
     }
     return { previewArtifactIds, reviews, activeDiscussions, cloudFailure };
   }
 
   function watchLinkReviews(active: ReadonlyMap<string, DesignLinkReviewLink>) {
-    const watch = input.watchDiscussion;
-    if (!watch) return;
     for (const [discussionId, entry] of linkReviewWatches) {
       if (active.get(discussionId)?.shareId !== entry.shareId) {
         entry.lifetime.abort();
         linkReviewWatches.delete(discussionId);
       }
     }
-    for (const [discussionId, link] of active) {
-      if (linkReviewWatches.has(discussionId)) continue;
-      const lifetime = new AbortController();
-      const signal = AbortSignal.any([observationSignal, lifetime.signal]);
-      linkReviewWatches.set(discussionId, { lifetime, shareId: link.shareId });
-      void watch(discussionId, sequences => {
-        if (!signal.aborted && (sequences === undefined || sequences.length > 0)) {
-          void refreshLinkReviewComments(link, discussionId, sequences, signal);
-        }
-      }, { signal }).then(subscription => {
-        const release = () => { void Promise.resolve().then(() => subscription.dispose()).catch(error => {
-          if (root && !observationSignal.aborted) input.onStatus(errorMessage(error, say('plugins.design.ui.thisReviewObservationCouldNot', 'This review observation could not be closed.')));
-        }); };
-        if (signal.aborted) release();
-        else signal.addEventListener('abort', release, { once: true });
-      }).catch((error: unknown) => {
-        if (signal.aborted) return;
-        linkReviewWatches.delete(discussionId);
-        input.onStatus(errorMessage(error, say('plugins.design.ui.thisReviewCouldNotBe', 'This review could not be watched.')));
-      });
-    }
+    for (const [discussionId, link] of active) watchLinkReview(discussionId, link);
+  }
+
+  function watchLinkReview(discussionId: string, link: DesignLinkReviewLink) {
+    const watch = input.watchDiscussion;
+    if (!watch || linkReviewWatches.has(discussionId)) return;
+    const lifetime = new AbortController();
+    const signal = AbortSignal.any([observationSignal, lifetime.signal]);
+    linkReviewWatches.set(discussionId, { lifetime, shareId: link.shareId });
+    void watch(discussionId, sequences => {
+      if (!signal.aborted && (sequences === undefined || sequences.length > 0)) {
+        void refreshLinkReviewComments(link, discussionId, sequences, signal);
+      }
+    }, { signal }).then(subscription => {
+      const release = () => { void Promise.resolve().then(() => subscription.dispose()).catch(error => {
+        if (root && !observationSignal.aborted) input.onStatus(errorMessage(error, say('plugins.design.ui.thisReviewObservationCouldNot', 'This review observation could not be closed.')));
+      }); };
+      if (signal.aborted) release();
+      else signal.addEventListener('abort', release, { once: true });
+    }).catch((error: unknown) => {
+      if (signal.aborted) return;
+      linkReviewWatches.delete(discussionId);
+      input.onStatus(errorMessage(error, say('plugins.design.ui.thisReviewCouldNotBe', 'This review could not be watched.')));
+    });
   }
 
   async function refreshLinkReviewComments(link: DesignLinkReviewLink, discussionId: string | undefined, sequences: readonly number[] | undefined, signal: AbortSignal) {
     try {
+      const retained = linkReview.find(review => pluginJsonValuesEqual(review.link, link));
+      let observedDiscussionId = discussionId;
       let comments: readonly DesignLinkReviewComment[];
       if (sequences === undefined) {
         // A whole-Discussion invalidation can remove a message, so replace this link's retained comments.
         const review = await readLinkReviewComments(link, signal);
         if (discussionId !== undefined && review.discussionId !== discussionId) return;
+        if (!link.cloudDestination && !review.discussionId) return;
+        if (!link.cloudDestination) observedDiscussionId = review.discussionId;
         comments = review.comments;
       } else {
         const pages = await Promise.all([...new Set(sequences)].map(async messageSeq => PublicShareReviewOwnerOpenedCommentsV1Schema.parse(
           await input.executeAction('artifact.public_link.comments.list', { ...link, messageSeq }, { signal }))));
         const changes = pages.flatMap(page => page.discussionId === discussionId ? page.comments : []);
         if (!changes.length) return;
-        const retained = linkReview.find(review => pluginJsonValuesEqual(review.link, link));
         const byId = new Map((retained?.comments ?? []).map(comment => [comment.id, comment]));
         for (const comment of changes) byId.set(comment.id, comment);
         comments = [...byId.values()];
       }
       if (!root || signal.aborted) return;
       const currentIndex = linkReview.findIndex(review => pluginJsonValuesEqual(review.link, link));
-      const next = { link, discussionId, comments };
+      if (discussionId === undefined && currentIndex >= 0 && linkReview[currentIndex] !== retained) return;
+      const next = { link, discussionId: observedDiscussionId, comments };
       linkReview = currentIndex < 0 ? [...linkReview, next]
         : linkReview.map((review, index) => index === currentIndex ? next : review);
+      if (observedDiscussionId && !discussionId) {
+        previousLinkReviewActiveIds = new Set([...previousLinkReviewActiveIds, observedDiscussionId]);
+        watchLinkReview(observedDiscussionId, link);
+      }
       projected = undefined;
       render();
     } catch (error) {
