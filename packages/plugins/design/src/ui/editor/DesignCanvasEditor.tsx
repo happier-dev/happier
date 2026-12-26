@@ -2900,7 +2900,7 @@ function Canvas(props: CanvasProps) {
             photo.alt = '';
             face.append(photo);
           } else {
-            face.style.background = author?.color ?? 'var(--dce-text)';
+            face.style.background = author?.color ?? 'var(--dce-accent)';
             face.textContent = author?.initials ?? '';
           }
           button.append(face);

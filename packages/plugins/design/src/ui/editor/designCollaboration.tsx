@@ -1046,7 +1046,7 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-av img{width:100%;height:100%;object-fit:cover}
 .dce-av.more{background:var(--dce-field);color:var(--dce-text2)}
 .dce-av.agent{background:var(--dce-base);color:var(--dce-text);box-shadow:0 0 0 2px var(--dce-base),inset 0 0 0 1px var(--dce-border)}
-.dce-av.sm{width:22px;height:22px;border-radius:11px;font-size:9px;flex:none;display:grid;place-items:center;color:#fff;box-shadow:none}
+.dce-av.sm{width:22px;height:22px;border-radius:11px;font-size:9px;flex:none;display:grid;place-items:center;color:var(--dce-on-accent);box-shadow:none}
 .dce-av.sm.agent{color:var(--dce-text);box-shadow:inset 0 0 0 1px var(--dce-border)}
 .dce-av.lg{width:28px;height:28px;border-radius:14px;flex:none;display:grid;place-items:center}
 .dce-cms{display:flex;flex-direction:column;overflow-y:auto;min-height:0}
@@ -1072,7 +1072,7 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-thread .who .mod .dce-ib{width:24px;height:24px}
 .dce-thread .em{font-size:var(--dce-meta-size);color:var(--dce-text3)}
 .dce-pin{position:absolute;padding:3px;border-radius:14px 14px 14px 3px;background:var(--dce-base);box-shadow:0 0 0 1px color-mix(in srgb,var(--dce-text) 12%,transparent),0 3px 10px rgba(0,0,0,.16);display:grid;pointer-events:auto;cursor:pointer;transform:translate(-30%,-80%)}
-.dce-pin span{width:20px;height:20px;border-radius:10px;display:grid;place-items:center;font-size:8px;font-weight:var(--dce-semi);color:#fff}
+.dce-pin span{width:20px;height:20px;border-radius:10px;display:grid;place-items:center;font-size:8px;font-weight:var(--dce-semi);color:var(--dce-on-accent)}
 .dce-pin.on{box-shadow:0 0 0 2px var(--dce-sel),0 3px 10px rgba(0,0,0,.16)}
 .dce-pin span.agent{background:var(--dce-base);color:var(--dce-text);box-shadow:inset 0 0 0 1px var(--dce-border)}
 .dce-thread{width:340px;max-width:calc(100% - 16px);border-radius:16px;display:flex;flex-direction:column;overflow:hidden}
