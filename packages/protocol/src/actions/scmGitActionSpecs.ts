@@ -159,6 +159,14 @@ function defineScmActionSpec<
   TOutput extends z.ZodMiniType,
 >(spec: Omit<ScmActionSpecDefinition<TId, TInput, TOutput>, 'outputSchema'> & { outputSchema: TOutput }): ScmActionSpecDefinition<TId, TInput, TOutput> {
   return { executionPlacement: 'machine', ...spec,
+    ...(spec.sideEffectClass !== 'read' ? { approvalPresentation: {
+      ...spec.approvalPresentation,
+      technicalInputPaths: [
+        ...(spec.approvalPresentation?.technicalInputPaths ?? []),
+        'backendPreference',
+        'outcomeVersion',
+      ],
+    } } : {}),
     // `surfaces.voice` alone decides. A call finds these by search; commit, push and discard are said so often that they have their own tool.
     ...(spec.surfaces.voice && !spec.bindings?.voiceClientToolName ? { bindings: { ...spec.bindings, voiceActionById: 'mounted_client' as const } } : {}),
     // The native owner may refuse before Git runs: operation-specific result fields
