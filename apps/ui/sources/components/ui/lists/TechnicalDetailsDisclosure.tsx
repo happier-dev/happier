@@ -24,8 +24,8 @@ function TechnicalDetailsBody(props: Readonly<{ children: React.ReactNode }>) {
     return <SectionContentRow>{props.children}</SectionContentRow>;
 }
 
-/** Inside a card, row, dock or banner: the small "Details ›" toggle, its lines opening under it. */
-function InlineTechnicalDetailsFold(props: Readonly<{ title: string; testID?: string; children: React.ReactNode }>) {
+/** Inside a card, row, dock or banner: the small "Details ›" toggle, its contents opening under it. */
+export function InlineDetailsDisclosure(props: Readonly<{ title: string; testID?: string; children: React.ReactNode }>) {
     const disclosure = useCoreDisclosureToggleBinding();
     const [open, setOpen] = React.useState(false);
     return (
@@ -71,7 +71,7 @@ export function TechnicalDetailsDisclosure(props: HappierTechnicalDetailsContent
     return (
         <HappierTechnicalDetailsDisclosure
             {...props}
-            Disclosure={sectionRow ? CountedDisclosureItem : InlineTechnicalDetailsFold}
+            Disclosure={sectionRow ? CountedDisclosureItem : InlineDetailsDisclosure}
             Body={sectionRow ? TechnicalDetailsBody : InlineTechnicalDetailsBody}
             renderText={renderTechnicalDetailsText}
             space={space}

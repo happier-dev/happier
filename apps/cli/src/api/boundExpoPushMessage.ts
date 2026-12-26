@@ -4,7 +4,7 @@ import type { ExpoPushMessage } from 'expo-server-sdk';
 // Expo documents a 4096-byte native payload ceiling. This preflight bounds the
 // complete outbound Expo JSON, including routing data; Expo's subsequent native
 // conversion is service-owned and can still return MessageTooBig.
-const MAX_EXPO_MESSAGE_BYTES = 4096;
+export const MAX_EXPO_MESSAGE_BYTES = 4096;
 
 /** Exact UTF-8 byte length added when `JSON.stringify` encodes one Unicode code point inside a string. */
 function jsonStringCodePointUtf8Bytes(codePoint: number): number {

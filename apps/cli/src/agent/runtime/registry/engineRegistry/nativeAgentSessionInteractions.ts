@@ -20,7 +20,7 @@ import {
 } from '@happier-dev/protocol';
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import type { PermissionResult } from '@/agent/permissions/BasePermissionHandler';
-import { toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
+import { InteractionTransientStrictJsonValueV1Schema, toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
 import { normalizeQuestionAnswers, type QuestionAnswerWireValue } from '@/agent/permissions/structuredQuestionAnswers';
 import { NATIVE_TOOL_APPROVAL_REQUEST_SOURCE, NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { isWorkflowInteractionCapacityError } from '@/agent/permissions/interactionPersistenceError';
@@ -77,11 +77,12 @@ function interactionQuestions(
     }];
 }
 
-function toPermissionInput(request: InteractionTransientRequestV1): unknown {
+function toPermissionInput(
+    request: InteractionTransientRequestV1,
+    approvalInput: NativePermissionPresentationContext['approvalInput'],
+): unknown {
     if (request.kind === 'approval') {
-        // Native tool policy and presentation consume the actual operands. The
-        // transient owner retains the approval envelope and persistence ceiling.
-        return request.subject.input;
+        return approvalInput === undefined ? request.subject.input : approvalInput;
     }
     return toStructuredQuestionPermissionInput({
         ...(request.title && (request.kind !== 'confirmation' || request.title !== 'Confirmation')
@@ -141,6 +142,7 @@ function readPluginGenerationState(isCurrent: (() => boolean) | undefined): Plug
 }
 
 type NativePermissionPresentationContext = Readonly<{
+    approvalInput?: PluginSessionApprovalRequest['subject']['input'];
     permissionContext?: HostSessionInteractionOptions['permissionContext'];
     buildNativeChoices?: HostSessionInteractionOptions['buildNativeChoices'];
 }>;
@@ -199,10 +201,8 @@ async function presentBoundPermissionRequest(
         permissionHandler: Pick<ProviderEnforcedPermissionHandler, 'handleToolCall'>;
         request: InteractionTransientRequestV1;
         signal: AbortSignal;
-        permissionContext?: HostSessionInteractionOptions['permissionContext'];
-        buildNativeChoices?: HostSessionInteractionOptions['buildNativeChoices'];
         applyPermissionModeIntent?: NativeAgentSessionInteractionParams['applyPermissionModeIntent'];
-    }>,
+    }> & NativePermissionPresentationContext,
 ): Promise<InteractionTransientResultV1> {
     const { request } = params;
     const permissionContext = params.permissionContext;
@@ -225,7 +225,7 @@ async function presentBoundPermissionRequest(
         result = await params.permissionHandler.handleToolCall(
             (request.kind === 'approval' ? request.subject.toolCallId : permissionContext?.toolCallId) ?? request.requestId,
             toolName,
-            toPermissionInput(request),
+            toPermissionInput(request, params.approvalInput),
             {
                 ...(request.kind === 'approval'
                     ? { source: request.allowedPersistenceScopes?.includes('session') === true
@@ -384,15 +384,23 @@ class NativeAgentCurrentInteractionAdapter implements PluginCurrentSessionIntera
         request: PluginSessionApprovalRequest | PluginSessionQuestionsRequest | PluginSessionConfirmationRequest,
         options?: HostSessionInteractionOptions,
     ): Promise<InteractionResult> {
-        const result = await this.owner.request(request, {
+        // The native permission owner consumes the complete input in this host.
+        // The transient request carries the approval lifecycle, with its usual wire bound.
+        const input = request.kind === 'approval'
+            ? InteractionTransientStrictJsonValueV1Schema.safeParse(request.subject.input)
+            : undefined;
+        const envelope = request.kind === 'approval' && input?.success
+            ? { ...request, subject: { ...request.subject, input: null } }
+            : request;
+        const presentationContext: NativePermissionPresentationContext = {
+            ...(input?.success ? { approvalInput: input.data } : {}),
+            ...(options?.permissionContext ? { permissionContext: options.permissionContext } : {}),
+            ...(options?.buildNativeChoices ? { buildNativeChoices: options.buildNativeChoices } : {}),
+        };
+        const result = await this.owner.request(envelope, {
             requester: options?.requester ?? this.requester,
             ...(options?.signal ? { signal: options.signal } : {}),
-            ...(options?.permissionContext === undefined && options?.buildNativeChoices === undefined
-                ? {}
-                : { presentationContext: Object.freeze({
-                    ...(options?.permissionContext ? { permissionContext: options.permissionContext } : {}),
-                    ...(options?.buildNativeChoices ? { buildNativeChoices: options.buildNativeChoices } : {}),
-                }) }),
+            presentationContext,
         }) as InteractionResult;
         if (result.status === 'unavailable') this.params.onUnavailable?.();
         return result;

@@ -83,6 +83,10 @@ Open **Settings → Permissions** (under **Sessions & behavior**) to manage your
 - **Prompt surface:** choose **Near composer** or the transcript to place permission prompts. Placement affects where you see the decision.
 - **Transcript-storage defaults:** when your server and build support transcript-storage choices, set the default storage mode per agent here.
 
+### Review a permission request
+
+In 0.3 development builds, large requests show a shortened preview. Select **Open full input** in the permission card to see the complete stored arguments in a Session or Run. Edit previews show the changed lines and count the unchanged lines they collapse.
+
 ### Remembering approvals for the current session
 
 When Happier shows a permission prompt, some agents offer scoped "don't ask again" choices—such as **don't ask again for this tool** or **don't ask again for this command**. These update the current session's allowlist only (not a permanent global policy), with command-scoped approvals narrower than tool-scoped ones. If the runtime does not support allowlist updates, Happier falls back to normal prompting.

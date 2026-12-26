@@ -22,6 +22,8 @@ import { McpToolDecisionBadges } from '@/components/settings/mcpServers/tools/Mc
 import { mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
+import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
+import { InlineDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { useSetting } from '@/sync/domains/state/storage';
 import { resolveToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
 import { LazyToolInlineBody } from '@/components/tools/shell/views/LazyToolInlineBody';
@@ -61,6 +63,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
     const { model } = usePermissionPromptModel({ request: props.request, metadata: props.metadata, nowMs,
         scope: scopeResolution.kind === 'bound' ? scopeResolution.scope : null });
     const headerText = model.headerText;
+    const inputPreview = model.inputPreview;
     const mcp = model.mcp ?? null;
     // What is asked ("Edit: src/billing/webhooks.ts", "Run: …"), from the one request-summary owner; a
     // request that only has the generic line keeps the tool's own title.
@@ -160,6 +163,29 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
         return null;
     }
 
+    // In the composer tray a command is one quiet row; the card gives it its own block. Both show all of it.
+    const inlineBody = (
+        <CommandViewPresentationProvider presentation={chrome === 'inline' ? 'line' : 'block'}>
+        <LazyToolInlineBody
+            mode="timeline"
+            tool={model.tool}
+            normalizedToolName={headerText.normalizedToolName}
+            metadata={props.metadata}
+            messages={[]}
+            sessionId={props.sessionId}
+            serverId={props.serverId}
+            interaction={{
+                canSendMessages: false,
+                canApprovePermissions: props.canApprovePermissions,
+                permissionDisabledReason: props.disabledReason,
+            }}
+            detailLevel={inlineDetailLevel === 'full' ? 'full' : 'summary'}
+            sectionSpacing="compact"
+            setHeaderActions={setHeaderActions}
+        />
+        </CommandViewPresentationProvider>
+    );
+
     return (
         <ApprovalPromptChrome
             testID="permission-prompt-card"
@@ -174,7 +200,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                 <>
                     {mcpEffect ? <McpToolDecisionBadges effect={mcpEffect} testID="permission-prompt-mcp-badge" /> : null}
                     {headerActions && !mcp ? <View style={styles.headerActions}>{headerActions}</View> : null}
-                    {canOpenToolRoute ? (
+                    {canOpenToolRoute && !inputPreview ? (
                         <Pressable
                             testID="permission-prompt-view-tool"
                             onPress={onViewTool}
@@ -210,7 +236,27 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                 />
             )}
         >
-            {mcp && mcpFacts ? (
+            {inputPreview ? (
+                <View style={styles.mcpBody}>
+                    {/* The comparison of both versions names what changes; the start and end of its input would not. */}
+                    {headerText.normalizedToolName === 'Edit' ? inlineBody : <>
+                        <Text variant="meta">{t('capabilities.session.toolAsk.shortenedInput', { size: inputPreview.originalBytes })}</Text>
+                        <CodeBlockView
+                            code={`${inputPreview.head}\n${t('capabilities.session.toolAsk.omittedInput', { size: inputPreview.omittedBytes })}\n${inputPreview.tail}`}
+                            wrap
+                            showHeaderRow={false}
+                            showCopyButton={false}
+                        />
+                    </>}
+                    <InlineDetailsDisclosure
+                        key={props.request.id}
+                        testID="permission-prompt-open-full-input"
+                        title={t('capabilities.session.toolAsk.openFullInput')}
+                    >
+                        <CodeBlockView code={inputPreview.fullInput} wrap showCopyButton />
+                    </InlineDetailsDisclosure>
+                </View>
+            ) : mcp && mcpFacts ? (
                 <View style={styles.mcpBody}>
                     {mcpFacts.rows.length > 0 ? <ActionApprovalFieldsCard presentation={mcpFacts} serverId={props.serverId ?? transcriptSource.serverId ?? null} /> : null}
                     {mcp.serverDefault ? (
@@ -230,26 +276,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                     {t('tools.common.permissionSummary.agentSays', { words: agentWords })}
                 </Text>
             ) : isPreviewVisible ? (
-                // In the composer tray a command is one quiet row; the card gives it its own block. Both show all of it.
-                <CommandViewPresentationProvider presentation={chrome === 'inline' ? 'line' : 'block'}>
-                <LazyToolInlineBody
-                    mode="timeline"
-                    tool={model.tool}
-                    normalizedToolName={headerText.normalizedToolName}
-                    metadata={props.metadata}
-                    messages={[]}
-                    sessionId={props.sessionId}
-                    serverId={props.serverId}
-                    interaction={{
-                        canSendMessages: false,
-                        canApprovePermissions: props.canApprovePermissions,
-                        permissionDisabledReason: props.disabledReason,
-                    }}
-                    detailLevel={inlineDetailLevel === 'full' ? 'full' : 'summary'}
-                    sectionSpacing="compact"
-                    setHeaderActions={setHeaderActions}
-                />
-                </CommandViewPresentationProvider>
+                inlineBody
             ) : null}
         </ApprovalPromptChrome>
     );

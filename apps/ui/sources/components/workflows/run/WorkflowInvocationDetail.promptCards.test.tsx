@@ -41,7 +41,7 @@ vi.mock('react-native-unistyles', async () => {
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key, params) => key === 'usage.board.plans.capacityResets'
-        ? `${key}(${String(params?.time)})` : key });
+        ? `${key}(${String(params?.time)})` : params?.size === undefined ? key : `${key}(${String(params.size)})` });
 });
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -235,6 +235,24 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         await positive.unmount();
         sessionRequests.length = 0;
     });
+    it('shows both ends and the size of a large permission input and opens the complete input', async () => {
+        const command = "cat > sample.txt <<'END'\n" + 'sample line\n'.repeat(25_000) + 'END';
+        const rawInput = JSON.stringify({ command });
+        const screen = await renderDetail({ progress: progressWith({
+            'permission-1': { tool: 'Bash', arguments: { command }, createdAt: 1 },
+        }) });
+        const preview = screen.getTextContent();
+        expect(preview.includes(`capabilities.session.toolAsk.shortenedInput(${rawInput.length})`)).toBe(true);
+        expect(preview).toContain('capabilities.session.toolAsk.omittedInput');
+        expect(preview).toContain("cat > sample.txt <<'END'");
+        expect(preview).toContain('sample line\\nEND');
+        expect(preview.includes(command)).toBe(false);
+        await screen.pressByTestIdAsync('permission-prompt-open-full-input');
+        const code = screen.findAllByType((await import('@/components/ui/code/blocks/CodeBlockView')).CodeBlockView)
+            .map(node => node.props.code);
+        expect(code.includes(rawInput)).toBe(true);
+    });
+
     it.each([1_900_000_000_000, null])('shows the failed leaf issue and only a reported usage reset (%s)', async resetAtMs => {
         const runtimeIssueV1 = SessionRuntimeIssueV1Schema.parse({ v: 1, scope: 'primary_session', status: 'failed',
             code: 'usage_limit', source: 'usage_limit', occurredAt: 100, sanitizedPreview: 'Usage limit reached',

@@ -70,7 +70,7 @@ describe('EditView', () => {
         );
     });
 
-    it('truncates long edit strings by default', async () => {
+    it('respects the line numbering preference in a summary', async () => {
         fileOpsRendererModuleState.toolDiffSpy.mockClear();
         const { EditView } = await import('./EditView');
 
@@ -88,12 +88,6 @@ describe('EditView', () => {
             expect.objectContaining({
                 showLineNumbers: false,
                 showPlusMinusSymbols: false,
-            })
-        );
-        expect(fileOpsRendererModuleState.toolDiffSpy).toHaveBeenCalledWith(
-            expect.objectContaining({
-                oldText: Array.from({ length: 20 }, (_, i) => `line-${i}`).join('\n'),
-                newText: Array.from({ length: 20 }, (_, i) => `line-${i}`).join('\n'),
             })
         );
     });

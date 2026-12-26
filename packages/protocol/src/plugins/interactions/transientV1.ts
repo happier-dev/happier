@@ -336,7 +336,8 @@ export const InteractionTransientAuthorQuestionV1Schema = lazyZodSchema(() => z.
 ]));
 export type InteractionTransientAuthorQuestionV1 = z.infer<typeof InteractionTransientAuthorQuestionV1Schema>;
 
-const InteractionTransientStrictJsonValueV1Schema = lazyZodSchema(() => z.pipe(z.unknown().check(z.superRefine((value, context) => {
+/** Approval operands that stay in the host use the same JSON and Unicode validation as transmitted operands. */
+export const InteractionTransientStrictJsonValueV1Schema = lazyZodSchema(() => z.pipe(z.unknown().check(z.superRefine((value, context) => {
   issueForMalformedUnicodePayload(value, context, 'Interaction approval input');
 })), StrictJsonValueSchema));
 

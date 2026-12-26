@@ -18,6 +18,7 @@ import {
 import type { Credentials } from '@/persistence';
 import { getRandomBytes } from '@/api/encryption';
 import { withResourceContentRoot } from '@/api/encryption/resourceDataKey';
+import { MAX_EXPO_MESSAGE_BYTES } from './boundExpoPushMessage';
 
 /** Key material a push sender may use to encrypt what it shows. */
 export type PushContentKeys = Readonly<{
@@ -44,9 +45,6 @@ export type ProtectedPushContent = Readonly<{
   presentation?: PushNotificationPresentation;
 }>;
 
-// Expo's documented ceiling is 4096 bytes for the whole message. Routing data
-// and per-token fields (recipient, Home address) take part of it.
-const ENCRYPTED_MESSAGE_BUDGET_BYTES = 4096;
 const PER_TOKEN_ALLOWANCE = { to: `ExponentPushToken[${'x'.repeat(40)}]`, serverUrl: `https://${'x'.repeat(120)}` };
 
 function resolveSealKey(keys: PushContentKeys, sessionId: unknown): EncryptedPushContentSealKeyV1 | null {
@@ -62,6 +60,14 @@ function resolveSealKey(keys: PushContentKeys, sessionId: unknown): EncryptedPus
   return dataKey ? { kind: 'session', dataKey: new Uint8Array(dataKey) } : null;
 }
 
+function measurePushMessage(params: Readonly<{
+  title: string; body: string; data: Record<string, unknown>; categoryId?: string; subtitle?: string; mutableContent?: true;
+}>): number {
+  return Buffer.byteLength(JSON.stringify({
+    to: PER_TOKEN_ALLOWANCE.to, ...params, priority: 'normal', channelId: 'x'.repeat(48), sound: 'default',
+  }), 'utf8');
+}
+
 function measureEncryptedMessage(params: Readonly<{
   title: string; body: string; clear: Record<string, unknown>; content: EncryptedPushContentPlaintextV1;
   envelope: boolean; categoryId?: string;
@@ -71,13 +77,28 @@ function measureEncryptedMessage(params: Readonly<{
   const placeholder = {
     v: 1, key: params.envelope ? 'account_notice' : 'session',
     ...(params.envelope ? { envelope: 'x'.repeat(100) } : {}),
-    payload: 'x'.repeat(payloadChars),
+    payload: '',
   };
-  return Buffer.byteLength(JSON.stringify({
-    to: PER_TOKEN_ALLOWANCE.to, title: params.title, body: params.body,
+  return payloadChars + measurePushMessage({
+    title: params.title, body: params.body,
     data: { ...params.clear, accountId: 'x'.repeat(40), serverUrl: PER_TOKEN_ALLOWANCE.serverUrl, [ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1]: placeholder },
-    priority: 'normal', categoryId: params.categoryId, channelId: 'x'.repeat(48), sound: 'default', mutableContent: true,
-  }), 'utf8');
+    categoryId: params.categoryId, mutableContent: true,
+  });
+}
+
+function fitPushBody(body: string, fits: (body: string) => boolean): string {
+  if (fits(body)) return body;
+  // Every retained code unit takes at least one byte on either path. Include one
+  // extra code unit so an astral character at the edge is counted as a single point.
+  const points = Array.from(body.slice(0, MAX_EXPO_MESSAGE_BYTES + 1));
+  let low = 0;
+  let high = points.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (fits(points.slice(0, middle).join('') + '…')) low = middle;
+    else high = middle - 1;
+  }
+  return points.slice(0, low).join('') + '…';
 }
 
 /** Shrinks only the encrypted presentation: the answer mapping first, then the body's end. */
@@ -86,34 +107,24 @@ function fitEncryptedContent(params: Readonly<{
   envelope: boolean; categoryId?: string; userActionCategoryId?: string;
 }>): Readonly<{ content: EncryptedPushContentPlaintextV1; categoryId?: string }> {
   const fits = (content: EncryptedPushContentPlaintextV1, categoryId?: string) =>
-    measureEncryptedMessage({ ...params, content, categoryId }) <= ENCRYPTED_MESSAGE_BUDGET_BYTES;
+    measureEncryptedMessage({ ...params, content, categoryId }) <= MAX_EXPO_MESSAGE_BYTES;
   let content = params.content;
   let categoryId = params.categoryId;
-  if (fits(content, categoryId)) return { content, categoryId };
-  if (content.data && 'questionAnswerV1' in content.data) {
+  if (content.data && 'questionAnswerV1' in content.data && !fits(content, categoryId)) {
     const { questionAnswerV1: _question, ...data } = content.data;
     content = { ...content, data };
     categoryId = params.userActionCategoryId;
-    if (fits(content, categoryId)) return { content, categoryId };
   }
-  const points = Array.from(content.body);
-  let low = 0;
-  let high = points.length;
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2);
-    if (fits({ ...content, body: points.slice(0, middle).join('') + '…' }, categoryId)) low = middle;
-    else high = middle - 1;
-  }
-  return { content: { ...content, body: points.slice(0, low).join('') + '…' }, categoryId };
+  const body = fitPushBody(content.body, body => fits({ ...content, body }, categoryId));
+  return { content: { ...content, body }, categoryId };
 }
 
 /**
  * The one decision about what a push shows outside the device.
  *
- * Before PQC activation pushes are sent exactly as today. After activation the
- * content is encrypted whenever the sender holds a key the device can open;
- * otherwise it is sent as today, unless the Account chose "Only send encrypted
- * notification content", which makes it generic.
+ * The content is encrypted whenever the sender holds a key the device can
+ * open. Without a key, the Account's encrypted-only setting selects generic
+ * text. Clear and encrypted previews both fit the push payload budget.
  */
 export async function protectPushContent(params: Readonly<{
   title: string;
@@ -133,7 +144,12 @@ export async function protectPushContent(params: Readonly<{
   const key = resolveSealKey(params.keys, clear.sessionId);
   const generic = resolveGenericPushTextV1(params.topic);
   if (!key || !clear.homeServerIdentityId || !clear.registrationId || !clear.accountId) {
-    if (!key && !params.encryptedContentOnly) return { title: params.title, body: params.body, data: params.data };
+    if (!key && !params.encryptedContentOnly) {
+      const { title, data, originalPresentation } = params;
+      const body = fitPushBody(params.body, body =>
+        measurePushMessage({ title, body, data, ...originalPresentation }) <= MAX_EXPO_MESSAGE_BYTES);
+      return { title, body, data };
+    }
     if (key?.kind === 'account_notice') key.contentRoot.fill(0);
     else key?.dataKey.fill(0);
     return { title: generic.title, body: generic.body, data: clear, presentation: { subtitle: null } };

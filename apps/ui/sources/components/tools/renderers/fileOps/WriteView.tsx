@@ -12,20 +12,6 @@ import { Text } from '@/components/ui/text/Text';
 import { buildToolFileDiffLines, projectToolDiffLines } from './toolDiffDisplayText';
 
 
-function truncateLines(text: string, maxLines: number): string {
-    if (maxLines <= 0) return '';
-    let newlineCount = 0;
-    let pos = -1;
-    while (newlineCount < maxLines) {
-        pos = text.indexOf('\n', pos + 1);
-        if (pos === -1) return text;
-        newlineCount += 1;
-    }
-    const cut = pos > 0 && text.charCodeAt(pos - 1) === 13 ? pos - 1 : pos;
-    const prefix = text.slice(0, cut);
-    return prefix.includes('\r\n') ? prefix.replace(/\r\n/g, '\n') : prefix;
-}
-
 function truncateOneLine(text: string, maxChars: number): string {
     const newlineIndex = text.indexOf('\n');
     const end = newlineIndex === -1
@@ -62,8 +48,6 @@ export const WriteView = React.memo<ToolViewProps>(({ tool, detailLevel, session
     }
 
     const isFull = detailLevel === 'full';
-    const maxLines = isFull ? 400 : 20;
-    const truncated = find.active ? contents : truncateLines(contents, maxLines);
     const showLineNumbers = isFull ? true : !!showLineNumbersInToolViews;
 
     return (
@@ -76,7 +60,7 @@ export const WriteView = React.memo<ToolViewProps>(({ tool, detailLevel, session
                     serverId={serverId}
                     filePath={filePath}
                     oldText={''} 
-                    newText={truncated} 
+                    newText={contents}
                     showLineNumbers={showLineNumbers}
                     showPlusMinusSymbols={showLineNumbers}
                 />

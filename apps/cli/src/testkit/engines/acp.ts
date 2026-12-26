@@ -335,6 +335,32 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         return { dispose() {} };
       },
     };
+    function askPermission(tool: Readonly<{
+      title: string;
+      kind: 'execute' | 'edit';
+      rawInput?: Readonly<Record<string, unknown>>;
+      locations?: readonly { path: string }[];
+      content?: readonly { type: 'diff'; path: string; oldText: string; newText: string }[];
+    }>) {
+      const { socket, sessionId, turnId } = readLive();
+      const id = `permission-${++calls}`;
+      const toolCallId = wire.journal === 'kimi' ? `${turnId}:tool-${calls}` : `tool-${calls}`;
+      const reportTool = wire.journal === 'kimi' || wire.steering === 'prompt';
+      if (reportTool) update({ sessionUpdate: 'tool_call', toolCallId, ...tool, status: 'pending' });
+      const answered = new Promise<Message['result']>((resolve, reject) => answers.set(id, { socket, resolve, reject }));
+      write(socket, { id, method: 'session/request_permission', params: { sessionId,
+        toolCall: { toolCallId, ...tool }, options: [
+          { optionId: 'once', name: 'Allow once', kind: 'allow_once' }, { optionId: 'always', name: 'Allow always', kind: 'allow_always' },
+          { optionId: 'reject', name: 'Reject', kind: 'reject_once' }] } });
+      const answer = answered.then(({ outcome }) => {
+        if (reportTool && live?.socket === socket && live.turnId === turnId) {
+          update({ sessionUpdate: 'tool_call_update', toolCallId, status: outcome?.optionId === 'reject' ? 'failed' : 'completed' });
+        }
+        return outcome?.optionId === 'always' ? 'allowed from now on' : outcome?.optionId === 'once' ? 'allowed' : 'refused';
+      });
+      void answer.catch(() => undefined);
+      return answer;
+    }
     const unreadEvents = createUnreadEventReport(agentId);
     const debug = logger.debug.bind(logger);
     const unreadPrefix = '[AcpBackend] Unhandled session update type: ';
@@ -381,25 +407,23 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             if (wire.emptyReplyFails) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done' } });
             endTurn({ result: { stopReason: 'end_turn' } });
           },
+          requestAcpExtension(method, params) {
+            const { socket, sessionId } = readLive();
+            const id = `extension-${++calls}`;
+            const answered = new Promise<unknown>((resolve, reject) => answers.set(id, { socket, resolve, reject }));
+            write(socket, { id, method, params: { sessionId, ...params } });
+            return answered;
+          },
           askForTool({ name, input }) {
-            const { socket, sessionId, turnId } = readLive();
-            const id = `permission-${++calls}`;
-            const toolCallId = wire.journal === 'kimi' ? `${turnId}:tool-${calls}` : `tool-${calls}`;
-            const reportTool = wire.journal === 'kimi' || wire.steering === 'prompt';
-            if (reportTool) update({ sessionUpdate: 'tool_call', toolCallId, title: name, kind: 'execute', status: 'pending', rawInput: input });
-            const answered = new Promise<Message['result']>((resolve, reject) => answers.set(id, { socket, resolve, reject }));
-            write(socket, { id, method: 'session/request_permission', params: { sessionId,
-              toolCall: { toolCallId, title: name, kind: 'execute', rawInput: input }, options: [
-                { optionId: 'once', name: 'Allow once', kind: 'allow_once' }, { optionId: 'always', name: 'Allow always', kind: 'allow_always' },
-                { optionId: 'reject', name: 'Reject', kind: 'reject_once' }] } });
-            const answer = answered.then(({ outcome }) => {
-              if (reportTool && live?.socket === socket && live.turnId === turnId) {
-                update({ sessionUpdate: 'tool_call_update', toolCallId, status: outcome?.optionId === 'reject' ? 'failed' : 'completed' });
-              }
-              return outcome?.optionId === 'always' ? 'allowed from now on' : outcome?.optionId === 'once' ? 'allowed' : 'refused';
-            });
-            void answer.catch(() => undefined);
-            return answer;
+            // Gemini CLI 0.74.1 sends the shell command as the title (acpSession.ts and shell.ts).
+            if (wire.journal === 'gemini' && typeof input.command === 'string') {
+              return askPermission({ title: input.command, kind: 'execute' });
+            }
+            return askPermission({ title: name, kind: 'execute', rawInput: input });
+          },
+          askForFileEdit({ path, oldText, newText }) {
+            return askPermission({ title: 'Edit', kind: 'edit', locations: [{ path }],
+              content: [{ type: 'diff', path, oldText, newText }] });
           },
           refuseStart(message, code = -32603) { refusal = { code, message }; },
           loseNextAnswer() { answerLost = true; },

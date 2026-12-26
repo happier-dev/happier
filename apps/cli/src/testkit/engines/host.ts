@@ -188,12 +188,13 @@ export interface EngineConversation {
   /** Sends while the Agent works; rejects with the reason when the host refuses the message. */
   sendWhileBusy(text: string, choice: BusyChoice): Promise<void>;
   /** Answers the one request that is open now. */
-  answer(answer: PersonAnswer): Promise<void>;
+  answer(answer: PersonAnswer, feedback?: string): Promise<void>;
   answerQuestions?(labels: readonly string[]): Promise<void>;
   /** Whether the App shows the Agent at work. */
   readonly working: boolean;
   /** How many requests wait for the person now. */
   readonly openAsks: number;
+  readonly pendingAsks: NonNullable<AgentState['requests']>;
   /** How often a person was asked so far. */
   readonly asked: number;
   stop(): Promise<void>;
@@ -428,15 +429,17 @@ export async function openSession(engine: SimulatedEngine, text: string | null, 
   if (text !== null) await send(text);
   return {
     send, sendWhileBusy,
-    async answer(answer) {
+    async answer(answer, feedback) {
       const { requestId: id, nativeChoice } = await readAnswer(readState, answer);
-      const result = await rpc.handlers.get('permission')!(nativeChoice ? { id, nativeChoice }
+      const result = await rpc.handlers.get('permission')!(nativeChoice
+        ? { id, nativeChoice: { ...nativeChoice, ...(feedback === undefined ? {} : { feedback }) } }
         : { id, approved: answer !== 'denied' && answer !== 'abort', decision: answer });
       if ((result as { ok?: boolean })?.ok === false) throw new Error(`The answer was refused: ${JSON.stringify(result)}`);
       answered++;
     },
     get working() { return turnOpen; },
     get openAsks() { return countOpenAsks(readState()); },
+    get pendingAsks() { return readState().requests ?? {}; },
     get asked() { return answered + countOpenAsks(readState()); },
     stop: async () => { await stopTurn!(); },
     async reopen(message) {
@@ -663,19 +666,20 @@ export async function startRun(
         if (!result.ok) throw new Error(`The answer was refused: ${result.errorCode}`);
         answered++;
       },
-      async answer(answer) {
+      async answer(answer, feedback) {
         const { requestId, nativeChoice } = await readAnswer(asks.read, answer);
         if (answer === 'approved_for_session' && !nativeChoice) {
           throw new Error('The background Run does not offer a session approval choice');
         }
         const result = await host.completePermissionRequest(runId, nativeChoice
-          ? { requestId, nativeChoice }
+          ? { requestId, nativeChoice: { ...nativeChoice, ...(feedback === undefined ? {} : { feedback }) } }
           : { requestId, approved: answer === 'approved' });
         if (!result.ok) throw new Error(`The answer was refused: ${result.errorCode}`);
         answered++;
       },
       get working() { return host.getPublic(runId)?.turnInFlight === true; },
       get openAsks() { return countOpenAsks(asks.read()); },
+      get pendingAsks() { return asks.read().requests ?? {}; },
       get asked() { return answered + countOpenAsks(asks.read()); },
       async stop() {
         const { run, turn } = readTurn();

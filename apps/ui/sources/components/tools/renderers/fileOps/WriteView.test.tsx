@@ -47,7 +47,7 @@ describe('WriteView', () => {
         return tree;
     }
 
-    it('truncates long writes by default', async () => {
+    it('includes the last added line in a write summary', async () => {
         await renderView(makeTool());
 
         expect(fileOpsRendererModuleState.toolDiffSpy).toHaveBeenCalledTimes(1);
@@ -55,13 +55,12 @@ describe('WriteView', () => {
         expect(last.filePath).toBe('/tmp/a.txt');
         expect(last.sessionId).toBe('session-1');
         expect(last.newText).toContain('line-0');
-        expect(last.newText).toContain('line-19');
-        expect(last.newText).not.toContain('line-20');
+        expect(last.newText).toContain('line-99');
         expect(last.showLineNumbers).toBe(false);
         expect(last.showPlusMinusSymbols).toBe(false);
     });
 
-    it('shows substantially more content when detailLevel=full', async () => {
+    it('displays line numbers and diff symbols when detailLevel=full', async () => {
         await renderView(makeTool(), 'full');
 
         expect(fileOpsRendererModuleState.toolDiffSpy).toHaveBeenCalledTimes(1);

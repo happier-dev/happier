@@ -367,6 +367,41 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       }
     });
 
+    scenario('asks before allowing a 300 KB tool request', async ({ vendor }, conversation) => {
+      // Use the harness's vendor wire adapters with the large-command case from the engine audit.
+      const command = "cat > sample.txt <<'END'\n" + 'sample line\n'.repeat(25_000) + 'END';
+      const answer = vendor.askForTool({ name: 'Bash', input: { command } });
+      await expect(Promise.race([
+        waitFor(() => expect(conversation.openAsks).toBe(1)).then(() => 'asked'),
+        answer,
+      ])).resolves.toBe('asked');
+      const pending = JSON.stringify(conversation.pendingAsks);
+      expect(pending.includes(JSON.stringify(command).slice(1, -1))).toBe(true);
+      await conversation.answer('approved');
+      expect(await answer).toBe('allowed');
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual(COMPLETED);
+    });
+
+    scenario('asks before allowing a one-line edit sent with both 130 KB file versions', async ({ vendor }, conversation) => {
+      // ACP toolCall.content.diff follows the Gemini and Kilo request_permission frames in the engine audit.
+      const unchanged = 'sample content\n'.repeat(9_000);
+      const oldText = unchanged + 'before\n';
+      const newText = unchanged + 'after\n';
+      const answer = vendor.askForFileEdit!({ path: '/repo/sample.txt', oldText, newText });
+      await expect(Promise.race([
+        waitFor(() => expect(conversation.openAsks).toBe(1)).then(() => 'asked'),
+        answer,
+      ])).resolves.toBe('asked');
+      const pending = JSON.stringify(conversation.pendingAsks);
+      expect(pending.includes(JSON.stringify(oldText).slice(1, -1))).toBe(true);
+      expect(pending.includes(JSON.stringify(newText).slice(1, -1))).toBe(true);
+      await conversation.answer('approved');
+      expect(await answer).toBe('allowed');
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual(COMPLETED);
+    }, ({ vendor }) => vendor.askForFileEdit ? false : 'the vendor does not use the ACP file-diff frame');
+
     scenario('runs a tool the person allows and refuses one the person denies', async ({ vendor }, conversation) => {
       const allowed = vendor.askForTool(TOOL);
       await conversation.answer('approved');

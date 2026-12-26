@@ -8,7 +8,7 @@ import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME } from '@happier-dev/protocol/activity
 import { ACCOUNT_NOTICE_DATA_KEY_PURPOSE, deriveDataKeySelfWrappingKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1, openEncryptedPushContentV1 } from '@happier-dev/protocol/push/encryptedPushContentV1';
 import { PushNotificationClient } from './pushNotifications';
-import type { PushContentKeys } from './pushContentProtection';
+import { protectPushContent, type PushContentKeys } from './pushContentProtection';
 import { sendAgentRequestPushNotificationAsync } from '@/settings/notifications/permissionRequestPush';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { notificationSettingsFixture as accountSettingsParse, notificationCatalogFixture } from '@/notifications/activity/activityNotification.testkit';
@@ -35,6 +35,27 @@ const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('b
 const contentRoot = Uint8Array.from({ length: 32 }, (_, index) => 200 - index);
 
 let requestCounter = 0;
+it('shortens a large clear preview before handing it to the push sender', async () => {
+  const command = 'cat > sample.txt <<\'END\'\n' + 'sample "🙂"\\line\n'.repeat(25_000) + 'END';
+  const data = { sessionId: 's_large', requestId: 'request-large', accountId, registrationId: 'test-registration' };
+  const result = await protectPushContent({
+    title: 'Permission request',
+    body: `Run command: ${command}`,
+    data,
+    keys: {},
+    encryptedContentOnly: false,
+    previewBehavior: 'include_preview',
+    originalPresentation: { categoryId: PUSH_NOTIFICATION_CATEGORY_IDS.permissionRequestV1 },
+    presentationFacts: () => ({}),
+  });
+  expect(result.title).toBe('Permission request');
+  expect(result.data).toEqual(data);
+  expect(result.body.startsWith("Run command: cat > sample.txt <<'END'")).toBe(true);
+  expect(result.body.endsWith('…')).toBe(true);
+  expect(result.body.isWellFormed()).toBe(true);
+  expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(4096);
+});
+
 async function sendPermissionRequest(keys: PushContentKeys | undefined, encryptedContentOnly: boolean) {
   const requestId = `request-${++requestCounter}`;
   const sessionId = `s_${requestCounter}`;

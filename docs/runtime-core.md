@@ -157,6 +157,13 @@ ceilings, and the managed MCP decision. A listed MCP tool set to Ask is eligible
 to run, and its request still needs an answer or a qualifying existing grant.
 A Run without a responder declines the request. The existing Session or Run
 occurrence owns the answer and any exact choice the native runtime offered.
+The native approval adapter keeps the validated operands in the host while the
+bounded transient envelope carries the approval lifecycle. The permission owner
+receives the complete operands for policy and publishes them with the pending
+request. The App card renders a shortened preview for large inputs. In Sessions
+and Runs, **Open full input** reveals the complete stored arguments in the card.
+Edit previews and transcript diffs compare both complete versions and show all
+changes, with line counts for collapsed unchanged regions.
 
 In 0.3 development, native Review runs can ask structured clarification questions
 through their existing execution-run response target, including detached runs.

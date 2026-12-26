@@ -31,6 +31,8 @@ describe('HappierTextDiffViewer hunk separators', () => {
         const oldText = Array.from({ length: 20 }, (_, index) => `line ${index + 1}\n`).join('');
         const newText = oldText.replace('line 3\n', 'changed 3\n').replace('line 15\n', 'changed 15\n');
         const separators = (await drawnLines(oldText, newText)).filter(line => line.renderIsHeaderLine);
-        expect(separators.map(line => [line.renderCodeText, line.renderIsSeparatorLine])).toEqual([['5 unchanged lines', true]]);
+        expect(separators.map(line => [line.renderCodeText, line.renderIsSeparatorLine])).toEqual([
+            ['5 unchanged lines', true], ['2 unchanged lines', true],
+        ]);
     });
 });

@@ -3,7 +3,8 @@ import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
-import { pressTestInstanceAsync } from '@/dev/testkit';
+import { makeToolCall, pressTestInstanceAsync } from '@/dev/testkit';
+import type { CodeLine } from '@/components/ui/code/model/codeLineTypes';
 import { installPermissionShellCommonModuleMocks } from './permissionShellTestHelpers';
 
 
@@ -63,15 +64,70 @@ installPermissionShellCommonModuleMocks({
 });
 
 // Load the real prompt graph during collection, before any render/act lifecycle begins.
-const [{ PermissionPromptCard }, { ToolInlineBody }, { AppPaneProvider }] = await Promise.all([
+const [{ PermissionPromptCard }, { ToolInlineBody }, { AppPaneProvider }, { CodeLinesView }] = await Promise.all([
     import('./PermissionPromptCard'),
     import('@/components/tools/shell/views/ToolInlineBody'),
     import('@/components/appShell/panes/AppPaneProvider'),
+    import('@/components/ui/code/view/CodeLinesView'),
 ]);
 // React's test renderer exposes the render function inside a memo boundary.
 const InlineBody = (ToolInlineBody as React.MemoExoticComponent<React.ComponentType<React.ComponentProps<typeof ToolInlineBody>>>).type;
 
 describe('PermissionPromptCard (preview)', () => {
+    function diffRows(screen: Awaited<ReturnType<typeof renderWithSessionTranscriptSource>>): readonly CodeLine[] {
+        return screen.findAllByType(Reflect.get(CodeLinesView, 'type') ?? CodeLinesView)[0]!.props.lines;
+    }
+
+    it.each(['pending request', 'expanded transcript'] as const)('shows a late ACP edit in the %s', async (surface) => {
+        toolDetailSetting = 'summary';
+        const unchanged = 'sample content\n'.repeat(450);
+        const input = {
+            toolCall: { content: [{ type: 'diff', path: '/repo/sample.txt',
+                oldText: unchanged + 'before the edit\n', newText: unchanged + 'after the edit\n' }] },
+        };
+        const screen = await renderWithSessionTranscriptSource(surface === 'pending request'
+            ? <PermissionPromptCard request={{ id: 'perm-edit', kind: 'permission', tool: 'Edit', arguments: input, createdAt: 1 }}
+                location={null} sessionId="session-1" metadata={null} canApprovePermissions />
+            : <ToolInlineBody mode="timeline" tool={makeToolCall({ name: 'Edit', state: 'completed', input })}
+                normalizedToolName="Edit" metadata={null} messages={[]} sessionId="session-1" detailLevel="full"
+                setHeaderActions={vi.fn()} />);
+
+        // The layout-free renderer receives the real rows before its virtual viewport mounts them.
+        expect(diffRows(screen).map(row => [row.kind, row.renderCodeText])).toEqual([
+            ['header', 'hunkReview.unchangedLines'],
+            ['context', 'sample content'],
+            ['context', 'sample content'],
+            ['context', 'sample content'],
+            ['remove', 'before the edit'],
+            ['add', 'after the edit'],
+        ]);
+    });
+
+    it('shows the changed line of an edit whose two versions are too large to print', async () => {
+        toolDetailSetting = 'summary';
+        // The two whole versions a file-diff request carries, together above the size that is printed whole.
+        const unchanged = 'sample content\n'.repeat(9_000);
+        const request: PendingPermissionRequest = { id: 'perm-large-edit', kind: 'permission', tool: 'Edit', createdAt: 1,
+            arguments: { toolCall: { content: [{ type: 'diff', path: '/repo/sample.txt',
+                oldText: unchanged + 'before the edit\n', newText: unchanged + 'after the edit\n' }] } } };
+        const screen = await renderWithSessionTranscriptSource(<PermissionPromptCard request={request}
+            location={null} sessionId="session-1" metadata={null} canApprovePermissions />);
+        expect(diffRows(screen).filter(row => row.kind === 'remove' || row.kind === 'add').map(row => row.renderCodeText))
+            .toEqual(['before the edit', 'after the edit']);
+        expect(screen.findByTestId('permission-prompt-open-full-input')).toBeTruthy();
+    });
+
+    it('shows an edit that changes only indentation', async () => {
+        toolDetailSetting = 'summary';
+        const request: PendingPermissionRequest = { id: 'perm-indent', kind: 'permission', tool: 'Edit', createdAt: 1,
+            arguments: { file_path: 'sample.py', old_string: '    run()\n', new_string: '        run()\n' } };
+        const screen = await renderWithSessionTranscriptSource(<PermissionPromptCard request={request}
+            location={null} sessionId="session-1" metadata={null} canApprovePermissions />);
+        expect(diffRows(screen).map(row => [row.kind, row.renderCodeText])).toEqual([
+            ['remove', '    run()'], ['add', '        run()'],
+        ]);
+    });
+
     it('marks an agent\'s pending ask as needing this person only when they can answer it', async () => {
         const request = { id: 'perm-tone', tool: 'edit', arguments: { path: 'file.ts' } } as PendingPermissionRequest;
         const toneFor = async (canApprovePermissions: boolean) => {
@@ -119,6 +175,31 @@ describe('PermissionPromptCard (preview)', () => {
                 />);
 
         expect(screen.findByTestId('permission-prompt-view-tool')).toBeNull();
+    });
+
+    it('opens the complete stored arguments even when the Session tool row is addressable', async () => {
+        routerPush.mockReset();
+        const unchanged = 'sample content\n'.repeat(9_000);
+        const input = {
+            toolCall: { content: [{ type: 'diff', path: '/repo/sample.txt',
+                oldText: unchanged + 'before\n', newText: unchanged + 'after\n' }] },
+        };
+        const request: PendingPermissionRequest = {
+            id: 'perm-large', kind: 'permission', tool: 'Edit', arguments: input, createdAt: 1,
+        };
+        const screen = await renderWithSessionTranscriptSource(<PermissionPromptCard
+            request={request}
+            location={{ kind: 'top', messageId: 'tool:call:large', seq: 42 }}
+            sessionId="session-1"
+            metadata={null}
+            canApprovePermissions={true}
+        />);
+
+        await screen.pressByTestIdAsync('permission-prompt-open-full-input');
+
+        const { CodeBlockView } = await import('@/components/ui/code/blocks/CodeBlockView');
+        expect(screen.findAllByType(CodeBlockView).some(node => node.props.code === JSON.stringify(input))).toBe(true);
+        expect(routerPush).not.toHaveBeenCalled();
     });
 
     it('opens nested tool routes with stable encoded route ids', async () => {

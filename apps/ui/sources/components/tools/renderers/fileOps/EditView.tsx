@@ -66,20 +66,6 @@ function extractEditStrings(input: unknown, result: unknown): { old: string; nex
     };
 }
 
-function truncateLines(text: string, maxLines: number): string {
-    if (maxLines <= 0) return '';
-    let newlineCount = 0;
-    let pos = -1;
-    while (newlineCount < maxLines) {
-        pos = text.indexOf('\n', pos + 1);
-        if (pos === -1) return text;
-        newlineCount += 1;
-    }
-    const cut = pos > 0 && text.charCodeAt(pos - 1) === 13 ? pos - 1 : pos;
-    const prefix = text.slice(0, cut);
-    return prefix.includes('\r\n') ? prefix.replace(/\r\n/g, '\n') : prefix;
-}
-
 function truncateOneLine(text: string, maxChars: number): string {
     const newlineIndex = text.indexOf('\n');
     const end = newlineIndex === -1
@@ -90,9 +76,8 @@ function truncateOneLine(text: string, maxChars: number): string {
 }
 
 function readEditDisplay(input: unknown, result: unknown) {
-    const extracted = extractEditStrings(input, result);
-    return { oldString: trimIdent(extracted.old || ''), newString: trimIdent(extracted.next || ''),
-        filePath: extracted.filePath, unifiedDiff: extracted.unifiedDiff };
+    const { old, next, filePath, unifiedDiff } = extractEditStrings(input, result);
+    return { oldString: old, newString: next, filePath, unifiedDiff };
 }
 
 export const projectEditDisplayText: ToolDisplayTextProjector = (tool) => {
@@ -110,8 +95,8 @@ export const EditView = React.memo<ToolViewProps>(({ tool, detailLevel, sessionI
     );
 
     if (detailLevel === 'title' && !find.active) {
-        const from = truncateOneLine(oldString, 48);
-        const to = truncateOneLine(newString, 48);
+        const from = truncateOneLine(trimIdent(oldString), 48);
+        const to = truncateOneLine(trimIdent(newString), 48);
         return (
             <ToolSectionView>
                 <Text style={styles.summaryText} numberOfLines={1}>
@@ -122,9 +107,6 @@ export const EditView = React.memo<ToolViewProps>(({ tool, detailLevel, sessionI
     }
 
     const isFull = detailLevel === 'full';
-    const maxLines = isFull ? 400 : 20;
-    const truncatedOld = find.active ? oldString : truncateLines(oldString, maxLines);
-    const truncatedNew = find.active ? newString : truncateLines(newString, maxLines);
     const showLineNumbers = isFull ? true : !!showLineNumbersInToolViews;
 
     return (
@@ -137,8 +119,8 @@ export const EditView = React.memo<ToolViewProps>(({ tool, detailLevel, sessionI
                     serverId={serverId}
                     filePath={filePath}
                     unifiedDiff={unifiedDiff}
-                    oldText={truncatedOld} 
-                    newText={truncatedNew} 
+                    oldText={oldString}
+                    newText={newString}
                     showLineNumbers={showLineNumbers}
                     showPlusMinusSymbols={showLineNumbers}
                 />

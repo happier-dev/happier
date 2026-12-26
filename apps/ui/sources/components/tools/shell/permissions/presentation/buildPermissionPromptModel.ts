@@ -1,3 +1,4 @@
+import { utf8ByteLength } from '@happier-dev/protocol/bugs/reports/utf8';
 import type { ToolCall } from "@happier-dev/session-core/messages";
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
@@ -7,6 +8,39 @@ import { ResolvedMcpToolIdentityV1Schema } from '@happier-dev/protocol/mcp/serve
 import type { McpToolDecisionV1 } from '@happier-dev/protocol/mcp/servers/tools/resolveMcpToolDecisionV1';
 import type { McpServerToolPolicyV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { supportsSessionPermissionPersistence } from '@/sync/ops/sessionPermissionAnswers';
+
+import { readHappierTextHead } from '@happier-dev/plugin-ui/presentation';
+import { MAX_INTERACTION_TRANSIENT_JSON_BYTES_V1 } from '@happier-dev/protocol/plugins/interactions/transientV1Limits';
+
+type PermissionInputPreview = Readonly<{
+    head: string;
+    tail: string;
+    originalBytes: number;
+    omittedBytes: number;
+    fullInput: string;
+}>;
+
+// Keep both edges readable in the inline permission card.
+const PREVIEW_EDGE_CHARACTERS = 160;
+
+function buildPermissionInputPreview(input: unknown): PermissionInputPreview | undefined {
+    let fullInput: string | undefined;
+    try {
+        fullInput = JSON.stringify(input);
+    } catch {
+        return undefined;
+    }
+    // UTF-8 needs at most three bytes per UTF-16 code unit.
+    if (fullInput === undefined || fullInput.length * 3 <= MAX_INTERACTION_TRANSIENT_JSON_BYTES_V1) return undefined;
+    const originalBytes = utf8ByteLength(fullInput);
+    if (originalBytes <= MAX_INTERACTION_TRANSIENT_JSON_BYTES_V1) return undefined;
+
+    const head = readHappierTextHead(fullInput, PREVIEW_EDGE_CHARACTERS);
+    const tailStart = readHappierTextHead(fullInput, fullInput.length - PREVIEW_EDGE_CHARACTERS).length;
+    const tail = fullInput.slice(tailStart);
+    const omittedBytes = originalBytes - utf8ByteLength(head + tail);
+    return { head, tail, originalBytes, omittedBytes, fullInput };
+}
 
 export type McpPermissionPromptFacts = Readonly<{
     serverId: string; toolName: string; title: string; serverTitle: string;
@@ -21,6 +55,7 @@ export type PermissionPromptModel = Readonly<{
     request: PendingPermissionRequest;
     tool: ToolCall & { permission: NonNullable<ToolCall['permission']> };
     headerText: ReturnType<typeof resolveToolHeaderTextPresentation>;
+    inputPreview?: PermissionInputPreview;
     mcp?: McpPermissionPromptFacts;
 }>;
 
@@ -58,7 +93,9 @@ export function buildPermissionPromptModel(input: {
 
     const headerText = resolveToolHeaderTextPresentation({ tool, metadata: input.metadata });
 
-    if (!identity) return { request: input.request, tool, headerText };
+    const inputPreview = buildPermissionInputPreview(input.request.arguments);
+    const base = { request: input.request, tool, headerText, ...(inputPreview ? { inputPreview } : {}) };
+    if (!identity) return base;
     const annotations = identity.annotations;
     const badges: McpPermissionPromptFacts['badges'][number][] = [];
     if (annotations?.destructiveHint === true) badges.push('destructive');
@@ -66,13 +103,13 @@ export function buildPermissionPromptModel(input: {
     if (annotations?.idempotentHint === true) badges.push('idempotent');
     if (annotations?.openWorldHint === true) badges.push('open_world');
     const args = input.request.arguments;
-    const argumentFacts = args && typeof args === 'object' && !Array.isArray(args) ? Object.entries(args).map(([key, value]) => {
+    const argumentFacts = !inputPreview && args && typeof args === 'object' && !Array.isArray(args) ? Object.entries(args).map(([key, value]) => {
         const words = key.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').toLowerCase();
         let text: string;
         try { text = typeof value === 'string' ? value : JSON.stringify(value) ?? ''; } catch { text = ''; }
         return { key, label: words.charAt(0).toUpperCase() + words.slice(1), value: text };
     }) : [];
-    return { request: input.request, tool, headerText, mcp: {
+    return { ...base, mcp: {
         serverId: identity.item.serverId, toolName: identity.tool, title: identity.toolTitle ?? identity.tool,
         serverTitle: identity.serverTitle, badges, serverDefault: input.serverDefault ?? null,
         decision: identity.decision, argumentFacts, canAlwaysAllow: supportsSessionPermissionPersistence(input.request.source),
