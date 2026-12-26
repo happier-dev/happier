@@ -282,13 +282,11 @@ describe('DeploymentProposedServiceEditReview', () => {
     );
 
     await vi.waitFor(() => {
-      expect(screen.findByTestId('project-deployments.environment.proposedServiceEdit.confirm')).toBeTruthy();
+      expect(screen.findByTestId('project-deployments.environment.proposedServiceEdit.readOnly')).toBeTruthy();
     });
-    const readOnlyCard = screen.findByTestId('project-deployments.environment.proposedServiceEdit.readOnly');
-    expect(readOnlyCard).toBeTruthy();
     expect(screen.getTextContent().toLowerCase()).toContain('read-only');
     const confirm = screen.findByTestId('project-deployments.environment.proposedServiceEdit.confirm');
-    expect(confirm?.props.disabled).toBe(true);
+    expect(confirm).toBeNull();
     expect(updateEnvironment).not.toHaveBeenCalled();
     expect(onDeploy).not.toHaveBeenCalled();
   });

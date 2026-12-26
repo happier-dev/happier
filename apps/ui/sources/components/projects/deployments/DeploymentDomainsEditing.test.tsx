@@ -1922,9 +1922,10 @@ describe('Environment → Domains: the platform\'s built-in address', () => {
     const { DeploymentDomainsPanel } = await import('./DeploymentDomainsPanel');
     await seedDomains('environment-staging', items);
     const controller = createController();
+    const { capabilities } = createDeploymentEnvironmentDetailV1().environment;
     const screen = await renderScreen(
       <DeploymentDomainsPanel controller={controller} environmentId="environment-staging"
-        environment={{ runtimeTargetLinkId: 'target-link', controllerMachineId: null }} demand={shown} builtInUrls={builtInUrls} />,
+        environment={{ runtimeTargetLinkId: 'target-link', controllerMachineId: null, capabilities }} demand={shown} builtInUrls={builtInUrls} />,
     );
     return { screen, controller };
   }

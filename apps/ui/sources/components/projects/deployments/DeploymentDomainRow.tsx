@@ -54,9 +54,9 @@ type DomainRowItem = DomainItem & Readonly<{ attached: boolean }>;
 
 /** What a page can do to its addresses; absent where it cannot write (the rows stay read-only). */
 export type DeploymentDomainRowActions = Readonly<{
-  verify: (item: DomainItem) => void | Promise<{ revision: number; comparison: DeploymentDomainDnsComparisonV1 } | undefined>;
+  verify?: (item: DomainItem) => void | Promise<{ revision: number; comparison: DeploymentDomainDnsComparisonV1 } | undefined>;
   checkAgain?: (item: DomainItem) => void;
-  remove: (item: DomainItem, address: string) => void;
+  remove?: (item: DomainItem, address: string) => void;
   configureChecks?: (item: DomainItem, anchorRef: React.RefObject<View | null>) => void;
   /** Credentials this address's content asks for that no binding supplies; absent where the page cannot bind. */
   missingCredentials?: (item: DomainItem) => readonly DomainCredentialRole[];
@@ -634,7 +634,7 @@ function readDomainCheckAgain(item: DomainRowItem, context: DomainRowContext) {
     const { checkAgain } = actions;
     return checkAgain ? () => { if (!context.disabled) checkAgain(item); } : null;
   }
-  return () => { void verifyDomainWithEvidence(item, context); };
+  return actions.verify ? () => { void verifyDomainWithEvidence(item, context); } : null;
 }
 
 /** The explicit DNS check keeps its answer for the row and its comparison. */
@@ -672,6 +672,7 @@ function DomainRowMenu(props: Readonly<{ item: DomainRowItem; context: DomainRow
   const removing = item.domain.state === 'removing';
   const temporary = !!readDeploymentDomainTemporaryMachineIdV1(item.content);
   const chooseCredential = actions?.chooseCredential;
+  const remove = actions?.remove;
   const configureChecks = temporary ? undefined : actions?.configureChecks;
   const checkAgain = readDomainCheckAgain(item, context);
   const canCheckAgain = checkAgain !== null;
@@ -691,15 +692,15 @@ function DomainRowMenu(props: Readonly<{ item: DomainRowItem; context: DomainRow
         title: t('projects.deployments.settingsSections.addCheck'),
         icon: <Icon name="pulse" size={16} color={theme.colors.text.secondary} />,
       }] : []),
-      {
+      ...(remove ? [{
         id: 'remove', category: 'operations', testID: `${id}.remove`, title: t('projects.deployments.domainRemove'), destructive: true,
         icon: <Icon name="x" size={16} color={theme.colors.text.secondary} />,
-      },
+      }] : []),
     ],
-    [canCheckAgain, chooseCredential, configureChecks, id, missing, removing, theme.colors.text.secondary],
+    [canCheckAgain, chooseCredential, configureChecks, id, missing, remove, removing, theme.colors.text.secondary],
   );
   if (!actions || (!item.content.hostname && !temporary) || !rowMenusShown(context)) return null;
-  if (removing && !retryRemoval) return <View style={styles.menuSlot} />;
+  if (items.length === 0 || (removing && !retryRemoval)) return <View style={styles.menuSlot} />;
   const address = item.content.hostname ?? t('projects.deployments.providerDomainPending');
   return (
     <DropdownMenu
@@ -716,7 +717,7 @@ function DomainRowMenu(props: Readonly<{ item: DomainRowItem; context: DomainRow
           if (role) chooseCredential?.(item, role);
         } else if (itemId === 'verify') checkAgain?.();
         else if (itemId === 'configure-checks') configureChecks?.(item, anchorRef);
-        else if (itemId === 'remove') void actions.remove(item, address);
+        else if (itemId === 'remove') void remove?.(item, address);
       }}
       trigger={({ toggle }) => (
         <View ref={anchorRef}><IconButton testID={id} iconName="dots-three" variant="plain"

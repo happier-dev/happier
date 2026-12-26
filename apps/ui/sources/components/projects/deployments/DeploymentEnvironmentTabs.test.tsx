@@ -943,6 +943,54 @@ it('opens the Domains add form straight from Add an address on the Overview', as
   } finally { await screen.unmount(); controller.retire(); await homes.reset(); }
 });
 
+it.each(['reader', 'deployer'] as const)('shows readable environment details and only admitted changes for a %s', async role => {
+  await homes.reset();
+  const serverId = await homes.addHome({ name: 'Team environment', serverUrl: 'https://team-environment.test',
+    accountId: scope.accountId, currentAccount: true });
+  const account = await captureLazyActionAccountContext(serverId);
+  const base = createDeploymentEnvironmentDetailV1();
+  const detail = createDeploymentEnvironmentDetailV1({ environment: { ...base.environment,
+    capabilities: { ...base.environment.capabilities, role, deploy: role === 'deployer', manage: false,
+      editData: false, manageBindings: false, manageTargets: false, delete: false } } });
+  const domainActions = { addDomain: vi.fn(), verifyDomain: vi.fn(), removeDomain: vi.fn() };
+  const views: Array<Awaited<ReturnType<typeof renderTab>>> = [];
+  const domainsId = 'project-deployments.environment.domains';
+  try {
+    const overview = await renderTab('overview', detail,
+      { listDomains: async () => ({ ok: true, value: { items: [], nextCursor: null } }) },
+      { serverId, lifetime: account.accountLifetime, domainActions });
+    views.push(overview);
+    const previews = await overview.settle('project-deployments.environment.overview.previews');
+    expect(previews).not.toBeNull();
+    expect.soft(previews?.props.onPress).toBeUndefined();
+    expect.soft(overview.screen.findByTestId('project-deployments.environment.serving.addAddress')).toBeNull();
+    const { t } = await import('@/text');
+    expect.soft(overview.screen.getTextContent()).not.toContain(t('projects.deployments.dataAdd'));
+    await overview.updateTab('domains');
+    expect(await overview.settle(`${domainsId}.empty`)).not.toBeNull();
+    expect(overview.screen.getTextContent()).toContain(t('projects.deployments.domainsEmpty'));
+    expect.soft(overview.screen.findByTestId(`${domainsId}.add`)).toBeNull();
+    expect.soft(overview.screen.findByTestId(`${domainsId}.add.host`)).toBeNull();
+
+    const populated = await renderTab('domains', detail,
+      { listDomains: async () => ({ ok: true, value: {
+        items: [domain('d1', 'api.happier.dev', 'pending')], nextCursor: null,
+      } }) }, { serverId, domainActions });
+    views.push(populated);
+    expect(await populated.settle(`${domainsId}.d1`)).not.toBeNull();
+    expect(populated.screen.getTextContent()).toContain('api.happier.dev');
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const menu = populated.screen.findAllByType(DropdownMenu)
+      .find(node => node.props.popoverAccessibilityLabel === 'api.happier.dev');
+    expect.soft(menu?.props.items.map((entry: { id: string }) => entry.id) ?? [])
+      .toEqual(role === 'deployer' ? ['verify'] : []);
+  } finally {
+    for (const { screen, controller } of views) { await screen.unmount(); controller.retire(); }
+    account.dispose();
+    await homes.reset();
+  }
+});
+
 describe('Environment → Overview before the first deploy', () => {
   it('says the Machine builds the first deploy when a Machine is linked, even without a Compose path', async () => {
     const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
@@ -1246,6 +1294,31 @@ describe('Environment → Settings: checks, backups, previews', () => {
     ],
     retention: { kind: 'keep' as const, last: 7 },
   };
+
+  it.each(['reader', 'deployer'] as const)('shows configured backup facts and admitted operations for a %s', async role => {
+    await homes.reset();
+    const serverId = await homes.addHome({ name: 'Team backups', serverUrl: 'https://team-backups.test',
+      accountId: scope.accountId, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const base = createDeploymentEnvironmentDetailV1();
+    const detail = createDeploymentEnvironmentDetailV1({ content: { ...base.content, backup }, environment: {
+      ...base.environment, capabilities: { ...base.environment.capabilities, role, deploy: role === 'deployer',
+        manage: false, editData: false, manageBindings: false, manageTargets: false, delete: false },
+    } });
+    const { screen, controller, settle } = await renderTab('settings', detail, {}, {
+      serverId, lifetime: account.accountLifetime, restore: vi.fn(),
+      environmentActions: { setController: vi.fn(), updateEnvironment: vi.fn() },
+    });
+    const id = 'project-deployments.environment.settings.backups';
+    try {
+      expect(await settle(`${id}.sources`)).not.toBeNull();
+      expect(screen.findByTestId(`${id}.retention`)).not.toBeNull();
+      expect.soft(screen.findByTestId(`${id}.retention.change`)).toBeNull();
+      expect.soft(screen.findByTestId(`${id}.prune.run`)).toBeNull();
+      expect.soft(Boolean(screen.findByTestId(`${id}.operations.run`))).toBe(role === 'deployer');
+      expect.soft(Boolean(screen.findByTestId(`${id}.operations.restore`))).toBe(role === 'deployer');
+    } finally { await screen.unmount(); controller.retire(); account.dispose(); await homes.reset(); }
+  });
 
   it('shows unavailable nightly backup schedule discovery instead of a known Off', async () => {
     await homes.reset();

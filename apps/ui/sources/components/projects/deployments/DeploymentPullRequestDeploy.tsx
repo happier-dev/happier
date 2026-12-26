@@ -83,7 +83,7 @@ export function DeploymentPullRequestDeploy(props: Readonly<{
   hostedPreview?: HostedPreview;
   /** The page's Version section already leads to a checkout (a serving repository version), so this one doesn't. */
   checkoutLedByVersion: boolean;
-  onDeploy(source: RepositorySource): Promise<void>;
+  onDeploy: ((source: RepositorySource) => Promise<void>) | null;
 }>) {
   const ownCheckout = useOwnSourceCheckout(props.projectSourceId, props.serverId);
   const { openResource } = useOpenResource({ serverId: props.serverId });
@@ -169,9 +169,9 @@ export function DeploymentPullRequestDeploy(props: Readonly<{
           title={t('common.open')} onPress={() => { void openResource({ kind: 'pullRequest', url: pullRequest.url }); }} />} /> : null}
       {pullRequest?.headSha ? <Item testID="project-deployments.pr.head" title={t('projects.deployments.editors.prHead')}
         subtitle={deploymentRevisionLabel({ kind: 'repository', sha: pullRequest.headSha })} subtitleStyle={styles.sha} showChevron={false}
-        rightElement={<RoundButton testID="project-deployments.pr.deploy" size="small" display="secondary"
+        rightElement={props.onDeploy ? <RoundButton testID="project-deployments.pr.deploy" size="small" display="secondary"
           title={t('projects.deployments.editors.deployPrHead')} disabled={props.disabled || pending || exactSource === null}
-          onPress={() => { if (exactSource) void props.onDeploy(exactSource); }} />} /> : null}
+          onPress={() => { if (exactSource) void props.onDeploy?.(exactSource); }} /> : undefined} /> : null}
       {props.hostedPreview && pullRequest?.state === 'open' && pullRequest.number && pullRequest.headSha
         ? <DeploymentHostedPullRequestPreview lookup={props.hostedPreview}
           pullRequest={{ ...pullRequest, number: pullRequest.number, headSha: pullRequest.headSha }}

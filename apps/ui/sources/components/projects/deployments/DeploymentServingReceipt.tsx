@@ -95,7 +95,7 @@ export const DeploymentServingReceipt = React.memo(
        * is set. It never says the app answers there: a health check can pass inside the app while no port is
        * published. A passed check only turns the dot green.
        */
-      noAddress?: Readonly<{ machine: string; healthy: boolean; onAddAddress: () => void; testIDPrefix: string }> | null;
+      noAddress?: Readonly<{ machine: string; healthy: boolean; onAddAddress?: () => void; testIDPrefix: string }> | null;
       /** Secondary pending custom address row (f-e16 DNS pending: second URL box + CNAME hint + Check again). */
       pendingAddress?: Readonly<{
         text: string;
@@ -129,7 +129,7 @@ export const DeploymentServingReceipt = React.memo(
       text: t('newApp.deploy.liveNoAddressRunning', { machine: noAddress.machine }),
       muted: true,
       attention: null,
-      actions: (
+      actions: noAddress.onAddAddress ? (
         <RoundButton
           testID={`${noAddress.testIDPrefix}.addAddress`}
           size="small"
@@ -138,7 +138,7 @@ export const DeploymentServingReceipt = React.memo(
           leading={<Icon name="globe" size={14} color={theme.colors.text.secondary} />}
           onPress={noAddress.onAddAddress}
         />
-      ),
+      ) : null,
     } : null);
     const timing = resolveInPlaceMorphTiming(useReducedMotionPreference());
     // Only a change of state moves anything: what the card shows at its first paint simply shows.

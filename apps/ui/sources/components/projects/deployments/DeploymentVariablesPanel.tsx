@@ -197,7 +197,8 @@ export const DeploymentVariablesPanel = React.memo(
     const draftKey = inlineAddDraftKey(props.scope ?? null, props.environmentId, 'variables');
     /** The missing name the form was opened for: the notice's Add, or a deploy review that named it. */
     const [suggestedName, setSuggestedName] = useInlineAddDraftField<string | null>(draftKey, INLINE_ADD_SUGGESTED_NAME, null);
-    const [adding, setAdding] = useInlineAddDraftField<Adding | null>(draftKey, INLINE_ADD_OPEN, null);
+    const [addRequested, setAdding] = useInlineAddDraftField<Adding | null>(draftKey, INLINE_ADD_OPEN, null);
+    const adding = draft.canEdit ? addRequested : null;
     const [picked, setPicked] = React.useState<SecretSource | null>(null);
     const pickedRef = adding === 'saved' ? picked?.ref : undefined;
     // Row labels and the open saved-secret form consume metadata for their own references.
@@ -274,7 +275,8 @@ export const DeploymentVariablesPanel = React.memo(
       setPicked({ kind: 'secret', ref: selection.ref, resourceRevision: selection.resourceRevision });
       setAdding('saved');
     }, [props.lifetime]);
-    const [mode, setMode] = React.useState<PanelMode>(() => editor.bulkInput === null ? 'table' : 'bulk');
+    const [requestedMode, setMode] = React.useState<PanelMode>(() => editor.bulkInput === null ? 'table' : 'bulk');
+    const mode = draft.canEdit ? requestedMode : 'table';
     const rotatedShown = mode === 'table' && !revisionRefused && rotated.size > 0 && rows.some(row => rowRotation(row, rotated) !== null);
     const [addMenuOpen, setAddMenuOpen] = React.useState(false);
     const { detail: providerDetail, declarations: targetDeclarations } = props.providerDatabase ?? {};

@@ -191,9 +191,12 @@ export function DeploymentDomainsPanel(
   const unavailableDockerDesktop = props.runtimeProjections?.some(projection =>
     presentMachineAuthorityV1({ engine: projection.engineKind }).deployment.domains === 'unavailableDockerDesktop') ?? false;
   const editing = unavailableDockerDesktop ? null : props.editing;
+  const { manage, deploy, manageBindings } = props.environment.capabilities;
+  const canAdd = manage && editing?.targetLink != null;
   // The open Add domain form survives a remount (a width change that recomposes the page), per Environment.
   const draftKey = inlineAddDraftKey(props.controller.scope, props.environmentId, 'domains');
-  const [adding, setAdding] = useInlineAddDraftField(draftKey, INLINE_ADD_OPEN, false);
+  const [addRequested, setAdding] = useInlineAddDraftField(draftKey, INLINE_ADD_OPEN, false);
+  const adding = canAdd && addRequested;
   const [dnsFor, setDnsFor] = React.useState<DomainItem | null>(null);
   const [checkSetup, setCheckSetup] = React.useState<Readonly<{ item: DomainItem }> | null>(null);
   const refresh = domains.refresh;
@@ -241,7 +244,7 @@ export function DeploymentDomainsPanel(
   }, [content, declared, storedDocument]);
   const bound = React.useMemo(() => content ? new Set(content.bindings.flatMap(binding => binding.purpose === 'domainCredential'
     ? [credentialKey(binding.domainId, binding.role)] : [])) : NO_BOUND, [content]);
-  const setBindings = editing?.actions.setBindings;
+  const setBindings = manageBindings ? editing?.actions.setBindings : undefined;
   const serverId = props.controller.scope.serverId;
   const chooseCredential = React.useCallback(async (item: DomainItem, role: DomainCredentialRole) => {
     if (!setBindings || !editing) return;
@@ -278,7 +281,7 @@ export function DeploymentDomainsPanel(
     }))?.trim();
     if (assignedHostname) await press(() => editing.actions.verifyDomain({ ...input, assignedHostname }));
   });
-  const checkHealth = editing?.actions.checkDomainHealth;
+  const checkHealth = deploy ? editing?.actions.checkDomainHealth : undefined;
   const checkAgain = useEventCallback((item: DomainItem) => {
     if (!checkHealth || !editing) return;
     void press(async () => {
@@ -324,17 +327,17 @@ export function DeploymentDomainsPanel(
   const choose = useEventCallback((item: DomainItem, role: DomainCredentialRole) => { void chooseCredential(item, role); });
   const canBind = setBindings !== undefined && content !== null;
   const missingFor = React.useCallback((item: DomainItem) => missingCredentials(item, bound), [bound]);
-  const canCheck = !!editing && !!props.healthSetup;
+  const canCheck = manage && !!editing && !!props.healthSetup;
   const addDnsRecords = useEventCallback((item: DomainItem) => setDnsFor(item));
-  const canWriteDns = !!editing?.actions.createDomainDns && !!editing.actions.inspectPlatformTarget;
-  const canEdit = !!editing;
-  const canAdopt = !!editing?.targetLink;
-  const rowActions = React.useMemo<DeploymentDomainRowActions | null>(() => canEdit ? {
-    verify, remove, ...(checkHealth ? { checkAgain } : {}), ...(canAdopt ? { adopt } : {}), ...(canCheck ? { configureChecks } : {}),
+  const canWriteDns = manage && !!editing?.actions.createDomainDns && !!editing.actions.inspectPlatformTarget;
+  const canVerify = deploy && !!editing;
+  const canRemove = manage && !!editing;
+  const rowActions = React.useMemo<DeploymentDomainRowActions | null>(() => canVerify || canRemove || canBind ? {
+    ...(canVerify ? { verify } : {}), ...(canRemove ? { remove } : {}), ...(checkHealth ? { checkAgain } : {}),
+    ...(canAdd ? { adopt } : {}), ...(canCheck ? { configureChecks } : {}),
     ...(canBind ? { missingCredentials: missingFor, chooseCredential: choose } : {}),
     ...(canWriteDns ? { addDnsRecords } : {}),
-  } : null, [addDnsRecords, adopt, canAdopt, canEdit, canBind, canCheck, canWriteDns, checkAgain, checkHealth, choose, configureChecks, missingFor, remove, verify]);
-  const canAdd = editing !== null && editing !== undefined && editing.targetLink !== null;
+  } : null, [addDnsRecords, adopt, canAdd, canBind, canCheck, canRemove, canVerify, canWriteDns, checkAgain, checkHealth, choose, configureChecks, missingFor, remove, verify]);
   // An add's outcome shows inside the open form, beside the Add domain the person pressed.
   const addOutcome = adding && change.outcomeAt === ADD_AT;
   const dnsOutcome = dnsFor !== null && change.outcomeAt === DNS_AT;
@@ -458,7 +461,7 @@ export function DeploymentDomainsPanel(
         actions={rowActions}
         builtInAddresses={addresses}
       /> : null}
-      {dnsFor?.content.hostname && editing?.actions.createDomainDns && editing.actions.inspectPlatformTarget ? (
+      {canWriteDns && dnsFor?.content.hostname && editing?.actions.createDomainDns && editing.actions.inspectPlatformTarget ? (
         <DomainDnsRecordsForm
           key={dnsFor.domain.id}
           hostname={dnsFor.content.hostname}
@@ -479,7 +482,7 @@ export function DeploymentDomainsPanel(
           }}
         />
       ) : null}
-      {checkSetup && editing && props.healthSetup ? <AddCheckSetup
+      {canCheck && checkSetup && props.healthSetup ? <AddCheckSetup
         testID="project-deployments.environment.domains.check-setup"
         onClose={() => setCheckSetup(null)}
         lifetime={props.healthSetup.lifetime}
@@ -495,7 +498,7 @@ export function DeploymentDomainsPanel(
         testID="project-deployments.environment.domains"
         errorTitle={t('projects.deployments.domainsErrorTitle')}
         emptyTitle={t('projects.deployments.domainsEmpty')}
-        emptyReason={t('projects.deployments.domainsEmptyBody')}
+        emptyReason={canAdd ? t('projects.deployments.domainsEmptyBody') : undefined}
       />}
       {domains.hasPreviousPage || domains.hasNextPage ? (
         <View style={styles.paging}>

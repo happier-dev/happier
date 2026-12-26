@@ -175,10 +175,9 @@ project in Railway. Return to the Project picker and select it as an existing
 project. You can link any service already created or create one in that project.
 
 If Setup asks to open the project on its controller Machine, review the clone
-destination and choose **Open project**. If the suggested folder is in use, enter
-another checkout location in Setup. If Setup already created a Railway service,
-choose **Use `<name>`**, then review and open the project. Happier continues
-deploying to the saved Environment and service.
+destination and choose **Open project**. If the suggested folder is in use,
+Happier suggests the next available name, such as `app-2`. Review the new
+destination to continue deploying to the saved Environment and service.
 
 If a Railway-assigned address stays pending after you add it, copy the assigned
 hostname from the linked service and environment in Railway. Open **Domains**,
@@ -641,8 +640,9 @@ Missing prices leave the check **Unknown**.
 
 ## 3. Add a Domain
 
-Open the Environment's **Domains** tab and choose **Add domain**. Select the
-service that should receive traffic and enter its **Container port**. Enter a
+Members who can view the Environment can see its addresses in **Domains**.
+If you manage the Environment, choose **Add domain**, select the service that
+should receive traffic, and enter its **Container port**. Enter a
 hostname, or choose **Generate temporary address** when offered. A generated
 `sslip.io` hostname is public and contains the observed ingress IP. If no
 public IPv4 is available, enter a hostname you control or try a tunnel.
@@ -704,8 +704,8 @@ and comes back at the same name and port after a new version, a rollback, or a r
 service, Happier or the Machine. If another program has taken its port meanwhile, **Check again**
 says so: free the port and check again, or remove the address and add a new one.
 
-Use **Check again** to inspect the recorded Domain checks. Confirm the address
-from outside the Machine before treating it as public.
+If you can deploy to the Environment, use **Check again** to rerun its Domain
+checks. Confirm the address from outside the Machine before treating it as public.
 
 <Callout title="Public-address validation is still incomplete">
 Development testing verified the occupied-port refusal and its recovery message.
@@ -717,9 +717,9 @@ removed. Check the public address after each redeploy.
 
 ## 4. Add PostgreSQL and configure backups
 
-If the Environment does not yet have a database, choose **Add a database** in
-**Data**, select PostgreSQL, and review **Add**. Adding a Store database deploys
-it immediately. For a repository-defined Environment, edit the repository's
+If you manage the Environment and it does not yet have a database, choose
+**Add a database** in **Data**, select PostgreSQL, and review **Add**. Adding a
+Store database deploys it immediately. For a repository-defined Environment, edit the repository's
 Compose file to add the database, then deploy that change instead.
 
 In 0.3 development builds, **Data** also names the databases that run from your

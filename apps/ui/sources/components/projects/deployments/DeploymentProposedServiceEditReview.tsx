@@ -215,7 +215,7 @@ export function DeploymentProposedServiceEditReview(props: Readonly<{
           disabled={change.running}
           onPress={onDismiss}
         />
-        {preview.status === 'ready' ? (
+        {canManage && preview.status === 'ready' ? (
           <RoundButton
             testID="project-deployments.environment.proposedServiceEdit.confirm"
             size="normal"

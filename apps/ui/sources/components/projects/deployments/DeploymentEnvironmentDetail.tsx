@@ -828,6 +828,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       review: props.review,
       onChanged: () => { void environment.refresh(); },
     } : null;
+    const { manage, deploy: canDeploy, manageTargets } = detail.environment.capabilities;
     const availability = deploymentDeployAvailability(detail);
     const ready = availability.kind === 'ready' && props.deploy !== null;
     // Overview slots are fixed from the first paint; later reads only append below (R12-D3).
@@ -1138,6 +1139,10 @@ export const DeploymentEnvironmentDetail = React.memo(
       }
     };
     const previewAvailability = deploymentPreviewAvailability(detail);
+    const configurePreviews = manage && previewAvailability !== 'needsRepository';
+    const previewStateTitle = t(previewAvailability === 'on'
+      ? 'projects.deployments.settingsSections.previewsOn'
+      : 'projects.deployments.settingsSections.previewsOff');
     const intended = environmentContent.intendedPlatform;
     const openPlatform = disposition.canLink && platformLink && lifetime ? (initialTargetKey?: string) => {
       showDeploymentPlatformTargetSheet({
@@ -1189,7 +1194,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       ? { scope: lifetime.scope, operands: { ...restoreTarget, deploymentId: activeId }, destinations: uploadDestinations } : undefined;
 
     // P10: the Add sheet opens over the Environment, in place; it never leaves for Store. Settings › Backups reuses it.
-    const openAddDatabase = lifetime ? async () => {
+    const openAddDatabase = lifetime && manage ? async () => {
       const { showDeploymentAddSheet } = await import('./DeploymentDatabasePage');
       showDeploymentAddSheet({ detail, lifetime, review: props.review, machineName, catalogFilters: DEPLOYMENT_DATABASE_CATALOG_FILTER,
         onNavigate: (destination) => openTab(destination.tab),
@@ -1219,7 +1224,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         target: restoreTarget, deploymentId: activeId, sourceIds: 'all', service: retainedBackup?.service ?? '',
         database: retainedBackup?.database ?? '', backupSources, retainedChoice,
       }) : null;
-    const openRestore: DeploymentRestoreOpen | null = restoreAction && (retainedBackup && restoreOperands || uploadTarget || loadRestoreChoices) ? async (lastBackup) => {
+    const openRestore: DeploymentRestoreOpen | null = canDeploy && restoreAction && (retainedBackup && restoreOperands || uploadTarget || loadRestoreChoices) ? async (lastBackup) => {
       const knownChoice = restoreTarget && activeId && backupConfigRevision !== null ? deploymentLastBackupChoice({
         lastBackup, configRevision: backupConfigRevision, target: restoreTarget, deploymentId: activeId, backupSources }) ?? retainedChoice : retainedChoice;
       const { showDeploymentRestoreSheet } = await import('./DeploymentRestoreSheet');
@@ -1235,7 +1240,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         onApproval: review.request,
         onRestoreInCopy: (service, snapshotId) => {
           const copy = props.onCopyLatestBackup;
-          return copy && deploymentCopyLatestBackupServices(detail).includes(service) ? () => copy(detail, snapshotId) : null;
+          return manage && copy && deploymentCopyLatestBackupServices(detail).includes(service) ? () => copy(detail, snapshotId) : null;
         },
         onOpenServiceLogs: logsOffered ? openLogs : undefined,
         onOpenRecovery: (destination) => openTab('settings', destination === 'backupSetup' ? 'backups' : 'registry'),
@@ -1246,7 +1251,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       : moveEligibility.reason === 'hasLocalData' && props.onOpenRecoveryDestination ? 'localData' : null;
     const promotionTarget = activeReceipt && readDeploymentPromotionTarget(activeReceipt, detail, platform?.promote);
     const canOpenHistory = activeId !== null && history.result.items.some((receipt) => receipt.id !== activeId && isDeploymentRollbackSourceEligibleV1(receipt.state));
-    const canDeployProduction = Boolean(props.promote && detail.environment.protection === 'nonProduction' && activeReceipt && promotionTarget);
+    const canDeployProduction = canDeploy && Boolean(props.promote && detail.environment.protection === 'nonProduction' && activeReceipt && promotionTarget);
     const isPinned = pinned.includes(detail.environment.id);
     const withEnvironmentMenu = (children: (menu: React.ReactElement) => React.ReactNode) => (
       <EnvironmentHeaderMenu
@@ -1345,7 +1350,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       void press(() => deploy({ environmentId, targetLinkId: availability.targetLinkId, ...(onFailure ? { onFailure } : {}), whenBusy: 'supersede', ...(sourceMethod ? { sourceMethod } : {}) }));
     } : null;
     const liveDomain = liveAddress?.attention ? liveAddress.domain : null;
-    const checkDomainHealth = props.domainActions?.checkDomainHealth;
+    const checkDomainHealth = canDeploy ? props.domainActions?.checkDomainHealth : undefined;
     const liveActions = (url: string) => (
       <DeploymentLiveAddressActions url={url} serverId={props.serverId} accountId={props.accountId}
         testIDPrefix="project-deployments.environment.live" openEmphasis={firstServing ? 'primary' : 'secondary'}
@@ -1707,10 +1712,10 @@ export const DeploymentEnvironmentDetail = React.memo(
                       noAddress={!liveUrl && activeReceipt && !platformRef && !cardRun ? {
                         machine: machineLabel,
                         healthy: deploymentEnvironmentHealthKind(detail.healthAggregate) === 'up',
-                        onAddAddress: () => {
+                        ...(manage ? { onAddAddress: () => {
                           openInlineAddDraft(inlineAddDraftKey(props.controller.scope, props.environmentId, 'domains'), true);
                           openTab('domains');
-                        },
+                        } } : {}),
                         testIDPrefix: 'project-deployments.environment.serving',
                       } : null}
                       byYou={activeReceipt ? deploymentActorIsViewer(activeReceipt.facts.actor, props.accountId) : false}
@@ -1819,7 +1824,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                     machineName={machineLabel}
                     place={props.environmentTitle?.(props.environmentId) ?? detail.content.name}
                     targetLinkId={runtime?.id ?? null}
-                    restart={machineOnline === false ? null : props.restart ?? null}
+                    restart={!canDeploy || machineOnline === false ? null : props.restart ?? null}
                     review={review}
                     list={machineServicesList}
                     onOpenLogs={logsOffered ? openLogs : null}
@@ -1858,7 +1863,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                 images={activeReceipt?.content?.images} deployedServices={deployedServices} lifetime={props.lifetime} presented={props.demand.mounted && props.demand.visible && props.demand.focused}
                 onOpen={props.onOpenDatabase}
                 onBackups={() => openTab('settings', 'backups')}
-                onAdd={() => openAddDatabase?.()} />
+                onAdd={openAddDatabase ?? undefined} />
               {canPresentPluginPage && props.lifetime && pluginTarget ? (
                 <DeploymentEnvironmentPluginPages lifetime={props.lifetime} target={pluginTarget} catalog={pluginPageCatalog} />
               ) : null}
@@ -1874,12 +1879,9 @@ export const DeploymentEnvironmentDetail = React.memo(
                     icon={<Icon name="git-pull-request" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
                     title={previewAvailability === 'needsRepository'
                       ? t('projects.deployments.settingsSections.previewsNeedRepository')
-                      : t('projects.deployments.settingsSections.previewEditor.configure')}
-                    subtitle={previewAvailability === 'needsRepository' ? undefined
-                      : t(previewAvailability === 'on'
-                        ? 'projects.deployments.settingsSections.previewsOn'
-                        : 'projects.deployments.settingsSections.previewsOff')}
-                    onPress={previewAvailability === 'needsRepository' ? undefined : () => openTab('settings', 'previews')} />
+                      : configurePreviews ? t('projects.deployments.settingsSections.previewEditor.configure') : previewStateTitle}
+                    subtitle={configurePreviews ? previewStateTitle : undefined}
+                    onPress={configurePreviews ? () => openTab('settings', 'previews') : undefined} />
                 </ItemGroup>
               ) : null}
               <DeploymentPendingRequest pending={detail.pendingDeployment} serverId={props.serverId} />
@@ -1893,17 +1895,17 @@ export const DeploymentEnvironmentDetail = React.memo(
                 checkoutLedByVersion={active.snapshot.value?.content?.sourceIntent?.kind === 'repository'}
                 sourceRevision={projectSource.source?.source.revision ?? props.workspaceRef?.source?.revision ?? null}
                 compose={detail.content.definition.compose} serverId={props.serverId} accountId={props.accountId}
-                disabled={!ready || deployBlocked} onDeploy={async sourceIntent => {
+                disabled={!ready || deployBlocked} onDeploy={canDeploy ? async sourceIntent => {
                   if (!deploy || availability.kind !== 'ready') return;
                   // This press asked for an exact pull-request head; its refusal's remedy speaks to that head.
                   await press(() => deploy({ environmentId, targetLinkId: availability.targetLinkId, ...(onFailure ? { onFailure } : {}), sourceIntent, requestKey: randomUUID() }),
                     sourceIntent.pullRequestHead ? { request: { pullRequestHead: true } } : undefined);
-                }} /> : null}
+                } : null} /> : null}
               {runtime && runtime.members.length > 1 ? (
                 <EnvironmentServersSection
                   members={runtime.members}
                   memberVersions={detail.memberVersions}
-                  failurePolicy={onFailure ? {
+                  failurePolicy={canDeploy && onFailure ? {
                     value: onFailure,
                     disabled: !ready || deploying || reviewPending,
                     onChange: value => setFailurePolicyDraft({ serverId: props.serverId, accountId: props.accountId,
@@ -1911,7 +1913,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                   } : null}
                   health={detail.healthAggregate ?? null}
                   machineName={machineName}
-                  onManage={openFleet ?? (() => openTab('settings', 'servers-build'))}
+                  onManage={manageTargets ? openFleet ?? (() => openTab('settings', 'servers-build')) : null}
                 />
               ) : null}
               {arrival.tail === 'held' ? null : <>
@@ -2109,7 +2111,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               editing={environmentEditing}
               onAddDatabase={openAddDatabase}
               onOpenDatabase={props.onOpenDatabase ?? null}
-              onCopyLatestBackup={props.onCopyLatestBackup ? () => props.onCopyLatestBackup?.(detail) : null}
+              onCopyLatestBackup={manage && props.onCopyLatestBackup ? () => props.onCopyLatestBackup?.(detail) : null}
               deployedServices={deployedServices}
               referenceEnvironments={props.referenceEnvironments}
               onOpenMachineServices={(machineId) => router.push(machinePageHref({
@@ -2957,7 +2959,7 @@ function EnvironmentServersSection(
     }> | null;
     health: DeploymentEnvironmentDetailV1['healthAggregate'] | null;
     machineName: (machineId: string) => string;
-    onManage: () => void;
+    onManage: (() => void) | null;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -2971,14 +2973,12 @@ function EnvironmentServersSection(
       description={down > 0
         ? t('projects.deployments.overviewStatus.serversDown', { down, count })
         : t('projects.deployments.overviewStatus.serversDescription', { count })}
-      action={
-        <SectionActionButton
-          testID="project-deployments.environment.servers.manage"
-          title={t('projects.deployments.overviewStatus.manage')}
-          destination
-          onPress={props.onManage}
-        />
-      }
+      action={props.onManage ? <SectionActionButton
+        testID="project-deployments.environment.servers.manage"
+        title={t('projects.deployments.overviewStatus.manage')}
+        destination
+        onPress={props.onManage}
+      /> : undefined}
     >
       {props.members.map((member) => {
         const status = props.health?.members.find((row) => row.machineId === member.machineId)?.status;

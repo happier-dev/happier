@@ -904,12 +904,12 @@ function BackupRows(props: SectionProps) {
   const { theme } = useUnistyles();
   const backups = useDeploymentEnvironmentBackups(props.controller, props.detail.environment.id, props.demand);
   const backup = backups.result.items[0];
-  const manager = props.detail.environment.capabilities.manage;
+  const { manage: manager, deploy: canDeploy } = props.detail.environment.capabilities;
   const { lifetime } = props;
   const projectSourceId = props.detail.environment.projectSourceId;
-  // The backup Actions run under the page's captured Home/Account; a viewer who cannot manage sees the facts only.
-  const actions = React.useMemo(() => manager && lifetime && props.review
-    ? createDeploymentActions(lifetime, projectSourceId) : null, [manager, lifetime, props.review, projectSourceId]);
+  const backupActions = React.useMemo(() => (manager || canDeploy) && lifetime && props.review
+    ? createDeploymentActions(lifetime, projectSourceId) : null, [manager, canDeploy, lifetime, props.review, projectSourceId]);
+  const actions = manager ? backupActions : null;
   const editing = manager ? props.editing ?? null : null;
   const configured = backup && !('notNeeded' in backup) ? backup : null;
   const managedLinkId = configured ? readDeploymentBackupManagedTargetLinkIdV1(configured.sources) : undefined;
@@ -936,10 +936,10 @@ function BackupRows(props: SectionProps) {
   const outside = useDataOutsideBackup(props.detail.content, managedLinkId ? null : configured);
   const backupTarget = configured ? deploymentBackupTargetOperands(props.detail, configured) : null;
   const factsInput = operationsHere ? backupTarget : null;
-  const backupFacts = useDeploymentBackupFacts(actions, factsInput, presented);
+  const backupFacts = useDeploymentBackupFacts(backupActions, factsInput, presented);
   // Without a Database page these operations have no other home; one controller serves the action and the list.
   const backupOperations = useDeploymentBackupOperations({ detail: props.detail, configuration: configured,
-    actions: manager && props.review ? actions : null, review: props.review ?? null, onSettled: backupFacts.reload });
+    actions: canDeploy ? backupActions : null, review: props.review ?? null, onSettled: backupFacts.reload });
   const attention = deploymentBackupAttention(backupFacts.facts);
   const { onRestore } = props;
   // Restore opens with the last backup named below, not with an empty list until the repository answers.
@@ -1072,7 +1072,7 @@ function BackupRows(props: SectionProps) {
         ) : undefined}
         mode="info"
       /> : null}
-      {operationsHere && props.lifetime && props.review && props.detail.environment.capabilities.manage ? (
+      {operationsHere && backupActions ? (
         <DeploymentBackupControls operations={backupOperations} facts={backupFacts.facts}
           setup={setupProps ? { props: setupProps, configuration: backup } : null}
           machineName={props.machineName} testID={props.testID} />
