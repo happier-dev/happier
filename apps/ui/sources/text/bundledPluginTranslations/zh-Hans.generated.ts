@@ -4218,6 +4218,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.nextScreen": "下一个屏幕",
   "plugins.design.ui.noArtifactsInThisFolder": "此文件夹中没有产物",
   "plugins.design.ui.noChangesToShow": "没有可显示的更改。",
+  "plugins.design.ui.noCommentsYet": "还没有评论。",
   "plugins.design.ui.noCommentsYetPressC": "还没有评论。按 C 键并点击图层即可留言。",
   "plugins.design.ui.noComponentsMatch": "没有匹配的组件",
   "plugins.design.ui.noComponentsYet": "还没有组件",

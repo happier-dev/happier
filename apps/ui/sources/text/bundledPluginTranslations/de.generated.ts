@@ -4218,6 +4218,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.nextScreen": "Nächster Bildschirm",
   "plugins.design.ui.noArtifactsInThisFolder": "Keine Artefakte in diesem Ordner",
   "plugins.design.ui.noChangesToShow": "Keine Änderungen vorhanden.",
+  "plugins.design.ui.noCommentsYet": "Noch keine Kommentare.",
   "plugins.design.ui.noCommentsYetPressC": "Noch keine Kommentare. Drücke C und klicke auf eine Ebene, um einen zu hinterlassen.",
   "plugins.design.ui.noComponentsMatch": "Keine passenden Komponenten",
   "plugins.design.ui.noComponentsYet": "Noch keine Komponenten",

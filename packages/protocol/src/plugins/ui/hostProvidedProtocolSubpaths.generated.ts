@@ -3027,6 +3027,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/sessions/crews/crewActionIdsV1',
     '@happier-dev/protocol/sessions/crews/crewActionsV1',
     '@happier-dev/protocol/sessions/crews/crewArtifactV1',
+    '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1',
     '@happier-dev/protocol/sessions/crews/executeCrewActionV1',
     '@happier-dev/protocol/sessions/crews/openCrewStartDocumentsV1',
     '@happier-dev/protocol/sessions/crews/prepareCrewUpdateV1',

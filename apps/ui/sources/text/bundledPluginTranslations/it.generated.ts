@@ -4218,6 +4218,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.nextScreen": "Schermata successiva",
   "plugins.design.ui.noArtifactsInThisFolder": "Nessun artefatto in questa cartella",
   "plugins.design.ui.noChangesToShow": "Nessuna modifica da mostrare.",
+  "plugins.design.ui.noCommentsYet": "Ancora nessun commento.",
   "plugins.design.ui.noCommentsYetPressC": "Ancora nessun commento. Premi C e fai clic su un livello per lasciarne uno.",
   "plugins.design.ui.noComponentsMatch": "Nessun componente corrispondente",
   "plugins.design.ui.noComponentsYet": "Ancora nessun componente",

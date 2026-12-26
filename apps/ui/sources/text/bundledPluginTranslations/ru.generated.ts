@@ -4218,6 +4218,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.nextScreen": "Следующий экран",
   "plugins.design.ui.noArtifactsInThisFolder": "В этой папке нет артефактов",
   "plugins.design.ui.noChangesToShow": "Нет изменений для показа.",
+  "plugins.design.ui.noCommentsYet": "Комментариев пока нет.",
   "plugins.design.ui.noCommentsYetPressC": "Комментариев пока нет. Нажмите C и щёлкните слой, чтобы оставить комментарий.",
   "plugins.design.ui.noComponentsMatch": "Подходящих компонентов нет",
   "plugins.design.ui.noComponentsYet": "Компонентов пока нет",
