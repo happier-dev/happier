@@ -3275,6 +3275,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/sessions/readState/api': () => import('../../sessions/readState/api.js'),
     '@happier-dev/protocol/sessions/readState/idsV1': () => import('../../sessions/readState/idsV1.js'),
     '@happier-dev/protocol/sessions/readState/index': () => import('../../sessions/readState/index.js'),
+    '@happier-dev/protocol/sessions/relations/classifyWorkerUpdateEventV1': () => import('../../sessions/relations/classifyWorkerUpdateEventV1.js'),
     '@happier-dev/protocol/sessions/relations/workerUpdateV1': () => import('../../sessions/relations/workerUpdateV1.js'),
     '@happier-dev/protocol/sessions/replay-seed-budget': () => import('../../sessions/replaySeedBudget.js'),
     '@happier-dev/protocol/sessions/replaySeedBudget': () => import('../../sessions/replaySeedBudget.js'),

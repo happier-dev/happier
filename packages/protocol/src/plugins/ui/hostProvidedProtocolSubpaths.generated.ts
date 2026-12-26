@@ -3273,6 +3273,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/sessions/readState/api',
     '@happier-dev/protocol/sessions/readState/idsV1',
     '@happier-dev/protocol/sessions/readState/index',
+    '@happier-dev/protocol/sessions/relations/classifyWorkerUpdateEventV1',
     '@happier-dev/protocol/sessions/relations/workerUpdateV1',
     '@happier-dev/protocol/sessions/replay-seed-budget',
     '@happier-dev/protocol/sessions/replaySeedBudget',
