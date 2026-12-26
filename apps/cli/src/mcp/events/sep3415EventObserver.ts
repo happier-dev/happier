@@ -1000,11 +1000,10 @@ export function createSep3415EventObserverManager(
       }
     }
 
-    function markOpen(): boolean {
-      if (streamCountedOpen) return false;
+    function markOpen(): void {
+      if (streamCountedOpen) return;
       streamCountedOpen = true;
       openConnections += 1;
-      return true;
     }
 
     function markClosed(): void {
@@ -1095,8 +1094,11 @@ export function createSep3415EventObserverManager(
             lastCursor = cursor;
           };
 
+          let receivedStreamActivity = false;
           function observing(truncated?: boolean): void {
-            if (!ended && markOpen() && !truncated) void reportStatus({ state: 'observing', cursor: lastCursor });
+            if (ended || receivedStreamActivity) return;
+            receivedStreamActivity = true;
+            if (!truncated) void reportStatus({ state: 'observing', cursor: lastCursor });
           }
 
           let refusal: ReturnType<typeof readPeerRefusal>;
@@ -1174,6 +1176,7 @@ export function createSep3415EventObserverManager(
             );
 
             currentStreamHandle = handle;
+            markOpen();
             signalInitialReady();
             armHeartbeatWatchdog();
 
