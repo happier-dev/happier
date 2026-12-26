@@ -30,7 +30,7 @@ describe('Project header page descriptors', () => {
             pages={pages.slice(0, 1)} activePage="overview" onSelectPage={() => {}} onNewSession={null} menuActions={[]} />);
         const texts = screen.root.findAll(node => typeof node.props?.children === 'string').map(node => node.props.children as string);
         expect(texts).toContain('NLDW3-5-36-33');
-        expect(texts).toContain(' · 5ac7');
+        expect(texts).toContain('\u00a0· 5ac7');
         await screen.unmount();
     });
 

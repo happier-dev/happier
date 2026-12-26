@@ -616,7 +616,7 @@ export const ProjectCheckoutChip = React.memo(function ProjectCheckoutChip(
     : props.checkout.machineName;
   // The same-name suffix: it goes before the name is shortened (the chip must name its Machine).
   const machineHint = props.checkout.machineNameParts.hint;
-  const machineTail = machineHint ? ` · ${machineHint}` : '';
+  const machineTail = machineHint ? `\u00A0· ${machineHint}` : '';
   const hideMachine = props.compact && Boolean(branch) && !keepRemoteIdentity;
   return (
     <DropdownMenu
