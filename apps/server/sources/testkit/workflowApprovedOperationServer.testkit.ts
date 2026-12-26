@@ -493,7 +493,8 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                     select: { sessionId: true, turnId: true, status: true, transcriptAnchorsJson: true, lastRuntimeIssueJson: true } }),
                 runs: await db.automationRun.findMany({ select: { id: true, accountId: true, state: true } }),
             }),
-            createPrepareWorkspace: async (input: Readonly<{ rootPath: string; machineId: string; baseCommit: string }>): Promise<DeploymentPrepareInputV1> => {
+            createPrepareWorkspace: async (input: Readonly<{ rootPath: string; machineId: string; baseCommit: string }>):
+                Promise<Pick<DeploymentPrepareInputV1, 'projectSourceId' | 'sourceRevision' | 'repository' | 'baseCommit' | 'workspace'>> => {
                 const source = await inTx(tx => createProjectSourceInTx(tx, account.id, {
                     serverId: homeId, requestKey: randomUUID(), name: 'Prepare workspace', audience: [],
                     repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },

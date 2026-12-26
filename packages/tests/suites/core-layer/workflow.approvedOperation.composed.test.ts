@@ -306,7 +306,8 @@ type ServerBoundary = Readonly<{
     createDeploymentProject(): Promise<{ projectSourceId: string; audience: readonly unknown[];
         environmentContent: DeploymentContentReference; runtimeContent: DeploymentContentReference }>;
     createDeploymentProjectSource(): Promise<{ projectSourceId: string; audience: readonly unknown[] }>;
-    createPrepareWorkspace(input: Readonly<{ rootPath: string; machineId: string; baseCommit: string }>): Promise<DeploymentPrepareInputV1>;
+    createPrepareWorkspace(input: Readonly<{ rootPath: string; machineId: string; baseCommit: string }>):
+        Promise<Pick<DeploymentPrepareInputV1, 'projectSourceId' | 'sourceRevision' | 'repository' | 'baseCommit' | 'workspace'>>;
     publisherHeader(input: { machineId: string; path: string; body: unknown }): string;
     claim(machineId: string): Promise<{ runId: string; attempt: number; revision: number }>;
     revokeAccount(): Promise<void>;
@@ -2938,10 +2939,26 @@ describe('server-stored combined Workflow approval across two receiving Action f
         cleanups.push(async () => removeTempDir(directory));
         runGit(directory, ['commit', '--allow-empty', '-m', 'base']);
         runGit(directory, ['remote', 'add', 'origin', 'https://github.com/prepare/app.git']);
-        const input = await server.createPrepareWorkspace({ rootPath: directory, machineId: machine.id,
-            baseCommit: runGit(directory, ['rev-parse', 'HEAD']) });
+        const input: DeploymentPrepareInputV1 = {
+            ...await server.createPrepareWorkspace({ rootPath: directory, machineId: machine.id,
+                baseCommit: runGit(directory, ['rev-parse', 'HEAD']) }),
+            sessionDraft: {
+                executionTarget: { serverId: server.homeId, machineId: machine.id },
+                directory: { kind: 'path', path: directory },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            },
+        };
+        const profileHome = await mkdtemp(join(tmpdir(), 'happier-prepare-home-'));
+        cleanups.push(async () => removeTempDir(profileHome));
+        const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL']);
+        env.patch({ HAPPIER_HOME_DIR: profileHome, HAPPIER_ACTIVE_SERVER_ID: server.homeId, HAPPIER_SERVER_URL: server.baseUrl });
+        reloadConfiguration();
+        cleanups.push(async () => { env.restore(); reloadConfiguration(); });
+        await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: server.homeId, createIfMissing: true,
+            observation: 'exact', descriptor: { v: 1, homeServerIdentityId: server.homeId,
+                canonicalServerUrl: server.baseUrl, revision: 1, endpoints: [{ kind: 'https', url: server.baseUrl }] } });
         const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-            runtimeOptions: { pluginIds: ['happier.scm.backend.git', 'happier.scm.forge.github'] } });
+            runtimeOptions: { pluginIds: ['happier.scm.backend.git', 'happier.scm.forge.github', 'happier.agent.claude'] } });
         cleanups.push(() => runtime.dispose());
         const credentials = { token: server.token, encryption: null };
         const approvalStore = createCliApprovalsArtifactStore({ credentials, serverId: server.homeId, serverHttpBaseUrl: server.baseUrl });
@@ -3069,17 +3086,14 @@ describe('server-stored combined Workflow approval across two receiving Action f
         }
         if (actor === 'agent') receiverLifetime.abort();
         const result = await pending;
-        if (actor === 'agentRejected') {
-            expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
-            expect(delivered).toEqual(['deployments.prepare', 'approval.request.decide']);
-            expect(childExecutions).toEqual([]);
-        } else if (actor !== 'agent') {
-            const deferred = { ok: true, result: { kind: 'approval_request_created', artifactId, actionId: 'session.spawn_new' } };
-            expect(childExecutions).toEqual([deferred]);
-            expect(result, JSON.stringify({ result, childExecutions })).toEqual(deferred);
-        } else {
-            expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'cancelled' });
-            expect(childExecutions).toEqual([]);
+        const deferred = { ok: true, result: { kind: 'approval_request_created', artifactId,
+            actionId: prepareHeld ? 'deployments.prepare' : 'session.spawn_new' } };
+        expect(result, JSON.stringify({ result, childExecutions })).toEqual(deferred);
+        if (actor === 'agentRejected') expect(delivered).toEqual(['deployments.prepare', 'approval.request.decide']);
+        expect(childExecutions).toEqual(prepareHeld ? [] : [deferred]);
+        if (actor === 'agent') {
+            expect(await runWithServerHttpBaseUrl(server.baseUrl, () => approvalStore.approvalsGet({ artifactId })))
+                .toMatchObject({ status: 'open', actionId: 'deployments.prepare' });
         }
         if (actor === 'agentWaived') {
             receiverLifetime.abort();
