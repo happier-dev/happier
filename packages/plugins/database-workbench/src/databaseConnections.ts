@@ -1,6 +1,6 @@
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import {
-    DatabaseReadRoleError, generateDatabaseReadRoleName, summarizeDatabaseAccessV1,
+    DatabaseReadRoleError, generateDatabaseReadRoleName, planDatabaseReadRoleRetirement, summarizeDatabaseAccessV1,
     builtinDatabaseConnectionEngine, parseDatabaseConnectionUrl, withDatabaseConnectionLogin, type DatabaseReadRoleConnection,
 } from '@happier-dev/databases';
 import {
@@ -177,17 +177,16 @@ function readRoleAdministration(connection: object): DatabaseReadRoleConnection 
 async function retireTeamReadLogin(record: DatabaseConnectionV1, teamReadSecretRef: string,
     context: PluginInvocationContext): Promise<DatabaseTeamLoginRetirementV1> {
     const { signal, services } = context;
-    const notDisabled = { status: 'not_disabled', code: 'database_team_login_not_disabled' } as const;
+    let notDisabled: DatabaseTeamLoginRetirementV1 = { status: 'not_disabled', code: 'database_team_login_not_disabled' };
     try {
-        const [ownerLogin, teamLogin] = await Promise.all([
-            services.secrets.readSavedSecret(record.savedSecretRef, { signal }),
-            services.secrets.readSavedSecret(teamReadSecretRef, { signal }),
-        ]);
+        const teamLogin = await services.secrets.readSavedSecret(teamReadSecretRef, { signal });
         // A login without a name fails the read-role owner's name check, so it is reported as not disabled.
         const username = parseDatabaseConnectionUrl(teamLogin).username ?? '';
         const { providerEndpoint } = record;
         const suffix = providerEndpoint?.loginUsernameSuffix;
         const role = suffix && username.endsWith(suffix) ? username.slice(0, -suffix.length) : username;
+        notDisabled = { ...notDisabled, statement: planDatabaseReadRoleRetirement(record.engine === 'mysql' ? 'mysql' : 'postgresql', role) };
+        const ownerLogin = await services.secrets.readSavedSecret(record.savedSecretRef, { signal });
         const writer = await openDatabaseConnection({ connectionString: ownerLogin, access: 'write', signal,
             databaseEngines: services.databaseEngines, providerEndpoint });
         try {

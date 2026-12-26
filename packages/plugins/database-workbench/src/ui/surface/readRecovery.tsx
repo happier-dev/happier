@@ -83,7 +83,13 @@ export function useWorkbenchReadRecovery(
         body={<Stack align="center">{setup}</Stack>} />;
     }
     if (code === 'read_role_setup_required') {
-      if (target.kind === 'managed_deployment') return <ReadAccessSetup target={target} display={display} onConfigured={configured} />;
+      if (target.kind === 'managed_deployment') {
+        const setup = <ReadAccessSetup target={target} display={display} onConfigured={configured} />;
+        return host?.renderReadAccessSetup?.({ target, setup, askManager: <SurfaceState kind="unavailable" icon="database" size={size}
+          title={t('plugins.database.readSetup.title', 'Set up read-only access')}
+          description={t('plugins.database.readSetup.nativeManager', 'Ask an Environment manager to set up read-only access.')}
+          note={railNamesIt ? undefined : display?.label || target.database} /> }) ?? setup;
+      }
       if (target.kind === 'deployment_service') {
         const setup = renderWorkbenchWriteSetup(host, target, code, configured);
         if (setup != null) return <SurfaceState kind="unavailable" icon="database" size={size}

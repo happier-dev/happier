@@ -2843,6 +2843,33 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('tells a person who may not set up read-only access whom to ask', async () => {
+    const target = { kind: 'managed_deployment', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
+        targetLinkId: 'link', contribution: { pluginId: 'happier.deploy.railway-data', contributionId: 'postgresql' },
+        platformProjectId: 'project', branchId: 'branch', database: 'billing_dev' } as const;
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'page-read-setup-manager', mountNonce: 'page-read-setup-manager' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
+        renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+        renderActionControl: () => null,
+        databaseWorkbench: { activityResource: () => { throw new Error('unused'); }, lastLook: () => ({ read: () => null, record() {} }),
+          renderReadAccessSetup: ({ askManager }) => askManager } }}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      subPath: encodeWorkbenchRootSubPath(target),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(),
+        async watchResource() { throw new PluginError({ code: 'read_role_setup_required' }); } },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByText('Ask an Environment manager to set up read-only access.')).toBeTruthy();
+      expect(await fixture.queryByRole('button', { name: 'Create read-only login' })).toBeUndefined();
+      expect(await fixture.queryByRole('button', { name: 'Use existing read-only login' })).toBeUndefined();
+    } finally { await fixture.dispose(); }
+  });
+
   it.each(['refused', 'unexpected'] as const)('shows the %s signed Create result without opening the database', async (outcome) => {
     const target = { kind: 'managed_deployment', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
         targetLinkId: 'link', contribution: { pluginId: 'happier.deploy.railway-data', contributionId: 'postgresql' },
@@ -3218,6 +3245,43 @@ describe('Database workbench surfaces', () => {
       await act(async () => control.press('Share with Team'));
       await settle();
       expect(write.mock.calls.at(-1)?.[0]).toMatchObject({ action: DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, input: { audience: { teamGrants: ['support'] } } });
+    } finally { await fixture.dispose(); }
+  });
+
+  it('says after Remove that a Team login still works and what ends it in the database', async () => {
+    const shown = { ...descriptor, target: { kind: 'connection' as const, ownerAccountId: scope.accountId, connectionId: 'team-url' } };
+    const teamLogin = 'happier:shared-secret:v1:team-read-login';
+    const statement = 'ALTER ROLE "happier_reader" NOLOGIN';
+    const control = createPluginUiActionControlTestHost(async () => ({ ok: true, result: { ok: true, sharedSecretRef: teamLogin,
+      teamLogin: { status: 'not_disabled', code: 'database_team_login_not_disabled', statement } } }));
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'page-team-remove', mountNonce: 'page-team-remove' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
+        renderCodeBlock: ({ code }) => <span>{code}</span>, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+        renderActionControl: ({ presentation }) => <Button title={presentation.title} onPress={() => control.press(presentation.title)} />,
+      }}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: shown }), subPath: 'overview',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: { ...connectionResourceHandlers(shown), executeAction: async request => {
+        if (request.action === DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1) return {
+          engine: 'postgresql', secretId: 'owner-url', teamIds: [], teamReadSecretRef: teamLogin };
+        if (request.action === 'secrets.list') return { secrets: [{ secretId: 'owner-url', name: 'Reporting', kind: 'other', updatedAt: 4 }] };
+        return daemonAnswers([shown])(request);
+      }, actionControl: control.handler, replacePageLocation: async ({ subPath }) => subPath },
+    });
+    try {
+      await settle(20);
+      await fixture.press(await fixture.getByRole('button', { name: 'Remove connection' }));
+      await settle();
+      await act(async () => control.press('Remove connection'));
+      await settle();
+      const sheet = document.querySelector('[data-testid="database-forget"]')?.textContent;
+      expect(sheet).toContain('The connection is removed, but the Team’s read-only login still works in the database.');
+      expect(sheet).toContain(statement);
+      // The connection is gone, so it can't stop sharing again.
+      expect(sheet).not.toContain('Stop sharing again');
     } finally { await fixture.dispose(); }
   });
 

@@ -62,6 +62,12 @@ export type HostDatabaseWorkbench = Readonly<{
     target: Extract<DeploymentDatabaseTarget, { kind: 'managed_deployment' }>;
     onConfigured(): void;
   }>): ReactNode;
+  /** Shows `setup` to a person who may change the Environment's bindings and `askManager` to anybody else. */
+  renderReadAccessSetup?(input: Readonly<{
+    target: Extract<DeploymentDatabaseTarget, { kind: 'managed_deployment' }>;
+    setup: ReactNode;
+    askManager: ReactNode;
+  }>): ReactNode;
   /** The host's Environment binding setup, including the native read role. */
   renderWriteSetup?(input: Readonly<{
     target: DeploymentDatabaseTarget;

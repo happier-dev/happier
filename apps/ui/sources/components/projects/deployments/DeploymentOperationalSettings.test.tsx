@@ -400,6 +400,38 @@ it.each([
   } finally { context.dispose(); }
 });
 
+it.each([true, false])('offers the read-only login setup to whoever may finish it (%s)', async manageBindings => {
+  const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+  const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
+  home = await createSecretSettingsTestHarness({ mode: 'plain', settings: authoringSettings, token: authoringToken,
+    serverIdentityId: `srv_${(manageBindings ? 'a8' : 'b8').repeat(16)}`,
+    handleRequest: async path => path.startsWith('/v1/deployments/environments/')
+      ? Response.json({ ok: true, environment, targetLinks: [targetLink] }) : null });
+  const context = await captureLazyActionAccountContext(home.scope.serverId);
+  const header = createDeploymentEnvironmentHeaderV1({ serverId: context.serverIdentityId! });
+  const environment = { ...header, capabilities: { ...header.capabilities, manageBindings } };
+  const targetLink = createDeploymentTargetLinkHeaderV1({ id: 'data-link', environmentId: environment.id, role: 'data',
+    source: { kind: 'plugin', contribution: { pluginId: 'happier.neon', localId: 'database' } },
+    targetKind: 'neon', machines: [], members: [], activeDeploymentId: undefined });
+  const { content } = createDeploymentEnvironmentDetailV1({ environment });
+  try {
+    await context.createArtifactDocument({ artifactId: environment.contentArtifactId,
+      header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name }, body: JSON.stringify(content) });
+    const setup = createPluginUiPrivatePresentationHost(undefined, { automations: {
+      accountLifetime: context.accountLifetime, target: { kind: 'app' }, isCurrent: () => true,
+    } }).databaseWorkbench?.renderReadAccessSetup?.({
+      target: { kind: 'managed_deployment', environment: { serverId: environment.serverId, environmentId: environment.id,
+        projectSourceId: environment.projectSourceId }, targetLinkId: targetLink.id,
+        contribution: { pluginId: 'happier.neon', contributionId: 'database' }, platformProjectId: 'project', branchId: 'main', database: 'shop' },
+      setup: 'choices', askManager: 'ask a manager',
+    });
+    const screen = await renderScreen(<>{setup}</>);
+    await vi.waitFor(() => expect(JSON.stringify(screen.tree.toJSON())).toContain(manageBindings ? 'choices' : 'ask a manager'));
+    expect(JSON.stringify(screen.tree.toJSON())).not.toContain(manageBindings ? 'ask a manager' : 'choices');
+  } finally { context.dispose(); }
+});
+
 it.each(['plain', 'e2ee'] as const)('saves and removes a literal candidate migration through Environment Settings and its real Action (%s)', async mode => {
   let boundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
   const writes: unknown[] = [];
@@ -532,7 +564,7 @@ it.each([
   const mode = 'plain';
   let boundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
   const writes: unknown[] = [];
-  home = await createSecretSettingsTestHarness({ mode, settings: authoringSettings, token: authoringToken, serverIdentityId: `srv_${(railpack ? 'f' : { action_interactive_review_required: '1', approval_stale: '2', machine_unavailable: '3' }[code]).repeat(32)}`,
+  home = await createSecretSettingsTestHarness({ mode, settings: authoringSettings, token: authoringToken, serverIdentityId: `srv_${(railpack ? 'd' : { action_interactive_review_required: '1', approval_stale: '2', machine_unavailable: '3' }[code]).repeat(32)}`,
     handleRequest: async (path, init) => path.startsWith('/v1/deployments/environments/')
       ? Response.json({ ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink) })
       : boundary?.handle(new URL(path, context.endpointUrl), init) ?? null });

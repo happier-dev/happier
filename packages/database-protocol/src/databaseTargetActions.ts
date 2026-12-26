@@ -38,6 +38,8 @@ export const DatabaseTeamLoginRetirementV1Schema = defineProtocolUnion([
     defineProtocolObject({ status: defineProtocolLiteral('disabled') }, { policy: 'closed' }),
     defineProtocolObject({
         status: defineProtocolLiteral('not_disabled'), code: defineProtocolLiteral('database_team_login_not_disabled'),
+        /** What ends the login when a person runs it in the database. */
+        statement: defineProtocolString({ minLength: 1 }).optional(),
     }, { policy: 'closed' }),
 ]);
 export type DatabaseTeamLoginRetirementV1 = ProtocolSchemaOutput<typeof DatabaseTeamLoginRetirementV1Schema>;

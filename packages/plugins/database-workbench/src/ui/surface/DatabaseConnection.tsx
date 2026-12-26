@@ -8,7 +8,7 @@ import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated, Personal
 import { DatabaseDescriptorV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { Action, Button, ErrorState, FlowSheet, Form, ModalCardFooterActions, Row, SelectionTiles, Stack, Text, TextField, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Action, Button, CodeBlock, ErrorState, FlowSheet, Form, ModalCardFooterActions, Row, SelectionTiles, Stack, Text, TextField, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { Checkbox, SavedSecretChoiceList, useSurfaceContext } from '@happier-dev/plugin-ui/components';
 import {
   projectPluginActionControlExecutionV1, projectPluginActionRejectionV1, usePluginHostApi, type PluginActionExecution,
@@ -392,15 +392,23 @@ export function SaveDatabaseForTeam({ target }: Readonly<{
 }
 
 /** The Team's read-only login is a shared Saved Secret; its owner retires it there. */
-function TeamLoginRetirement({ sharedSecretRef, stillAccepted = false, onFailure }: Readonly<{
+function TeamLoginRetirement({ sharedSecretRef, stillAccepted = false, removed, onFailure }: Readonly<{
   sharedSecretRef: string;
   /** The database could not be reached to disable the login, so it still works until it is retired. */
   stillAccepted?: boolean;
+  /** The connection is gone too, so only the database itself can end the login. */
+  removed?: Readonly<{ statement?: string }>;
   onFailure(execution: PluginActionExecution): void;
 }>) {
   const t = usePluginTranslation();
   const host = usePluginHostApi();
   return <Stack gap="small" align="flex-start">
+    {removed ? <Text tone="warning" value={t('plugins.database.connect.removedLoginWorks',
+      'The connection is removed, but the Team’s read-only login still works in the database.')} /> : null}
+    {removed?.statement ? <>
+      <Text value={t('plugins.database.connect.endLoginStatement', 'To end it, run this in the database with a login that may change roles:')} />
+      <CodeBlock code={removed.statement} language="sql" copyLabel={t('plugins.database.connect.copyStatement', 'Copy statement')} />
+    </> : null}
     {stillAccepted ? <Text variant="meta" tone="warning"
       value={t('plugins.database.failure.database_team_login_not_disabled',
         'The Team’s read-only login still works in the database. Stop sharing again once the database is reachable.')} /> : null}
@@ -425,7 +433,7 @@ export function DatabaseForget({ target, onForgot }: Readonly<{
     { secretId: string; name: string; updatedAt: number } | { sharedSecretRef: string } | null
   >();
   const [teamLogin, setTeamLogin] = React.useState<string | null>(null);
-  const [stillAccepted, setStillAccepted] = React.useState<string | null>(null);
+  const [stillAccepted, setStillAccepted] = React.useState<{ sharedSecretRef: string; statement?: string } | null>(null);
   const privateSecret = secret && 'secretId' in secret ? secret : undefined;
   const [deleteSecret, setDeleteSecret] = React.useState(false);
   const [removed, setRemoved] = React.useState(false);
@@ -474,10 +482,15 @@ export function DatabaseForget({ target, onForgot }: Readonly<{
   };
   const title = t('plugins.database.connect.remove', 'Remove connection');
   const content = stillAccepted ? <>
-    <TeamLoginRetirement sharedSecretRef={stillAccepted} stillAccepted onFailure={setExecution} />
+    <TeamLoginRetirement sharedSecretRef={stillAccepted.sharedSecretRef} removed={stillAccepted} onFailure={setExecution} />
     <Action.Failure execution={execution} />
     <ModalCardFooterActions>
-      <Button title={t('plugins.database.done', 'Done')} variant="primary" onPress={onForgot} />
+      <Button title={t('plugins.database.done', 'Done')} variant="primary" onPress={() => {
+        if (!privateSecret || !deleteSecret) return onForgot();
+        // The person also asked to delete their own Saved Secret; that step comes next.
+        setStillAccepted(null);
+        setRemoved(true);
+      }} />
     </ModalCardFooterActions>
   </> : removed && privateSecret ? <>
     <Action.Failure execution={execution} />
@@ -517,7 +530,7 @@ export function DatabaseForget({ target, onForgot }: Readonly<{
           if (!forgotten?.success) return;
           // A Team login the database still accepts keeps this sheet open, so its retirement stays in reach.
           if (forgotten.data.teamLogin?.status === 'not_disabled' && forgotten.data.sharedSecretRef) {
-            setStillAccepted(forgotten.data.sharedSecretRef);
+            setStillAccepted({ sharedSecretRef: forgotten.data.sharedSecretRef, statement: forgotten.data.teamLogin.statement });
             return;
           }
           if (privateSecret && deleteSecret) setRemoved(true);

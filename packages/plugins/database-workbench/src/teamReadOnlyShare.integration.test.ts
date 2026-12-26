@@ -11,7 +11,7 @@ import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage'
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { parseDatabaseConnectionUrl } from '@happier-dev/databases';
-import { databaseActionLocalIdV1, DATABASE_TARGETS_FORGET_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { databaseActionLocalIdV1, DATABASE_TARGETS_FORGET_ACTION_ID_V1, type DatabaseTargetsForgetResultV1 } from '@happier-dev/database-protocol';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import {
   createWorkbenchAccountCollectionFixture,
@@ -511,7 +511,7 @@ describe('read-only Team sharing enforced by the database', () => {
       const original = world.secrets.get(savedSecretRef)!;
       world.secrets.set(savedSecretRef, { ...original, value: ownerUrl.replace(encodeURIComponent(directory), encodeURIComponent(join(directory, 'missing'))) });
       expect(await kit.invokeAction(DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1, { target: ref }, owner)).toEqual({
-        ok: true, sharedSecretRef: teamRef, teamLogin: { status: 'not_disabled', code: 'database_team_login_not_disabled' },
+        ok: true, sharedSecretRef: teamRef, teamLogin: { status: 'not_disabled', code: 'database_team_login_not_disabled', statement: expect.any(String) },
       });
       // Members lose the connection at once; the login stays attached so a later Unshare or Remove can retire it.
       expect(world.grants.get(ref.connectionId)?.size ?? 0).toBe(0);
@@ -531,10 +531,23 @@ describe('read-only Team sharing enforced by the database', () => {
       const secondRef = (await world.owner.get(second.ref.connectionId))!.value.teamReadSecretRef!;
       const secondOwner = world.secrets.get(second.savedSecretRef)!;
       world.secrets.set(second.savedSecretRef, { ...secondOwner, value: ownerUrl.replace(encodeURIComponent(directory), encodeURIComponent(join(directory, 'missing'))) });
-      expect(await kit.invokeAction(forget, { target: { kind: 'connection', ...second.ref } }, owner)).toEqual({
-        ok: true, sharedSecretRef: secondRef, teamLogin: { status: 'not_disabled', code: 'database_team_login_not_disabled' },
+      const secondLogin = world.secrets.get(secondRef)!.value;
+      const removed = await kit.invokeAction(forget, { target: { kind: 'connection', ...second.ref } }, owner) as DatabaseTargetsForgetResultV1;
+      expect(removed).toEqual({
+        ok: true, sharedSecretRef: secondRef, teamLogin: { status: 'not_disabled', code: 'database_team_login_not_disabled', statement: expect.any(String) },
       });
+      expect(JSON.stringify(removed)).not.toContain(parseDatabaseConnectionUrl(secondLogin).password);
       expect(await world.owner.get(second.ref.connectionId)).toBeNull();
+      // Nothing in Happier can end that login now; the statement the person is given does.
+      await expect(loginWorks(secondLogin)).resolves.toBe(true);
+      const { teamLogin: left } = removed;
+      if (left?.status !== 'not_disabled' || !left.statement) throw new Error('Expected the statement that ends the login');
+      const database = await openDatabaseConnection({ databaseEngines: computerOwnerEngines, connectionString: ownerUrl, access: 'write' });
+      try {
+        expect(await database.execute({ operation: 'statement.run', target: { kind: 'connection', ownerAccountId: 'owner', connectionId: 'setup' },
+          mode: 'write', executionMode: 'transaction', statements: [{ sql: left.statement, parameters: [] }] })).toMatchObject({ ok: true });
+      } finally { await database.close(); }
+      await expect(loginWorks(secondLogin)).resolves.toBe(false);
     } finally {
       await kit.dispose();
     }

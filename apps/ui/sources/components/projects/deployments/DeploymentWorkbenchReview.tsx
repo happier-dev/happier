@@ -28,6 +28,7 @@ import { useDeploymentEnvironmentRecord } from './useDeploymentReads';
 type BackupTarget = Parameters<NonNullable<HostDatabaseWorkbench['renderProductionBackup']>>[0];
 type WriteSetup = Parameters<NonNullable<HostDatabaseWorkbench['renderWriteSetup']>>[0];
 type ProviderReadSetup = Parameters<NonNullable<HostDatabaseWorkbench['renderProviderReadSetup']>>[0];
+type ReadAccessSetup = Parameters<NonNullable<HostDatabaseWorkbench['renderReadAccessSetup']>>[0];
 type ManagedWriteTarget = Pick<Extract<WriteSetup['target'], { kind: 'managed_deployment' }>, 'kind' | 'environment' | 'targetLinkId'>;
 type Binding = Extract<EnvironmentSecretBindingV1, { purpose: 'dataRole' }>;
 type SecretSource = NonNullable<Binding['source']>;
@@ -90,6 +91,14 @@ export function DeploymentWorkbenchProductionBackup({ target, scope }: Readonly<
         {record.snapshot.status === 'unavailable' ? <ErrorState layout="line" kind="unavailable"
             title={unavailable} details={record.snapshot.failure?.code} /> : null}
     </Stack>;
+}
+
+/** Creating or attaching the read-only login changes the Environment's bindings, so only who may do that is offered it. */
+export function DeploymentWorkbenchReadAccessSetup({ target, setup, askManager, scope }:
+    ReadAccessSetup & Readonly<{ scope: DeploymentWorkbenchPresentationScope }>) {
+    const { detail, record } = useReviewEnvironment(target, scope);
+    if (!detail) return record.snapshot.status === 'unavailable' ? setup : null;
+    return detail.environment.capabilities.manageBindings ? setup : askManager;
 }
 
 /** Switch only this target’s read binding. The Environment Action owns permission, approval and revision. */
