@@ -1274,6 +1274,17 @@ it.each(['save the draft', 'delete after Undo', 'conflicting layer order', 'open
     return;
   }
   expect(repoHeadline(studio.root).textContent).toBe('External edit');
+  if (recovery === 'save the draft') {
+    expect(button(studio.root, 'Undo').disabled).toBe(false);
+    const secondRefresh = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+    observeRead = secondRefresh.resolve;
+    await act(async () => {
+      button(studio.root, 'Refresh checkout').click();
+      const { result } = await secondRefresh.promise;
+      await expect(result).resolves.toMatchObject({ title: 'Checkout Work' });
+    });
+    expect(repoHeadline(studio.root).textContent).toBe('External edit');
+  }
   const afterRefresh = pending;
   await act(async () => button(studio.root, 'Undo').click());
   expect(repoHeadline(studio.root).textContent).toBe('Unsaved draft');

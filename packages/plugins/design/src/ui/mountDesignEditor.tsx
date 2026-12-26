@@ -2689,8 +2689,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!root || input.signal.aborted || (!recovering && repo.failure)) return;
       const current = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal);
       if (!root || input.signal.aborted) return;
-      const previous = restoredCheckoutDraft()?.checkoutRefresh.previous ?? committed;
-      const draft = previous && (recovering || restoredCheckoutDraft()) && work !== committed ? { work, media, previous } : undefined;
+      const restoredDraft = restoredCheckoutDraft();
+      const previous = restoredDraft?.checkoutRefresh.previous ?? committed;
+      const availableDraft = layerHistory.peek('undo');
+      const draft = previous && (recovering || restoredDraft) && work !== committed
+        ? { work, media, previous }
+        : availableDraft && 'checkoutRefresh' in availableDraft ? availableDraft.checkoutRefresh : undefined;
       installRepoWork(current);
       work = current.work;
       if (draft) layerHistory.record({ checkoutRefresh: draft });
