@@ -517,9 +517,9 @@ export function createFolderArrivalEventSourceAdapter(
             }
             const missedFiles = nextFiles !== null && [...nextFiles].some(([name, file]) =>
                 isNewFolderFile(Object.hasOwn(stored.files, name) ? stored.files[name] : undefined, file));
-            const status = watcherDegraded
-                ? { state: 'attention' as const, code: 'watcher_error' }
-                : missedFiles ? { state: 'attention' as const, code: 'observation_gap' } : undefined;
+            const status = missedFiles
+                ? { state: 'attention' as const, code: 'observation_gap' }
+                : watcherDegraded ? { state: 'attention' as const, code: 'watcher_error' } : undefined;
             const observations: PluginEventObservationV1[] = [];
             let subjectContexts: PluginEventObservationV1['subjectContexts'];
             const committedSettled = newlyAttached ? [] : Array.from(state.settledQueue.entries());

@@ -521,6 +521,19 @@ describe('settled machine-local folder file-arrival observer', () => {
             });
             expect(afterError.status).toEqual({ state: 'attention', code: 'watcher_error' });
             expect(afterError.observations).toHaveLength(0);
+
+            capturedWatcher!.emit('error', new Error('watch failed again'));
+            await writeFile(join(dir, 'missed.pdf'), 'arrived between watcher handles');
+            const args = { context, definition: def, definitions: [def], source: decoded, isCurrent: async () => true };
+            const recovered = await adapter.observe(args);
+            expect(recovered.status).toEqual({ state: 'attention', code: 'observation_gap' });
+            expect(recovered.observations).toEqual([]);
+            expect(recovered.checkpoint?.value.files).toHaveProperty(['missed.pdf']);
+            await adapter.save({ ...args, checkpoint: recovered.checkpoint! });
+
+            const resumed = await adapter.observe(args);
+            expect(resumed.status).toBeUndefined();
+            expect(resumed.observations).toEqual([]);
         } finally {
             sub.dispose();
         }
