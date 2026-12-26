@@ -20,10 +20,12 @@ async function readCatalogPage(input: Readonly<{
   signal?: AbortSignal;
 }>): Promise<unknown> {
   let raw: unknown;
-  try { raw = await input.homeDomainAction(input.request); }
-  catch (error) {
-    input.signal?.throwIfAborted();
+  try {
+    raw = await input.homeDomainAction(input.request);
+  } catch (error) {
     throw projectTeamCredentialLaunchFailure(error, input.phase, 'provider_catalog_unavailable');
+  } finally {
+    input.signal?.throwIfAborted();
   }
   if (raw && typeof raw === 'object' && (('ok' in raw && raw.ok === false) || 'error' in raw)) {
     const homeCode = parseActionExecuteFailure(raw)?.errorCode

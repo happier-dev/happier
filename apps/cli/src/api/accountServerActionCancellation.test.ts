@@ -61,7 +61,7 @@ it('cancels a stalled Team catalog through its containing spawn operation', asyn
     const resolve = createSpawnConnectedServicesTeamResourceCatalogResolver({ homeDomainAction, serverId: 'home', accountId: 'account' });
     const input = { teamIds: ['team'], signal: controller.signal };
     const pending = resolve(input);
-    expect(await expectCancellation(pending, home.accepted, controller)).toBeNull();
+    await expect(expectCancellation(pending, home.accepted, controller)).rejects.toMatchObject({ name: 'AbortError' });
   });
 });
 
@@ -89,7 +89,7 @@ it('cancels a background Team reconciliation when its containing daemon lifetime
     const input = { shareAdmission: plainShareAdmission(), token: 'test-token', accountId: 'account', homeDomainAction, signal: controller.signal,
       establishedRuntimeOwner: { readMaterialSnapshot: unused }, listAccounts: unused, readGroup: unused, resolveProviderSource: unused };
     const reconciler = createDaemonTeamCredentialDirectMaterialReconciler(input);
-    expect(await expectCancellation(reconciler.reconcile(), home.accepted, controller))
-      .toEqual({ prepared: 0, remaining: 0, failures: [] });
+    await expect(expectCancellation(reconciler.reconcile(), home.accepted, controller))
+      .rejects.toMatchObject({ name: 'AbortError' });
   });
 });
