@@ -46,8 +46,6 @@ export function useAddressedWorkspaceRefResolutionById(workspaceRefId: string, s
     const { result: addressed, retry } = useAddressedProjectCheckoutCensus(binding);
     return React.useMemo(() => {
         if (!foreignHome) return local;
-        // The current Home's rows may keep a checkout of another Home; that they lack one proves nothing about it.
-        if (!binding && credential.kind !== 'resolving' && local.kind !== 'missing') return local;
         if (!binding && credential.kind !== 'resolving' && credential.kind !== 'bound') {
             return { kind: 'homeUnbound', serverId: foreignHome, resolution: credential };
         }
