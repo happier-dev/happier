@@ -1,3 +1,6 @@
+import axios from 'axios';
+import * as persistence from '../../src/persistence';
+import { clearActiveAccountSettingsSnapshot } from '../../src/settings/accountSettings/activeAccountSettingsSnapshot';
 import {
   PluginBackendExternalSessionSourceDeclarationV1Schema,
   PluginBackendExternalSessionSourceInstanceV1Schema,
@@ -61,7 +64,7 @@ import { createRuntimeProviderServices } from '../../src/providers/probe/runtime
 import { createProviderProbeHttpClient, type ProviderProbeTransportRequest } from '../../src/providers/probe/client';
 import { parseOpenRouterKeyUsage, parseOpenRouterCredits } from '../../../../packages/plugins/openrouter/src/provider/usage/parsers';
 import { resolveAccountSettingsScopeKeyForToken } from '../../src/settings/accountSettings/accountSettingsScopeKey';
-import { encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { homeSavedSecretFixture, publishHomeSavedSecrets } from '../../src/settings/secrets/savedSecretCatalog.testkit';
 
 const generatorSource = readFileSync(new URL('./generateBundledPluginEntries.ts', import.meta.url), 'utf8');
 const registryRendererSource = readFileSync(new URL('./bundledPlugins/registry.ts', import.meta.url), 'utf8');
@@ -1253,9 +1256,10 @@ describe('CLI bundled plugin registry projection', () => {
         async setDefault() { throw new Error('No model default mutation expected'); },
       }) });
       const context = { surface: 'ui' as const, bypassApprovals: true };
+      const secret = homeSavedSecretFixture({ resourceId: 'ss_dummy', value: 'dummy-openrouter-key', name: 'Dummy OpenRouter key' });
       expect(await executor.execute('providers.connections.create_contribution', {
         action: 'createContribution', connectionId: 'pc_ui_openrouter', contributionKey,
-        displayName: null, savedSecretId: 'ss_dummy', enable: false,
+        displayName: null, savedSecretId: secret.ref, enable: false,
       }, context)).toMatchObject({ ok: true });
       const enable = () => executor.execute('providers.connections.enabled.set', {
         action: 'setEnabled', connectionId: 'pc_ui_openrouter', scope: 'account', enabled: true,
@@ -1283,13 +1287,11 @@ describe('CLI bundled plugin registry projection', () => {
       expect(admit()).toMatchObject({ status: 'resolved', record: { authorization: { authorized: true, grantKind: 'account' } } });
       expect(readUiDeclarations()[0]?.definition.usageSources).toEqual(definition.usageSources);
       const requests: ProviderProbeTransportRequest[] = [];
-      const settingsKey = new Uint8Array(32).fill(7);
       const snapshot = { source: 'cache' as const,
-        settings: AccountSettingsSchema.parse({ secrets: [{ id: 'ss_dummy', name: 'Dummy OpenRouter key', kind: 'apiKey',
-          encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1('dummy-openrouter-key',
-            settingsKey, length => new Uint8Array(length).fill(5)) } }] }),
+        settings: AccountSettingsSchema.parse({}),
+        savedSecretResources: [secret.resource], savedSecretCatalogState: 'ready' as const,
         providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog },
-        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [settingsKey],
+        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
         scopeKey: resolveAccountSettingsScopeKeyForToken('openrouter-fixture-account'),
       };
       const services = createRuntimeProviderServices({ machineId: 'machine-a', happyHomeDir: join(repoRoot, 'runtime'),
@@ -1302,7 +1304,18 @@ describe('CLI bundled plugin registry projection', () => {
           isCurrent: () => true, parsersByFormat: { 'openrouter-key-usage': parseOpenRouterKeyUsage,
             'openrouter-account-credits': parseOpenRouterCredits } }),
       });
-      const usage = await services.refreshUsage({ connectionId: 'pc_ui_openrouter', machineId: 'machine-a' });
+      const usage = await (async () => {
+        const get = vi.spyOn(axios, 'get');
+        const readStoredCredentials = vi.spyOn(persistence, 'readStoredCredentials');
+        try {
+          publishHomeSavedSecrets({ token: 'openrouter-fixture-account', snapshot, secrets: [secret] });
+          return await services.refreshUsage({ connectionId: 'pc_ui_openrouter', machineId: 'machine-a' });
+        } finally {
+          clearActiveAccountSettingsSnapshot();
+          readStoredCredentials.mockRestore();
+          get.mockRestore();
+        }
+      })();
       expect(usage, JSON.stringify(usage)).toMatchObject({ status: 'success', sources: [
         { sourceId: 'key-usage', status: 'error', error: { code: 'provider_endpoint_unauthorized' } },
         { sourceId: 'account-credits', status: 'not_configured' },

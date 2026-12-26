@@ -81,7 +81,7 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
     sourceCompose?: Readonly<{ document: string; services: readonly string[] }>;
     bakeFailure?: 'unsupportedPlatform' | 'execFormat' | 'buildFailed';
     bakeFailurePlatform?: string;
-    failureOutput?: Readonly<{ command: 'bake' | 'compose' | 'candidate-config' | 'compose-version' | 'imagetools' | 'info'; exitCode?: number; stdout?: string; stderr?: string }>;
+    failureOutput?: Readonly<{ command: 'bake' | 'compose' | 'candidate-config' | 'compose-version' | 'imagetools' | 'info'; exitCode?: number; stdout?: string; stderr?: string; imageReference?: string }>;
     prebuiltContainerd?: 'unchanged' | 'changed' | 'movesAfterLookup';
     effectivePlatforms?: boolean;
     preapprovalArmOnly?: boolean;
@@ -446,7 +446,8 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
                     return { exitCode: 0, stdout: nativeBuildFixtureDigest(railpackFrontend) };
                 }
                 await assertRegistryOnly(request);
-                if (options?.failureOutput?.command === 'imagetools' && request.args[2] === 'inspect') {
+                if (options?.failureOutput?.command === 'imagetools' && request.args[2] === 'inspect'
+                    && (!options.failureOutput.imageReference || request.args.at(-1) === options.failureOutput.imageReference)) {
                     return { exitCode: 1, stdout: options.failureOutput.stdout ?? '', stderr: options.failureOutput.stderr ?? '' };
                 }
                 if (options?.publication && request.args[2] === 'create') {

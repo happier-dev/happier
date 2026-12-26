@@ -37,7 +37,7 @@ describe('bundled Machine prerequisite repair parity', () => {
         .map(plugin => ({ ...plugin, manifest: normalizePluginManifestV2(manifests.find(manifest => manifest.id === plugin.pluginId)!) })),
       diagnosticsByPluginId: {},
     }, provenance: 'first_party' }));
-    const executeClientAction = vi.fn(async () => ({ ok: true as const, result: { url: 'https://installation.example.test/' } }));
+    const executeClientAction = vi.fn(async () => ({ ok: true as const, result: null }));
     const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
       contributes, pluginIds: manifests.map(manifest => manifest.id), executeClientAction,
       resolveCurrentMachineId: () => 'repair-machine',
@@ -52,9 +52,13 @@ describe('bundled Machine prerequisite repair parity', () => {
       }) });
       const invoke = (pluginId: string, localId: string, input: Record<string, unknown> = {}) =>
         executor.execute('action.invoke', { action: { pluginId, localId }, input }, { surface, actionsSettings });
-      // This one opens the installation guide on the person's own screen, so only the App offers it.
-      await expect(invoke(DEVCONTAINER_PLUGIN.manifest.id, 'runtime-install-docs', { runtime: 'docker' }))
-        .resolves.toMatchObject({ ok: false, errorCode: 'plugin_action_unavailable' });
+      const docs = invoke(DEVCONTAINER_PLUGIN.manifest.id, 'runtime-install-docs', { runtime: 'docker' });
+      if (surface === 'agent') {
+        // On this surface the Agent can ask the App to open the installation guide.
+        await expect(docs).resolves.toMatchObject({ ok: true, result: null });
+      } else {
+        await expect(docs).resolves.toMatchObject({ ok: false, errorCode: 'plugin_action_unavailable' });
+      }
       for (const [pluginId, localId] of [
         [DEVCONTAINER_PLUGIN.manifest.id, 'install-cli'], [CRABBOX_PLUGIN.manifest.id, 'install'],
         [DOCKER_SANDBOXES_PLUGIN.manifest.id, 'install-runtime'],
@@ -69,7 +73,7 @@ describe('bundled Machine prerequisite repair parity', () => {
       }
       await expect(invoke(DOCKER_SANDBOXES_PLUGIN.manifest.id, 'install-docs'))
         .resolves.toMatchObject({ ok: false, errorCode: 'contributed_action_unavailable' });
-      expect(executeClientAction).not.toHaveBeenCalled();
+      expect(executeClientAction).toHaveBeenCalledTimes(surface === 'agent' ? 1 : 0);
     } finally { await fixture.dispose(); }
   });
 });
