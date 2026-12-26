@@ -3,6 +3,7 @@ import { performance } from 'node:perf_hooks';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import type { SecretReferenceOverlayV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { isRpcError } from '@happier-dev/protocol/rpcErrors';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 
@@ -195,13 +196,15 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
         if (!owner) {
             const installedAccount = !ingress.requesterSessionBootstrap && !ingress.callerInputAuthorization && !ingress.machineAdmission;
             const runtime = await observe('runtime_resolution', () => installedAccount
-                ? input.resolveInstalledAccountRuntime?.(signal) ?? Promise.resolve(null) : input.resolveRuntime(ingress));
+                ? input.resolveInstalledAccountRuntime?.(signal) ?? Promise.resolve(null) : input.resolveRuntime(ingress)).catch((error: unknown) => {
+                // The runtime builder's custody refusal (a grantee without requester custody) keeps its own code.
+                if (!isRpcError(error)) throw error;
+                return unavailable(error.rpcErrorCode, 'finite_runtime_unavailable');
+            });
             await assertCurrent();
-            // The runtime builder's custody refusal (a grantee without requester custody) keeps its own code.
             if (!runtime) return installedAccount
                 ? unavailable('project_requester_credentials_unavailable', 'ingress_missing')
-                : unavailable((await import('@/workspaces/projectSetup/projectFiniteAction')).readProjectFiniteIngressRefusal(ingress)?.errorCode
-                    ?? 'project_finite_execution_unavailable', 'finite_runtime_unavailable');
+                : unavailable('project_finite_execution_unavailable', 'finite_runtime_unavailable');
             accountId = runtime.accountId;
             const session = ingress.requesterSessionBootstrap;
             const requesterAccount = runtime.accountAuthorization

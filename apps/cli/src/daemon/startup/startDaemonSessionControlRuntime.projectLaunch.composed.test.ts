@@ -1690,7 +1690,7 @@ it('reports the same Project setup readiness through Account, agent and MCP ingr
   }
   expect(refusals).toEqual([
     { scenario: 'foreign', ok: false, errorCode: 'project_requester_credentials_unavailable', failureCause: {
-      phase: 'dispatch', errorClass: 'Error', errorCode: 'project_requester_credentials_unavailable', httpStatus: null } },
+      phase: 'dispatch', errorClass: 'RpcError', errorCode: 'project_requester_credentials_unavailable', httpStatus: null } },
     { scenario: 'missing', setupReadiness: { kind: 'unknown', code: 'project_setup_requester_review_unavailable' } },
     { scenario: 'retired', ok: false, errorCode: 'machine_admission_changed', failureCause: undefined },
   ]);
