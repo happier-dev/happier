@@ -4,7 +4,7 @@ import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockSession, createPlainSessionFixture, createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
-import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, createSessionTranscriptHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import { decodeBase64, decrypt, encodeBase64, encrypt } from '../encryption';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -17,6 +17,7 @@ import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetad
 import { applyStartupMetadataUpdateToSession, buildModelOverride } from '@/agent/runtime/startupMetadataUpdate';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import type { RuntimeTurnOperations } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { TerminalHostHandle } from '@happier-dev/agents';
 import { HOST_SESSION_RUNTIME_PLAN_KIND, type HostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
 import { withHostSessionRuntimeIdentityPublication } from '@/agent/runtime/identity/publication/withHostSession';
@@ -50,6 +51,8 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
     patchSessionMetadataEnvelopeTuple: patchSessionMetadataEnvelopeTupleMock,
 }));
 
+import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
+import { createSessionScopedSocketConnection } from './sockets';
 import { ApiSessionClient } from './sessionClient';
 import { logger } from '@/ui/logger';
 
@@ -97,6 +100,7 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
         await Promise.allSettled([...clients].map((client) => client.close()));
         clients.clear();
         vi.restoreAllMocks();
+        vi.unstubAllGlobals();
     });
 
     function createSharedEditorClient() {
@@ -127,12 +131,24 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
         patchSessionMetadataEnvelopeTupleMock.mockResolvedValue({ success: true, metadataLayoutVersion: 1,
             sharedMetadata: { version: 5 }, agentState: { version: 3 } });
         const home = createSessionRuntimeActivityHomeStub({ machineId: 'machine-1' });
-        mockIo.mockImplementation(() => createApiSessionSocketStub({ connected: true,
-            emitWithAck: (event, payload) => home.answer(event, payload) ?? { result: 'success' } }));
-        const features = FeaturesResponseSchema.parse({ features: {},
-            capabilities: { session: { publisherAuthority: { protocolVersion: 1 } } } });
-        const client = createTestApiSessionClient(ApiSessionClient, credentials.token, session, {
+        const transcript = createSessionTranscriptHomeStub();
+        mockIo.mockImplementation(() => createApiSessionSocketStub({
+            emitWithAck: (event, payload) => home.answer(event, payload) ?? transcript.answer(event, payload) ?? { result: 'success' } }));
+        const features = FeaturesResponseSchema.parse({
+            features: { sharing: { pendingQueueV2: { enabled: true } } },
+            capabilities: { session: { runtimeActivity: { protocolVersion: 2 },
+                pendingInput: { protocolVersion: 3 }, publisherAuthority: { protocolVersion: 1 } } },
+        });
+        const serverUrl = 'https://shared-editor.example.test';
+        vi.stubGlobal('fetch', vi.fn(async () => Response.json(features)));
+        const client = new ApiSessionClient(credentials.token, session, {
             localMachineId: 'machine-1',
+            initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({
+                sessionId: session.id, agentRuntimeApplicability: 'supported',
+            })],
+            transport: { serverId: 'shared-editor-home', serverUrl,
+                createSessionSocketTransport: ({ sessionId, machineId }) =>
+                    createSessionScopedSocketConnection({ token: credentials.token, serverUrl, sessionId, machineId }) },
             metadataAuthority: { kind: 'owner', credentials },
             getAccountEncryptionCurrentness: async () => createAccountEncryptionCurrentnessFixture(),
             getServerFeaturesSnapshot: () => ({ status: 'ready', features }),
@@ -307,6 +323,7 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
             getAccountEncryptionCurrentness: async () => createAccountEncryptionCurrentnessFixture(),
         });
         clients.add(client);
+        client.bindAgentStateRequestStore(new AgentStateRequestStore({ session: client, logPrefix: '[recovered-action-test]' }));
         await vi.waitFor(() => expect({
             actionStatus: client.getAgentStateSnapshot()?.completedRequests?.action?.status,
             errors: debug.mock.calls.filter(([message]) => String(message).includes('Failed to retire recovered')),
@@ -385,7 +402,17 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
         it('opens with its own resume details kept in this process', async () => {
             const session = createSharedEditorClient();
             const runtimeDescriptorV1 = { v: 1, agentId: 'claude', agent: { backendMode: 'native', configDir: '/tmp/claude' } } as const;
-            const operations = { subscribeRuntimeEvents: () => () => undefined };
+            const operations: RuntimeTurnOperations = {
+                beginTurnLifecycle: vi.fn(),
+                sendTurnPrompt: vi.fn(async () => undefined),
+                steerInFlightTurn: vi.fn(async () => undefined),
+                waitForTurnCompletion: vi.fn(async () => undefined),
+                subscribeRuntimeEvents: vi.fn(() => () => undefined),
+                cancelTurn: vi.fn(async () => undefined),
+                readSessionIdentity: vi.fn(() => ({ sessionId: null })),
+                updateSessionRuntimeConfig: vi.fn(async () => undefined),
+                resetOrDisposeRuntime: vi.fn(async () => undefined),
+            };
             const plan = withHostSessionRuntimeIdentityPublication({
                 plan: { kind: HOST_SESSION_RUNTIME_PLAN_KIND, agentId: 'claude', opts: {},
                     config: { createSessionRuntime: async () => ({ operations, runtimeDescriptorV1 }) },
@@ -479,7 +506,7 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
     });
 
     it('publishes restricted Action confirmation only in Session-DEK shared metadata', async () => {
-        fetchSessionByIdCompatMock.mockResolvedValue({
+        let persisted = {
             metadataLayoutVersion: 1,
             metadata: sharedMetadataCiphertext('Before'),
             metadataVersion: 4,
@@ -487,11 +514,22 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
             agentStateVersion: 2,
             encryptionMode: 'e2ee',
             dataEncryptionKey: null,
-        });
-        patchSessionMetadataEnvelopeTupleMock.mockResolvedValue({
-            success: true,
-            metadataLayoutVersion: 1,
-            sharedMetadata: { version: 5 },
+        };
+        fetchSessionByIdCompatMock.mockImplementation(async () => persisted);
+        patchSessionMetadataEnvelopeTupleMock.mockImplementation(async ({ patch }) => {
+            const validated = SessionMetadataTuplePatchV1Schema.parse(patch);
+            if (validated.mode !== 'shared_editor') throw new Error('Expected a shared editor metadata patch');
+            expect(validated.sharedMetadata.expectedVersion).toBe(persisted.metadataVersion);
+            persisted = {
+                ...persisted,
+                metadata: validated.sharedMetadata.ciphertext,
+                metadataVersion: persisted.metadataVersion + 1,
+            };
+            return {
+                success: true,
+                metadataLayoutVersion: 1,
+                sharedMetadata: { version: persisted.metadataVersion },
+            };
         });
         const client = createTestApiSessionClient(ApiSessionClient, 'runtime-token', createLayout1Session(), {
             metadataAuthority: { kind: 'shared_editor' },
@@ -534,11 +572,7 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
             SESSION_KEY,
             'legacy',
             decodeBase64(request.patch.sharedMetadata.ciphertext),
-        )).toMatchObject({
-            actionConfirmationsV1: {
-                requests: expect.objectContaining({}),
-            },
-        });
+        )).toHaveProperty('actionConfirmationsV1.requests');
         const actionState = (client.getMetadataSnapshot() as Record<string, unknown>)
             .actionConfirmationsV1 as { requests: Record<string, { turnId: string }> };
         const requestId = Object.keys(actionState.requests)[0];
@@ -577,7 +611,7 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
         expect(readStoredCredentialsMock).not.toHaveBeenCalled();
     });
 
-    it('still opens the Account-wide user-scoped socket under owner authority', () => {
+    it('opens the Account-wide user-scoped socket on demand under owner authority', async () => {
         const client = createTestApiSessionClient(ApiSessionClient, 'owner-token', createLayout1Session(), {
             metadataAuthority: {
                 kind: 'owner',
@@ -586,9 +620,10 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
         });
         clients.add(client);
 
-        const clientTypes = mockIo.mock.calls.map(
-            ([, options]) => (options as { auth?: { clientType?: string } } | undefined)?.auth?.clientType,
-        );
-        expect(clientTypes).toContain('user-scoped');
+        client.onUserMessage(() => {});
+        await vi.waitFor(() => {
+            const clientTypes = mockIo.mock.calls.map(([, options]) => options?.auth?.clientType);
+            expect(clientTypes).toContain('user-scoped');
+        });
     });
 });

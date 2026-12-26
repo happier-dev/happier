@@ -945,8 +945,12 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     bindAgentStateRequestStore(store: AgentStateRequestStore): void {
-        if (this.agentStateRequestStore) store.adoptAppliedCompletions(this.agentStateRequestStore);
+        const previousStore = this.agentStateRequestStore;
+        if (previousStore) store.adoptAppliedCompletions(previousStore);
         this.agentStateRequestStore = store;
+        if (previousStore === null && this.hasOwnerMetadataAuthority()) {
+            this.recoverSessionActionConfirmations(store);
+        }
         if (!this.questionAnswerDeliveryRegistered) {
             registerSessionQuestionAnswerDelivery({ store, sessionId: this.sessionId,
                 serverUrl: this.transport.serverUrl, readCredentials: () => this.readSessionPersonCredentials(),
@@ -2532,22 +2536,23 @@ export class ApiSessionClient extends EventEmitter {
         });
         // The supervisor publishes a failed construction to Session waiters.
         void this.sessionConnectionSupervisor.start().catch(() => undefined);
-        // A recovered request has no in-process Action continuation. Retire it
-        // during owner startup, even if the user never invokes another Action.
-        const recoveredActionStore = this.hasOwnerMetadataAuthority()
-            ? this.agentStateRequestStore
-            : this.getOrCreateScopedSessionActionConfirmationRequestStore();
-        if (recoveredActionStore?.listOutstandingRequests().some((request) => request.source === HAPPIER_ACTION_REQUEST_SOURCE)) {
-            this.sessionActionConfirmationRecovery = retireRecoveredSessionActionConfirmations(recoveredActionStore);
-            void this.sessionActionConfirmationRecovery?.catch((error) => {
-                logger.debug('[API] Failed to retire recovered Action confirmations', {
-                    error: serializeAxiosErrorForLog(error),
-                });
-            });
+        if (!this.hasOwnerMetadataAuthority()) {
+            this.recoverSessionActionConfirmations(this.getOrCreateScopedSessionActionConfirmationRequestStore());
         }
         if (options.onSessionFollowInvalidated && options.installSessionFollowWakeReceiver) {
             this.disposeSessionFollowWakeReceiver = options.installSessionFollowWakeReceiver();
         }
+    }
+
+    private recoverSessionActionConfirmations(store: AgentStateRequestStore | null): void {
+        // Recovered requests have no in-process Action continuation.
+        if (!store?.listOutstandingRequests().some((request) => request.source === HAPPIER_ACTION_REQUEST_SOURCE)) return;
+        this.sessionActionConfirmationRecovery = retireRecoveredSessionActionConfirmations(store);
+        void this.sessionActionConfirmationRecovery.catch((error) => {
+            logger.debug('[API] Failed to retire recovered Action confirmations', {
+                error: serializeAxiosErrorForLog(error),
+            });
+        });
     }
 
     /** The Account socket already pushes identity changes; snapshot reads share its one fresh read. */
