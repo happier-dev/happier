@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { StyleSheet } from 'react-native-unistyles';
 import { CollectionCellText, HostCollection as Collection, resolveHappierCollectionTreeShown, useHappierCollection, type HappierCollectionKey, type HostCollectionProps } from '@happier-dev/plugin-ui';
@@ -44,7 +45,6 @@ import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/us
 import { t, usePreferredLanguage } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
-import { formatCachedDateTime } from '@/components/workflows/presentation/workflowDateFormatCache';
 import { WorkflowRunRowMark } from '@/components/workflows/presentation/WorkflowRunRowMark';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { readSessionListStartedByV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -186,7 +186,7 @@ export function SessionsLibrary() {
         const titleOf = (row: SessionsLibraryRow) => row.item.type === 'header' ? row.item.title : row.session ? getSessionName(row.session, row.item.serverId, { snapshotOnly: true })
             : row.item.type === 'workflow_run' ? runTitle(row.item)
             : t('sessionsList.sessionFallbackLabel');
-        const date = (timestamp: number | undefined) => timestamp ? formatCachedDateTime(timestamp, language, { dateStyle: 'short' }) : null;
+        const date = (timestamp: number | undefined) => timestamp ? formatWithCachedDateTimeFormatter(timestamp, undefined, { dateStyle: 'short' }) : null;
         return {
         title: titleOf,
         accessibilityLabel: titleOf,

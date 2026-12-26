@@ -56,7 +56,7 @@ import { StorageReadNotice } from './StorageReadNotice';
 import { useMachineStorageScan } from '@/sync/domains/machines/storage/useMachineStorageScan';
 import type { MachineStorageKey } from '@/sync/domains/machines/storage/machineRpc';
 import { useMachineStorageVolume } from '@/sync/domains/machines/storage/useMachineStorageCapacity';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
@@ -793,12 +793,12 @@ function ScanProgress(
               {progress.usedBytes === undefined
                 ? t('machineStorage.disk.progressMetaOpen', {
                     sized: formatMachineBytes(progress.sizedBytes, 'storage'),
-                    items: formatWithCachedNumberFormatter(progress.items, getPreferredLanguage()),
+                    items: formatWithCachedNumberFormatter(progress.items, undefined),
                   })
                 : t('machineStorage.disk.progressMeta', {
                     sized: formatMachineBytes(progress.sizedBytes, 'storage'),
                     used: formatMachineBytes(progress.usedBytes, 'storage'),
-                    items: formatWithCachedNumberFormatter(progress.items, getPreferredLanguage()),
+                    items: formatWithCachedNumberFormatter(progress.items, undefined),
                   })}
             </Text>
             <View style={styles.grow} />

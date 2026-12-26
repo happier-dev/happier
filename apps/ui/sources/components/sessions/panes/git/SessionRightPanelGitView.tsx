@@ -1,8 +1,8 @@
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { SCM_VISIBLE_FILES_REFRESH_INTERVAL_MS, SCM_VISIBLE_FILES_REFRESH_MAX_INTERVAL_MS } from '@/scm/scmStatusSync';
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { usePaneContentInsetPx } from '@/components/ui/lists/listPresentation';
-import { formatHappierAsOfTime } from '@happier-dev/plugin-ui/presentation';
 import { useSessionFilePaneNavigation } from '@/components/sessions/panes/useSessionFileDetailsOpener';
 import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 import * as React from 'react';
@@ -531,7 +531,7 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
             const segments: PaneHeaderLineSegment[] = facts.flatMap((fact): PaneHeaderLineSegment[] => {
                 switch (fact.kind) {
                     case 'branch': return [];
-                    case 'asOf': return [t('surfaceState.asOf', { time: formatHappierAsOfTime(fact.at) })];
+                    case 'asOf': return [t('surfaceState.asOf', { time: formatAsOfTime(fact.at) })];
                     case 'changed': return [t('sessionGitPane.header.changed', { count: formatExactCount(fact.count) })];
                     case 'clean': return [t('sessionGitPane.flow.header.noChanges')];
                     case 'toPush': return [t('sessionGitPane.header.toPush', { count: formatExactCount(fact.count) })];

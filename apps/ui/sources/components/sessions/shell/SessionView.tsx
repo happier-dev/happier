@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SessionComposerSeatContext, useSessionComposerSeat } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { useSessionManagedWakePresentation, type SessionManagedWakePresentation } from '@/components/sessions/pending/useSessionManagedWakePresentation';
@@ -845,7 +846,7 @@ const ExternalTranscriptLoadIssueBanner = React.memo(function ExternalTranscript
     // Only a saved Home has a name to give; an unknown profile would read as the product name.
     const homeLabel = useHomeDisplayLabel(homeProfile);
     const homeName = homeProfile ? homeLabel || null : null;
-    const language = usePreferredLanguage();
+    usePreferredLanguage();
     const router = useNewSessionEntryRouter();
     const needsNativeLocation = issue?.kind === 'authority_unavailable'
         && (issue.reason === 'native_source_not_recorded' || issue.reason === 'native_transcript_missing');
@@ -854,7 +855,7 @@ const ExternalTranscriptLoadIssueBanner = React.memo(function ExternalTranscript
         ? buildExternalSessionsAgentBrowseHref({ agent: browseAgent, agentId, machineId, serverId })
         : null;
     const cloudCopyLeftDate = needsNativeLocation && cloudCopyLeftAt !== undefined
-        ? new Date(cloudCopyLeftAt).toLocaleDateString(language, { year: 'numeric', month: 'long', day: 'numeric' })
+        ? formatWithCachedDateTimeFormatter(cloudCopyLeftAt, undefined, { year: 'numeric', month: 'long', day: 'numeric' })
         : null;
     // What is already on screen stays, and needs no explanation while its Session sleeps.
     const presented = issue && !(retainedTranscriptVisible && issue.kind === 'authority_unavailable' && issue.reason === 'session_asleep') ? presentTranscriptLoadIssue(issue, {

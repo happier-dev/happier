@@ -11,7 +11,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { resolveExecutionRunAgentMarkId, resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { useRunAnsweringEngine } from '@/components/sessions/runs/useRunAnsweringEngine';
 import { selectScmDiffSummaryProducerModel } from '@/sync/domains/scm/diffSummary/state';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { RunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
 
 import type { SessionScmReviewComparison } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
@@ -98,7 +98,7 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
     const offline = capturedComparison && machineReachability === 'unreachable' ? {
         machine: machineName,
         time: observedAtMs === null ? t('common.unavailable')
-            : formatWithCachedDateTimeFormatter(observedAtMs, getPreferredLanguage(), { dateStyle: 'medium', timeStyle: 'short' }),
+            : formatWithCachedDateTimeFormatter(observedAtMs, undefined, { dateStyle: 'medium', timeStyle: 'short' }),
     } : null;
     const boundStart = bound.onStart;
     const onStart = React.useCallback(() => boundStart(), [boundStart]);

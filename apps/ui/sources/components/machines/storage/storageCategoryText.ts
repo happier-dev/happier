@@ -1,7 +1,7 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { MachineStoragePolicyV1 } from '@happier-dev/protocol/storage/storageV1';
 
-import { formatCachedMachineDateTime } from '@/components/machines/machineDateFormatCache';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 
 import { isStorageCategoryPartial, readStorageCategoryFact, type StorageCategory } from './storageViewModel';
 
@@ -41,5 +41,5 @@ const STORAGE_DAY_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = { month: 'short',
 
 /** "Oct 17": a day as the Trash empties on it, in the reader's language. */
 export function formatStorageDay(at: number): string {
-    return formatCachedMachineDateTime(at, getPreferredLanguage(), STORAGE_DAY_FORMAT_OPTIONS);
+    return formatWithCachedDateTimeFormatter(at, undefined, STORAGE_DAY_FORMAT_OPTIONS);
 }

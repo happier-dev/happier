@@ -58,7 +58,7 @@ import { WorkspaceDestinationRow } from '@/components/appShell/workspace/Workspa
 import { SessionBotRowHoverCard, type SessionBotRowHoverFacts } from '@/components/sessions/bots/SessionBotRowHoverCard';
 import { useEntityComposerMention } from '@/components/ui/treeDragDrop/useEntityComposerMention';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { hasSessionListUnreadAttention } from '@/sync/domains/session/listing/sessionListBackgroundWorkAttention';
 import { Session } from '@/sync/domains/state/storageTypes';
 import { isSessionContentUnsettled } from '@/sync/domains/session/encryptedContentAvailability';
@@ -1456,7 +1456,7 @@ const SessionItemContent = React.memo(
         ].filter(Boolean).join('. ');
         const noteDate = noteSetAt === null ? null : new Date(noteSetAt);
         const noteTimeLabel = noteDate && Number.isFinite(noteDate.getTime())
-            ? t('status.updatedAtTime', { time: formatWithCachedDateTimeFormatter(noteDate, getPreferredLanguage(), {
+            ? t('status.updatedAtTime', { time: formatWithCachedDateTimeFormatter(noteDate, undefined, {
                 year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
             }) }) : null;
         const homeQualifier = showServerBadge ? serverName : undefined;

@@ -19,7 +19,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useMachineStorageItems } from '@/sync/domains/machines/storage/useMachineStorageItems';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 
 import {
   MachineWidgetSectionLabel,
@@ -166,7 +166,7 @@ function MachineWorktreesWidgetBody(
     );
   }
   const number = (value: number) =>
-    formatWithCachedNumberFormatter(value, getPreferredLanguage());
+    formatWithCachedNumberFormatter(value, undefined);
   const hero = (
     <View testID={`${props.testID}.hero`} style={styles.hero}>
       <View style={styles.valueRow}>

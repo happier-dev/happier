@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { resolveSessionReminderPresetRule } from '@/sync/domains/session/organization/sessionReminderPreset';
 
 export const SESSION_ATTENTION_REMINDER_MENU_ID = 'attention-reminder';
@@ -48,41 +49,14 @@ export function resolveSessionAttentionReminderSelection(
     return null;
 }
 
-let cachedReminderDateTimeFormatCtor: typeof Intl.DateTimeFormat | null = null;
-let cachedSameYearReminderDateTimeFormat: Intl.DateTimeFormat | null = null;
-let cachedWithYearReminderDateTimeFormat: Intl.DateTimeFormat | null = null;
-
-function getReminderDateTimeFormatter(includeYear: boolean): Intl.DateTimeFormat | null {
-    const Ctor = typeof Intl !== 'undefined' ? Intl.DateTimeFormat : undefined;
-    if (typeof Ctor !== 'function') {
-        cachedReminderDateTimeFormatCtor = null;
-        cachedSameYearReminderDateTimeFormat = null;
-        cachedWithYearReminderDateTimeFormat = null;
-        return null;
-    }
-    if (cachedReminderDateTimeFormatCtor !== Ctor) {
-        cachedReminderDateTimeFormatCtor = Ctor;
-        cachedSameYearReminderDateTimeFormat = null;
-        cachedWithYearReminderDateTimeFormat = null;
-    }
-    if (includeYear) {
-        cachedWithYearReminderDateTimeFormat ??= new Ctor(undefined, {
-            weekday: 'short', month: 'short', day: 'numeric', year: 'numeric',
-            hour: 'numeric', minute: '2-digit',
-        });
-        return cachedWithYearReminderDateTimeFormat;
-    }
-    cachedSameYearReminderDateTimeFormat ??= new Ctor(undefined, {
-        weekday: 'short', month: 'short', day: 'numeric',
-        hour: 'numeric', minute: '2-digit',
-    });
-    return cachedSameYearReminderDateTimeFormat;
-}
+const REMINDER_TIME = Object.freeze({
+    weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+} as const);
+const REMINDER_TIME_WITH_YEAR = Object.freeze({ ...REMINDER_TIME, year: 'numeric' } as const);
 
 export function formatSessionAttentionReminderDateTime(remindAt: number, nowMs: number): string {
     const reminderDate = new Date(remindAt);
     const nowDate = new Date(nowMs);
     const includeYear = reminderDate.getFullYear() !== nowDate.getFullYear();
-    const formatter = getReminderDateTimeFormatter(includeYear);
-    return formatter ? formatter.format(reminderDate) : reminderDate.toLocaleString();
+    return formatWithCachedDateTimeFormatter(reminderDate, undefined, includeYear ? REMINDER_TIME_WITH_YEAR : REMINDER_TIME);
 }

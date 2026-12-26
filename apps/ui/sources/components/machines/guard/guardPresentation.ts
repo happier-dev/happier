@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { MachineGuardPolicyV1 } from '@happier-dev/protocol/machines/guard/guardPolicyV1';
 import type { MachineGuardViewV1 } from '@happier-dev/protocol/machines/guard/guardRpcV1';
 import type { GuardKeepReasonV1, MachineGuardLadderV1 } from '@happier-dev/protocol/machines/guard/guardViewV1';
@@ -5,9 +6,8 @@ import type { GuardKeepReasonV1, MachineGuardLadderV1 } from '@happier-dev/proto
 import { formatMachineCountdown, formatMachineDuration } from '@/components/machines/durationWords';
 import { parsePolicyDuration } from '@/components/machines/policy/policyDuration';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
-import { formatCachedMachineDateTime } from '@/components/machines/machineDateFormatCache';
 import { isMachineGuardOn } from '@/sync/domains/machines/guard/useMachineGuardView';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
 import type { GuardRowId } from './useGuardPolicy';
@@ -85,7 +85,7 @@ const GUARD_CLOCK_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = { hour: '2-digit'
 
 /** "15:04": a clock time as the reader's language says it. */
 export function formatGuardClock(at: number): string {
-    return formatCachedMachineDateTime(at, getPreferredLanguage(), GUARD_CLOCK_FORMAT_OPTIONS);
+    return formatWithCachedDateTimeFormatter(at, undefined, GUARD_CLOCK_FORMAT_OPTIONS);
 }
 
 export const formatGuardCountdown = formatMachineCountdown;

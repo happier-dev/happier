@@ -2,7 +2,7 @@ import type { ExternalSessionCandidateThreadV1 } from '@happier-dev/protocol/ses
 
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { formatSessionPath, readSessionPathName } from '@/utils/sessions/formatPathRelativeToHome';
 
@@ -98,7 +98,7 @@ export function resolveExternalSessionBrowseCandidateIdentityPresentation(
     const fallbackTitle = !meaningfulTitle && firstActivityAtMs !== undefined && firstActivityAtMs > 0
         ? joinIdentityLabels([
             // The year only when it is not this one: a list of this year's sessions never repeats it (82B #12).
-            formatCalendarDate(firstActivityAtMs, getPreferredLanguage()),
+            formatCalendarDate(firstActivityAtMs, undefined),
             input.path ? readSessionPathName(input.path) : null,
         ])
         : null;

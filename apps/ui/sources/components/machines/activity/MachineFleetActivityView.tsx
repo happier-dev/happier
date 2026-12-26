@@ -92,8 +92,8 @@ function whenLabel(choice: FleetActivityWhen): string {
   }
 }
 
-const formatClock = (ms: number, language: ReturnType<typeof getPreferredLanguage>) =>
-  formatWithCachedDateTimeFormatter(ms, language, {
+const formatClock = (ms: number) =>
+  formatWithCachedDateTimeFormatter(ms, undefined, {
     hour: 'numeric',
     minute: '2-digit',
   });
@@ -464,7 +464,7 @@ const ActivityTimelineRow = React.memo(function ActivityTimelineRow(props: RowPr
     heading: <ActivitySentence {...props} />,
     time: (
       <Text variant="meta" style={styles.time}>
-        {formatClock(props.item.requestedAtMs, props.language)}
+        {formatClock(props.item.requestedAtMs)}
       </Text>
     ),
     body: <ActivitySecondary {...props} />,

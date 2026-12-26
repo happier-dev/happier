@@ -1,3 +1,4 @@
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import * as React from 'react';
 import { usePaneContentInsetPx } from '@/components/ui/lists/listPresentation';
 import { View } from 'react-native';
@@ -14,7 +15,6 @@ import type { ScmProjectOperationKind } from '@/sync/runtime/orchestration/proje
 import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
 import { t } from '@/text';
 import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
-import { formatHappierAsOfTime } from '@happier-dev/plugin-ui/presentation';
 import { useMachine, useServerScopedMachine } from '@/sync/domains/state/storage';
 import { useMachineActivity } from '@/hooks/machine/useMachineActivity';
 import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
@@ -288,7 +288,7 @@ function AttentionNotice(props: Readonly<{
     } else if (!props.machineReachable) {
         tone = 'neutral';
         title = t('sessionGitPane.flow.failed.offlineTitle', { machine });
-        description = props.machineLastSeenAt ? t('sessionGitPane.fidelity.lastSeen', { when: formatHappierAsOfTime(props.machineLastSeenAt) }) : t('sessionGitPane.flow.failed.offlineBody');
+        description = props.machineLastSeenAt ? t('sessionGitPane.fidelity.lastSeen', { when: formatAsOfTime(props.machineLastSeenAt) }) : t('sessionGitPane.flow.failed.offlineBody');
         action = recovery.refresh ? { label: t('sessionGitPane.flow.recover.checkAgain'), onPress: recovery.refresh } : null;
     } else if (operation.phase === 'conflicted' || errorCode === 'CONFLICTING_WORKTREE' || errorCode === 'BRANCH_OPERATION_IN_PROGRESS') {
         title = t('sessionGitPane.flow.failed.conflictTitle');

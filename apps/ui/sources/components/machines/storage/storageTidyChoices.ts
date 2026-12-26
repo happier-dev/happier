@@ -1,5 +1,5 @@
-import { formatCachedMachineDateTime } from '@/components/machines/machineDateFormatCache';
-import { getPreferredLanguage, t } from '@/text';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { t } from '@/text';
 import { parsePolicyDuration } from '@/components/machines/policy/policyDuration';
 
 /**
@@ -38,7 +38,7 @@ const STORAGE_WEEKDAY_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = { weekday: 'l
 /** Sunday = 0, as the policy stores the machine-local day; named in the reader's language. */
 export function formatStorageWeekday(weekday: number): string {
     // 2024-01-07 was a Sunday; noon keeps every time zone on the same calendar day.
-    return formatCachedMachineDateTime(new Date(2024, 0, 7 + weekday, 12), getPreferredLanguage(), STORAGE_WEEKDAY_FORMAT_OPTIONS);
+    return formatWithCachedDateTimeFormatter(new Date(2024, 0, 7 + weekday, 12), undefined, STORAGE_WEEKDAY_FORMAT_OPTIONS);
 }
 
 export const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const;

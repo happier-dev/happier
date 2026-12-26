@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatWithCachedNumberFormatter, formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
@@ -20,8 +20,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { DEFAULT_MACHINE_GUARD_ACTIVITY_QUERY, type MachineGuardActivityQuery } from '@/sync/domains/machines/guard/machineGuardRpc';
 import { useMachineGuardActivity } from '@/sync/domains/machines/guard/useMachineGuardView';
-import { formatCachedMachineDateTime } from '@/components/machines/machineDateFormatCache';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
 import { MachineTabSubHead } from '@/components/machines/page/MachineTabSubHead';
@@ -92,7 +91,7 @@ export const MachineActivityPage = React.memo(function MachineActivityPage(props
                     ) : (
                         <SegmentedTabBar<Filter> role="radiogroup" segmentSizing="content"
                             accessibilityLabel={t('machineGuard.activity.filters.label')} testIDPrefix="machine-activity-filter"
-                            tabs={FILTERS.map(id => { const count = filterCount(id); return { id, label: t(`machineGuard.activity.filters.${id}`), ...(count === null ? {} : { count: formatWithCachedNumberFormatter(count, getPreferredLanguage()) }) }; })}
+                            tabs={FILTERS.map(id => { const count = filterCount(id); return { id, label: t(`machineGuard.activity.filters.${id}`), ...(count === null ? {} : { count: formatWithCachedNumberFormatter(count, undefined) }) }; })}
                             activeTabId={filter} onSelectTab={setFilter} />
                     )}
                     <PolicyValueSelect testID="machine-activity-range" label={t('machineGuard.activity.ranges.label')}
@@ -161,7 +160,7 @@ function formatActivityDay(dayStart: number): string {
     const delta = Math.round((today.getTime() - dayStart) / 86_400_000);
     if (delta === 0) return t('machineGuard.activity.today');
     if (delta === 1) return t('machineGuard.activity.yesterday');
-    return formatCachedMachineDateTime(dayStart, getPreferredLanguage(), ACTIVITY_DAY_FORMAT_OPTIONS);
+    return formatWithCachedDateTimeFormatter(dayStart, undefined, ACTIVITY_DAY_FORMAT_OPTIONS);
 }
 
 /**
@@ -184,7 +183,7 @@ function ActivitySummary(props: Readonly<{ list: MachineGuardActivityListV1 }>) 
                     value={<VitalsValue value={trashParts.value} unit={trashParts.unit} />}
                     sub={trashItems > 0 ? <VitalsSubLine>{t('machineGuard.activity.kinds.trashMoved', { count: trashItems })}</VitalsSubLine> : undefined} />,
                 <VitalsTile key="look" label={t('machineGuard.activity.tiles.needsLook')}
-                    value={<VitalsValue value={formatWithCachedNumberFormatter(needsLook, getPreferredLanguage())}
+                    value={<VitalsValue value={formatWithCachedNumberFormatter(needsLook, undefined)}
                         color={needsLook > 0 ? theme.colors.state.attention.textForeground : undefined} />}
                     sub={needsLook === 0 ? <VitalsSubLine>{t('machineGuard.activity.tiles.needsLookNone')}</VitalsSubLine> : undefined} />,
             ]}

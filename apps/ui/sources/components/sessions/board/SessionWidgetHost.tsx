@@ -1,7 +1,8 @@
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import * as React from 'react';
 import { Platform, Pressable, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { formatHappierAsOfTime, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import type {
     SessionBoardItemWidth,
@@ -917,7 +918,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
     // the time is always read in full.
     const snapshotAsOf = state.kind === 'ready' && state.item.snapshot ? Date.parse(state.item.snapshot.asOf) : null;
     const asOfLabel = snapshotAsOf !== null && Number.isFinite(snapshotAsOf)
-        ? t('widgetDefinition.asOf', { time: formatHappierAsOfTime(snapshotAsOf) }) : null;
+        ? t('widgetDefinition.asOf', { time: formatAsOfTime(snapshotAsOf) }) : null;
     // Shown at every density, including an inert preview: the source IS most of what a preview
     // says, and it is the only thing that tells two plugin widgets apart. The visible name may
     // clip (or leave first when the frame narrows); the announced one keeps the exact identity.

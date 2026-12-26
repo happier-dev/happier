@@ -139,7 +139,7 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
     [cleanup, list],
   );
   const number = (value: number) =>
-    formatWithCachedNumberFormatter(value, language);
+    formatWithCachedNumberFormatter(value);
 
   return (
     <View testID="machine-storage-worktrees" onLayout={layout.onLayout}>
