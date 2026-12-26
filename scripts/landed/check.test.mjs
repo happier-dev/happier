@@ -178,7 +178,7 @@ test('reads the apps every two hours in turn and before other runs, the others w
   const first = await types();
   assert.deepEqual([first.checked, Object.keys(first.failures).length, first.events], [['apps/ui', 'apps/cli', 'packages/tests', 'packages/a'], 1, []], 'a first reading is where counting starts, not news');
   const asked = readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n');
-  assert.deepEqual(asked.map(line => line.includes('--queue-first ')), [true, true, false, false]);
+  assert.deepEqual(asked.map(line => line.includes('--queue-first ')), [true, true, true, false], 'the types with a large place each go in the order they asked');
   assert.deepEqual(Object.keys(first.notes), ['apps/ui'], 'what did not get to its end has no counts');
   assert.match(first.notes['apps/ui'], new RegExp(`^1 different errors in product code, 0 in tests at ${first.sha.slice(0, 11)}.*LANDED-types\\.txt.*apps/ui/`, 'u'));
   for (const folder of ['apps/ui', 'apps/cli', 'packages/a']) write(`${folder}/src/own.ts`, "import 'node:fs';\nexport const own = 2;\n");

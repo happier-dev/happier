@@ -40,8 +40,8 @@ const NEWEST = 'refs/remotes/origin/v0.3';
 const CURRENT = 'refs/p03/generated-current'; // the newest source with the generated files made from it: repo-dev runs it
 const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read before this tool
 // The launcher gives these types a large place each, all others share a small one. Of the apps the one whose
-// last reading is the oldest comes first, without one in this order, and they come
-// before the runs of others (--queue-first): everybody needs their lists, and reads them here instead of making them again.
+// last reading is the oldest comes first, without one in this order. All of them come before the runs of others and in the
+// order they asked (--queue-first): everybody needs their lists, and reads them here instead of making them again.
 const APPS = ['apps/server', 'apps/ui', 'apps/cli'];
 export const LARGE = [APPS, ['packages/tests']]; // each group has a loop of its own
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
@@ -274,7 +274,7 @@ export async function types({ entry, sha, tell, large }) {
     for (const folder of due) {
       tell({ now: [folder] });
       const started = Date.now();
-      finish(folder, started, await launch(sha, folder, 'pnpm --silent run typecheck', { minutes: 90, options: `${APPS.includes(folder) ? '--queue-first ' : ''}${MEASURED}` }));
+      finish(folder, started, await launch(sha, folder, 'pnpm --silent run typecheck', { minutes: 90, options: `--queue-first ${MEASURED}` }));
     }
     return;
   }
