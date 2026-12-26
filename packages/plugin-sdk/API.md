@@ -2355,6 +2355,7 @@
 | `./database` | `hasUniqueDeploymentTelemetryFunnelIdsV1` | value | any |
 | `./database` | `isDatabaseActionIdV1` | value | any |
 | `./database` | `isTelemetryCollectorDestructiveActionV1` | value | any |
+| `./database` | `metricPeriodAlignment` | value | any |
 | `./database` | `productAnalyticsCollectorActions` | value | any |
 | `./database` | `projectTelemetryMetricsActionReadResultV1` | value | any |
 | `./database` | `readDatabaseProviderReadRecoveryDetailsV1` | value | any |

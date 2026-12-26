@@ -8709,6 +8709,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.all2'
     | 'plugins.seo.ui.allKeywordLists'
     | 'plugins.seo.ui.allLists'
+    | 'plugins.seo.ui.allowHomeGscCredential'
     | 'plugins.seo.ui.allowed'
     | 'plugins.seo.ui.alwaysOnIsActiveOn'
     | 'plugins.seo.ui.alwaysOnIsIncludedIn'
@@ -8758,7 +8759,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.checkingDataforseoAvailability'
     | 'plugins.seo.ui.chooseAGoal'
     | 'plugins.seo.ui.chooseASearchConsoleAccount'
-    | 'plugins.seo.ui.chooseASharedSavedSecret'
     | 'plugins.seo.ui.chooseAccount'
     | 'plugins.seo.ui.chooseDataforseoAccount'
     | 'plugins.seo.ui.chooseTheMachineThatKeeps'
@@ -8881,7 +8881,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.fixWithAgent'
     | 'plugins.seo.ui.fixWithAgent2'
     | 'plugins.seo.ui.fold'
-    | 'plugins.seo.ui.forCloudDailySyncChoose'
     | 'plugins.seo.ui.found'
     | 'plugins.seo.ui.foundInSitemap'
     | 'plugins.seo.ui.fromTheCrawlOf'
@@ -8907,6 +8906,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.historyOn'
     | 'plugins.seo.ui.historyOnHappierCloud'
     | 'plugins.seo.ui.historyOnOffline'
+    | 'plugins.seo.ui.homeEncryptedLogin'
+    | 'plugins.seo.ui.homeGscCredential'
     | 'plugins.seo.ui.howAShareLooks'
     | 'plugins.seo.ui.impressions'
     | 'plugins.seo.ui.impressions2'
@@ -8982,6 +8983,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.moreTaggedPostsWereObserved'
     | 'plugins.seo.ui.moveSite'
     | 'plugins.seo.ui.moveTo'
+    | 'plugins.seo.ui.moveTurnOffDailySync'
     | 'plugins.seo.ui.movingTransfersRetainedCrawlAnd'
     | 'plugins.seo.ui.nameTheSiteToAdd'
     | 'plugins.seo.ui.narrowYourSearchToSee'
@@ -9385,9 +9387,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.attach.project'
     | 'plugins.social.compose.campaign'
     | 'plugins.social.compose.close'
+    | 'plugins.social.compose.cloud.allowCredential'
     | 'plugins.social.compose.cloud.credential'
-    | 'plugins.social.compose.cloud.credentialMissing'
     | 'plugins.social.compose.cloud.disclosure'
+    | 'plugins.social.compose.cloud.encryptedLogin'
     | 'plugins.social.compose.cloud.planRequired'
     | 'plugins.social.compose.cloud.site'
     | 'plugins.social.compose.delivery'
@@ -20430,6 +20433,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.all2",
   "plugins.seo.ui.allKeywordLists",
   "plugins.seo.ui.allLists",
+  "plugins.seo.ui.allowHomeGscCredential",
   "plugins.seo.ui.allowed",
   "plugins.seo.ui.alwaysOnIsActiveOn",
   "plugins.seo.ui.alwaysOnIsIncludedIn",
@@ -20479,7 +20483,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.checkingDataforseoAvailability",
   "plugins.seo.ui.chooseAGoal",
   "plugins.seo.ui.chooseASearchConsoleAccount",
-  "plugins.seo.ui.chooseASharedSavedSecret",
   "plugins.seo.ui.chooseAccount",
   "plugins.seo.ui.chooseDataforseoAccount",
   "plugins.seo.ui.chooseTheMachineThatKeeps",
@@ -20602,7 +20605,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.fixWithAgent",
   "plugins.seo.ui.fixWithAgent2",
   "plugins.seo.ui.fold",
-  "plugins.seo.ui.forCloudDailySyncChoose",
   "plugins.seo.ui.found",
   "plugins.seo.ui.foundInSitemap",
   "plugins.seo.ui.fromTheCrawlOf",
@@ -20628,6 +20630,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.historyOn",
   "plugins.seo.ui.historyOnHappierCloud",
   "plugins.seo.ui.historyOnOffline",
+  "plugins.seo.ui.homeEncryptedLogin",
+  "plugins.seo.ui.homeGscCredential",
   "plugins.seo.ui.howAShareLooks",
   "plugins.seo.ui.impressions",
   "plugins.seo.ui.impressions2",
@@ -20703,6 +20707,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.moreTaggedPostsWereObserved",
   "plugins.seo.ui.moveSite",
   "plugins.seo.ui.moveTo",
+  "plugins.seo.ui.moveTurnOffDailySync",
   "plugins.seo.ui.movingTransfersRetainedCrawlAnd",
   "plugins.seo.ui.nameTheSiteToAdd",
   "plugins.seo.ui.narrowYourSearchToSee",
@@ -21106,9 +21111,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.attach.project",
   "plugins.social.compose.campaign",
   "plugins.social.compose.close",
+  "plugins.social.compose.cloud.allowCredential",
   "plugins.social.compose.cloud.credential",
-  "plugins.social.compose.cloud.credentialMissing",
   "plugins.social.compose.cloud.disclosure",
+  "plugins.social.compose.cloud.encryptedLogin",
   "plugins.social.compose.cloud.planRequired",
   "plugins.social.compose.cloud.site",
   "plugins.social.compose.delivery",

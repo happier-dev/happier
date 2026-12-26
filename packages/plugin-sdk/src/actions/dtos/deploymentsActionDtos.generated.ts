@@ -216,7 +216,6 @@ export type DeploymentsActionInputById = {
             identity?: ActionDtoShape_74faeb0eb8dcfca5;
             title?: string | undefined;
             profileId?: string | undefined;
-            configuration?: unknown;
             terminal?: ActionDtoShape_f5d883072f32068b;
             allowedTools?: string[] | undefined;
             modelSelection?: ActionDtoShape_1c6757e3e9cbec0c;
@@ -226,11 +225,14 @@ export type DeploymentsActionInputById = {
             primaryTeamId?: null | string | undefined;
             memoryEnabled?: boolean | undefined;
             manager?: ActionDtoShape_36477bf1b95d55d4;
+            configuration?: unknown;
             sessionPlacement?: ActionDtoShape_b91c767c0ea89c89;
             capabilitySelection?: ActionDtoShape_e069595ef30f6e3e;
+            unlistedTools?: 'ask' | 'deny' | undefined;
             roleId?: string | undefined;
             crewId?: string | undefined;
-            unlistedTools?: 'ask' | 'deny' | undefined;
+            codingPromptBehaviorOverrides?: ActionDtoShape_80f39f2dad3a2e04;
+            promptStack?: ActionDtoShape_0e2ce2e2a55954bc;
             placementOrigin?: ActionDtoShape_7422862546408acd;
             organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
             projectContext?: ActionDtoShape_332d7bf5230aed05;
@@ -238,7 +240,6 @@ export type DeploymentsActionInputById = {
             agentModeId?: string | undefined;
             multiProviderPoolId?: null | string | undefined;
             initialToolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
-            codingPromptBehaviorOverrides?: ActionDtoShape_80f39f2dad3a2e04;
             transcriptStorage?: 'direct' | 'persisted' | undefined;
             checkoutCreationDraft?: ActionDtoShape_cc0fb58e1e5db216;
             teamCredentialBindings?: ActionDtoShape_738d1177ad25b6e3;
@@ -253,7 +254,6 @@ export type DeploymentsActionInputById = {
             managedTargetPlacement?: ActionDtoShape_574900dd7ab957d9;
             isolationOverride?: 'directly' | undefined;
             agentInstallConsent?: ActionDtoShape_28f5caca79d022c7;
-            promptStack?: ActionDtoShape_0e2ce2e2a55954bc;
             initialAccess?: ActionDtoShape_b7855f48544cb6c4;
             agentSessionStartupInstructionsV1?: ActionDtoShape_11efbf4c8cbb8dc4;
             initialVoiceConversation?: ActionDtoShape_dc2bede32550c990;
