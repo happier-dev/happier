@@ -1,5 +1,4 @@
-import { BrowserAutomationActionResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
-import type { ApprovalSettledPresentation, OpenApprovalArtifactForSession, OpenApprovalAttentionArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
+import type { ApprovalSettledPresentation } from '@/sync/domains/artifacts/approvalArtifacts';
 import { presentsSettledResourceProposal } from '@/components/approvals/resourceProposal/readResourceProposalApproval';
 import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/browserFirstUse';
 import { readCapabilityEnableApproval } from '@/components/sessions/capabilities/capabilityEnableApprovalModel';
@@ -48,27 +47,3 @@ export const COMPOSER_SETTLED_APPROVAL_PRESENTATIONS: readonly ApprovalSettledPr
     (approval) => readApprovalExecutionFailure(approval) !== null,
     isLeftBehindWithoutCall,
 ];
-
-/** Composer and transcript are already scoped to this Session. Keep the receipt at the call. */
-export function selectComposerApprovalAttention(
-    sessionId: string,
-    attention: readonly OpenApprovalAttentionArtifactForSession[],
-    transcript: readonly OpenApprovalArtifactForSession[],
-): readonly OpenApprovalAttentionArtifactForSession[] {
-    if (!attention.some(({ approval }) => approval.status === 'failed')) return attention;
-    const retained = new Set<string>();
-    const latestSuccess = new Map<string, number>();
-    for (const { artifact, approval } of transcript) {
-        if (approval.origin?.kind !== 'transcript_tool_call' || approval.origin.sessionId !== sessionId
-            || !presentsSettledBrowserToolApproval(approval)) continue;
-        if (approval.status === 'failed') retained.add(artifact.id);
-        // An approval can finish with an interrupted or still pending Browser operation.
-        if (approval.status !== 'executed' || !approval.execution?.ok
-            || (approval.v === 2 && approval.execution.effectAttempted === false)
-            || BrowserAutomationActionResultV1Schema.safeParse(approval.execution.result).data?.status !== 'succeeded') continue;
-        latestSuccess.set(approval.actionId, Math.max(latestSuccess.get(approval.actionId) ?? -Infinity, approval.createdAtMs));
-    }
-    if (!latestSuccess.size) return attention;
-    return attention.filter(({ artifact, approval }) => 'kind' in approval || !retained.has(artifact.id)
-        || (latestSuccess.get(approval.actionId) ?? -Infinity) <= approval.createdAtMs);
-}
