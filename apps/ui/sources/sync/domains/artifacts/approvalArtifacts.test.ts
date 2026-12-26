@@ -25,7 +25,7 @@ import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/doma
 import { buildDiscussionListAttention } from '@/activity/attention/buildDiscussionListAttention';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { describeApprovalRequestFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import { COMPOSER_SETTLED_APPROVAL_PRESENTATIONS, TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from '@/components/tools/shell/approvals/transcriptSettledApprovalPresentations';
+import { COMPOSER_SETTLED_APPROVAL_PRESENTATIONS, selectComposerApprovalAttention, TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from '@/components/tools/shell/approvals/transcriptSettledApprovalPresentations';
 import { doesApprovalMatchToolCall } from '@/components/tools/shell/views/toolApprovalPromptMatching';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -905,6 +905,43 @@ describe('listTranscriptApprovalArtifactsForSession', () => {
             artifact('detached', buildApprovalRequestArtifactHeaderV1(detached), detached),
         ], target, options)).toEqual([]);
         expect(listOpenApprovalArtifactsForSession([stored], target)).toEqual([]);
+    });
+
+    it('retires only a retained refusal after the same Session carries out a later request for the same Action', () => {
+        const target = { serverId: 'server-a', sessionId: 's1' };
+        function receipt(id: string, createdAtMs: number, status: 'failed' | 'approved' | 'executed',
+            actionId = 'browser.automation.click', sessionId = 's1', linked = true, outcome = 'succeeded') {
+            const request = ApprovalRequestV1Schema.parse({
+                ...approvalBody(sessionId, actionId), createdAtMs, updatedAtMs: createdAtMs + 2, status,
+                origin: linked ? { kind: 'transcript_tool_call', sessionId, toolCallId: id } : undefined,
+                decision: { kind: 'approve', decidedAtMs: createdAtMs + 1 },
+                execution: status === 'approved' ? undefined : status === 'failed'
+                    ? { executedAtMs: createdAtMs + 2, ok: false, errorCode: 'reviewed_form_changed', error: 'Changed' }
+                    : { executedAtMs: createdAtMs + 2, ok: true, result: {
+                        v: 1, automationRequestId: id, status: outcome, durationMs: 1, adapterKind: 'chromiumSidecar',
+                        fidelity: 'cdp', trustedInput: false, navigationGenerationBefore: 0, navigationGenerationAfter: 0,
+                        controlEpochBefore: 1, controlEpochAfter: 1,
+                    } },
+            });
+            return artifact(id, buildApprovalRequestArtifactHeaderV1(request, { legacyServerId: target.serverId }), request);
+        }
+        const history = [
+            receipt('failed', 10, 'failed'), receipt('unlinked', 11, 'failed', undefined, 's1', false),
+            receipt('yes', 20, 'approved'), receipt('earlier', 1, 'executed'),
+            receipt('typed', 20, 'executed', 'browser.automation.type'),
+            receipt('elsewhere', 20, 'executed', undefined, 's2'),
+            receipt('interrupted', 20, 'executed', undefined, 's1', true, 'interrupted'),
+        ];
+        const visible = (rows: DecryptedArtifact[]) => {
+            const transcript = listTranscriptApprovalArtifactsForSession(rows, target,
+                { settledPresentations: TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS });
+            expect(transcript.some(row => row.artifact.id === 'failed' && row.approval.execution?.ok === false)).toBe(true);
+            const attention = listComposerApprovalArtifactsForSession(rows, target,
+                { settledPresentations: COMPOSER_SETTLED_APPROVAL_PRESENTATIONS });
+            return selectComposerApprovalAttention(target.sessionId, attention, transcript).map(row => row.artifact.id);
+        };
+        expect(visible(history)).toEqual(['failed', 'unlinked']);
+        expect(visible([receipt('sent', 30, 'executed'), ...history])).toEqual(['unlinked']);
     });
 
     it('keeps an execution failure with the composer attention owner rather than the declined transcript rule', () => {
