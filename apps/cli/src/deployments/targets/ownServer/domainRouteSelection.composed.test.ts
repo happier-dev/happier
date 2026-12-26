@@ -18,6 +18,10 @@ import { isRecord } from '@happier-dev/protocol/common/records';
 import { checkMachineSetupEffectPlan, nativeCaddyImage, observeNativeCaddyContainer, type MachineSetupNativeCommandResult,
     type NativeCaddyObservationResult } from '@happier-dev/cli-common/machineSetup';
 import type { MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
+import { createLightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
+import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
+import { registerExternalActionRoutes } from '../../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
+import { prepareExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions';
 import type { ExternalActionDaemonDispatcher } from '../../../../../server/sources/app/api/socket/externalActionDispatcher';
 import { DeploymentDomainHeaderV1Schema, DeploymentDomainListResultV1Schema,
     type NativeCaddyRoutePlacement } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -1392,24 +1396,22 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
         const result = scenario === 'direct installed Caddy admin unavailable' ? await (async () => {
             // HTTP and Socket.IO are genuine network boundaries. All Domain
             // decisions, including the failing guest observation, remain real.
-            const { createLightSqliteHarness } = await import('../../../../../server/sources/testkit/lightSqliteHarness');
             const database = await createLightSqliteHarness({ tempDirPrefix: 'domain-admin-result-',
                 env: { HAPPIER_FEATURE_DEPLOYMENTS__ENABLED: '1' } });
-            const { createAuthenticatedTestApp } = await import('../../../../../server/sources/app/api/testkit/sqliteFastify');
-            const { registerExternalActionRoutes } = await import('../../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes');
-            const { prepareExternalActionResponseEnvelopeV1 } = await import('@happier-dev/protocol/actions');
             const app = createAuthenticatedTestApp();
-            registerExternalActionRoutes(app, { dispatch: async (request: Parameters<ExternalActionDaemonDispatcher>[0]) => ({ kind: 'response',
-                prepared: prepareExternalActionResponseEnvelopeV1({ v: 1, actionId: request.actionId,
-                    requestId: request.envelope.requestId, execution: await execute() }) }) });
             try {
+                registerExternalActionRoutes(app, { dispatch: async (request: Parameters<ExternalActionDaemonDispatcher>[0]) => ({ kind: 'response',
+                    prepared: prepareExternalActionResponseEnvelopeV1({ v: 1, actionId: request.actionId,
+                        requestId: request.envelope.requestId, execution: await execute() }) }) });
                 const response = await app.inject({ method: 'POST', url: '/v1/actions/deployments.domains.add',
                     headers: { authorization: 'Bearer fixture', 'x-test-user-id': 'owner',
                         'x-test-auth-token-kind': 'api_token', 'x-test-api-token-account-id': 'owner',
                         'x-test-api-token-principal-id': 'principal', 'x-test-api-token-credential-id': 'credential' }, payload: envelope });
                 expect(response.statusCode).toBe(200);
                 return response.json().execution;
-            } finally { await app.close(); await database.close(); }
+            } finally {
+                try { await app.close(); } finally { await database.close(); }
+            }
         })() : await execute();
         if (scenario === 'administrator elevation denied') {
             // A failed native child does not establish an Admin Access refusal.

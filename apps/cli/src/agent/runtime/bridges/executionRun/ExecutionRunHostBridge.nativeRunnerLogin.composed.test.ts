@@ -1,8 +1,9 @@
-import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { resolveAgentCliManagedCommandPathForRuntime, resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import axios from 'axios';
-import { afterAll, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse, formatSharedSavedSecretRefV1, ProviderConnectionIdSchema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -35,15 +36,19 @@ import { runWithRealGitScmRuntime } from '../../../../../../../packages/plugins/
 import selectedNativeReview from '../../../../../../../packages/plugins/review-panels/src/agent/reviews/fixtures/selected-review.json';
 import '@/agent/runtime/registry/engineRegistry/runtimeCore';
 
-const home = await vi.hoisted(async () => {
-  const [{ mkdtemp }, { tmpdir }, { join }] = await Promise.all([
-    import('node:fs/promises'), import('node:os'), import('node:path'),
-  ]);
-  const directory = await mkdtemp(join(tmpdir(), 'happier-native-review-login-'));
-  const original = process.env.HAPPIER_HOME_DIR;
-  process.env.HAPPIER_HOME_DIR = directory;
-  return { directory, original };
+let homeDirectory: string;
+let savedSecretOwner: string;
+const originalHome = process.env.HAPPIER_HOME_DIR;
+
+beforeAll(async () => {
+  // The process logger captures its file at import time. Keep that file in the
+  // worker's Home so a buffered write cannot recreate this fixture during teardown.
+  homeDirectory = await mkdtemp(join(tmpdir(), 'happier-native-review-home-'));
+  process.env.HAPPIER_HOME_DIR = homeDirectory;
+  reloadConfiguration();
+  savedSecretOwner = resolveAccountSettingsScopeKeyForToken('native-review-fixture');
 });
+
 const transport = vi.hoisted(() => ({ materialize: vi.fn(), release: vi.fn() }));
 // Only daemon transport and physical persisted credentials are substituted.
 // UI input projection, host selection, catalog hooks and registered adapters run real.
@@ -59,10 +64,10 @@ vi.mock('@/persistence', async importOriginal => ({
 
 afterAll(async () => {
   await pluginReloadController.shutdown();
-  if (home.original === undefined) delete process.env.HAPPIER_HOME_DIR;
-  else process.env.HAPPIER_HOME_DIR = home.original;
+  if (originalHome === undefined) delete process.env.HAPPIER_HOME_DIR;
+  else process.env.HAPPIER_HOME_DIR = originalHome;
   reloadConfiguration();
-  await rm(home.directory, { recursive: true, force: true });
+  await rm(homeDirectory, { recursive: true, force: true });
 });
 
 const providerModelId = 'liquid/lfm-3-1.7b:free';
@@ -71,7 +76,6 @@ const selectedCredential = 'selected-native-review-fixture';
 const machineId = 'fixture-machine';
 const savedSecretId = 'native-review-secret';
 const savedSecretRef = formatSharedSavedSecretRefV1(savedSecretId);
-const savedSecretOwner = resolveAccountSettingsScopeKeyForToken('native-review-fixture');
 const savedSecretContent = sealSavedSecretResourceStoredContentV1({ resourceId: savedSecretId, mode: 'plain',
   content: { v: 1, name: 'Native review fixture', kind: 'apiKey', value: selectedCredential } });
 
@@ -211,7 +215,7 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
     if (!dependency || source?.kind !== 'managedJavaScriptPackage') throw new Error('Expected pinned native package declaration');
     // Seed only the physical installed-package boundary, as the canonical
     // managedJavaScriptPackage adapter tests do; no installer or package download.
-    const packageRoot = join(home.directory, 'tools', 'providers', source.installId, 'current', 'workspace', 'node_modules', source.packageName);
+    const packageRoot = join(homeDirectory, 'tools', 'providers', source.installId, 'current', 'workspace', 'node_modules', source.packageName);
     await mkdir(packageRoot, { recursive: true });
     await writeFile(join(packageRoot, 'package.json'), JSON.stringify({ name: source.packageName, version: source.version,
       bin: { [dependency.executable]: 'native-review.cjs' } }));
@@ -249,7 +253,7 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
   });
   onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
   const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-    happyHomeDir: home.directory,
+    happyHomeDir: homeDirectory,
     runtimeOptions: { pluginIds: [plugin.manifest.id, GIT_PLUGIN.manifest.id, `happier.agent.${runner}`, ...(usesSavedProvider ? ['happier.provider.openrouter'] : [])], agentIsolation: {
       requesterIdentity: selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: 'fixture-home',
         hostAccountAgent: { accountId: 'fixture-account', custodianAccountId: 'fixture-account',
@@ -304,7 +308,7 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
       onTestFinished(() => resetActiveAccountSettingsSnapshotForTests());
     }
     bridge = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: repository.rootPath,
-      happyHomeDir: home.directory, machineId, runtimeAccountId: 'fixture-account', resolveAccountSettings: async () => ({}),
+      happyHomeDir: homeDirectory, machineId, runtimeAccountId: 'fixture-account', resolveAccountSettings: async () => ({}),
       ...(providerSnapshot ? { resolveProvidersFeatureEnabled: () => true, resolveAccountSettingsSnapshot: async () => providerSnapshot } : {}),
       sendAcp: async () => {}, resolveExecutionRunProfileCatalog: () => ({ profileCatalog, engineRegistry }) });
     const started = await bridge.start({ sessionId: null, intent: 'review', backendTarget, admittedAccountId: 'fixture-account',
