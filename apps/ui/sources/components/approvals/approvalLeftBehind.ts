@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import { hasDeferredApprovalSessionResult, hasDeferredTargetApprovalSessionResult } from '@happier-dev/protocol/actions/executor/approvalResults';
-import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { requiresConfidentialActionChoice } from '@happier-dev/protocol/actions/executor/confidentialInputs';
 import { isApprovedTargetActionUnclaimed } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
 import { isApprovalRequestV2TerminalStatus, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -69,8 +69,9 @@ export function canStartApprovedRequest(
 ): boolean {
   if (computerNotice || !isApprovedTargetActionUnclaimed(request)) return false;
   // A private value is entered for one run and never stored, so there is nothing to start this one with.
+  const action = ActionIdSchema.safeParse(request.actionId);
   if (!isTargetApproval(request) && (request.actionId === SECRET_REQUEST_ACTION_ID_V1
-    || requiresConfidentialActionChoice(request.actionId, request.preview))) return false;
+    || action.success && requiresConfidentialActionChoice(action.data, request.preview))) return false;
   const executor = resolveApprovalExecutor(request);
   // A computer that still holds a plugin Action's call takes the saved answer again, as one that runs the stored request does.
   return executor.kind === 'daemon' || (isTargetApproval(request)

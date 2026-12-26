@@ -928,7 +928,7 @@ describe('editor workflow composer', () => {
             const localDraft = { ...draft, blocks: [{ ...draft.blocks[0]!, id: 'local-step' }] };
             await act(async () => body().props.onChange(localDraft));
             expect(body().props.onSave).toBeTypeOf('function');
-            await act(async () => body().props.onSave());
+            await act(async () => body().props.onSave?.());
             await waitForHomeGovernance(() => expect({ writes: writes.length,
                 refusal: screen.root.findAllByType(SurfaceStateCard).filter(card => card.props.kind === 'error').map(card => card.props.reason),
             }).toMatchObject({ writes: 1 }));
@@ -2171,7 +2171,7 @@ describe('editor workflow composer', () => {
             await act(async () => { launchReview(); });
         };
         const screen = await mount();
-        await waitForHomeGovernance(() => expect(screen.root.findByType(WorkflowEditorBody).props.saveStatus.kind).toBe('saved'));
+        await waitForHomeGovernance(() => expect(screen.root.findByType(WorkflowEditorBody).props.saveStatus?.kind).toBe('saved'));
         const reviewedProject = { machineId: machine.id, directory: '/repo/reviewed' };
         await act(async () => { screen.root.findByType(WorkflowEditorBody).props.onChangeProjectTarget?.(reviewedProject); });
         await open(screen, mode);
@@ -2193,7 +2193,7 @@ describe('editor workflow composer', () => {
         const history = screen.root.findByType(WorkflowEditorBody).props.history;
         if (!history) throw new Error('Missing editor history');
         await act(async () => { await history.undo(); });
-        await waitForHomeGovernance(() => expect(screen.root.findByType(WorkflowEditorBody).props.saveStatus.kind).toBe('saved'));
+        await waitForHomeGovernance(() => expect(screen.root.findByType(WorkflowEditorBody).props.saveStatus?.kind).toBe('saved'));
         await screen.unmount();
 
         // The saved definition moves on while the original Start outcome is unknown.

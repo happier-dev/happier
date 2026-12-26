@@ -343,7 +343,7 @@ export function startAgentInstallJob(target: AgentInstallJobTarget, intent: Agen
         const response = await startAgentInstallJobRpc({ ...target, signal: state.controller.signal }, { agentId: target.agentId,
             ...(target.definitionId === undefined ? {} : { definitionId: target.definitionId }), intent, ...options });
         requireCurrent(state);
-        if (!response.ok) throw new AgentInstallJobRpcError(response.errorCode, response.error, response.reason);
+        if (!response.ok) throw new AgentInstallJobRpcError(response.errorCode, response.error, 'reason' in response ? response.reason : undefined);
         if (state.records.get(targetKey)?.job.jobId !== response.jobId) {
             const previous = state.records.get(targetKey);
             if (previous) stopObserving(previous);
