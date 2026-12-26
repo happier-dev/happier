@@ -95,7 +95,9 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
       setReattachedRevision(result.revision);
       return;
     }
-    const result = await actions.deploy({ environmentId, targetLinkId: link.id, services: props.restores.map(restore => restore.service) });
+    // The person's Create copy is the answer to this deploy's review too: it named these databases and their backups.
+    const result = await actions.deploy({ environmentId, targetLinkId: link.id, services: props.restores.map(restore => restore.service) },
+      undefined, () => Promise.resolve(true));
     if (!result.ok || !('deploymentId' in result)) {
       const outcome = readDeploymentActionResult(result, 'refused');
       if (outcome.kind === 'refused') refuse(outcome.code);

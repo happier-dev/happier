@@ -762,10 +762,15 @@ describe('Environment draft Machine Home', () => {
             : { errorCode: 'source_changed' };
         }, failure: () => latest ? null : ({ error: 'source_changed', errorCode: 'source_changed' }) });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
-        actionId: 'deployments.deploy', tokenEpoch: 0, deploymentSource: { id: 'source-app', revision: 1 }, execute: () => {
+        actionId: 'deployments.deploy', tokenEpoch: 0, deploymentSource: { id: 'source-app', revision: 1 }, execute: (input, transport) => {
+          // The computer sends its review back first; Create copy already answered it, so no window asks again.
+          if (!transport.invocation.presentUserConfirmation) return { review: input };
           deploys++;
           return null;
-        }, failure: () => ({ error: 'deployment_conflict', errorCode: 'deployment_conflict' }) });
+        }, failure: result => typeof result === 'object' && result !== null && 'review' in result
+          ? { error: 'action_interactive_review_required', errorCode: 'action_interactive_review_required', details: {
+            review: { actionArgs: result.review, preview: { summary: 'Start db' } }, reviewDigest: 'R'.repeat(43) } }
+          : { error: 'deployment_conflict', errorCode: 'deployment_conflict' } });
       const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
         phone={false} actions={createDeploymentActions(account.accountLifetime, 'source-app')} copyFrom={detail} copyLatestBackup={latest}
         onApprovalRequested={() => {}} onSaved={onSaved} onDiscard={() => {}} />);
