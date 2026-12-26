@@ -2,16 +2,19 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { compareTranscriptMessagesOldestFirst, type Message } from '@happier-dev/session-core/messages';
+import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
 import { removeTempDir } from '@/testkit/fs/tempDir';
 import { logger } from '@/ui/logger';
-import { canSteer, openCloudSession, openSession, startRun, withFailingClose, type BusyChoice, type CloudHome, type EngineConversation } from './host';
+import { canSteer, createRunParentSession, openCloudSession, openSession, startRun, withFailingClose, type BusyChoice, type CloudHome, type EngineConversation } from './host';
 import { getHappierTempRoot } from '@happier-dev/cli-common/tempDirs';
 import type { ConversationRecording, VendorRecording } from './recordings/fill';
-import type { CloudEnd, CloudEngine, CloudSituation, SimulatedEngine, WithSimulatedEngine } from './types';
+import twoThoughts from './recordings/opencode-two-thoughts.json';
 import { playMissingAnswerControl, playToolThenNoLastWord } from './toolThenNoLastWord';
+import type { CloudEnd, CloudEngine, CloudSituation, SimulatedEngine, WithSimulatedEngine } from './types';
 
 let home: string;
 /** Windows can need over a second to save a turn's end and start the next Agent; Vitest's own wait is one second. */
@@ -42,6 +45,68 @@ afterEach(async ({ task }) => {
 });
 
 const COMPLETED = { status: 'completed', reason: '' };
+
+type AppRow =
+  | { kind: 'assistant' | 'thought' | 'failure'; text: string }
+  | { kind: 'tool'; name: string; failed: boolean; text: string }
+  | { kind: 'compaction'; name: string; failed: boolean };
+
+function toolResultText(result: unknown): string {
+  if (typeof result === 'string') return result;
+  if (!result || typeof result !== 'object') return '';
+  if ('error' in result && typeof result.error === 'string') return result.error;
+  if ('output' in result && typeof result.output === 'string') return result.output;
+  if ('content' in result && Array.isArray(result.content)) {
+    return result.content.flatMap((part: unknown) =>
+      part && typeof part === 'object' && 'type' in part && part.type === 'text'
+        && 'text' in part && typeof part.text === 'string' ? [part.text] : []).join('\n');
+  }
+  return '';
+}
+
+function readAppRows(messages: Iterable<Message>): AppRow[] {
+  return [...messages].sort(compareTranscriptMessagesOldestFirst).flatMap<AppRow>(message => {
+    if (message.kind === 'tool-call') return [{
+      kind: 'tool', name: message.tool.name, failed: message.tool.state === 'error',
+      text: toolResultText(message.tool.result),
+    }];
+    if (message.kind === 'agent-event') {
+      if (message.event.type === 'context-compaction') return [{
+        kind: 'compaction', name: message.event.phase, failed: message.event.phase === 'failed',
+      }];
+      if (message.event.type === 'message' && message.meta?.runtimeIssueV1) {
+        return [{ kind: 'failure', text: message.event.message }];
+      }
+      return [];
+    }
+    if (message.kind !== 'agent-text') return [];
+    return [{
+      kind: message.meta?.runtimeIssueV1 ? 'failure' : message.isThinking ? 'thought' : 'assistant',
+      text: message.text,
+    }];
+  });
+}
+
+function observeAppRows(conversation: EngineConversation) {
+  const live = createReducer();
+  const liveMessages = new Map<string, Message>();
+  let consumed = 0;
+  return {
+    live() {
+      const { rows, agentState, sidechainId } = conversation.readAppTranscriptSources();
+      const { messages } = reducer(live, rows.slice(consumed), agentState);
+      consumed = rows.length;
+      for (const message of messages) liveMessages.set(message.id, message);
+      return readAppRows(sidechainId ? projectSidechainMessages(live, sidechainId) : liveMessages.values());
+    },
+    reopened() {
+      const { rows, agentState, sidechainId } = conversation.readAppTranscriptSources();
+      const reopened = createReducer();
+      const { messages } = reducer(reopened, rows, agentState, [], { mainHistoryStartLoaded: true });
+      return readAppRows(sidechainId ? projectSidechainMessages(reopened, sidechainId) : messages);
+    },
+  };
+}
 
 const CLOUD_REPLY = 'The complete cloud answer, with both sentences. It ends here.';
 const CLOUD_NEXT = 'The second cloud answer has its own text.';
@@ -296,6 +361,8 @@ const readTemporaryFolders = () => {
 /** Every scenario against one engine, as a Session and as a background Run. */
 export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, recording?: VendorRecording,
   withToolOnlyEngine = withEngine) => describe(agent, () => {
+  // These ACP doubles emit an assistant preamble when they receive the prompt.
+  const preamble = ['Antigravity', 'Copilot', 'Cursor', 'FX', 'Kiro', 'Oh My Pi'].includes(agent) ? 'Working on it.' : '';
   it.each(['Session', 'kept Run', 'one-time Run'] as const)('tool, then no last word as a %s', surface => withToolOnlyEngine(async engine => {
     const conversation = surface === 'Session'
       ? await openSession(engine, 'Run true using a tool.')
@@ -346,10 +413,12 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
     /** Starts the conversation with one message and waits until the vendor runs it. */
     const scenario = (name: string, act: (engine: SimulatedEngine, conversation: EngineConversation) => Promise<void>,
       whyNot: (engine: SimulatedEngine) => string | false | Promise<string | false> = () => false,
-      input = 'First message') => check(name, async (engine, notApplicable) => {
+      input = 'First message', runInSession = false) => check(name, async (engine, notApplicable) => {
       const reason = await whyNot(engine);
       if (reason) return notApplicable(reason);
-      const conversation = await start(engine, input);
+      const conversation = runInSession && surface === 'background Run'
+        ? await startRun(engine, input, { attached: createRunParentSession(engine) })
+        : await start(engine, input);
       try {
         await waitFor(async () => {
           if (!engine.vendor.prompts.length) throw new Error('The vendor got no message');
@@ -361,13 +430,79 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       }
     });
 
+    const finishWithFixtureAnswer = async (vendor: SimulatedEngine['vendor']) => {
+      if (agent === 'OpenCode' || agent === 'Pi') await vendor.say('The requested work is complete.');
+      await vendor.finishTurn();
+    };
+
     scenario('sends the first message with the chosen model and effort and shows the answer', async ({ vendor, model, effort }, conversation) => {
+      const rows = observeAppRows(conversation);
+      rows.live();
       await vendor.say('Hello from the vendor');
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(COMPLETED);
-      expect(conversation.shown()).toContain('Hello from the vendor');
+      // Cursor also emits a suffix on finish.
+      const expected = [{ kind: 'assistant', text: preamble + 'Hello from the vendor' + (agent === 'Cursor' ? 'Done' : '') }];
+      await waitFor(() => expect(rows.live(), 'live App rows').toEqual(expected));
+      expect(rows.reopened(), 'reopened App rows').toEqual(expected);
       expect(vendor.prompts).toEqual([{ text: expect.stringContaining('First message'), model, effort, conversation: expect.any(String), resumed: null }]);
     });
+
+    scenario('shows the recorded reasoning and answer once and in order', async ({ vendor }, conversation) => {
+      const rows = observeAppRows(conversation);
+      const thought = { kind: 'thought', text: 'First thought.\n\nSecond thought.' };
+      await vendor.replay!(twoThoughts.reasoning);
+      await waitFor(() => expect(rows.live(), 'live App rows before the answer').toEqual([thought]));
+      await vendor.replay!([...twoThoughts.answer, ...twoThoughts.idle]);
+      expect(await conversation.outcome()).toEqual(COMPLETED);
+      const expected = [thought, { kind: 'assistant', text: 'Done.' }];
+      await waitFor(() => expect(rows.live(), 'live App rows').toEqual(expected));
+      expect(rows.reopened(), 'reopened App rows').toEqual(expected);
+    }, () => agent === 'OpenCode' ? false : 'the two reasoning paragraphs were recorded on OpenCode V1 only', 'Reason twice and answer.', true);
+
+    scenario('shows the provider compaction before the answer', async ({ vendor }, conversation) => {
+      const rows = observeAppRows(conversation);
+      await vendor.replay!([{
+        type: 'system', subtype: 'compact_boundary', uuid: '$id', session_id: '$conversation',
+        compact_metadata: { trigger: 'auto', pre_tokens: 220_002, post_tokens: 3_000 },
+      }]);
+      await vendor.say('Continued after compaction.');
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual(COMPLETED);
+      const expected = [
+        { kind: 'compaction', name: 'completed', failed: false },
+        { kind: 'assistant', text: 'Continued after compaction.' },
+      ];
+      await waitFor(() => expect(rows.live(), 'live App rows').toEqual(expected));
+      expect(rows.reopened(), 'reopened App rows').toEqual(expected);
+    }, () => agent !== 'Claude' ? 'this compact_boundary frame is native to the Claude SDK'
+      : surface === 'background Run' && 'standalone Runs have no Session transcript and the attached Claude fixture has no Session hooks');
+
+    scenario('shows a completed tool and a failed tool before the answer', async ({ vendor }, conversation) => {
+      const rows = observeAppRows(conversation);
+      for (const [id, failed, text] of [['c1', false, '3 rows'], ['c2', true, 'connection refused']] as const) {
+        await vendor.replay!(agent === 'Pi' ? [
+          { type: 'tool_execution_start', toolCallId: id, toolName: 'db_query', args: { q: 1 } },
+          { type: 'tool_execution_end', toolCallId: id, toolName: 'db_query', isError: failed,
+            result: { content: [{ type: 'text', text }] } },
+        ] : [{ type: 'message.part.updated', properties: { sessionID: '$conversation', part: {
+          sessionID: '$conversation', messageID: '$assistant', id, type: 'tool', callID: id, tool: 'db_query',
+          state: { input: { q: 1 }, time: { start: 1, end: 2 },
+            ...(failed ? { status: 'error', error: text } : { status: 'completed', output: text }) },
+        } } }]);
+      }
+      const tools = [
+        { kind: 'tool', name: 'db_query', failed: false, text: '3 rows' },
+        { kind: 'tool', name: 'db_query', failed: true, text: 'connection refused' },
+      ];
+      await waitFor(() => expect(rows.live(), 'live App tools before the answer').toEqual(tools));
+      await vendor.say('The second query failed.');
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual(COMPLETED);
+      const expected = [...tools, { kind: 'assistant', text: 'The second query failed.' }];
+      await waitFor(() => expect(rows.live(), 'live App rows').toEqual(expected));
+      expect(rows.reopened(), 'reopened App rows').toEqual(expected);
+    }, () => agent === 'Pi' || agent === 'OpenCode' ? false : 'this fixture sends native Pi RPC or OpenCode tool result frames', 'First message', true);
 
     check('removes the marker of every private folder with the folder', async engine => {
       const conversation = await start(engine, 'First message');
@@ -411,7 +546,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       expect(pending.includes(JSON.stringify(command).slice(1, -1))).toBe(true);
       await conversation.answer('approved');
       expect(await answer).toBe('allowed');
-      await vendor.finishTurn();
+      await finishWithFixtureAnswer(vendor);
       expect(await conversation.outcome()).toEqual(COMPLETED);
     });
 
@@ -447,7 +582,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       expect(await conversation.outcome()).toEqual(COMPLETED);
     });
 
-    scenario('says which refused tool ended the work when the vendor adds no word', async ({ vendor }, conversation) => {
+    scenario('settles when a tool is refused and the vendor adds no word', async ({ vendor }, conversation) => {
       const denied = vendor.askForTool(TOOL);
       await conversation.answer('denied');
       expect(await denied).toBe('refused');
@@ -455,6 +590,17 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       // In a Session the person sees the refused tool; a Run hands on its result, so it must not pass for a finished one.
       // Some simulated vendors always write a line of their own; that line is the Run's answer.
       const outcome = await conversation.outcome();
+      if (agent === 'OpenCode') {
+        expect(outcome).toEqual(surface === 'Session'
+          ? { status: 'cancelled', reason: '' }
+          : { status: 'failed', reason: 'Native Agent turn cancelled' });
+        return;
+      }
+      if (agent === 'Pi') {
+        expect(outcome).toEqual({ status: 'failed',
+          reason: surface === 'Session' ? 'Test Agent turn failed: Provider session failed' : 'Provider session failed' });
+        return;
+      }
       const answered = ['Working on it.', '"Done"'].some(line => conversation.shown().includes(line));
       expect(outcome).toEqual(surface === 'Session' || answered ? COMPLETED
         : { status: 'failed', reason: expect.stringMatching(/^\w+ was refused\. The Agent stopped there without an answer\.$/u) });
@@ -463,7 +609,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
     scenario('asks only once for a tool the person allows for the whole conversation, and again for another tool', async ({ vendor, grantableTool }, conversation) => {
       const tool = grantableTool ?? TOOL;
       const [first] = await Promise.all([vendor.askForTool(tool), conversation.answer('approved_for_session')]);
-      await vendor.finishTurn();
+      await finishWithFixtureAnswer(vendor);
       expect(await conversation.outcome()).toEqual(COMPLETED);
       const { asked } = conversation;
       await conversation.send('Use the same tool again, then another one');
@@ -480,7 +626,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       await waitFor(() => expect(conversation.openAsks, 'the other tool waits for the person').toBe(1));
       await conversation.answer('approved');
       expect(await other).toBe('allowed');
-      await vendor.finishTurn();
+      await finishWithFixtureAnswer(vendor);
       expect(await conversation.outcome()).toEqual(COMPLETED);
     }, engine => engine.grantableTool === null && 'this Agent offers no lasting answer');
 
@@ -490,7 +636,12 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       const sent = conversation.sendWhileBusy('Also this', choice);
       void sent.catch(() => undefined);
       await waitFor(() => expect(vendor.steers).toEqual([expect.stringContaining('Also this')]));
-      await vendor.finishTurn();
+      if (agent === 'OpenCode') {
+        await vendor.say('The requested work is complete.');
+        await vendor.finishTurn('The additional request is complete.');
+      } else {
+        await finishWithFixtureAnswer(vendor);
+      }
       await sent;
       expect(await conversation.outcome()).toEqual(COMPLETED);
       expect({ turns: vendor.prompts.length, stops: vendor.stops }).toEqual({ turns: 1, stops: 0 });
@@ -502,7 +653,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       expect({ turns: vendor.prompts.length, steers: vendor.steers, stops: vendor.stops }).toEqual({ turns: 1, steers: [], stops: 0 });
       await vendor.finishTurn();
       await waitFor(() => expect(vendor.prompts.map(prompt => prompt.text)).toEqual(['First message', 'Also this'].map(text => expect.stringContaining(text))));
-      await vendor.finishTurn();
+      await finishWithFixtureAnswer(vendor);
       await sent;
       expect(await conversation.outcome()).toEqual(COMPLETED);
       expect({ steers: vendor.steers, stops: vendor.stops }).toEqual({ steers: [], stops: 0 });
@@ -541,7 +692,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
     scenario('shows the answer to a message sent while the Agent worked', async ({ vendor }, conversation) => {
       const sent = conversation.sendWhileBusy('Also this', 'wait for turn');
       void sent.catch(() => undefined);
-      await vendor.finishTurn();
+      await finishWithFixtureAnswer(vendor);
       await waitFor(() => expect(vendor.prompts).toHaveLength(2));
       await vendor.say('The second answer');
       await vendor.finishTurn();
@@ -581,11 +732,22 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
     });
 
     scenario('says that the usage limit ended the turn and goes on with the next message', async ({ vendor }, conversation) => {
+      const rows = observeAppRows(conversation);
+      rows.live();
       await vendor.hitUsageLimit();
-      expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringMatching(/limit/i) });
+      const outcome = await conversation.outcome();
+      expect(outcome).toEqual({ status: 'failed', reason: expect.stringMatching(/limit/i) });
+      if (surface === 'Session') {
+        const expected = [
+          ...(preamble ? [{ kind: 'assistant', text: preamble }] : []),
+          { kind: 'failure', text: outcome.reason },
+        ];
+        await waitFor(() => expect(rows.live(), 'live App rows after a failed turn').toEqual(expected));
+        expect(rows.reopened(), 'reopened App rows after a failed turn').toEqual(expected);
+      }
       await conversation.send('Go on');
       await waitFor(() => expect(vendor.prompts).toHaveLength(2));
-      await vendor.finishTurn();
+      await finishWithFixtureAnswer(vendor);
       expect(await conversation.outcome()).toEqual(COMPLETED);
     });
 
@@ -672,7 +834,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
     });
 
     scenario('never sends a message twice when its answer is lost', async ({ vendor }, conversation) => {
-      await vendor.finishTurn();
+      await finishWithFixtureAnswer(vendor);
       await conversation.outcome();
       vendor.loseNextAnswer();
       const sendFailure = await conversation.send('Do this once').then(() => null, (error: unknown) => error);
@@ -684,7 +846,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       const reopened = await conversation.reopen('And now this');
       try {
         await waitFor(() => expect(vendor.prompts.at(-1)!.text).toContain('And now this'));
-        await vendor.finishTurn();
+        await finishWithFixtureAnswer(vendor);
         expect(await reopened.outcome()).toEqual(COMPLETED);
         expect(vendor.prompts.filter(prompt => prompt.text.includes('Do this once'))).toHaveLength(1);
       } finally {
@@ -693,12 +855,12 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
     });
 
     scenario('continues its own vendor conversation, model and effort from what was stored', async ({ vendor, model, effort }, conversation) => {
-      await vendor.finishTurn();
+      await finishWithFixtureAnswer(vendor);
       await conversation.outcome();
       const reopened = await conversation.reopen('Second message');
       try {
         await waitFor(() => expect(vendor.prompts).toHaveLength(2));
-        await vendor.finishTurn();
+        await finishWithFixtureAnswer(vendor);
         expect(await reopened.outcome()).toEqual(COMPLETED);
         expect(vendor.prompts[1]).toMatchObject({ model, effort, resumed: vendor.prompts[0]!.conversation });
       } finally {

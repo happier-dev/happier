@@ -47,7 +47,7 @@ export interface SimulatedVendor {
   readonly running: number;
   /** Answer text of the running turn; `use` is what the model call behind it used, reported the vendor's way. */
   say(text: string, use?: VendorUse): Promise<void>;
-  finishTurn(): Promise<void>;
+  finishTurn(steeredAnswer?: string): Promise<void>;
   /** End the running ACP request with a recorded vendor error reply. */
   refuseTurn?(error: Readonly<{ code: number; message: string; data?: object }>): void;
   /** Ask the person for a tool; resolves with what the vendor was told. A vendor told 'allowed from now on' does not ask again by itself. */

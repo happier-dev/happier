@@ -362,15 +362,14 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
         const [, area, id, action] = path.split('/');
         return area === 'session' && action === 'message' ? answer(conversations.get(id!)) : answer([]);
       },
-      async finishTurn() {
+      async finishTurn(steeredAnswer) {
         const running = readTurn();
         // A steered message is read after the current answer and gets one of its own.
         for (const user of running.steered.splice(0)) {
-          if (!running.assistant.parts.length) await say('Done');
           closeAnswer(running, { finish: 'stop' });
           running.assistant = beginAnswer(running.server, running.sessionID, user, running.model);
+          if (steeredAnswer !== undefined) await say(steeredAnswer);
         }
-        if (!running.assistant.parts.length) await say('Done');
         endTurn({ finish: 'stop' });
       },
       async finishTurnAndDrainEvents() {

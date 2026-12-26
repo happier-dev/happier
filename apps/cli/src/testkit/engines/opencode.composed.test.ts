@@ -18,37 +18,6 @@ import type { SimulatedEngine } from './types';
 
 describeEngine('OpenCode', withOpenCodeEngine);
 
-it('shows recorded OpenCode V1 thoughts as paragraphs live and after reopening', () => withOpenCodeEngine(async engine => {
-  const { vendor } = engine;
-  const conversation = await openSession(engine, 'Reason twice and answer.');
-  const live = createReducer();
-  let consumed = 0;
-  const readLive = () => {
-    const { rows, agentState } = conversation.readTranscriptSources();
-    reducer(live, rows.slice(consumed), agentState);
-    consumed = rows.length;
-    return readThoughts(live);
-  };
-  const readThoughts = (state: ReturnType<typeof createReducer>) =>
-    [...state.messages.values()].flatMap(message => message.isThinking ? [message.text] : []);
-  try {
-    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
-    await vendor.replay!(twoThoughts.reasoning);
-    await vi.waitFor(() => expect(readLive().join('')).toContain('First'));
-    await vendor.replay!([...twoThoughts.answer, ...twoThoughts.idle]);
-    expect(await conversation.outcome()).toEqual(COMPLETED);
-    const liveThoughts = readLive();
-    expect(liveThoughts).toEqual(['First thought.\n\nSecond thought.']);
-    const { rows, agentState } = conversation.readTranscriptSources();
-    const reopened = createReducer();
-    reducer(reopened, rows, agentState, [], { mainHistoryStartLoaded: true });
-    expect(readThoughts(reopened)).toEqual(liveThoughts);
-    expect([...reopened.messages.values()].map(message => message.text)).toContain('Done.');
-  } finally {
-    await conversation.dispose();
-  }
-}));
-
 it.each(['with idle', 'before idle'] as const)('carries the same recorded OpenCode V1 paragraphs through a Run (%s)', idle => withOpenCodeEngine(async engine => {
   const thoughtDeltas: string[] = [];
   const answerDeltas: string[] = [];
@@ -250,6 +219,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
       const conversation = await start(await withPicture(engine, 'Look at this', reason => refusalReasons.push(reason), resultOnly), 'First message');
       try {
         await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+        await vendor.say('Ready for the picture.');
         await vendor.finishTurn();
         expect(await conversation.outcome()).toEqual(COMPLETED);
         vendor.refuseFiles(by);
@@ -344,6 +314,7 @@ it.each([
     await conversation.answer('approved_for_session');
     expect(await asked).toBe('allowed');
     expect(await vendor.askForTool(call)).toBe('allowed');
+    await vendor.say('Both calls succeeded.');
     await vendor.finishTurn();
     expect(await conversation.outcome()).toEqual(COMPLETED);
     expect(callRows()).toMatchObject([
@@ -401,6 +372,7 @@ it.each([
   const conversation = await openSession(engine, 'First message');
   try {
     await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+    await vendor.say('Ready.');
     await vendor.finishTurn();
     expect(await conversation.outcome()).toEqual(COMPLETED);
 
@@ -414,6 +386,7 @@ it.each([
     await conversation.send('The next message');
     await vi.waitFor(() => expect(vendor.prompts.at(-1)?.text).toContain('The next message'), { timeout: 5_000 });
     expect(vendor.prompts.at(-1)?.conversation).toBe(vendor.prompts[0]?.conversation);
+    await vendor.say('The next message arrived.');
     await vendor.finishTurn();
     expect(await conversation.outcome()).toEqual(COMPLETED);
   } finally {

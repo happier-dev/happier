@@ -204,6 +204,8 @@ export interface EngineConversation {
   reopen(text: string): Promise<EngineConversation>;
   /** Everything this opening has written for the person to read: the Session's transcript, or the Run's own output. */
   shown(): string;
+  /** The persisted transcript and permission state the App reduces into rows. */
+  readAppTranscriptSources(): Readonly<{ rows: NormalizedMessage[]; agentState: AgentState; sidechainId?: string }>;
   /** The model and effort the App names for this conversation. */
   shownChoice(): Readonly<{ model: string | null; effort: string | null }>;
   /** Waits until the running turn has ended and says how, as a person would see it. */
@@ -304,10 +306,9 @@ export async function openSession(
   homeSession?: CloudHomeSession,
 ): Promise<EngineConversation & {
   readMetadata(): Metadata | null;
+  readTranscriptSources: EngineConversation['readAppTranscriptSources'];
   readRefusals(): readonly string[];
   readOutcomes(): readonly Awaited<ReturnType<EngineConversation['outcome']>>[];
-  /** What the App builds this Session's transcript from. */
-  readTranscriptSources(): Readonly<{ rows: NormalizedMessage[]; agentState: AgentState }>;
   /** Answers the one open question form with a choice for each of its questions, as the App sends it. */
   answerQuestions(labels: readonly string[]): Promise<void>;
   chooseEffort(effort: string): Promise<void>;
@@ -464,6 +465,7 @@ export async function openSession(
     restoreHttp();
   };
   if (text !== null) await send(text);
+  const readTranscriptSources = () => ({ agentState: structuredClone(readState()), rows: written.flatMap(normalizeEngineTranscriptRow) });
   return {
     send, sendWhileBusy,
     async answer(answer, feedback) {
@@ -487,9 +489,8 @@ export async function openSession(
     readOutcomes: () => outcomes.slice(),
     readMetadata: () => session.getMetadataSnapshot(),
     readRefusals: () => [...refused.values()],
-    readTranscriptSources: () => ({ agentState: structuredClone(readState()), rows: written.flatMap((row, index) => {
-      return normalizeEngineTranscriptRow(row, index);
-    }) }),
+    readTranscriptSources,
+    readAppTranscriptSources: readTranscriptSources,
     async answerQuestions(labels) {
       const { requestId: id } = await readAnswer(readState, 'approved');
       const answers = readQuestionAnswers(readState().requests![id]!.arguments, labels);
@@ -779,6 +780,9 @@ export async function startRun(
         return reopened;
       },
       shown: () => JSON.stringify([written, host.getPublic(runId)]),
+      readAppTranscriptSources: () => ({
+        rows: written.flatMap(normalizeEngineTranscriptRow), agentState: readAskState(), sidechainId: host.getPublic(runId)?.sidechainId,
+      }),
       shownChoice() {
         // As the App names them: the model the Run was launched with before the one asked for, and the effort it was started with.
         const { resolvedSelection, requestedConfiguration } = host.getPublic(runId) ?? {};

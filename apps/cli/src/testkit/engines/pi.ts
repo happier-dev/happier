@@ -201,9 +201,8 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
         else await emit();
       },
       async finishTurn() {
-        // Pi reads steered messages before its next answer, and no turn of it ends without an answer.
+        // Pi reads steered messages before its next answer.
         for (const text of queued.splice(0)) await readLive().emit({ type: 'message_end', message: { role: 'user', content: [{ type: 'text', text }] } });
-        if (!answer) await say('Done');
         await endTurn({ stopReason: 'stop' });
       },
       // Pi runs its own tools without asking; only the tools of a connected MCP server wait for the person.

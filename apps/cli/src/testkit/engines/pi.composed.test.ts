@@ -20,6 +20,7 @@ it('reports unconfirmed delivery once when Pi exits before replying to a kept Ru
   const conversation = await startRun(engine, 'First message');
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.say('Ready for the next request.');
     await engine.vendor.finishTurn();
     await conversation.outcome();
     // The audit's lost-send probe killed Pi after the prompt reached its RPC input.

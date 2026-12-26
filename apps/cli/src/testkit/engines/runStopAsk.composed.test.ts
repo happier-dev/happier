@@ -85,6 +85,7 @@ it.each(engines.flatMap(([name, withEngine]) => [
       expect(continuing.openAsks).toBe(1);
       await continuing.answer('approved');
       expect(await answer).toBe('allowed');
+      if (second.agentId === 'opencode') await second.vendor.say('The approved tool completed.');
       await second.vendor.finishTurn();
       expect((await continuing.outcome()).status).toBe('completed');
     } finally {

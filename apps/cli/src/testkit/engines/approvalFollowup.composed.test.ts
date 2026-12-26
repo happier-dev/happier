@@ -27,6 +27,7 @@ it('returns an approved-tool follow-up for the next turn if OpenCode finishes be
       void submit.catch(() => undefined);
       await catalogRequested.promise;
       expect(session.working).toBe(true);
+      await engine.vendor.say('The approved work is complete.');
       await engine.vendor.finishTurnAndDrainEvents();
       releaseCatalog.resolve();
 
@@ -71,6 +72,7 @@ describe.each([
           finishTool.resolve();
           await allow;
           expect(await permission).toBe('allowed');
+          if (engine.agentId === 'opencode') await vendor.say('The approved tool completed.');
           await vendor.finishTurn();
           expect(await session.outcome()).toMatchObject({ status: 'completed' });
         }
@@ -84,7 +86,13 @@ describe.each([
         finishTool.resolve();
         expect(await permission).toBe('allowed');
         await sent;
-        await vendor.finishTurn();
+        if (engine.agentId === 'opencode' && phase !== 'after the turn ends') {
+          await vendor.say('The approved tool completed.');
+          await vendor.finishTurn('The requested follow-up is complete.');
+        } else {
+          if (engine.agentId === 'opencode') await vendor.say('The requested follow-up is complete.');
+          await vendor.finishTurn();
+        }
         expect(await session.outcome()).toMatchObject({ status: 'completed' });
         expect(session.readRefusals()).toEqual([]);
         expect(arrivals()).toHaveLength(1);
