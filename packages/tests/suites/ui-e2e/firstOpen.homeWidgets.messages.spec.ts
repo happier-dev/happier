@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { createRequire } from 'node:module';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { parseUnrotatedRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
@@ -8,7 +9,6 @@ import { HomeHubLayoutV1Schema } from '@happier-dev/protocol/home/homeHubLayoutV
 import tweetnacl from 'tweetnacl';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { BOARDS_ROUTE, readOpenBoardId } from '../../../../apps/ui/sources/components/boards/boardsRoutes';
 import { prepareFirstOpenExternalFixture, resolveFirstOpenExternalFixture } from '../../src/testkit/uiE2e/firstOpenFixtureTarget';
 import { buildTestAccountCliAuthCredentials, type TestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
 import { ensureAccountReadyForConnect } from '../../src/testkit/uiE2e/ensureAccountReadyForConnect';
@@ -16,6 +16,9 @@ import { gotoCommittedWithRetries } from '../../src/testkit/uiE2e/pageNavigation
 import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFoldersDrag';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
+
+const { BOARDS_ROUTE, readOpenBoardId }: typeof import('../../../../apps/ui/sources/components/boards/boardsRoutes') =
+    createRequire(import.meta.url)('../../../../apps/ui/sources/components/boards/boardsRoutes.ts');
 
 test.use({
     ...secretBearingBrowserCapturePolicy,
