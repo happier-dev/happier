@@ -42,7 +42,6 @@ const CallbackSchema = z.strictObject({
 const credentialSchema = z.strictObject({
     type: z.literal('oauth'), clientId: z.string(), refreshToken: z.string().check(z.minLength(1)),
 });
-const REVOKE_URL = 'https://oauth2.googleapis.com/revoke';
 
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest();
 
@@ -205,22 +204,11 @@ export async function createPrivateGscOAuth(
                         if (intent.operation === 'gsc.sync') {
                             return sync(intent, target.property, intent.latestFinalDate, signal, envelope);
                         }
-                        const value = await readCredential(intent, envelope);
-                        if (!value) return brokerFailure('reconnect_required');
                         if (!await store.mutate({ resourceId: intent.resourceId,
                             resourceRevision: intent.resourceRevision + 1, operation: 'withdraw' })) {
                             return brokerFailure('broker_scope_mismatch');
                         }
-                        const { refreshToken } = value;
-                        try {
-                            // Google ends the person's whole grant, which their other properties still use.
-                            if (await store.hasGscCredential(intent)) return { ok: true };
-                            const response = await fetcher(REVOKE_URL, { method: 'POST', redirect: 'error', signal,
-                                headers: { 'content-type': 'application/x-www-form-urlencoded' },
-                                body: new URLSearchParams({ token: refreshToken }) });
-                            if (response.status === 200) return { ok: true };
-                        } catch { /* Local withdrawal has already applied. */ }
-                        return { ok: true, cleanup: 'oauth_provider_revoke_uncertain' };
+                        return { ok: true };
                     },
                 });
                 return reply.code(result.ok ? 200 : 409).send(result);

@@ -6,11 +6,12 @@ import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 
-import { createPrivateGscOAuthSigningInput, HOSTED_GSC_BROKER_CONSENT_PATH, SignedPrivateGscOAuthIntentSchema }
+import { createPrivateGscOAuthSigningInput, HOSTED_GSC_BROKER_CONSENT_PATH, PRIVATE_BROKER_GSC_EFFECT_PATH, SignedPrivateGscOAuthIntentSchema }
     from '@happier-dev/protocol/growth/privateGscOAuth';
 import { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { registerPrivateGscConsentRoute } from '@/app/api/routes/connect/connectedServicesV2/registerPrivateGscConsentRoute';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { PRIVATE_BROKER_GSC_RUN_PATH } from '@/app/growth/privateGscScheduledContract';
 
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
@@ -28,15 +29,9 @@ describe('private Search Console credential enrollment', () => {
         const accountSigningPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url');
         const token = randomBytes(32).toString('base64url');
         const grants: URLSearchParams[] = [];
-        const revocations: URLSearchParams[] = [];
         const providerQueries: string[] = [];
         const fetchProvider: typeof fetch = async (target, init) => {
             const url = new URL(String(target));
-            if (url.pathname === '/revoke') {
-                expect(url.origin).toBe('https://oauth2.googleapis.com');
-                revocations.push(new URLSearchParams(String(init?.body)));
-                return new Response(null, { status: 200 });
-            }
             if (url.pathname.endsWith('/searchAnalytics/query')) {
                 expect(new Headers(init?.headers).get('authorization')).toBe('Bearer synthetic-bearer');
                 expect(decodeURIComponent(url.pathname)).toContain('/sites/sc-domain:example.test/');
@@ -172,13 +167,12 @@ describe('private Search Console credential enrollment', () => {
                 expect((await send(disarm)).json()).toEqual({ ok: true });
                 expect((await send(await signed('gsc.arm', schedule))).statusCode).toBe(409);
 
-                // Google ends a person's whole grant at once, so it is only told when no other property still needs it.
+                // A second enrollment withdraws independently of the first.
                 const second = { ...binding, resourceId: 'broker:gsc-second', projectId: 'second-site' };
                 const secondConsent = new URL(await broker.gscOAuth!.beginEnrollment({ binding: second, accountSigningPublicKey,
                     connectedAccountId: 'connected-gsc', property: 'sc-domain:second.test', proofLifetimeMs: 60_000 }));
                 expect((await request(secondConsent.searchParams.get('state')!)).statusCode).toBe(200);
                 expect((await send(await signed('gsc.withdraw', second))).json()).toEqual({ ok: true });
-                expect(revocations).toHaveLength(0);
                 expect((await storage.database.query('SELECT envelope, withdrawn FROM broker_credential_binding WHERE resource_id = $1',
                     [second.resourceId])).rows).toEqual([{ envelope: null, withdrawn: true }]);
 
@@ -201,7 +195,6 @@ describe('private Search Console credential enrollment', () => {
                 });
                 try {
                     expect((await sendHome('different-account')).statusCode).toBe(403);
-                    expect(revocations).toHaveLength(0);
                     const nextSchedule = { ...schedule, triggerRevision: schedule.triggerRevision + 1 };
                     const nextArm = await signed('gsc.arm', nextSchedule);
                     const forwarded = await sendHome(binding.accountId, nextArm);
@@ -216,7 +209,6 @@ describe('private Search Console credential enrollment', () => {
                     vi.unstubAllEnvs();
                     await home.close();
                 }
-                expect(revocations.map(form => form.get('token'))).toEqual(['synthetic-rotated']);
                 expect((await send(await signed('gsc.sync'))).statusCode).toBe(409);
                 expect((await run({ scheduledFor: schedule.startsAt + schedule.schedule.everyMs })).statusCode).toBe(409);
                 expect(grants).toHaveLength(4);
@@ -231,6 +223,123 @@ describe('private Search Console credential enrollment', () => {
             await storage.close();
         }
     });
+
+    it.each([
+        { boundary: 'another Happier Account', home: 'home-a', account: 'account-b' },
+        { boundary: 'another Home', home: 'home-b', account: 'account-a' },
+    ])('withdrawing a Broker enrollment preserves $boundary on the same Google grant', async ({ home, account }) => {
+        const storage = await createBrokerTestDatabase();
+        const recipient = await createXWingDraft11Recipient(randomBytes(32));
+        const homes = new Map(['home-a', 'home-b'].map(homeId => [homeId, randomUUID()]));
+        // Distinct refresh credentials can belong to the same user and Google Cloud project.
+        let revoked = false;
+        let revocations = 0;
+        const queries = new Map<string, number>();
+        const fetchProvider: typeof fetch = async (target, init) => {
+            const url = new URL(String(target));
+            if (url.origin === 'https://oauth2.googleapis.com') {
+                const form = new URLSearchParams(String(init?.body));
+                const id = form.get('code') ?? form.get('refresh_token') ?? form.get('token') ?? '';
+                if (id !== 'a' && id !== 'b') throw new Error('Unrecognized fixture grant');
+                if (url.pathname === '/revoke') {
+                    revocations++;
+                    revoked = true;
+                    return new Response(null, { status: 200 });
+                }
+                if (url.pathname !== '/token') throw new Error('Unexpected Google OAuth route');
+                if (revoked) return Response.json({ error: 'invalid_grant' }, { status: 400 });
+                return Response.json({ access_token: id, refresh_token: id, expires_in: 3600, token_type: 'Bearer', scope: GSC_OAUTH_SCOPE });
+            }
+            if (!url.pathname.endsWith('/searchAnalytics/query')) throw new Error('Unexpected provider request');
+            const id = new Headers(init?.headers).get('authorization')?.slice(7) ?? '';
+            if (id !== 'a' && id !== 'b') throw new Error('Unrecognized fixture credential');
+            queries.set(id, (queries.get(id) ?? 0) + 1);
+            return Response.json({ rows: [] });
+        };
+        let closeBroker: (() => Promise<void>) | undefined;
+        const seeds: Uint8Array[] = [];
+        const time = Date.now();
+        const everyMs = 86_400_000;
+        try {
+            const broker = await createPrivateDeploymentBroker({
+                databaseUrl: storage.url, brokerId: 'private-broker',
+                submissionTokens: [...homes].map(([homeId, token]) => ({ homeId, token })),
+                key: { keyId: 'test-key', publicKey: recipient.publicKey, privateKey: recipient.secretKey },
+                fetchProvider, gscOAuth: { redirectUri: 'https://broker.example.test/gsc/callback',
+                    client: { clientId: 'fixture-client', clientSecret: 'fixture-secret' } },
+            });
+            closeBroker = broker.close;
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(time);
+            async function enroll(id: 'a' | 'b', homeId: string, accountId: string) {
+                const seed = randomBytes(32);
+                seeds.push(seed);
+                const binding = { brokerId: 'private-broker', homeId, accountId, tenantId: accountId,
+                    projectId: `site-${id}`, resourceId: `broker:gsc-${id}`, resourceRevision: 1 };
+                const connectedAccountId = `connection-${id}`;
+                const property = `sc-domain:${id}.example.test`;
+                const oauth = broker.gscOAuth!;
+                const auth = new URL(await oauth.beginEnrollment({ binding, connectedAccountId, property, proofLifetimeMs: 60_000,
+                    accountSigningPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url') }));
+                const callback = await oauth.callback.inject({ url: '/gsc/callback',
+                    query: { state: auth.searchParams.get('state')!, code: id } });
+                expect(callback.statusCode).toBe(200);
+                const scope = { siteId: binding.projectId, automationId: `automation-${id}`, triggerId: `trigger-${id}`, triggerRevision: 1 };
+                const headers = { authorization: `Bearer ${homes.get(homeId)}` };
+                async function effect(operation: 'gsc.arm' | 'gsc.disarm' | 'gsc.withdraw' | 'gsc.sync', extra = {}) {
+                    const request = SignedPrivateGscOAuthIntentSchema.shape.request.parse({
+                        ...binding, operation, operationId: randomUUID(), issuedAt: Date.now(), expiresAt: Date.now() + 60_000, ...extra,
+                    });
+                    const signature = encodeBase64(await signAccountMlDsa65(createPrivateGscOAuthSigningInput(request), seed, randomBytes), 'base64url');
+                    return broker.app.inject({ method: 'POST', url: PRIVATE_BROKER_GSC_EFFECT_PATH, headers, payload: { request, signature } });
+                }
+                const armed = await effect('gsc.arm', { ...scope, connectedAccountId, property, startsAt: time,
+                    schedule: { kind: 'interval', everyMs, timezone: null, scheduleExpr: null } });
+                expect(armed.statusCode, armed.body).toBe(200);
+                return {
+                    withdraw: () => effect('gsc.withdraw'),
+                    sync: () => effect('gsc.sync', { connectedAccountId, property }),
+                    run: (scheduledFor: number) => broker.app.inject({ method: 'POST', url: PRIVATE_BROKER_GSC_RUN_PATH, headers,
+                        payload: { ...scope, homeId, accountId, resourceId: binding.resourceId, resourceRevision: 1,
+                            connectedAccountId, property, scheduledFor, leaseExpiresAt: Date.now() + 30_000 } }),
+                };
+            }
+            const a = await enroll('a', 'home-a', 'account-a');
+            const b = await enroll('b', home, account);
+            expect((await a.run(time)).statusCode).toBe(200);
+            expect((await b.run(time)).statusCode).toBe(200);
+            expect(queries.get('a')).toBeGreaterThan(0);
+            expect(queries.get('b')).toBeGreaterThan(0);
+            const queriesBeforeWithdrawal = queries.get('a');
+            expect((await a.withdraw()).json()).toEqual({ ok: true });
+            vi.setSystemTime(time + everyMs + 1);
+            expect((await a.run(time + everyMs)).statusCode).toBe(409);
+            expect((await a.sync()).statusCode).toBe(409);
+            expect(queries.get('a')).toBe(queriesBeforeWithdrawal);
+            const rows = await storage.database.query(
+                'SELECT resource_id, envelope IS NULL AS cleared, withdrawn FROM broker_credential_binding ORDER BY resource_id');
+            expect(rows.rows).toEqual([
+                { resource_id: 'broker:gsc-a', cleared: true, withdrawn: true },
+                { resource_id: 'broker:gsc-b', cleared: false, withdrawn: false },
+            ]);
+            const siblingQueriesBefore = queries.get('b')!;
+            const sibling = await b.run(time + everyMs);
+            const result = sibling.json<{ ok: boolean; errorCode?: string }>();
+            expect.soft({ ok: result.ok, errorCode: result.errorCode }, 'untouched schedule status')
+                .toEqual({ ok: true, errorCode: undefined });
+            expect.soft(queries.get('b'), 'the untouched schedule should still query Google').toBeGreaterThan(siblingQueriesBefore);
+            expect(revocations, 'withdrawing local access sends no Google revocation').toBe(0);
+        } finally {
+            vi.useRealTimers();
+            seeds.forEach(seed => seed.fill(0));
+            recipient.secretKey.fill(0);
+            try {
+                await closeBroker?.();
+            } finally {
+                await storage.close();
+            }
+        }
+    }, 60_000);
 
     it('erases a pending enrollment when the Home closes its Account, and only that Account', async () => {
         const storage = await createBrokerTestDatabase();

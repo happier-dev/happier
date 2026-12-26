@@ -42,12 +42,11 @@ export const PrivateGscArmConsentSchema = lazyZodSchema(() => z.strictObject({
     schedule: AutomationScheduleSchema,
 }));
 
-/** The schedule is gone, but the stored access or the provider's own grant could not be confirmed as ended. */
+/** The schedule is gone, but the Broker did not confirm withdrawal of its stored access. */
 export const GSC_ACCESS_WITHDRAWAL_UNCONFIRMED = 'gsc_access_withdrawal_unconfirmed';
 
 export const PrivateGscWithdrawalResultSchema = lazyZodSchema(() => z.strictObject({
     ok: z.literal(true),
-    cleanup: z.optional(z.literal('oauth_provider_revoke_uncertain')),
 }));
 
 export const PrivateGscConsentResultSchema = lazyZodSchema(() => z.union([

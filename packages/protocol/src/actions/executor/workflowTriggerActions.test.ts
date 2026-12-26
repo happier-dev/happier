@@ -1130,11 +1130,11 @@ it.each(['move', 'pause and renew'] as const)('can %s an existing Search Console
   await expect(actions.update({ ...input, expectedRevision: again.set.revision,
     patch: { cloudGrowth: { ...cloudGrowth, secret: { ...cloudGrowth.secret, resourceId: 'broker:other-gsc' } } } }, installed))
     .resolves.toMatchObject({ postWriteFailure: { errorCode: 'gsc_access_withdrawal_unconfirmed' } });
-  expect(withdrawPrivateGscAccess).toHaveBeenLastCalledWith(enrollment, undefined);
+  expect(withdrawPrivateGscAccess).toHaveBeenLastCalledWith(enrollment, 'replaced', undefined);
   await expect(actions.remove({ automationId: initial.set.automationId }, installed)).resolves.toMatchObject({
     deleted: true, postWriteFailure: { errorCode: 'gsc_access_withdrawal_unconfirmed' },
   });
-  expect(withdrawPrivateGscAccess).toHaveBeenLastCalledWith(renewed, undefined);
+  expect(withdrawPrivateGscAccess).toHaveBeenLastCalledWith(renewed, 'removed', undefined);
   expect(f.rows.has(initial.set.automationId)).toBe(false);
 });
 

@@ -24259,6 +24259,8 @@ const zhHant: WorkflowTriggersCopy = {
         mcpWebhookRemovalUnconfirmed: '無法確認 MCP Webhook 已移除。舊訂閱可能仍然有效，請前往 MCP 供應商處撤銷該訂閱。',
         githubWebhookRemovalUnconfirmed: '無法在 GitHub 上刪除此 Webhook。請前往 GitHub，在儲存庫設定的「Webhooks」中將其刪除。',
         gscAccessWithdrawalUnconfirmed: '無法確認舊的 Search Console 存取權已結束。你可以在 Google 帳戶中移除它，但這也會停止你的其他 Search Console 排程。',
+        gscAccessWithdrawn: '若要從 Google 帳戶中完全移除 Happier，請開啟您的 Google 帳戶。',
+        openGoogleAccount: '開啟 Google 帳戶',
         machineInfo: "從這台機器啟動的內容，以及在其上執行的工作流程。",
         machineEmpty: '依排程或在發生某事時在這裡執行工作流程。',
         alsoRunsHere: "也在這裡執行",

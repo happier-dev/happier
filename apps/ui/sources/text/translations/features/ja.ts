@@ -24299,6 +24299,8 @@ const ja: WorkflowTriggersCopy = {
         mcpWebhookRemovalUnconfirmed: 'MCP Webhook の削除を確認できませんでした。以前のサブスクリプションが引き続き有効な可能性があります。MCP プロバイダーで解除してください。',
         githubWebhookRemovalUnconfirmed: 'GitHub の Webhook を削除できませんでした。GitHub のリポジトリ設定の「Webhooks」で削除してください。',
         gscAccessWithdrawalUnconfirmed: '以前の Search Console へのアクセスの終了を確認できませんでした。Google アカウントで削除できますが、ほかの Search Console スケジュールも停止します。',
+        gscAccessWithdrawn: 'Google アカウントから Happier を完全に削除するには、Google アカウントを開いてください。',
+        openGoogleAccount: 'Google アカウントを開く',
         machineInfo: "このマシンから始まるものと、ここで実行されるワークフロー。",
         machineEmpty: 'スケジュールや何かが起きたときに、ここでワークフローを実行します。',
         alsoRunsHere: "ここでも実行",

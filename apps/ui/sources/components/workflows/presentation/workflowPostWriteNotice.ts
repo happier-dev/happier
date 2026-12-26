@@ -8,6 +8,7 @@ import { isWorkflowWebhookRemovalFailure, WorkflowActionError } from '@/sync/dom
 import type { removeWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 import { formatWorkflowProblemMessage } from './workflowProblemPresentation';
 
@@ -33,6 +34,18 @@ function formatWorkflowPostWriteFailure(postWriteFailure: ActionExecuteFailure):
 export function publishWorkflowPostWriteFailure(key: string, failure: ActionExecuteFailure | undefined): void {
     if (!failure) return;
     publishPresentationNotice({ key, severity: 'warning', code: failure.errorCode, message: formatWorkflowPostWriteFailure(failure) });
+}
+
+export function publishSearchConsoleAccessWithdrawnNotice(): void {
+    publishPresentationNotice({
+        key: 'workflow-gsc-access-withdrawn',
+        severity: 'info',
+        message: t('workflows.triggers.section.gscAccessWithdrawn'),
+        action: {
+            label: t('workflows.triggers.section.openGoogleAccount'),
+            run: () => { void requestOpenExternalUrl('https://myaccount.google.com/connections'); },
+        },
+    });
 }
 
 /** Account trigger editors already present setup refusals separately. */

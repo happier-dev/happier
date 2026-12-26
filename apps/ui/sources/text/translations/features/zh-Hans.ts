@@ -24239,6 +24239,8 @@ const zhHans: WorkflowTriggersCopy = {
         mcpWebhookRemovalUnconfirmed: '无法确认 MCP Webhook 已移除。旧订阅可能仍然有效，请在 MCP 提供方处撤销该订阅。',
         githubWebhookRemovalUnconfirmed: '无法在 GitHub 上删除此 Webhook。请前往 GitHub，在仓库设置的“Webhooks”中将其删除。',
         gscAccessWithdrawalUnconfirmed: '无法确认旧的 Search Console 访问权限已结束。你可以在 Google 账号中移除它，但这也会停止你的其他 Search Console 计划。',
+        gscAccessWithdrawn: '要从 Google 账号中彻底移除 Happier，请打开您的 Google 账号。',
+        openGoogleAccount: '打开 Google 账号',
         machineInfo: "从这台机器启动的内容，以及在其上运行的工作流。",
         machineEmpty: '按计划或在发生某事时在这里运行工作流。',
         alsoRunsHere: "也在这里运行",

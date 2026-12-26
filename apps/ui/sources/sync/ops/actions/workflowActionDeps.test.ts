@@ -341,6 +341,8 @@ function createdAutomation(input: AutomationDefinitionCreateRequest): Automation
 }
 function reconciledAutomation(row: AutomationDefinitionDetail, input: AutomationDefinitionReconcileRequest): AutomationDefinitionDetail {
     return { ...row, enabled: input.enabled, templateVersion: row.templateVersion + 1,
+        ...(input.cloudGrowth?.jobKind === 'gsc_sync' ? { cloudGscSchedule: { siteId: input.cloudGrowth.siteId,
+            property: input.cloudGrowth.gscProperty, issuer: input.cloudGrowth.secret.issuer ?? 'home' } } : {}),
         ...(input.workflowDefinitionId === undefined ? {} : { workflowDefinitionId: input.workflowDefinitionId }),
         ...(input.executionRecipe ? { executionRecipe: input.executionRecipe, templateCiphertext: undefined, targetType: null, existingSessionId: null } : {}),
         ...(input.executionRecipe?.v === 2 && input.executionRecipe.managedTarget !== undefined
@@ -1942,7 +1944,7 @@ describe('UI Workflow Action front door', () => {
                     permissionMode: 'default', conversation: { kind: 'existing_session', sessionId: 'session-old', machineId: 'machine-a' } } } } }] } });
         } finally { h.account.dispose(); await connection?.dispose(); storage.setState(previousState); }
     });
-    it('signs the same Search Console cadence when an approved move retries after a Home save refusal', async () => {
+    it.each([true, false])('retries a Search Console move and offers Google account access only after confirmed withdrawal (%s)', async (brokerAnswers) => {
         const h = await createHarness('e2ee', { identity: true });
         const { Platform } = await import('react-native');
         const originalPlatform = Platform.OS;
@@ -1975,19 +1977,25 @@ describe('UI Workflow Action front door', () => {
             if (!transport) throw new Error('Expected the real Action at the Home network boundary');
             const proposedStarts: number[] = [];
             const savedStarts: number[] = [];
+            const consents: string[] = [];
             runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
                 const target = new URL(String(url));
                 if (target.pathname === HOSTED_GSC_BROKER_CONSENT_PATH) {
                     const proof = SignedPrivateGscOAuthIntentSchema.parse(JSON.parse(String(init?.body)));
-                    if (proof.request.operation !== 'gsc.arm') throw new Error('Expected schedule consent');
-                    expect(proof.request).toMatchObject({ automationId: saved.set.automationId, triggerId: saved.triggerId });
                     expect(await verifyAccountMlDsa65(createPrivateGscOAuthSigningInput(proof.request),
                         decodeBase64(proof.signature, 'base64url'), publicKey)).toBe(true);
+                    consents.push(proof.request.operation);
+                    if (proof.request.operation === 'gsc.withdraw') {
+                        return brokerAnswers ? json({ ok: true }) : json({ error: 'broker_operation_outcome_uncertain' }, 502);
+                    }
+                    expect(proof.request).toMatchObject({ automationId: saved.set.automationId, triggerId: saved.triggerId });
+                    if (proof.request.operation === 'gsc.disarm') return json({ ok: true });
+                    if (proof.request.operation !== 'gsc.arm') throw new Error('Expected schedule consent');
                     proposedStarts.push(proof.request.startsAt);
                     return json({ ok: true, startsAt: proposedStarts[0] });
                 }
                 if (target.pathname === `/v3/automations/${encodeURIComponent(saved.set.automationId)}`
-                    && init?.method === 'PUT') {
+                    && init?.method === 'PUT' && proposedStarts.length > savedStarts.length) {
                     const write = AutomationDefinitionReconcileRequestSchema.parse(JSON.parse(String(init.body)));
                     const item = write.triggers.find(candidate => candidate.triggerId === saved.triggerId);
                     if (item?.kind !== 'existing' || item.intervalStartsAt === undefined) {
@@ -2017,6 +2025,23 @@ describe('UI Workflow Action front door', () => {
             expect(retry).toMatchObject({ ok: true, result: { triggerId: saved.triggerId } });
             expect(proposedStarts).toEqual([now + 86_400_000, now + 86_404_000]);
             expect(savedStarts).toEqual([proposedStarts[0], proposedStarts[0]]);
+            const { readPresentationNotice, retirePresentationNotice } =
+                await import('@/components/sessions/presentation/presentationNotices');
+            retirePresentationNotice();
+            try {
+                const removed = await interactive('workflow.trigger.remove', { automationId: saved.set.automationId,
+                    triggerId: saved.triggerId }, h.context);
+                expect(removed, JSON.stringify(removed)).toMatchObject({ ok: true });
+                expect(consents).toEqual(['gsc.arm', 'gsc.arm', 'gsc.disarm', 'gsc.withdraw']);
+                if (brokerAnswers) {
+                    expect(readPresentationNotice()).toMatchObject({ severity: 'info', action: { run: expect.any(Function) } });
+                } else {
+                    expect(removed).toMatchObject({ ok: true, result: { postWriteFailure: {
+                        errorCode: 'gsc_access_withdrawal_unconfirmed',
+                    } } });
+                    expect(readPresentationNotice()).toBeNull();
+                }
+            } finally { retirePresentationNotice(); }
         } finally {
             vi.useRealTimers();
             Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });

@@ -46,6 +46,12 @@ describe('Google Search Console Connected Account', () => {
             origin: 'https://www.googleapis.com', headerNames: ['authorization'] },
         account as Parameters<typeof gscAccount.runtime.materialize>[1]);
         expect(materialized).toEqual({ kind: 'httpHeaders', headers: { authorization: 'Bearer access-two' } });
+
+        const request = vi.fn(async () => { throw new Error('Disconnect must not contact Google'); });
+        const revokeContext = { ...account, services: { http: { request } } } as Parameters<typeof gscAccount.runtime.revoke>[0];
+        await expect(gscAccount.runtime.revoke(revokeContext)).resolves.toEqual({ status: 'remoteUnsupported' });
+        expect(request).not.toHaveBeenCalled();
+        expect(exchange).toHaveBeenCalledTimes(2);
     });
 
     it('takes a private key with its line breaks, or as it stands in the downloaded key file', async () => {

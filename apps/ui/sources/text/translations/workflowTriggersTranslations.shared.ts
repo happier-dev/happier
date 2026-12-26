@@ -261,6 +261,8 @@ export const en = {
         mcpWebhookRemovalUnconfirmed: 'MCP webhook removal couldn’t be confirmed. The old subscription may still be active. Revoke it at the MCP provider.',
         githubWebhookRemovalUnconfirmed: 'The webhook couldn’t be deleted at GitHub. Delete it there in the repository’s settings, under Webhooks.',
         gscAccessWithdrawalUnconfirmed: 'Couldn’t confirm that the old Search Console access has ended. You can remove it in your Google Account, but that also stops your other Search Console schedules.',
+        gscAccessWithdrawn: 'To remove Happier from your Google account completely, open your Google account.',
+        openGoogleAccount: 'Open Google account',
         machineInfo: "What starts from this Machine, and the workflows that run on it.",
         machineEmpty: 'Run a workflow here on a schedule or when something happens.',
         alsoRunsHere: "Also runs here",

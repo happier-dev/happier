@@ -24380,6 +24380,8 @@ const ca: WorkflowTriggersCopy = {
         mcpWebhookRemovalUnconfirmed: 'No s’ha pogut confirmar la supressió del webhook d’MCP. La subscripció anterior pot continuar activa. Revoca-la al proveïdor d’MCP.',
         githubWebhookRemovalUnconfirmed: 'No s’ha pogut suprimir el webhook a GitHub. Suprimeix-lo allà, a la configuració del repositori, a Webhooks.',
         gscAccessWithdrawalUnconfirmed: 'No s’ha pogut confirmar que l’accés anterior a Search Console hagi acabat. Pots suprimir-lo al teu compte de Google, però això també atura les altres programacions de Search Console.',
+        gscAccessWithdrawn: 'Per treure Happier completament del teu compte de Google, obre el teu compte de Google.',
+        openGoogleAccount: 'Obre el compte de Google',
         machineInfo: "El que s’inicia des d’aquesta màquina i els fluxos que s’hi executen.",
         machineEmpty: 'Executa aquí un flux de treball amb una programació o quan passi alguna cosa.',
         alsoRunsHere: "També s’executa aquí",

@@ -23878,6 +23878,8 @@ const de: WorkflowTriggersCopy = {
         mcpWebhookRemovalUnconfirmed: 'Das Entfernen des MCP-Webhooks konnte nicht bestätigt werden. Das alte Abonnement ist möglicherweise noch aktiv. Widerrufe es beim MCP-Anbieter.',
         githubWebhookRemovalUnconfirmed: 'Der Webhook konnte bei GitHub nicht gelöscht werden. Lösche ihn dort in den Einstellungen des Repositorys unter „Webhooks“.',
         gscAccessWithdrawalUnconfirmed: 'Das Ende des bisherigen Zugriffs auf die Search Console konnte nicht bestätigt werden. Du kannst ihn in deinem Google-Konto entfernen, das stoppt aber auch deine anderen Search-Console-Zeitpläne.',
+        gscAccessWithdrawn: 'Um Happier vollständig aus deinem Google-Konto zu entfernen, öffne dein Google-Konto.',
+        openGoogleAccount: 'Google-Konto öffnen',
         machineInfo: "Was von diesem Rechner aus startet und welche Workflows auf ihm laufen.",
         machineEmpty: 'Führe hier einen Workflow nach Zeitplan oder bei einem Ereignis aus.',
         alsoRunsHere: "Läuft auch hier",

@@ -226,7 +226,7 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
   preparePrivateGscSchedule?: PreparePrivateGscSchedule;
   withdrawPrivateGscSchedule?: (arm: PrivateGscSchedule, signal?: AbortSignal) => Promise<void>;
   /** Ends the stored Search Console access itself. Pausing keeps it; removing the schedule ends it. */
-  withdrawPrivateGscAccess?: (enrollment: PrivateGscSchedule['enrollment'], signal?: AbortSignal) => Promise<void>;
+  withdrawPrivateGscAccess?: (enrollment: PrivateGscSchedule['enrollment'], reason: 'removed' | 'replaced', signal?: AbortSignal) => Promise<void>;
   automations: WorkflowTriggerAutomationOperations;
   listContributedActionDefinitions?: (selection: Readonly<{ id: QualifiedPluginActionId }>, caller?: Caller,
     placement?: WorkflowProjectTargetV1) =>
@@ -1327,7 +1327,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     await deps.withdrawPrivateGscSchedule(arm, caller.signal);
   };
   /** Runs once the schedule no longer uses this access. Another saved schedule, paused or not, keeps it. */
-  const endPrivateGscAccess = async <T extends object>(receipt: T, arm: PrivateGscSchedule | undefined, caller?: Caller) => {
+  const endPrivateGscAccess = async <T extends object>(
+    receipt: T, arm: PrivateGscSchedule | undefined, reason: 'removed' | 'replaced', caller?: Caller,
+  ) => {
     if (!arm || !deps.withdrawPrivateGscAccess) return receipt;
     try {
       for (const row of await automationRows(deps.automations.listDetails, {})) {
@@ -1336,7 +1338,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const other = (await opened(row, false, caller)).context.privateGscSchedule;
         if (other?.enrollment.binding.resourceId === arm.enrollment.binding.resourceId) return receipt;
       }
-      await deps.withdrawPrivateGscAccess(arm.enrollment, caller?.signal);
+      await deps.withdrawPrivateGscAccess(arm.enrollment, reason, caller?.signal);
       return receipt;
     } catch {
       return { ...receipt, postWriteFailure: { ok: false as const, errorCode: GSC_ACCESS_WITHDRAWAL_UNCONFIRMED,
@@ -2479,7 +2481,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
             trigger: replacement, intervalStartsAt: startsAt }], removedTriggers: [],
         }, true, false, current.storedContext, caller);
         const replaced = privateGsc && privateGsc.enrollment.binding.resourceId !== enrollment.binding.resourceId ? privateGsc : undefined;
-        return endPrivateGscAccess(await writeResult(saved, triggerId, false, prepared), replaced, caller);
+        return endPrivateGscAccess(await writeResult(saved, triggerId, false, prepared), replaced, 'replaced', caller);
       }
       if (privateGsc) {
         if (enabled !== false || Object.keys(input.patch).length !== 1
@@ -2731,7 +2733,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
             return written;
           }, removeOnly);
       } else committed = await removeOnly();
-      return endPrivateGscAccess(await writeResult(committed, input.triggerId, false, prepared), removedGscSchedule, caller);
+      return endPrivateGscAccess(await writeResult(committed, input.triggerId, false, prepared), removedGscSchedule, 'removed', caller);
     },
     removeForWorkflow: (workflow: string, caller?: Caller) => removeWorkflowTriggersForDefinition({
       list: deps.automations.list,
@@ -2977,7 +2979,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const deleted = await deps.automations.delete(row.id, row, caller?.signal);
       const result = await endPrivateGscAccess(withManagedWebhookRemovalWarning({ automationId: row.id, deleted: true as const,
         ...(deleted.removedRevision === undefined ? {} : { removedRevision: deleted.removedRevision }) },
-        deleted.managedGithubRepositoryHookRemovalError), removedGscSchedule, caller);
+        deleted.managedGithubRepositoryHookRemovalError), removedGscSchedule, 'removed', caller);
       try {
         await detachPullRequests(row, caller);
       } catch (cause) { return withPostWriteFailure(result, cause, PR_BINDING_FAILURE_PHASE); }

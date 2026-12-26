@@ -24402,6 +24402,8 @@ const ru: WorkflowTriggersCopy = {
         mcpWebhookRemovalUnconfirmed: 'Не удалось подтвердить удаление вебхука MCP. Прежняя подписка может оставаться активной. Отзовите её у поставщика MCP.',
         githubWebhookRemovalUnconfirmed: 'Не удалось удалить вебхук на GitHub. Удалите его там: в настройках репозитория, в разделе Webhooks.',
         gscAccessWithdrawalUnconfirmed: 'Не удалось подтвердить прекращение прежнего доступа к Search Console. Его можно удалить в аккаунте Google, но тогда остановятся и другие расписания Search Console.',
+        gscAccessWithdrawn: 'Чтобы полностью удалить Happier из своего аккаунта Google, откройте свой аккаунт Google.',
+        openGoogleAccount: 'Открыть аккаунт Google',
         machineInfo: "Что запускается с этой машины и какие сценарии на ней работают.",
         machineEmpty: 'Запускайте здесь сценарий по расписанию или когда что-то происходит.',
         alsoRunsHere: "Также работает здесь",
