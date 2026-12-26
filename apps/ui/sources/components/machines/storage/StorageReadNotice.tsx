@@ -3,7 +3,10 @@ import type { StorageReadIssueV1 } from '@happier-dev/protocol/storage/storageV1
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import type { MachineStorageItemsHookResult } from '@/sync/domains/machines/storage/useMachineStorageItems';
 import { t } from '@/text';
+import { StoragePolicyNotice } from './StoragePolicyNotice';
+import { describeStorageFailure } from './storageViewModel';
 import { storageCategoryTitle } from './storageReasonPresentation';
 
 /**
@@ -29,6 +32,32 @@ export function StorageReadNotice(props: Readonly<{
                 } : {
                     action: { label: t('machineStorage.tryAgain'), onPress: props.onRetry, testID: 'machine-storage-incomplete-retry' },
                 })} />
+        </ItemGroup>
+    );
+}
+
+/** The list has no page yet. A retained page stays visible during a refresh. */
+export function renderStorageListState(list: MachineStorageItemsHookResult, machine: string, testID: string) {
+    if (list.offline) {
+        return (
+            <ItemGroup>
+                <SurfaceStateCard testID={`${testID}-offline`} kind="unavailable" size="line"
+                    title={t('machineStorage.states.offlineTitle', { machine })}
+                    reason={t('machineStorage.states.offlineReason')} />
+            </ItemGroup>
+        );
+    }
+    if (list.status === 'policy_unavailable') return <StoragePolicyNotice onRetry={list.retry} />;
+    const failed = list.status === 'error';
+    const unavailable = list.status === 'not_reported';
+    return (
+        <ItemGroup>
+            <SurfaceStateCard testID={`${testID}-state`} size="line"
+                kind={failed ? 'error' : unavailable ? 'unavailable' : 'loading'}
+                title={failed ? t('machineStorage.page.error') : unavailable
+                    ? t('machineStorage.states.notReported', { machine }) : t('machineStorage.page.loading')}
+                {...describeStorageFailure(list.failure)}
+                action={failed ? { label: t('machineStorage.tryAgain'), onPress: list.retry, testID: `${testID}-retry` } : undefined} />
         </ItemGroup>
     );
 }

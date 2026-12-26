@@ -32,13 +32,12 @@ import {
 } from './StorageCollectToggle';
 import { StorageItemRow } from './StorageItemRow';
 import { StoragePileDock } from './StoragePileDock';
-import { StoragePolicyNotice } from './StoragePolicyNotice';
-import { StorageReadNotice } from './StorageReadNotice';
+import { renderStorageListState, StorageReadNotice } from './StorageReadNotice';
 import { describeStorageVerdict, storageEvidenceLabel } from './storageReasonPresentation';
 import { toStorageItemRef } from '@/sync/domains/machines/storage/pileRef';
 import { storageVerdictStartsTicked } from '@/sync/domains/machines/storage/storageVerdictSelection';
 import { StorageVolumeRow } from './StorageVolumes';
-import { describeStorageFailure, selectStorageHeadlineVolume } from './storageViewModel';
+import { selectStorageHeadlineVolume } from './storageViewModel';
 
 type Filter = 'all' | 'canDelete' | 'keep';
 type Sort = 'size' | 'used' | 'name';
@@ -200,49 +199,7 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
           ) : null}
         </View>
       </ItemGroup>
-      {!list.page && list.offline ? (
-        // Offline wins over a failed or unreported read: the machine is away, nothing to retry yet.
-        <ItemGroup>
-          <SurfaceStateCard
-            testID="machine-storage-worktrees-offline"
-            kind="unavailable"
-            size="line"
-            title={t('machineStorage.states.offlineTitle', { machine: props.machineName })}
-              reason={t('machineStorage.states.offlineReason')}
-          />
-        </ItemGroup>
-      ) : !list.page && list.status === 'policy_unavailable' ? (
-        <StoragePolicyNotice onRetry={list.retry} />
-      ) : !list.page ? (
-        <ItemGroup>
-          <SurfaceStateCard
-            testID="machine-storage-worktrees-state"
-            kind={
-              list.status === 'error'
-                ? 'error'
-                : list.status === 'not_reported'
-                  ? 'unavailable'
-                  : 'loading'
-            }
-            size="line"
-            title={
-              list.status === 'error'
-                ? t('machineStorage.page.error')
-                : list.status === 'not_reported'
-                  ? t('machineStorage.states.notReported', {
-                      machine: props.machineName,
-                    })
-                  : t('machineStorage.page.loading')
-            }
-            {...describeStorageFailure(list.failure)}
-            action={
-              list.status === 'error' && !list.offline
-                ? { label: t('machineStorage.tryAgain'), onPress: list.retry, testID: 'machine-storage-worktrees-retry' }
-                : undefined
-            }
-          />
-        </ItemGroup>
-      ) : groups.length === 0 ? (
+      {!list.page ? renderStorageListState(list, props.machineName, 'machine-storage-worktrees') : groups.length === 0 ? (
         <ItemGroup>
           <SurfaceStateCard
             testID="machine-storage-worktrees-empty"

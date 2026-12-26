@@ -52,7 +52,7 @@ import { StorageItemRow } from './StorageItemRow';
 import { StorageSaySection } from '@/components/storage/StorageSayLine';
 import { StoragePileDock } from './StoragePileDock';
 import { StoragePolicyNotice } from './StoragePolicyNotice';
-import { StorageReadNotice } from './StorageReadNotice';
+import { renderStorageListState, StorageReadNotice } from './StorageReadNotice';
 import { formatStorageDay } from './storageCategoryText';
 import { StorageProtectedFoldersPage } from './StorageProtectedFoldersPage';
 import {
@@ -783,6 +783,18 @@ function StorageLowDisk(
       (quickest.page?.items ?? []).filter((item) => item.verdict === 'safe'),
     [quickest.page],
   );
+  if (!quickest.page) return renderStorageListState(quickest, props.machineName, 'machine-storage-lowdisk');
+  if (items.length === 0) {
+    return (
+      <ItemGroup>
+        <SurfaceStateCard
+          kind="empty"
+          size="line"
+          title={t('machineStorage.lowDisk.none', { volume: props.volumeName })}
+        />
+      </ItemGroup>
+    );
+  }
   const frees = items.reduce((sum, item) => sum + item.size.freesBytes, 0);
   const largest = items.reduce(
     (max, item) => Math.max(max, item.size.allocatedBytes),
@@ -791,44 +803,32 @@ function StorageLowDisk(
   return (
     <>
       <StorageLowDiskSentence capacityKey={props.capacityKey} volume={props.volume} volumeName={props.volumeName} frees={frees} />
-      {quickest.page && items.length === 0 ? (
-        <ItemGroup>
-          <SurfaceStateCard
-            kind="empty"
-            size="line"
-            title={t('machineStorage.lowDisk.none', {
-              volume: props.volumeName,
-            })}
+      <ItemGroup
+        title={t('machineStorage.lowDisk.title', {
+          amount: formatMachineBytes(frees, 'storage'),
+        })}
+        description={t('machineStorage.lowDisk.description', {
+          count: items.length,
+          machine: props.machineName,
+        })}
+      >
+        {items.map((item, index) => (
+          <StorageItemRow
+            key={item.itemId}
+            testID={`machine-storage-lowdisk-${item.itemId}`}
+            title={item.title}
+            evidence={item.evidence.map(storageEvidenceLabel).join(' · ')}
+            bytes={item.size.allocatedBytes}
+            atLeast={item.size.atLeast}
+            largest={largest}
+            chip={describeStorageVerdict(item)}
+            compact={props.compact}
+            freesBytes={item.size.freesBytes}
+            collect={collect.rowProps(item, items)}
+            showDivider={index < items.length - 1}
           />
-        </ItemGroup>
-      ) : (
-        <ItemGroup
-          title={t('machineStorage.lowDisk.title', {
-            amount: formatMachineBytes(frees, 'storage'),
-          })}
-          description={t('machineStorage.lowDisk.description', {
-            count: items.length,
-            machine: props.machineName,
-          })}
-        >
-          {items.map((item, index) => (
-            <StorageItemRow
-              key={item.itemId}
-              testID={`machine-storage-lowdisk-${item.itemId}`}
-              title={item.title}
-              evidence={item.evidence.map(storageEvidenceLabel).join(' · ')}
-              bytes={item.size.allocatedBytes}
-              atLeast={item.size.atLeast}
-              largest={largest}
-              chip={describeStorageVerdict(item)}
-              compact={props.compact}
-              freesBytes={item.size.freesBytes}
-              collect={collect.rowProps(item, items)}
-              showDivider={index < items.length - 1}
-            />
-          ))}
-        </ItemGroup>
-      )}
+        ))}
+      </ItemGroup>
     </>
   );
 }

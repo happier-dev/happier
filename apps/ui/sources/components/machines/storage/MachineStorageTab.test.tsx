@@ -917,13 +917,14 @@ describe('MachineStorageTab', () => {
     it.each([
         ['Trash', { id: 'storage', page: 'category', categoryId: 'trash' }, RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST, 'machine-storage-page-error', 'machine-storage-page-retry'],
         ['Caches', { id: 'storage', page: 'category', categoryId: 'caches' }, RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST, 'machine-storage-page-error', 'machine-storage-page-retry'],
+        ['Free up space', { id: 'storage', prepare: 'lowDisk', volumeId: 'mac' }, RPC_METHODS.DAEMON_STORAGE_SUGGESTIONS_LIST, 'machine-storage-lowdisk-state', 'machine-storage-lowdisk-retry'],
         ['Worktrees', { id: 'storage', page: 'worktrees' }, RPC_METHODS.DAEMON_STORAGE_WORKTREES_LIST, 'machine-storage-worktrees-state', 'machine-storage-worktrees-retry'],
         ['Suggestions', { id: 'storage', page: 'suggestions' }, RPC_METHODS.DAEMON_STORAGE_SUGGESTIONS_LIST, 'machine-storage-suggestions-can-be-rebuilt-error', 'machine-storage-suggestions-can-be-rebuilt-retry'],
     ] as const)('explains a permission failure on the %s read page and retries through the real Action', async (_label, params, method, cardId, retryId) => {
         let denied = true;
         const { screen } = await mount(params, {}, rpc => {
             if (rpc.method !== method) return undefined;
-            if (denied && (method !== RPC_METHODS.DAEMON_STORAGE_SUGGESTIONS_LIST || rpc.payload?.group === 'can-be-rebuilt')) {
+            if (denied && (method !== RPC_METHODS.DAEMON_STORAGE_SUGGESTIONS_LIST || rpc.payload?.group === 'can-be-rebuilt' || rpc.payload?.quickestForVolume === 'mac')) {
                 throw new RpcError('EACCES: denied /private/storage', 'storage_permission_denied', {
                     phase: 'storage.owner', errorClass: 'Error', errorCode: 'EACCES', httpStatus: null,
                 });
@@ -1183,6 +1184,18 @@ describe('MachineStorageTab', () => {
         expect(screen.getTextContent()).toContain(t('machineStorage.volumes.cleanupUnavailable.read_only'));
     });
 
+    it('shows loading then only the empty message when Free up space finds no safe items', async () => {
+        const pending = createDeferred<unknown>();
+        const { screen } = await mount({ id: 'storage', prepare: 'lowDisk', volumeId: 'mac' }, {},
+            ({ method }) => method === RPC_METHODS.DAEMON_STORAGE_SUGGESTIONS_LIST ? pending.promise : undefined);
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.getTextContent()).toContain(t('machineStorage.page.loading')); });
+        expect(screen.findByTestId('machine-storage-lowdisk-sentence')).toBeNull();
+        await act(async () => { pending.resolve({ revision: 1, items: [] }); });
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.getTextContent()).toContain(t('machineStorage.lowDisk.none', { volume: 'Macintosh HD' })); });
+        expect(screen.findByTestId('machine-storage-lowdisk-sentence')).toBeNull();
+        expect(screen.getTextContent()).not.toContain(t('machineStorage.lowDisk.description', { count: 0, machine: 'leeroy-mbp' }));
+    });
+
     it('keeps a calm disk free of the low-disk callout', async () => {
         const { screen } = await mount({ id: 'storage' });
         await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-sentence')).not.toBeNull(); });
@@ -1215,6 +1228,7 @@ describe('MachineStorageTab', () => {
         // Commit each render before polling: holding act open until the assertion
         // passes can prevent credential-bound child effects from mounting at all.
         await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId(rowId)).not.toBeNull(); });
+        if ('prepare' in params) expect(screen.findByTestId('machine-storage-lowdisk-sentence')).not.toBeNull();
         const text = screen.getTextContent();
         for (const raw of evidence) expect(text).not.toContain(raw);
         expect(text).not.toContain('private-cache-detector');
