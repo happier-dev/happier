@@ -191,6 +191,19 @@ describe('PlanQuotaSection', () => {
       expect(screen.findHostByTestId('plan-quota-note')).toBeNull();
     });
 
+    it('shows a scheduled cut to zero included cloud-computer hours without changing hours left', async () => {
+      const data = on([{ path: 'plans.pro.limits.cloudComputerHoursPerMonth', from: 30, to: 0 }]);
+      const screen = await renderScreen(<PlanQuotaSection data={{
+        ...data,
+        limits: { ...data.limits, cloudComputerHoursPerMonth: 30 },
+        quota: { ...quota, live: { ...quota.live!, sandboxAvailableMillicredits: 24_500 } },
+      }} />);
+
+      expect(text(screen, 'plan-quota-row-cloudComputerHours')).toContain('24.5 h left');
+      expect(text(screen, 'plan-quota-row-cloudComputerHours:sub')).toContain('0 h');
+      expect(text(screen, 'plan-quota-row-cloudComputerHours:sub')).toContain('Feb 1');
+    });
+
     it('says each lowered limit in its row in the row’s own unit, and folds the limits with no row into one note', async () => {
       const screen = await renderScreen(<PlanQuotaSection data={on([
         { path: 'graceDays', from: 90, to: 60 },

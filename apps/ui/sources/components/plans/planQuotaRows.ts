@@ -609,7 +609,11 @@ export function buildPlanQuotaGroups(
     }));
   });
   const cloudHours = cloudComputerHoursRow(live?.sandboxAvailableMillicredits, limits.cloudComputerHoursPerMonth ?? 0, cloudComputerRunning);
-  if (cloudHours) month.push(cloudHours);
+  if (cloudHours) {
+    month.push(lowered(cloudHours, lowering, 'cloudComputerHoursPerMonth', (to) => ({
+      to: formatWithCachedNumberFormatter(to, locale, { style: 'unit', unit: 'hour', unitDisplay: 'short' }),
+    })));
+  }
   const storage: PlanLimitRowModel[] = [];
   if (usage.artifactStorageBytes !== null) {
     const used = usage.artifactStorageBytes;
