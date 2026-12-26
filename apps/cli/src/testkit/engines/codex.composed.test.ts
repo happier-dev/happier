@@ -24,6 +24,29 @@ vi.mock('node:os', async importOriginal => {
 
 describeEngine('Codex', withCodexEngine, recording);
 
+it.each([['Session', openSession], ['background Run', startRun]] as const)('shows a Codex guardian warning once in a %s', (_surface, start) => withCodexEngine(async engine => {
+  const conversation = await start(engine, 'First message');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    // The audit's guardianWarning replay uses the schema emitted by Codex 0.177.3.
+    const message = 'Automatic review is off: too many denials';
+    await engine.vendor.replay!([
+      { method: 'guardianWarning', params: { threadId: '$conversation', message } },
+    ]);
+    await engine.vendor.say('Ready.');
+    await engine.vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    await vi.waitFor(() => {
+      const { rows } = conversation.readAppTranscriptSources();
+      const displayed = rows.flatMap(row => {
+        if (row.role === 'event' && row.content.type === 'message') return [row.content.message];
+        return row.role === 'agent' ? row.content.flatMap(content => content.type === 'text' ? [content.text] : []) : [];
+      }).join('\n');
+      expect(displayed.split(message)).toHaveLength(2);
+    });
+  } finally { await conversation.dispose(); }
+}));
+
 it.each(['Session', 'Run'] as const)('shows failed Codex tool rows and settled changes in a %s', surface => withCodexEngine(async engine => {
   const isSession = surface === 'Session';
   const conversation = isSession ? await openSession(engine, 'Use the tools')
