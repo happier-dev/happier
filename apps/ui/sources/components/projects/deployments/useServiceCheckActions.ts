@@ -127,15 +127,15 @@ export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, op
         const source = placementSeed?.placement === 'home' ? placementSeed.machineSource : undefined;
         const waiting = source?.cameFrom && !source.enabled && source.config.checks.length <= 1 && !source.config.alerts ? source.triggerId : null;
         // An observation-only Automation with no other trigger can be withdrawn as a whole.
-        if (row.native.observationOnly && row.native.triggers.every(trigger => trigger.id === saved.triggerId || trigger.id === waiting)) {
-          await removeWorkflowTrigger({ automationId: row.automationId }, { accountLifetime: lifetime });
+        const withdrawAutomation = row.native.observationOnly
+          && row.native.triggers.every(trigger => trigger.id === saved.triggerId || trigger.id === waiting);
+        const confirmed = await Modal.confirm(t(`${k}.deleteCheck`),
+          !withdrawAutomation && row.native.workflowDefinitionId ? `${saved.name}\n\n${t(`${h}.deleteKeepsWorkflow`)}` : saved.name,
+          { confirmText: t('common.delete'), destructive: true });
+        if (!confirmed || !lifetime.isCurrent()) return;
+        if (withdrawAutomation) {
+          await removeWorkflowTrigger({ automationId: row.automationId }, { accountLifetime: lifetime, confirmed: true });
         } else {
-          // The Action prompts for removing a whole Automation. Deleting its Check needs its own UI confirmation, which
-          // says that a saved Workflow stays: it may be the person's own, and its Runs belong to it.
-          const confirmed = await Modal.confirm(t(`${k}.deleteCheck`),
-            row.native.workflowDefinitionId ? `${saved.name}\n\n${t(`${h}.deleteKeepsWorkflow`)}` : saved.name,
-            { confirmText: t('common.delete'), destructive: true });
-          if (!confirmed) return;
           for (const triggerId of waiting === null ? [saved.triggerId] : [waiting, saved.triggerId]) {
             await removeWorkflowTrigger({ automationId: row.automationId, triggerId }, { accountLifetime: lifetime });
           }

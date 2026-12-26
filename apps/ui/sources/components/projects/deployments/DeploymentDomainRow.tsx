@@ -56,7 +56,7 @@ type DomainRowItem = DomainItem & Readonly<{ attached: boolean }>;
 export type DeploymentDomainRowActions = Readonly<{
   verify: (item: DomainItem) => void | Promise<{ revision: number; comparison: DeploymentDomainDnsComparisonV1 } | undefined>;
   checkAgain?: (item: DomainItem) => void;
-  remove: (item: DomainItem) => void;
+  remove: (item: DomainItem, address: string) => void;
   configureChecks?: (item: DomainItem, anchorRef: React.RefObject<View | null>) => void;
   /** Credentials this address's content asks for that no binding supplies; absent where the page cannot bind. */
   missingCredentials?: (item: DomainItem) => readonly DomainCredentialRole[];
@@ -700,6 +700,7 @@ function DomainRowMenu(props: Readonly<{ item: DomainRowItem; context: DomainRow
   );
   if (!actions || (!item.content.hostname && !temporary) || !rowMenusShown(context)) return null;
   if (removing && !retryRemoval) return <View style={styles.menuSlot} />;
+  const address = item.content.hostname ?? t('projects.deployments.providerDomainPending');
   return (
     <DropdownMenu
       open={open}
@@ -707,7 +708,7 @@ function DomainRowMenu(props: Readonly<{ item: DomainRowItem; context: DomainRow
       items={items}
       matchTriggerWidth={false}
       placement="bottom"
-      popoverAccessibilityLabel={item.content.hostname ?? t('projects.deployments.providerDomainPending')}
+      popoverAccessibilityLabel={address}
       separateCategories
       onSelect={(itemId) => {
         if (itemId.startsWith('credential:')) {
@@ -715,7 +716,7 @@ function DomainRowMenu(props: Readonly<{ item: DomainRowItem; context: DomainRow
           if (role) chooseCredential?.(item, role);
         } else if (itemId === 'verify') checkAgain?.();
         else if (itemId === 'configure-checks') configureChecks?.(item, anchorRef);
-        else if (itemId === 'remove') actions.remove(item);
+        else if (itemId === 'remove') void actions.remove(item, address);
       }}
       trigger={({ toggle }) => (
         <View ref={anchorRef}><IconButton testID={id} iconName="dots-three" variant="plain"

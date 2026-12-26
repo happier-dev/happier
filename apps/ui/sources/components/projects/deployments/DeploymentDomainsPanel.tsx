@@ -289,8 +289,12 @@ export function DeploymentDomainsPanel(
       return checked.ok ? checked : editing.actions.verifyDomain(domainOperands(props.environmentId, editing, item));
     });
   });
-  const remove = useEventCallback((item: DomainItem) => {
-    if (editing) void press(() => editing.actions.removeDomain(domainOperands(props.environmentId, editing, item)));
+  const remove = useEventCallback(async (item: DomainItem, address: string) => {
+    if (!editing) return;
+    const confirmed = await Modal.confirm(t('projects.deployments.domainRemove'), address, {
+      confirmText: t('common.remove'), destructive: true,
+    });
+    if (confirmed) await press(() => editing.actions.removeDomain(domainOperands(props.environmentId, editing, item), { confirmed: true }));
   });
   const adopt = useEventCallback((item: DomainItem, recovery: DeploymentDomainCloudflareRecoveryV1) => {
     if (!editing?.targetLink) return;

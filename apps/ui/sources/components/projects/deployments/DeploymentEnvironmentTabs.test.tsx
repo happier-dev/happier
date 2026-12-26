@@ -625,9 +625,17 @@ describe('Environment → Domains', () => {
       expect(verifyDomain).toHaveBeenCalledExactlyOnceWith({ environmentId: detail.environment.id, domainId: 'd1',
         expectedRevision: detail.environment.revision, expectedDomainRevision: 1 });
       expect(await settle(`${id}.d1.menu`)).not.toBeNull();
+      const { Modal } = await import('@/modal');
+      const confirm = vi.mocked(Modal.confirm);
+      confirm.mockClear();
+      confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      await act(async () => rowMenu()!.props.onSelect('remove'));
+      expect(confirm).toHaveBeenCalledExactlyOnceWith('Remove domain', 'api.happier.dev',
+        { confirmText: 'Remove', destructive: true });
+      expect(removeDomain).not.toHaveBeenCalled();
       await act(async () => rowMenu()!.props.onSelect('remove'));
       expect(removeDomain).toHaveBeenCalledExactlyOnceWith({ environmentId: detail.environment.id, domainId: 'd1',
-        expectedRevision: detail.environment.revision, expectedDomainRevision: 1 });
+        expectedRevision: detail.environment.revision, expectedDomainRevision: 1 }, { confirmed: true });
     } finally {
       await screen.unmount();
       controller.retire();
@@ -647,6 +655,7 @@ describe('Environment → Domains', () => {
       expect(await settle(`${id}.d1`)).not.toBeNull();
       expect(screen.findByTestId(`${id}.cleanupWarning`)).toBeNull();
       const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+      vi.mocked((await import('@/modal')).Modal.confirm).mockResolvedValueOnce(true);
       await act(async () => screen.findAllByType(DropdownMenu)
         .find((node) => node.props.popoverAccessibilityLabel === 'api.happier.dev')!.props.onSelect('remove'));
       expect(await settle(`${id}.cleanupWarning`)).not.toBeNull();
@@ -690,9 +699,10 @@ describe('Environment → Domains', () => {
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const menu = screen.findAllByType(DropdownMenu).find(node => node.props.popoverAccessibilityLabel === item.content.hostname)!;
         expect(menu.props.items.map((entry: { id: string }) => entry.id)).toEqual(['remove']);
+        vi.mocked((await import('@/modal')).Modal.confirm).mockResolvedValueOnce(true);
         await act(async () => menu.props.onSelect('remove'));
         expect(removeDomain).toHaveBeenCalledExactlyOnceWith({ environmentId: detail.environment.id, domainId: 'd1',
-          expectedRevision: detail.environment.revision, expectedDomainRevision: item.domain.revision });
+          expectedRevision: detail.environment.revision, expectedDomainRevision: item.domain.revision }, { confirmed: true });
       }
     } finally { await screen.unmount(); controller.retire(); }
   });
@@ -747,9 +757,10 @@ describe('Environment → Domains', () => {
           ['required_fact_unavailable', 'publicCaddyListener', 'Restore the public listener, then retry Remove.'],
         ));
       }
+      vi.mocked((await import('@/modal')).Modal.confirm).mockResolvedValueOnce(true);
       await act(async () => menu.props.onSelect('remove'));
       expect(removeDomain).toHaveBeenCalledExactlyOnceWith({ environmentId: detail.environment.id, domainId: 'd1',
-        expectedRevision: detail.environment.revision, expectedDomainRevision: 1 });
+        expectedRevision: detail.environment.revision, expectedDomainRevision: 1 }, { confirmed: true });
       expect(verifyDomain).not.toHaveBeenCalled();
     } finally { await screen.unmount(); controller.retire(); }
   });

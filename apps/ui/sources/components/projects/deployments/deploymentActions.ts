@@ -533,7 +533,7 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             return DeploymentActionOutputSchemasV1['deployments.environments.maintenance.set'].parse(await invoke(
                 'deployments.environments.maintenance.set', { ...input, serverId: lifetime.scope.serverId }, operation));
         },
-        /** Remove one address; the Action's irreversible confirmation is the designed one. */
+        /** Remove one address. The caller can supply its completed review. */
         async removeDomain(input: DeploymentUiDomainInput, operation?: UiActionOperation) {
             assertCurrent();
             return DeploymentActionOutputSchemasV1['deployments.domains.remove'].parse(await invoke('deployments.domains.remove', {

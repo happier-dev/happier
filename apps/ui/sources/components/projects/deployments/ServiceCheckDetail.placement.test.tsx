@@ -471,15 +471,23 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
 
   it('deletes a moved check together with the source that waited for it', async () => {
     const view = await mount('pro', cameFromMachine);
+    const confirm = vi.mocked(Modal.confirm).mockResolvedValue(false);
     try {
-      await view.screen.pressByTestIdAsync('services.check.menu');
-      await vi.waitFor(() => expect(view.screen.findByTestId('services.check.menu.delete')).not.toBeNull());
-      await view.screen.pressByTestIdAsync('services.check.menu.delete');
-      const approve = 'actions.confirmation-review.decision-approve';
-      await vi.waitFor(() => expect(view.screen.findByTestId(approve)).not.toBeNull());
-      await view.screen.pressByTestIdAsync(approve);
+      const deleteCheck = async () => {
+        await view.screen.pressByTestIdAsync('services.check.menu');
+        await vi.waitFor(() => expect(view.screen.findByTestId('services.check.menu.delete')).not.toBeNull());
+        await view.screen.pressByTestIdAsync('services.check.menu.delete');
+      };
+      await deleteCheck();
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalledExactlyOnceWith(t('projects.deployments.services.deleteCheck'),
+        ENDPOINT, { confirmText: t('common.delete'), destructive: true }));
+      expect(view.automations.rows.has(id)).toBe(true);
+      confirm.mockResolvedValue(true);
+      await deleteCheck();
       await vi.waitFor(() => expect(view.automations.rows.has(id)).toBe(false));
+      expect(view.screen.findByTestId('actions.confirmation-review.decision-approve')).toBeNull();
     } finally {
+      confirm.mockReset();
       await view.screen.unmount();
     }
   });
