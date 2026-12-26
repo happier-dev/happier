@@ -126,12 +126,12 @@ export function hasWebFocusableElement(container: HTMLElement): boolean {
   return findFirstWebFocusableElement(container) !== null;
 }
 
-export function isEligibleFocusTarget(target: unknown): target is WebFocusableElement {
+export function isEligibleFocusTarget(target: unknown, options?: { allowAriaDisabled?: boolean }): target is WebFocusableElement {
   const isHtmlElement = typeof HTMLElement !== 'undefined' && target instanceof HTMLElement;
   const isSvgElement = typeof SVGElement !== 'undefined' && target instanceof SVGElement;
   if (!isHtmlElement && !isSvgElement) return false;
   if (typeof target.focus !== 'function' || target.isConnected === false) return false;
-  if (target.getAttribute('aria-disabled') === 'true' || target.hasAttribute('disabled')) return false;
+  if (target.hasAttribute('disabled') || (!options?.allowAriaDisabled && target.getAttribute('aria-disabled') === 'true')) return false;
   if (hasHiddenOrInertAncestor(target, null)) return false;
   return isCssVisibleFocusTarget(target);
 }

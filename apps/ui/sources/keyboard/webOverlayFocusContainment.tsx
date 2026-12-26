@@ -123,7 +123,9 @@ export function useWebOverlayFocusContainment(options: WebOverlayFocusContainmen
                 const focused = document.activeElement;
                 if (discardPendingCaptureRef.current && isEligibleFocusTarget(focused)
                     && container.contains(focused)) return;
-                const eligibleReturnTarget = isEligibleFocusTarget(returnTarget)
+                // A captured opener can still be busy with the confirmed action. An
+                // aria-disabled control can receive focus without receiving a press.
+                const eligibleReturnTarget = isEligibleFocusTarget(returnTarget, { allowAriaDisabled: true })
                     ? returnTarget
                     : null;
                 const fallbackTarget = isEligibleFocusTarget(fallbackRef?.current)
