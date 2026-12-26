@@ -752,6 +752,20 @@ describe('workflow trigger editing lifetime', () => {
         });
     });
 
+    it('shows a disabled schedule in the summary until its draft is switched back on', async () => {
+        const { formatTriggerSetSummary } = await import('./formatTriggerSummary');
+        seed(set);
+        const hook = await renderHook(() => useWorkflowTriggerEditing({ definitionId, sourceKey: 'schedule-summary', projectTarget }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
+        const active = hook.getCurrent().summary;
+        const toggle = (enabled: boolean) => act(async () => hook.getCurrent().setDraft(editWorkflowTriggerDraft(hook.getCurrent().draft,
+            { kind: 'update', triggerId: AutomationTriggerIdSchema.parse('t1'), enabled })));
+        await toggle(false);
+        expect(hook.getCurrent().summary).toBe(formatTriggerSetSummary([{ ...trigger, enabled: false }]));
+        await toggle(true);
+        expect(hook.getCurrent().summary).toBe(active);
+    });
+
     it.each(['add', 'update'] as const)('acknowledges an accepted %s even when subsequent Workflow reads fail', async operation => {
         if (operation === 'update') seed(set);
         const hook = await renderHook(() => useWorkflowTriggerEditing({ definitionId, sourceKey: 'save-ack', projectTarget }));

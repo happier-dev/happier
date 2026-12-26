@@ -524,15 +524,23 @@ export function formatTriggerSummary(trigger: TriggerSummarySource, context?: Tr
     }
 }
 
+function withTriggerState(when: string, enabled: boolean | undefined): string {
+    return enabled === false ? [t('workflows.triggers.row.off'), when].join(' · ') : when;
+}
+
 /**
  * When a workflow runs, as one clause the "When it runs" card and the page's summary line both read:
  * "When you press Run now" with no trigger, else every trigger's sentence joined ("When a turn ends and
  * Every weekday at 09:00"). Run now always works too, so it is said only when nothing else starts it.
  */
-export function formatTriggerSetSentence(triggers: readonly TriggerSummarySource[], context?: TriggerSummaryContext): string {
+export function formatTriggerSetSentence(triggers: readonly (TriggerSummarySource & Readonly<{ enabled?: boolean }>)[], context?: TriggerSummaryContext): string {
     if (triggers.length === 0) return t('workflows.triggers.card.manualSentence');
     // Triggers that read the same are said once: the sentence names each way the workflow starts, not each row.
-    const clauses = new Map(triggers.map(trigger => [formatTriggerSummary(trigger, context), trigger]));
+    const clauses = new Map(triggers.map(trigger => {
+        const when = formatTriggerSummary(trigger, context);
+        // The clause embedded in an authored name describes the trigger independently of its current state.
+        return [context?.form === 'clause' ? when : withTriggerState(when, trigger.enabled), trigger] as const;
+    }));
     // An Event known only by its stored label reads as that label was written.
     return joinList([...clauses].map(([clause, trigger], index) => index === 0
         || (trigger.kind === 'pluginEvent' && clause === trigger.displayLabel?.trim()) ? clause : lowerTriggerSentenceStart(clause)));
@@ -560,7 +568,6 @@ export function formatTriggerSetSummary(
         ? t('workflows.triggers.summary.schedule')
         : formatTriggerSummary(first, first.kind === 'action' && 'phase' in first && first.phase === 'before'
             ? { ...options, form: 'clause' } : options);
-    const state = first.enabled === false && options?.offSaidElsewhere !== true ? t('workflows.triggers.row.off') : null;
-    const summary = state === null ? when : [state, when].join(' · ');
+    const summary = options?.offSaidElsewhere ? when : withTriggerState(when, first.enabled);
     return more === 0 ? summary : t('workflows.triggers.summary.more', { first: summary, count: more });
 }

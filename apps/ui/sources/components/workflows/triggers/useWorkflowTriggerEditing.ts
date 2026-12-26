@@ -402,7 +402,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     const summary = React.useMemo(
         () => {
             const rows = projectWorkflowTriggerRows(set, draft);
-            return rows.length > 0 || status === 'ready' ? formatTriggerSetSentence(rows.map((row) => row.trigger))
+            return rows.length > 0 || status === 'ready' ? formatTriggerSetSentence(rows.map(row => ({ ...row.trigger, enabled: row.enabled })))
                 : status === 'failed' ? t('workflows.triggers.section.loadFailed') : t('common.loading');
         },
         [draft, set, status],
