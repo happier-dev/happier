@@ -35,7 +35,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetServerFeatur
 
 const destinationMachine = (id: string) => ({ machine: { id, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null } });
 
-it.each(['destination', 'source'] as const)('reads Handoff %s with the admitted requester at Home', async phase => {
+it.each(['destination', 'source', 'approved copy'] as const)('reads Handoff %s with the admitted requester at Home', async phase => {
   const home = 'srv_handoff_home';
   const serverHttpBaseUrl = 'https://handoff.example.test';
   const sessionId = 'cmwagqalz008omccdtt4qggcq';
@@ -54,6 +54,11 @@ it.each(['destination', 'source'] as const)('reads Handoff %s with the admitted 
   const currentness = { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
     updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } };
   const observedSignedReads: string[] = [];
+  const replacementApproval = {
+    v: 1 as const, consequences: ['replace_nonempty_workspace_target' as const],
+    serverId: home, machineId: targetMachineId, canonicalRoot: '/destination',
+    rootFingerprint: 'a'.repeat(64), operationId: 'handoff-request',
+  };
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {}, capabilities: {
     encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } })));
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -78,14 +83,18 @@ it.each(['destination', 'source'] as const)('reads Handoff %s with the admitted 
   vi.mocked(io).mockImplementation(() => createApiSessionSocketStub({ emitWithAck: (event, packet) => {
     expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
     expect(packet).toMatchObject({ method: `${targetMachineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT}` });
-    return { ok: true, result: { type: 'not_required' } };
+    return { ok: true, result: phase === 'approved copy'
+      ? { type: 'approval_required', approval: replacementApproval }
+      : { type: 'not_required' } };
   } }) as unknown as ReturnType<typeof io>);
   const admitted = await projectRequesterAccountActionAuthorization({ authorization, serverIdentityId: home, bootstrap: {
     attribution: { serverId: home, accountId: 'requester', machineId, installationId },
     credentials, serverHttpBaseUrl, isCurrent: async () => true,
   } });
   if (!admitted) throw new Error('The test requester must have admitted custody');
-  const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null,
+  // The approval decision and the original Action arrive with separate Account credentials.
+  const executorCredentials = phase === 'approved copy' ? { token: 'decider-fixture', encryption: null } : credentials;
+  const deps = createCliActionDeps({ token: executorCredentials.token, credentials: executorCredentials, sessionId, mode: 'plain', ctx: null,
     serverId: home, serverIdentityId: home, serverHttpBaseUrl,
     externalActionMachineInstallationId: installationId,
     externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32)).secretKey,
@@ -93,15 +102,25 @@ it.each(['destination', 'source'] as const)('reads Handoff %s with the admitted 
   });
   const context = { surface: 'cli' as const, authority: 'present_user' as const,
     externalActionExecutionAuthorization: admitted, externalActionTarget: target };
-  if (phase === 'destination') {
-    const policy = { v: 1 as const, selection: 'git_worktree' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
-    expect(await deps.sessionHandoffTargetReplacementApprovalPreflight!({ sessionId, targetMachineId, targetPath: '/destination',
-      workspaceAction: { kind: 'copy_once', contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } },
-      serverId: home, operationId: 'handoff-request',
-      effectActionId: 'session.handoff', context })).toEqual({ type: 'not_required' });
-  } else {
+  if (phase === 'source') {
     expect(await deps.sessionHandoffStart!({ sessionId, targetMachineId, workspaceAction: { kind: 'none' } }, context))
       .toMatchObject({ ok: false, errorCode: 'session_owner_metadata_unavailable' });
+  } else {
+    const policy = { v: 1 as const, selection: 'git_worktree' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const input = { sessionId, targetMachineId, targetPath: '/destination',
+      workspaceAction: { kind: 'copy_once' as const, contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } };
+    const preflight = await deps.sessionHandoffTargetReplacementApprovalPreflight!({ ...input,
+      serverId: home, operationId: 'handoff-request', effectActionId: 'session.handoff', context });
+    if (phase === 'destination') {
+      expect(preflight).toEqual({ type: 'not_required' });
+    } else {
+      expect(preflight).toEqual({ type: 'approval_required', approval: replacementApproval });
+      if (preflight.type !== 'approval_required') throw new Error('Expected the filled destination to require approval');
+      expect(await deps.sessionHandoffStart!({ ...input, handoffTargetReplacementApproval: preflight.approval,
+        handoffTargetReplacementApprovalReceiptId: 'approval-receipt',
+        handoffTargetReplacementApprovalActionInput: input }, context))
+        .toMatchObject({ ok: false, errorCode: 'session_owner_metadata_unavailable' });
+    }
   }
   expect(observedSignedReads).toEqual([]);
 });

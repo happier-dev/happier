@@ -5,7 +5,6 @@ import { SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1 } from '@happier-dev/prot
 import type { ActionExecuteFailure, ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { HandoffTargetReplacementPreflightResultV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { resolveSessionHandoffSourceAuthority } from '@/session/handoff/resolveSessionHandoffSourceAuthority';
-import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -175,14 +174,18 @@ export function createCliSessionHandoffActionDeps(
       if (!params.credentials) return notSupported();
       const handoff = readOriginalAccountHandoffRoot(context);
       const requester = readRequesterAccountActionTransportContext(handoff?.root);
-      if (handoff && (!requester || requester.credentials !== params.credentials || handoff.admission.sessionId !== sessionId)) {
+      if (handoff && (!requester || handoff.admission.sessionId !== sessionId)) {
         return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
       }
-      // Keep the source read in the requester's Account and on the exact
-      // admitted Session. The effect below still receives the admitted Action.
-      const transport = requester && handoff
-        ? await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => resolveTransportForSession(sessionId, signal,
-          undefined, { serverId: handoff.root.binding.serverIdentityId, sessionId }))
+      // A replay runs inside the approval decider's executor. The original
+      // Action still owns the Account and exact Session used for source reads.
+      const credentials = requester?.credentials ?? params.credentials;
+      const transport = requester
+        ? await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, async () => {
+          const { resolveSessionTransportContext } = await import('@/session/services/resolveSessionTransportContext');
+          return await resolveSessionTransportContext({ reason: 'session-action', credentials,
+            idOrPrefix: sessionId, exact: true, ...(signal ? { signal } : {}) });
+        })
         : await resolveTransportForSession(sessionId, signal, context ? { context, actionId: 'session.handoff' } : undefined);
       if (!transport.ok) {
         return { ok: false, errorCode: transport.code, error: transport.code };
@@ -193,7 +196,7 @@ export function createCliSessionHandoffActionDeps(
       // being stamped as `persisted` on a request that stops the source.
       const { resolveSessionHandoffSourceAuthority } = await import('@/session/handoff/resolveSessionHandoffSourceAuthority');
       const source = resolveSessionHandoffSourceAuthority({
-        credentials: params.credentials,
+        credentials,
         rawSession: transport.rawSession,
         accountEncryptionMode: transport.accountEncryptionCurrentness.mode,
       });
