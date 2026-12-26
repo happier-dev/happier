@@ -23,9 +23,8 @@ import { SESSION_ACCESS_SESSION_BATCH_SIZE } from '@/app/session/access/sessionA
 import { authorizeTeamCredentialUsageSubjectInTx } from './resourceUsageSubject';
 import { resolveScopedUsageContributions, type ScopedUsageContribution, type ScopedUsageEventRow } from '@/app/usage/query/resolveScopedUsageContributions';
 import {
-    createScopedUsageEvidenceRowNormalizer,
+    createScopedUsageEventRowNormalizer,
     SCOPED_USAGE_EVENT_DB_ROW_SELECT,
-    toScopedUsageEventRowWithEvidence,
 } from '@/app/usage/query/scopedUsageEventRow';
 import { resolveUsageBucketBounds as resolveBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import { projectTeamCredentialUsageLimitV1, projectTeamCredentialUsageLimitsInTx } from './teamCredentialUsageLimits';
@@ -358,8 +357,8 @@ export async function queryTeamCredentialUsage(
             'teamCredentialResourceId' | 'observedAt' | 'teamCredentialActorAccountId'>) => inSubject(row.teamCredentialResourceId)
             && row.observedAt.getTime() >= input.startMs && row.observedAt.getTime() <= input.endMs
             && (auth.manager || row.teamCredentialActorAccountId === accountId);
-        const normalizeEvidence = createScopedUsageEvidenceRowNormalizer();
-        const scopedRows = corridorRows.map(row => toScopedUsageEventRowWithEvidence(row, normalizeEvidence(row)));
+        const normalize = createScopedUsageEventRowNormalizer();
+        const scopedRows = corridorRows.map(normalize);
         const rows = scopedRows.filter(inRange);
         const { bucketAttributions } = resolveScopedUsageContributions(scopedRows);
         const totalContributions = bucketAttributions.filter(inRange);

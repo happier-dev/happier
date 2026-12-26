@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { UsageNativeAccountingSubjectSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
-import { createScopedUsageEvidenceRowNormalizer, isPublicEligibleUsageRow, toScopedUsageEvidenceRow, toScopedUsageEventRow } from "./scopedUsageEventRow";
+import { createScopedUsageEventRowNormalizer, createScopedUsageEvidenceRowNormalizer, isPublicEligibleUsageRow, toScopedUsageEvidenceRow, toScopedUsageEventRow } from "./scopedUsageEventRow";
 
 function row(overrides: Partial<Parameters<typeof toScopedUsageEventRow>[0]> = {}) {
     return {
@@ -47,6 +47,21 @@ function row(overrides: Partial<Parameters<typeof toScopedUsageEventRow>[0]> = {
 }
 
 describe('captured Usage metadata admission', () => {
+    it('projects each complete event body once while sharing admitted native identity', () => {
+        const normalize = createScopedUsageEventRowNormalizer();
+        const metadata = { usageAccounting: { path: 'native' }, accountingSubject: {
+            kind: 'native', machineId: 'machine', agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+            sourceRootKey: 'root', nativeSessionKey: 'native',
+        } };
+        let tokenReads = 0;
+        const first = normalize({ ...row({ metadata }), get inputTokens() { tokenReads++; return 7; } });
+        const second = normalize({ ...row({ metadata }), get inputTokens() { tokenReads++; return 9; } });
+        expect([first.tokens.input, second.tokens.input]).toEqual([7, 9]);
+        expect(first.accountingEvidence?.subject).toBeTruthy();
+        expect(second.accountingEvidence?.subject).toBe(first.accountingEvidence?.subject);
+        expect(tokenReads).toBe(2);
+    });
+
     it('admits native subjects once per distinct captured value while preserving per-event accounting and attribution', () => {
         // Actual Account A capture: 107,019 rows, 54,945 subject rows, 3,976 subjects.
         const subject = (index: number) => ({ kind: 'native', machineId: 'machine',

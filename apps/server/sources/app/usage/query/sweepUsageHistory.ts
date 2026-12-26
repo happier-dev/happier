@@ -13,7 +13,7 @@ import { usageEventSelect, usageReportSelect } from './loadUsageEventsForQuery';
 import { assertUsageReaderOpen } from './projectUsageAnalyticsDemands';
 import type { NativeUsageCoverageFacts } from './projectUsageCoverageEvidence';
 import { usageAccountingSubjectKey, type ScopedUsageEventRow } from './resolveScopedUsageContributions';
-import { createScopedUsageEvidenceRowNormalizer, readKeyedUsageThread, readScopedUsageAccountingEvidence, toScopedUsageEventRowWithEvidence, type ScopedUsageEventDbRow } from './scopedUsageEventRow';
+import { createScopedUsageEventRowNormalizer, readKeyedUsageThread, readScopedUsageAccountingEvidence, type ScopedUsageEventDbRow } from './scopedUsageEventRow';
 import type { UsageHistory } from './usageHistory';
 
 /** Rows of one read. They are decoded in one step, and other requests wait for that long. */
@@ -88,11 +88,11 @@ export async function sweepUsageHistory(reads: UsageHistoryReads, accountId: str
         ? new Set(queries.flatMap(query => query.filters!.sessionIds!)) : undefined;
     const conversations = new Conversations();
     const nativeSources = new Map<string, string>();
-    const normalize = createScopedUsageEvidenceRowNormalizer();
+    const normalize = createScopedUsageEventRowNormalizer();
 
     const pause = async () => { await setImmediate(); assertUsageReaderOpen(isReaderClosed); };
     const toRow = (stored: ScopedUsageEventDbRow): ScopedUsageEventRow => {
-        const row = toScopedUsageEventRowWithEvidence(stored, normalize(stored));
+        const row = normalize(stored);
         const { accounting, subject } = readScopedUsageAccountingEvidence(row);
         if (accounting?.path === 'native' && subject && history.acceptsCoverage(row)) {
             const source = JSON.stringify(nativeUsageCoverageSourceParts(subject));

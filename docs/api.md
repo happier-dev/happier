@@ -3887,6 +3887,9 @@ Replay releases captured history after the last conversation and report lookup.
 Contribution pages and totals use the folded operands from that point on.
 Ordered contribution detail finishes each quarter-hour join before moving to the
 next quarter, preserving the read's time-zone boundaries.
+History visits normalize the stored accounting identity and project each full
+event directly from its database row. Repeated native subjects share the
+request's admitted identity.
 Raw contributions default to omitted. Presence of `contributionQueries` opts into
 compact slice delivery: an empty list requests no raw rows; a subset of `queries`
 requests detail only for those slices. Each compact result retains its rendered

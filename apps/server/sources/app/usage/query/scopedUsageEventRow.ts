@@ -192,19 +192,19 @@ function normalizeScopedUsageIdentityFields(row: ScopedUsageIdentityFields, read
 }
 
 function normalizeScopedUsageEvidenceRow<Row extends ScopedUsageIdentityFields>(
-    row: Row, readSubject: typeof readNativeSubject,
+    row: Row, normalizeIdentity = normalizeScopedUsageIdentityFields,
 ): Omit<Row, keyof ScopedUsageIdentityFields> & AdmittedScopedUsageIdentityFields {
     const { agentId, metadata, accountingEvidence, ...remaining } = row;
-    return { ...remaining, ...normalizeScopedUsageIdentityFields({ agentId, metadata, accountingEvidence }, readSubject) };
+    return { ...remaining, ...normalizeIdentity({ agentId, metadata, accountingEvidence }) };
 }
 
 /** Normalize historical identity and coverage without token or monetary row bodies. */
 export function toScopedUsageEvidenceRow<Row extends ScopedUsageIdentityFields>(row: Row) {
-    return normalizeScopedUsageEvidenceRow(row, readNativeSubject);
+    return normalizeScopedUsageEvidenceRow(row);
 }
 
 /** One batch shares admitted native identity while retaining each event's diagnostics and attribution. */
-export function createScopedUsageEvidenceRowNormalizer() {
+function createScopedUsageIdentityNormalizer() {
     const subjects = new Map<string, UsageNativeAccountingSubject | null>();
     const readSubject: typeof readNativeSubject = value => {
         if (value == null) return null;
@@ -217,7 +217,18 @@ export function createScopedUsageEvidenceRowNormalizer() {
         }
         return subject;
     };
-    return <Row extends ScopedUsageIdentityFields>(row: Row) => normalizeScopedUsageEvidenceRow(row, readSubject);
+    return (row: ScopedUsageIdentityFields) => normalizeScopedUsageIdentityFields(row, readSubject);
+}
+
+export function createScopedUsageEvidenceRowNormalizer() {
+    const normalizeIdentity = createScopedUsageIdentityNormalizer();
+    return <Row extends ScopedUsageIdentityFields>(row: Row) => normalizeScopedUsageEvidenceRow(row, normalizeIdentity);
+}
+
+/** Normalize complete events with one request's shared native identity admission. */
+export function createScopedUsageEventRowNormalizer(): (row: ScopedUsageEventDbRow) => ScopedUsageEventRow {
+    const normalizeIdentity = createScopedUsageIdentityNormalizer();
+    return row => toScopedUsageEventRowWithEvidence(row, normalizeIdentity(row));
 }
 
 function readCostBreakdown(value: string | null): Record<string, number> | undefined {
@@ -267,7 +278,7 @@ export function toScopedUsageEventRow(row: ScopedUsageEventDbRow): ScopedUsageEv
 }
 
 /** Captured thin evidence already owns metadata normalization for this row. */
-export function toScopedUsageEventRowWithEvidence(row: ScopedUsageEventDbRow, evidence?: ScopedUsageEvidenceRow): ScopedUsageEventRow {
+export function toScopedUsageEventRowWithEvidence(row: ScopedUsageEventDbRow, evidence?: AdmittedScopedUsageIdentityFields): ScopedUsageEventRow {
     const { agentId, metadata, accountingEvidence } = evidence ?? normalizeScopedUsageIdentityFields(row);
     const cost: UsageObservationCost = {
         reportedUsd: row.reportedCostUsd,

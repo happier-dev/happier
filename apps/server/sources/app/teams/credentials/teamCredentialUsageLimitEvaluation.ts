@@ -16,9 +16,8 @@ import { createUsageMoneyAccumulator, readUsageMoney, remainingUsageCostUsd, usa
 import type { UsageObservationTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveScopedUsageContributions } from '@/app/usage/query/resolveScopedUsageContributions';
 import {
-    createScopedUsageEvidenceRowNormalizer,
+    createScopedUsageEventRowNormalizer,
     SCOPED_USAGE_EVENT_DB_ROW_SELECT,
-    toScopedUsageEventRowWithEvidence,
     type ScopedUsageEventDbRow,
 } from '@/app/usage/query/scopedUsageEventRow';
 import { resolveUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
@@ -482,9 +481,9 @@ export async function evaluateResourcesFromDatabaseInTx(
         }
         groupAdmissionsByExternalCorrelation.set(externalCorrelationKey, externalAdmissions);
     }
-    const normalizeEvidence = createScopedUsageEvidenceRowNormalizer();
+    const normalize = createScopedUsageEventRowNormalizer();
     const { bucketAttributions } = resolveScopedUsageContributions(
-        [...replayRowsById.values()].map((row) => toScopedUsageEventRowWithEvidence(row, normalizeEvidence(row))),
+        [...replayRowsById.values()].map(normalize),
     );
     const turnStartedAtByKey = new Map<string, number>();
     if (needsNonRequestMetrics) {
