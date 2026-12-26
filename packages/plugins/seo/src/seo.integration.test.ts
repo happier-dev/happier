@@ -2712,6 +2712,19 @@ describe('SEO daemon Actions', () => {
         })]);
     });
 
+    it('does not carry a Search Console Home credential over to a different Google account', async () => {
+        const { baseUrl } = await siteFixture();
+        const { site, action } = await hostFixture(baseUrl, { cloudPlacement: true });
+        const input = { id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history',
+            serverId: 'server', gscProperty: baseUrl, workspaceTarget: { machineId: 'history', directory: '/workspace' },
+            syncGscDaily: false };
+        const secret = { resourceId: 'first-google-account', revision: 1 };
+        await action(SEO_ACTION_IDS.siteSave, { ...input, gscConnectedAccountId: 'first', cloudGscSecret: secret });
+        const changed = await action(SEO_ACTION_IDS.siteSave, { ...input, gscConnectedAccountId: 'second' });
+        expect(changed).toMatchObject({ site: { gscConnectedAccountId: 'second' } });
+        expect(changed).not.toMatchObject({ site: { cloudGscSecret: secret } });
+    });
+
     it('saves a Cloud Search Console daily trigger with the selected consented credential', async () => {
         const { baseUrl } = await siteFixture();
         const { site, action, triggers } = await hostFixture(baseUrl, { cloudPlacement: true });
