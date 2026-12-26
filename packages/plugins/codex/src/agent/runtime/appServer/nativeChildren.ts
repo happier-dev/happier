@@ -11,12 +11,16 @@ export type NativeChildProjectionContext = Readonly<{
   projector: ReturnType<typeof createCodexAppServerAssistantReasoningProjector>;
 }>;
 
+type NativeChildEvent = Extract<CodexAppServerEventInput, Readonly<{
+  kind: 'tool-call' | 'tool-progress' | 'tool-result' | 'message-delta' | 'transcript-agent-message-committed';
+}>>;
+
 /** Translate provider-proven child execution into host custody and isolated transcript output. */
 export function createCodexNativeChildObserver(params: Readonly<{
   parentThreadId(): string | null;
   subagents?: AgentSessionRuntimeContext['session']['services']['subagents'];
   logger: Readonly<{ warn(message: string, fields?: Readonly<Record<string, unknown>>): void }>;
-  publish(event: CodexAppServerEventInput): void;
+  publish(event: NativeChildEvent): void;
   observeReasoning(method: string, notificationParams: unknown, context: NativeChildProjectionContext): boolean;
   readFailureMessage(notificationParams: unknown): string;
 }>) {
