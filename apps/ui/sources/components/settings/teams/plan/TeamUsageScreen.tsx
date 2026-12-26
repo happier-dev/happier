@@ -27,8 +27,8 @@ import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountD
 import { serverAccountScopedTeamKey } from '@/sync/domains/teams/teamAddress';
 import { readTeamUsage } from '@/sync/ops/teams/teamSeatOperations';
 import { TEAM_SHARED_USAGE_READERS, type TeamSharedUsagePeriod } from '@/sync/ops/teams/teamUsageSharingOperations';
-import { getPreferredLanguage, t } from '@/text';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { t } from '@/text';
+import { getAppFormattingLocale, formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { TeamSection } from '../TeamSection';
 import { TeamReadFailureRows } from '../TeamReadFailureRows';
@@ -47,7 +47,7 @@ const NO_ROWS: readonly TeamMembershipV1[] = Object.freeze([]);
  */
 function TeamUsageBody(props: Readonly<{ context: TeamSectionContext }>) {
   const { context } = props;
-  const locale = getPreferredLanguage();
+  const locale = getAppFormattingLocale();
   const { destinations, plansState } = useTeamOverviewDestinations(context.address.serverId, context.team);
   const usageAvailable = destinations.includes('usage');
   const plansEnabled = usageAvailable && plansState === 'enabled';
@@ -99,7 +99,7 @@ function TeamPlanUsageSections(props: Readonly<{ context: TeamSectionContext; us
   const { context, usage } = props;
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
-  const locale = getPreferredLanguage();
+  const locale = getAppFormattingLocale();
   const roster = useTeamMembersRoster({
     scope: context.scope,
     address: context.address,
@@ -171,7 +171,7 @@ function MemberUsageTable(
 ) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
-  const locale = getPreferredLanguage();
+  const locale = getAppFormattingLocale();
   const { usage, roster, viewerAccountId } = props;
   // One column per pooled meter someone used this month, in the pool's order; the name keeps the rest of the width.
   const metrics = React.useMemo<readonly PlanQuotaMetric[]>(

@@ -24,8 +24,8 @@ import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { setTeamPolicy } from '@/sync/ops/teams/teamOperations';
 import { readTeamSeats } from '@/sync/ops/teams/teamSeatOperations';
-import { getPreferredLanguage, t } from '@/text';
-import { formatCalendarDate, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { t } from '@/text';
+import { getAppFormattingLocale, formatCalendarDate, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { useHomePlans } from '../../home/billing/useHomeBillingReads';
 import { TeamSection, TeamSectionPageHeader, type TeamSectionRenderHeader } from '../TeamSection';
@@ -54,7 +54,7 @@ const NO_ROWS: readonly TeamMembershipV1[] = Object.freeze([]);
  */
 function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHeader: TeamSectionRenderHeader }>) {
   const { context } = props;
-  const locale = getPreferredLanguage();
+  const locale = getAppFormattingLocale();
   const { destinations, plansState, paidPlansState } = useTeamOverviewDestinations(context.address.serverId, context.team);
   const billingAvailable = destinations.includes('seats');
   const seats = useTeamPlanRead(context, readTeamSeats, billingAvailable);
@@ -374,7 +374,7 @@ function SeatsSummary(
   }>,
 ) {
   const { seats } = props;
-  const locale = getPreferredLanguage();
+  const locale = getAppFormattingLocale();
   const teamFree = seats !== null && seats.paidSeats === 0;
   const blocks =
     seats === null ? 0 : teamFree ? seats.freeSeats : seats.paidSeats;

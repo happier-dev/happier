@@ -3,8 +3,8 @@ import { formatUsageClockLabel, formatUsageHourLabel } from '@/sync/api/account/
 import { isUsageNightHour } from '@happier-dev/protocol/usage/usageWorkIntervals';
 import { withUsageAccentAlpha } from '../usageAccent';
 import type { UsageHowYouWork } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
-import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { getPreferredLanguage, t } from '@/text';
+import { getAppFormattingLocale, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { t } from '@/text';
 import { resolveUsageCalendarInstant } from '@happier-dev/protocol/usage/usageCalendar';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import type { ScheduledWorkflowRow } from '@/components/workflows/triggers/scheduledWorkflowRows';
@@ -66,7 +66,7 @@ export function formatUsageDurationExact(ms: number): string {
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds - hours * 3600) / 60);
   const seconds = Math.round((totalSeconds - hours * 3600 - minutes * 60) * 1000) / 1000;
-  const secondsText = t('usage.board.howYouWork.durationSeconds', { seconds: formatHappierDataValue(seconds, getPreferredLanguage()) });
+  const secondsText = t('usage.board.howYouWork.durationSeconds', { seconds: formatHappierDataValue(seconds, getAppFormattingLocale()) });
   if (hours > 0) return `${t('usage.board.howYouWork.durationHours', { hours, minutes })} ${secondsText}`;
   if (minutes > 0) return `${t('usage.board.howYouWork.durationMinutes', { minutes })} ${secondsText}`;
   return secondsText;
@@ -100,7 +100,7 @@ export function formatUsageLookbackPeriod(ms: number): string {
  * the platform's own narrow unit names for the reader's language. A measured nothing reads "0m", never blank.
  */
 export function formatUsageDurationCompact(ms: number): string {
-  return formatSharedUsageDurationCompact(ms, getPreferredLanguage());
+  return formatSharedUsageDurationCompact(ms, getAppFormattingLocale());
 }
 
 /** Work ids are the canonical `[sessionId, turnId]` key; anything else names no Session. */

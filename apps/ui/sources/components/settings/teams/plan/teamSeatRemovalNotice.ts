@@ -5,7 +5,8 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { getTeamMember } from '@/sync/ops/teams/teamMemberOperations';
 import { readTeamSeats } from '@/sync/ops/teams/teamSeatOperations';
 import { getTeamMembersSnapshot, getTeamSnapshot, teamMembersQueryKey } from '@/sync/store/teams/teamsSnapshots';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 
 import { teamNextBill, teamSeatedCount } from './teamPlanOverviewSummary';
 import { peekTeamPlanRead } from './useTeamPlanRead';
@@ -34,7 +35,7 @@ export async function readTeamSeatRemovalNotice(
   if (removed.includes(null)) return null;
   const count = removed.filter((member) => member?.role !== 'guest' && member?.status === 'active').length;
   if (count === 0) return null;
-  const nextBill = teamNextBill(seats, teamSeatedCount(seats) - count, getPreferredLanguage());
+  const nextBill = teamNextBill(seats, teamSeatedCount(seats) - count, getAppFormattingLocale());
   return [
     t('teams.members.removal.seatPaidUntil', { count, date: formatPlanDate(Date.parse(endsAt)) }),
     nextBill ? t('teams.members.removal.nextBill', { amount: nextBill }) : null,

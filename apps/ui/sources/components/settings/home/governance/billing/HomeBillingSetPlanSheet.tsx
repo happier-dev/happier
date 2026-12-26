@@ -18,7 +18,8 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import type { CustomModalInjectedProps } from '@/modal';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { setHomeBillingPlan } from '@/sync/ops/home/homeBillingOperations';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 
 import {
   formatHomeBillingDay,
@@ -104,7 +105,7 @@ export function HomeBillingSetPlanSheet(
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const gutter = useFlowSheetGutterPx();
-  const locale = getPreferredLanguage();
+  const locale = getAppFormattingLocale();
   const mode = React.useMemo(() => setPlanMode(person), [person]);
   const plans = React.useMemo(
     () => homeBillingPlanChoices(subject.plans, locale),

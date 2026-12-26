@@ -11,7 +11,7 @@ import { readUsageCostTotalBound } from '@happier-dev/protocol/usage/usageCostFa
 import { readUsageAgentAccountingCalendar } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { t } from '@/text';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
-import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { getAppFormattingLocale, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity, useWidgetFrameBodySummary } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import {
   usageConstellationLabels, usageCrewLabels, usageDaylightLabels, usageOrbitLabels, usageParallelLabels,
@@ -487,7 +487,7 @@ export function UsageRecordsStyleBody(props: UsageChartStyleBodyProps) {
     facts.peakParallel ? { id: 'peak', title: t('usage.board.charts.recordPeak'), value: t('usage.board.charts.turnsCount', { count: facts.peakParallel.count }), detail: dates.day(facts.peakParallel.date) } : null,
     facts.longestClosedTurn ? { id: 'turn', title: t('usage.board.charts.recordLongestTurn'), value: formatUsageDuration(facts.longestClosedTurn.ms),
       detail: facts.longestClosedTurn.agentId ? host.agent(facts.longestClosedTurn.agentId).name : usageAgentTitle('') } : null,
-    facts.mergedPrs === null ? null : { id: 'merged', title: t('usage.board.page.mergedPrs'), value: formatHappierDataValue(facts.mergedPrs),
+    facts.mergedPrs === null ? null : { id: 'merged', title: t('usage.board.page.mergedPrs'), value: formatHappierDataValue(facts.mergedPrs, getAppFormattingLocale()),
       detail: usagePeriodPhrase(props.query) },
     facts.mostAgents ? { id: 'agents', title: t('usage.board.charts.recordMostAgents'), value: t('usage.board.charts.countOf', { count: facts.mostAgents.count, total: agents.size }),
       detail: dates.day(facts.mostAgents.date) } : null,

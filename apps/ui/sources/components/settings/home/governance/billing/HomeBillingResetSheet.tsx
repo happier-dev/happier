@@ -21,8 +21,8 @@ import {
   grantHomeBillingReset,
   issueHomeBillingResetToken,
 } from '@/sync/ops/home/homeBillingOperations';
-import { getPreferredLanguage, t } from '@/text';
-import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { t } from '@/text';
+import { getAppFormattingLocale, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 
 import {
@@ -66,7 +66,7 @@ export function HomeBillingResetSheet(
   const pluginTheme = usePluginUiTheme(theme);
   const gutter = useFlowSheetGutterPx();
   const reducedMotion = useReducedMotionPreference();
-  const locale = getPreferredLanguage();
+  const locale = getAppFormattingLocale();
   const quota = subject.person.quota;
   const meters = React.useMemo(
     () =>

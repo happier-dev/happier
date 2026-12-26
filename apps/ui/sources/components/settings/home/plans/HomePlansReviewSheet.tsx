@@ -36,7 +36,7 @@ import {
   type HomePlansEditorPreviewV1,
 } from '@/sync/ops/home/homePlansEditorOperations';
 import { t, usePreferredLanguage } from '@/text';
-import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { getAppFormattingLocale, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import {
   buildHomePlansFields,
@@ -121,7 +121,8 @@ export function HomePlansReviewSheet(
   const pluginTheme = usePluginUiTheme(theme);
   const gutter = useFlowSheetGutterPx();
   const phoneSheet = useIsBottomSheet();
-  const locale = usePreferredLanguage();
+  usePreferredLanguage();
+  const locale = getAppFormattingLocale();
   const [read, setRead] = React.useState(props.read);
   const fields = React.useMemo(() => buildHomePlansFields(read), [read]);
   const review = React.useMemo(

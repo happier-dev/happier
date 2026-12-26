@@ -38,8 +38,8 @@ import {
   resyncHomeBilling,
   resyncHomeBillingQueue,
 } from '@/sync/ops/home/homeBillingOperations';
-import { t, usePreferredLanguage, type SupportedLanguage } from '@/text';
-import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { t, usePreferredLanguage } from '@/text';
+import { getAppFormattingLocale, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import {
@@ -181,7 +181,8 @@ function BillingQueue(props: BillingQueueProps) {
   const { context, resyncingAll, resyncAllAction } = props;
   const { scope } = context;
   const router = useRouter();
-  const locale = usePreferredLanguage();
+  usePreferredLanguage();
+  const locale = getAppFormattingLocale();
   const [filter, setFilter] = React.useState<HomeBillingQueueIssue | 'all'>('all');
   const issue = filter === 'all' ? undefined : filter;
   // The counts span every issue whatever the filter, so a queue load asks for them once and the chips keep
@@ -448,7 +449,7 @@ const BillingQueueRow = React.memo(function BillingQueueRow(
     issue: HomeBillingQueueIssue;
     /** The plans this Home sells, for the plan's name; null until the Home has said them. */
     plans: HomePlans | null;
-    locale: SupportedLanguage;
+    locale: string;
     viewerAccountId: string;
     narrow: boolean;
     resyncing: boolean;

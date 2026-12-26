@@ -17,8 +17,8 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { CheckoutOpenResult } from '@/sync/domains/purchases/purchaseFlow';
 import type { StorePriceChanged } from '@/sync/domains/purchases/types';
 import type { PlanResetRedeemOutcome } from '@/sync/ops/plans/planResetRedeem';
-import { getPreferredLanguage, t } from '@/text';
-import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { t } from '@/text';
+import { getAppFormattingLocale, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 const RESET_PERCENT_FORMAT_OPTIONS: Intl.NumberFormatOptions = Object.freeze({
   style: 'percent',
@@ -455,7 +455,7 @@ function PlanResetBody(props: CustomModalInjectedProps & PlanResetInput) {
   const [busy, setBusy] = React.useState(false);
   const [message, setMessage] = React.useState<string | null>(null);
   const phoneSheet = useIsBottomSheet();
-  const locale = getPreferredLanguage();
+  const locale = getAppFormattingLocale();
   const row = React.useMemo(() => buildMonthRow(meter, expiresAt, locale), [expiresAt, locale, meter]);
   const next = resets[0];
   const voice = meter.metric === 'voice_seconds';

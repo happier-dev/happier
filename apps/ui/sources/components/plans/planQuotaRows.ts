@@ -7,7 +7,7 @@ import {
 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { QUOTA_REMAINING_WARNING_THRESHOLD_PCT } from '@happier-dev/protocol/connect/accountHealth';
 
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import {
   formatWithCachedDateTimeFormatter,
   formatWithCachedNumberFormatter,
@@ -171,7 +171,7 @@ const share = (used: number, limit: number | null) =>
 /** The last UTC day a month's allowance (and a reset applied to it) lasts: "31 Dec". */
 export function formatQuotaLastDay(
   expiresAtIso: string,
-  locale = getPreferredLanguage(),
+  locale: string | undefined = undefined,
 ): string {
   return formatWithCachedDateTimeFormatter(
     Date.parse(expiresAtIso) - 1,
@@ -183,7 +183,7 @@ export function formatQuotaLastDay(
 /** The day the month's allowances start again: "Jan 1". */
 export function formatQuotaResetDay(
   expiresAtIso: string,
-  locale: string = getPreferredLanguage(),
+  locale?: string,
 ): string {
   return formatWithCachedDateTimeFormatter(Date.parse(expiresAtIso), locale, {
     day: 'numeric',
@@ -195,7 +195,7 @@ export function formatQuotaResetDay(
 export function buildMonthRow(
   meter: AccountPlanQuotaV1['meters'][number],
   expiresAtIso: string,
-  locale = getPreferredLanguage(),
+  locale: string | undefined = undefined,
 ): PlanLimitRowModel {
   const copy = metricCopy(meter.metric);
   const units = (value: number) =>
@@ -241,7 +241,7 @@ function countRow(
   sub: string,
   used: number,
   limit: number | null | undefined,
-  locale: string,
+  locale: string | undefined,
 ): PlanLimitRowModel {
   const state = resolvePlanLimitState(used, limit ?? null, 'full');
   return {
@@ -289,7 +289,7 @@ export function selectIncludedQuotaMonthMetrics(
  */
 export function buildQuotaMonthRows(
   quota: AccountPlanQuotaV1 | null,
-  locale = getPreferredLanguage(),
+  locale: string | undefined = undefined,
 ): PlanLimitRowModel[] {
   if (!quota) {
     return PLAN_QUOTA_MONTH_METRICS.map((metric) => ({
@@ -327,7 +327,7 @@ function cloudComputerHoursRow(available: number | null | undefined, includedHou
 }
 
 /** The Backup Vault's last measured size: an estimate, never a live balance. */
-function backupVaultRows(live: AccountPlanQuotaV1['live'], locale: string): PlanLimitRowModel[] {
+function backupVaultRows(live: AccountPlanQuotaV1['live'], locale: string | undefined): PlanLimitRowModel[] {
   if (live?.backupVaultBytesEstimate === undefined || live.backupVaultMeasuredDay === undefined) return [];
   return [{
     id: 'backupVault',
@@ -349,7 +349,7 @@ function backupVaultRows(live: AccountPlanQuotaV1['live'], locale: string): Plan
  */
 export function buildQuotaBalanceRows(
   quota: AccountPlanQuotaV1 | null,
-  locale = getPreferredLanguage(),
+  locale: string | undefined = undefined,
 ): PlanLimitRowModel[] {
   const live = quota?.live;
   const rows = backupVaultRows(live, locale);
@@ -382,7 +382,7 @@ type PlanLowering = Readonly<{
  */
 function readPlanLowering(
   upcoming: AccountPlanResponseV1['upcomingChange'],
-  locale: string,
+  locale: string | undefined,
 ): PlanLowering | null {
   if (!upcoming) return null;
   const byLimit = new Map<string, PlanLimitChange & { to: number }>();
@@ -439,7 +439,7 @@ function lowered(
  */
 export function buildPlanQuotaNote(
   upcoming: AccountPlanResponseV1['upcomingChange'],
-  locale = getPreferredLanguage(),
+  locale: string | undefined = undefined,
 ): string | null {
   const lowering = readPlanLowering(upcoming, locale);
   if (!lowering) return null;
@@ -465,7 +465,7 @@ export function buildPlanQuotaNote(
 
 export function buildPlanQuotaGroups(
   data: AccountPlanResponseV1,
-  locale = getPreferredLanguage(),
+  locale: string | undefined = undefined,
   /** One of the person's cloud computers runs, so some of their hours are set aside. */
   cloudComputerRunning = false,
 ): PlanQuotaGroupModel[] {

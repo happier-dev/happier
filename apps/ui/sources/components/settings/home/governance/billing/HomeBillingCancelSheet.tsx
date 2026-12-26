@@ -13,7 +13,8 @@ import { ManagedFlowSwitchLine } from '@/components/settings/machines/managed/Ma
 import type { CustomModalInjectedProps } from '@/modal';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { cancelHomeBillingPlan } from '@/sync/ops/home/homeBillingOperations';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 
 import {
   formatHomeBillingDay,
@@ -104,7 +105,7 @@ export function HomeBillingCancelSheet(
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const gutter = useFlowSheetGutterPx();
-  const locale = getPreferredLanguage();
+  const locale = getAppFormattingLocale();
   const polar =
     person.providerPlans.find((entry) => entry.source === 'polar') ?? null;
   const grant = person.manualGrant ?? null;

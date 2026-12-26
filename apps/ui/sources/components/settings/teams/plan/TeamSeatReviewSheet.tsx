@@ -18,8 +18,8 @@ import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { decideTeamSeatRequest, readTeamSeats } from '@/sync/ops/teams/teamSeatOperations';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { reactivateTeamMember, setTeamMemberRole } from '@/sync/ops/teams/teamMemberOperations';
-import { getPreferredLanguage, t } from '@/text';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { t } from '@/text';
+import { getAppFormattingLocale, formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { teamRoleDescription, teamRoleLabel } from '../teamLabels';
 import { teamMutationFailureLabel } from '../teamMutationPresentation';
@@ -107,7 +107,7 @@ export function TeamSeatReviewSheet(
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const phoneSheet = useIsBottomSheet();
-  const locale = getPreferredLanguage();
+  const locale = getAppFormattingLocale();
   const [role, setRole] = React.useState<SeatedRole | 'guest'>(
     (subject.kind === 'guest' ? subject.role : undefined) ?? 'member',
   );

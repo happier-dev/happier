@@ -30,7 +30,7 @@ import { Text } from '@/components/ui/text/Text';
 import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { visuallyHiddenStyle } from '@/components/ui/accessibility/visuallyHiddenStyle';
 import { Typography } from '@/constants/Typography';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useUsageChartDetails } from './usageMountedControls';
 import { usageSignatureAccent } from '../usageAccent';
@@ -546,7 +546,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
               const drawn = bucket.values.filter(entry => entry.value !== null);
               const value = describeHappierSeriesBucket(drawn.length ? { ...bucket, values: drawn } : bucket, t('usage.board.plans.cellUnknown'), {
                 formatCoordinate: value => formatMoment(value, projectionNowMs),
-                formatValue: value => `${formatHappierDataValue(value, getPreferredLanguage())}%`,
+                formatValue: value => `${formatHappierDataValue(value, getAppFormattingLocale())}%`,
               });
               return <ChartDatum datum={{ label: focusTitle, value }} renderTrigger={interaction =>
                 renderControl({ interaction, accessibilityLabel: `${focusTitle} · ${value}` })}>{visual}</ChartDatum>;
@@ -837,7 +837,7 @@ function PastCycleRow(props: Readonly<{ cycle: UsagePlanPastCycle; nowMs: number
       ? [
           t('usage.board.plans.pastCycleUsed', { percent: formatPlanPercent(value.usedFraction) }),
           t(value.qualification === 'estimated' ? 'usage.board.plans.pastCycleUnusedEstimated' : 'usage.board.plans.pastCycleUnused', {
-            amount: formatHappierDataValue(value.unusedAmount),
+            amount: formatHappierDataValue(value.unusedAmount, getAppFormattingLocale()),
             unit: value.unit,
           }),
           t(value.method === 'terminal_observation' ? 'usage.board.plans.pastCycleAtReset' : 'usage.board.plans.pastCycleLinear'),

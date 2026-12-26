@@ -10,7 +10,8 @@ import { Text } from '@/components/ui/text/Text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { deriveQuotaMeterValues } from '@/sync/domains/connectedServices/deriveQuotaUtilizationPct';
 import { formatUsageCalendarDate } from '@/sync/domains/usage/usageCalendarPresentation';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { usageSignatureAccent } from '../../usageAccent';
 import { useUsageChartDetails } from '../usageMountedControls';
 import { useUsagePluginTheme } from '../usageBodyKit';
@@ -35,7 +36,7 @@ export function UsageDailyQuotaHistory(props: Readonly<{
   const { theme } = useUnistyles();
   const chartTheme = useUsagePluginTheme();
   const text = usePlanText();
-  const language = getPreferredLanguage();
+  const language = getAppFormattingLocale();
   // A history takes no room until it can draw a line (82E N1: ~150 px for one dot).
   const histories = React.useMemo(() => projectUsageDailyQuotaHistory(props.accounts)
     .filter(history => history.days.length >= MIN_DAYS_FOR_A_LINE), [props.accounts]);

@@ -1,7 +1,7 @@
 import { hasCompleteCostMeasurement, type HomeEconomicsOverviewV1 } from '@happier-dev/protocol/home/economics';
 
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import {
   formatWithCachedDateTimeFormatter,
   getCachedNumberFormatter,
@@ -33,7 +33,7 @@ const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 /** Calendar months in UTC, the days the source keys its daily costs by. */
 export function listHomeEconomicsMonths(
   nowMs: number,
-  locale = getPreferredLanguage(),
+  locale: string | undefined = undefined,
 ): HomeEconomicsMonth[] {
   const now = new Date(nowMs);
   const tomorrow = isoDay(
@@ -160,7 +160,7 @@ export function hasReportableServiceCost(costCents: number, incomplete: boolean)
 
 export function buildHomeEconomicsStatement(
   period: HomeEconomicsOverviewV1,
-  locale = getPreferredLanguage(),
+  locale: string | undefined = undefined,
 ): HomeEconomicsStatement {
   const money = (cents: number, currency = USD) =>
     formatMinorAmount(cents, currency, locale, { exact: true });

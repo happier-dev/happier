@@ -10,7 +10,7 @@ import {
   toDisplayUnits,
   type PlanQuotaMetric,
 } from '@/components/plans/planQuotaRows';
-import { t, type SupportedLanguage } from '@/text';
+import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 /** Past this share of its limit, a pooled meter is named on the Team page (lab `ts2Overview-A`). */
@@ -56,7 +56,7 @@ export function teamSeatsOverviewSummary(seats: TeamSeatsV1, locale: string): st
  */
 export function teamUsageOverviewSummary(
   quota: AccountPlanQuotaV1,
-  locale: SupportedLanguage,
+  locale: string,
 ): Readonly<{ warn: string | null; resets: string }> {
   let hottest: Readonly<{ metric: AccountPlanQuotaV1['meters'][number]['metric']; share: number }> | null = null;
   for (const meter of quota.meters) {

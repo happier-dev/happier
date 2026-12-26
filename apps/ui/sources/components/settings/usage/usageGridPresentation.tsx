@@ -6,6 +6,7 @@ import { ChartTooltip, resolveHeatmapColor } from '@/components/ui/charts';
 import type { UsagePunchCard, UsageSummaryActivityPoint } from '@/sync/api/account/usageAnalytics';
 import { buildDayStrip, buildHeatmapGrid, type UsageHeatmapMode } from '@/sync/api/account/usageCalendar';
 import { t } from '@/text';
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { formatUsageHourLabel } from '@/sync/api/account/formatUsageRhythmLabel';
 import { resolveUsageBucketBounds, resolveUsageCalendarDateStart } from '@happier-dev/protocol/usage/usageCalendar';
 import { type UsageAnalyticsCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -17,7 +18,7 @@ import { useEntrancesEnabled } from './usageEntrance';
 
 type GridFacts = Pick<HeatmapProps, 'label' | 'cells' | 'rows' | 'columns' | 'layout' | 'size' | 'annotation' | 'order'>;
 const dateLabel = (iso: string) => formatUsageCalendarDate(resolveUsageCalendarDateStart(iso, 0), 0);
-export const formatUsageEventCount = (value: number) => t('usage.eventsCount', { count: value, shown: formatHappierDataValue(value) });
+export const formatUsageEventCount = (value: number) => t('usage.eventsCount', { count: value, shown: formatHappierDataValue(value, getAppFormattingLocale()) });
 const MONDAY_FIRST_WEEKDAYS = [1, 2, 3, 4, 5, 6, 0] as const;
 const weekdayLabel = (weekday: number, width: 'long' | 'short' | 'narrow') => formatUsageCalendarDate(Date.UTC(2024, 0, 7 + weekday), 0, { weekday: width });
 
@@ -87,7 +88,7 @@ export function usageActivityGridPresentation(activity: readonly UsageSummaryAct
 /** The one dense-grid target projects cells through the host's existing chart overlay. */
 export function usageGridDatum(label: string): NonNullable<HeatmapProps['datumOfCell']> {
     return cell => {
-        const value = cell.value === null || !Number.isFinite(cell.value) ? t('usage.noData.title') : cell.valueLabel ?? formatHappierDataValue(cell.value);
+        const value = cell.value === null || !Number.isFinite(cell.value) ? t('usage.noData.title') : cell.valueLabel ?? formatHappierDataValue(cell.value, getAppFormattingLocale());
         return { label: cell.label, value, placement: 'top', accessibilityLabel: `${label} · ${cell.label}: ${value}` };
     };
 }
@@ -122,5 +123,5 @@ export function UsageGridValues(props: Readonly<{ theme: HeatmapProps['theme']; 
         hasRows={props.cells.length > 0}
         table={() => ({ columns: [{ label: t('common.name') }, { label: props.valueColumn }], rows: props.cells.map(cell => [cell.label,
             cell.value === null || !Number.isFinite(cell.value) ? props.labels.unknownLabel ?? t('usage.noData.title')
-                : cell.valueLabel ?? formatHappierDataValue(cell.value)]) })} />;
+                : cell.valueLabel ?? formatHappierDataValue(cell.value, getAppFormattingLocale())]) })} />;
 }

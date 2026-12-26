@@ -22,7 +22,7 @@ import { useTeamInvitations } from '@/hooks/teams/useTeamInvitations';
 import { useTeamManagerNames } from '@/hooks/teams/useTeamManagerNames';
 import { useTeamSharedResourcesSummary } from '@/hooks/teams/useTeamSharedResourcesSummary';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 
 import { askTeamManagersText } from './collection/teamsCreateGuidanceText';
 import { directorySourcePresentationState } from './identity/directoryAdministrationPresentation';
@@ -383,7 +383,7 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
   const capabilities = team.capabilities;
   const { destinations, plansState } = useTeamOverviewDestinations(address.serverId, team);
   const plansEnabled = plansState === 'enabled';
-  const locale = getPreferredLanguage();
+  const locale = getAppFormattingLocale();
   const setupSteps = resolveTeamSetupSteps(team);
   // Seats are read by the billing owner and the plan's use by Team admins: the Home answers no one else.
   const seats = useTeamPlanRead(context, readTeamSeats, destinations.includes('seats'));

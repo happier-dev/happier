@@ -18,8 +18,8 @@ import type { CustomModalInjectedProps } from '@/modal';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { randomUUID } from '@/platform/randomUUID';
 import { adjustHomeBillingCredits } from '@/sync/ops/home/homeBillingOperations';
-import { getPreferredLanguage, t } from '@/text';
-import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { t } from '@/text';
+import { getAppFormattingLocale, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { formatHomeBillingCreditAmount } from './homeBillingPresentation';
 import {
@@ -75,7 +75,7 @@ function meterAmount(
  */
 function currentNumbers(
   quota: AccountPlanQuotaV1 | null,
-  locale: ReturnType<typeof getPreferredLanguage>,
+  locale: string,
 ): Readonly<Partial<Record<PrepaidCreditMeter, string>>> {
   const rows = [
     ...buildQuotaMonthRows(quota, locale),
@@ -105,7 +105,7 @@ export function HomeBillingCreditsSheet(
 ) {
   const { subject, onClose, setChrome } = props;
   const gutter = useFlowSheetGutterPx();
-  const locale = getPreferredLanguage();
+  const locale = getAppFormattingLocale();
   const [keys] = React.useState<Readonly<Record<PrepaidCreditMeter, string>>>(
     () => ({
       voice_seconds: randomUUID(),

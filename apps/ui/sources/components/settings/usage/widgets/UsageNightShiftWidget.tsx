@@ -12,7 +12,7 @@ import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { Typography } from '@/constants/Typography';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { getAppFormattingLocale, formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { t } from '@/text';
 import { usageSignatureAccent } from '../usageAccent';
 import { usageGridDatum, UsageGridValues } from '../usageGridPresentation';
@@ -110,7 +110,7 @@ export function UsageNightShiftWidget(props: UsageBodyProps) {
             accentColor: accent,
             emptyColor: theme.colors.surface.inset,
             weekdayLabel,
-            eventsLabel: (count) => t('usage.eventsCount', { count, shown: formatHappierDataValue(count) }),
+            eventsLabel: (count) => t('usage.eventsCount', { count, shown: formatHappierDataValue(count, getAppFormattingLocale()) }),
           })
         : null,
     [night, buckets, accent, theme.colors.surface.inset],

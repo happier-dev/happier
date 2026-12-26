@@ -7,7 +7,7 @@ import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/u
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { createManagedMachineSelectionDraft, managedMachinePresetOrigin } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import type { OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { runManagedMachineCreation } from '../managed/managedMachineCreation';
 import { describeKeepCosts } from '../managed/managedRetentionPresentation';
@@ -21,7 +21,7 @@ export function canKeepPoolPresetReady(preset: OpenedManagedMachinePresetV1 | un
 export function describeKeepReadyCost(preset: Pick<OpenedManagedMachinePresetV1, 'funding' | 'reviewedFacts'>, count: number): string {
     const homePays = preset.funding?.kind === 'home' ? preset.funding : undefined;
     const hours = formatWithCachedNumberFormatter(24 * count * (homePays ? HOSTED_COMPUTE_SIZES[homePays.size].multiplier : 1),
-        getPreferredLanguage(), { maximumFractionDigits: 0 });
+        undefined, { maximumFractionDigits: 0 });
     if (homePays) return t('machinePools.keepReadyIncluded', { count, hours });
     const price = describeKeepCosts(preset.reviewedFacts?.prices).alwaysOn;
     return [t('machinePools.keepReadyBilled', { count, hours }), ...(price ? [t('machinePools.keepReadyPrice', { price })] : [])].join(' ');

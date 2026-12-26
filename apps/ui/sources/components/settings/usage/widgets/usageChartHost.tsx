@@ -14,7 +14,7 @@ import {
   planetLightForProgress,
 } from '@happier-dev/brand/planet';
 import { PlanetCanvas } from '@/components/atmosphere/PlanetCanvas';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { formatUsageCalendarDate } from '@/sync/domains/usage/usageCalendarPresentation';
 import { resolveUsageCalendarDateStart } from '@happier-dev/protocol/usage/usageCalendar';
@@ -152,30 +152,26 @@ export function usageChartDateLabels(
 ) {
   const offset = query.timeZoneOffsetMinutes ?? 0;
   const at = (date: string) => resolveUsageCalendarDateStart(date, offset);
-  const language = getPreferredLanguage();
   return {
     month: (date: string) =>
-      formatUsageCalendarDate(at(date), offset, { month: 'short' }, language),
+      formatUsageCalendarDate(at(date), offset, { month: 'short' }),
     day: (date: string) =>
       formatUsageCalendarDate(
         at(date),
         offset,
         { weekday: 'short', day: 'numeric', month: 'short' },
-        language,
       ),
     short: (date: string) =>
       formatUsageCalendarDate(
         at(date),
         offset,
         { day: 'numeric', month: 'short' },
-        language,
       ),
     weekday: (date: string) =>
       formatUsageCalendarDate(
         at(date),
         offset,
         { weekday: 'short', day: 'numeric' },
-        language,
       ),
   };
 }

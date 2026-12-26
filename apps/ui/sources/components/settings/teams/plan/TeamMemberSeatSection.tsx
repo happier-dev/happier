@@ -10,7 +10,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { readTeamSeats, readTeamUsage } from '@/sync/ops/teams/teamSeatOperations';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 
 import { teamRoleLabel } from '../teamLabels';
 import { teamUsagePath } from '../teamsRoutes';
@@ -97,7 +97,7 @@ export const TeamMemberSeatSection = React.memo(function TeamMemberSeatSection(p
         icon={<Icon name="speedometer" />}
         title={t('teams.billing.thisMonth')}
         subtitle={usage.value
-          ? teamMemberUsageLine(usage.value, membership.accountId, getPreferredLanguage())
+          ? teamMemberUsageLine(usage.value, membership.accountId, getAppFormattingLocale())
           : t('teams.billing.thisMonthSub')}
         subtitleLines={0}
         onPress={() => router.push(teamUsagePath(context.address))}

@@ -14,8 +14,8 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { getPreferredLanguage, t } from '@/text';
-import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { t } from '@/text';
+import { getAppFormattingLocale, formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { HomeEconomicsReadNotice } from './HomeEconomicsReadNotice';
 import type { HomeEconomicsMonth } from './homeEconomicsStatement';
@@ -82,7 +82,7 @@ export function HomeEconomicsGroups(
   const { analysis, month, view } = props;
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
-  const locale = getPreferredLanguage();
+  const locale = getAppFormattingLocale();
   const groups =
     analysis.read?.kind === 'ready'
       ? (analysis.read.period as HomeEconomicsAnalysisOf<'byPlan' | 'cohorts'>)
@@ -189,7 +189,7 @@ export function HomeEconomicsSubscriptions(
   if (!subscriptions) return null;
   const { recordedSince } = subscriptions;
   const plans = subscriptions.months.find((entry) => entry.month === month.key)?.plans;
-  const since = recordedSince && formatEconomicsMonth(recordedSince, getPreferredLanguage());
+  const since = recordedSince && formatEconomicsMonth(recordedSince, getAppFormattingLocale());
   const title = t('homeGovernance.economics.subscriptionsTitle', { month: month.label });
   if (!since || !plans?.length) {
     return (

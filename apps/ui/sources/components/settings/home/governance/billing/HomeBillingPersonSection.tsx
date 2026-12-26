@@ -43,7 +43,8 @@ import {
   homePlansRead,
 } from '@/sync/engine/home/governance/homeBillingReads';
 import { resyncHomeBilling } from '@/sync/ops/home/homeBillingOperations';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 
 import {
   isHomeBillingEvent,
@@ -189,7 +190,7 @@ export function HomeBillingPersonView(
   const router = useRouter();
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
-  const locale = getPreferredLanguage();
+  const locale = getAppFormattingLocale();
   const {
     scope,
     accountId,

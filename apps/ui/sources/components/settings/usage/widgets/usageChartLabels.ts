@@ -1,4 +1,4 @@
-import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { getAppFormattingLocale, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type {
   HappierPublicProfileUsageLabels, PublicUsageOriginalLabels, UsageAtmosphereLabels, UsageCalendarLabels, UsageConstellationLabels,
   UsageCrewLabels, UsageDayLabels, UsageDaylightLabels, UsageMachinesLabels, UsageMoonsLabels, UsageOrbitLabels,
@@ -223,7 +223,7 @@ export function usageRunLengthLabels(caption: string): UsageRunLengthLabels {
       hour: t('usage.board.charts.tickHour'), fourHours: t('usage.board.charts.tickFourHours') },
     caption,
     coverage: {
-      closed: count => `${formatHappierDataValue(count)} ${t('usage.board.charts.closedTurns')}`,
+      closed: count => `${formatHappierDataValue(count, getAppFormattingLocale())} ${t('usage.board.charts.closedTurns')}`,
       open: count => t('usage.board.charts.runOpenTurns', { count }),
       cropped: count => t('usage.board.charts.runCroppedTurns', { count }),
       emptyTitle: t('usage.board.charts.runEmptyTitle'),

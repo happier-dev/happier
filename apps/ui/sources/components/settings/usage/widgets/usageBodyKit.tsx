@@ -40,7 +40,8 @@ import {
   resolveResponseDayStreaks,
   type UsageAnalyticsViewModel,
 } from '@/sync/api/account/usageAnalytics';
-import { getPreferredLanguage, t, type TranslationKeyNoParams } from '@/text';
+import { t, type TranslationKeyNoParams } from '@/text';
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { projectUsagePageCost, readUsageCostTotalBound } from '@happier-dev/protocol/usage/usageCostFacts';
 import { wasConnectedServiceQuotaObserved } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { type UsagePageCostProjection} from '@happier-dev/protocol/usage/usageCostFacts';
@@ -382,7 +383,7 @@ export function useUsageAnalyticsView(
   enabled = true,
 ): UsageBodyAnalyticsView | null {
   const accounting = useUsageAnalyticsAccounting(enabled ? slice?.accounting : undefined, query.timeZoneOffsetMinutes ?? 0);
-  const language = getPreferredLanguage();
+  const language = getAppFormattingLocale();
   const key = `${query.metric}\u0000${query.costBasis}\u0000${query.timeZoneOffsetMinutes ?? 0}\u0000${language}`;
   const view = React.useMemo(() => {
     if (!accounting) return null;

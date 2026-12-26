@@ -14,7 +14,8 @@ import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity'
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { useUsageAgentColor, usageOtherColor, usageSeriesColor } from '../usageAccent';
 import { useUnistyles } from 'react-native-unistyles';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import {
   UsageBodyInsufficient,
@@ -96,7 +97,7 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
       : summary
         // Grouped in the app's language ("1,325 sessions", r230 #86); the copy owner takes the plural from the integer (J-B56).
         ? t('usage.board.work.valueCaption', { count: summary.sessions.length,
-          shown: formatHappierDataValue(summary.sessions.length, getPreferredLanguage()) })
+          shown: formatHappierDataValue(summary.sessions.length, getAppFormattingLocale()) })
         : joinUsageCaption(period),
   );
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();

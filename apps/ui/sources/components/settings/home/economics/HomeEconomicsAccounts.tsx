@@ -18,8 +18,8 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { fetchHomeEconomicsPeriod } from '@/sync/api/home/apiHomeEconomics';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
-import { getCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { getPreferredLanguage, t } from '@/text';
+import { getAppFormattingLocale, getCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { useHomeEconomicsRead, type HomeEconomicsPeriodRequest } from './useHomeEconomicsRead';
@@ -61,7 +61,7 @@ export function HomeEconomicsAccounts(props: Readonly<{
 }>) {
     const { analysis, context, month, onOpenAccount } = props;
     const phone = useDeviceType() === 'phone';
-    const locale = getPreferredLanguage();
+    const locale = getAppFormattingLocale();
     const [filter, setFilter] = React.useState<AccountFilter>('all');
     const [showAll, setShowAll] = React.useState(false);
     const ranked = analysis.read?.kind === 'ready' ? analysis.read.period.accounts : NO_ACCOUNTS;
@@ -181,7 +181,7 @@ function AccountTable(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
-    const locale = getPreferredLanguage();
+    const locale = getAppFormattingLocale();
     const columns = React.useMemo<HappierDataColumn[]>(() => [
         { label: t('homeGovernance.economics.colAccount') },
         { label: t('homeGovernance.economics.colRevenue'), priority: 'secondary' },

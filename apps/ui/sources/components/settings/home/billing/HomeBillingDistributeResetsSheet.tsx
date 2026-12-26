@@ -28,7 +28,7 @@ import {
   applyHomeBillingBulk,
   previewHomeBillingBulk,
 } from '@/sync/ops/home/homeBillingOperations';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { homeGovernanceFailureNotice } from '../governance/homeGovernanceLabels';
@@ -266,7 +266,6 @@ export function HomeBillingDistributeResetsSheet(
     // The receipt of what every match got; the head says until when and where to see who.
     const added = `+${formatWithCachedNumberFormatter(
       Number(amount.trim()),
-      getPreferredLanguage(),
     )}${metric === 'voice_seconds' ? ` ${t('planSurface.quota.minutesUnit')}` : ''}`;
     return (
       <CorePluginUiPresentationScope>

@@ -14,7 +14,7 @@ import {
 } from '@/components/plans/planQuotaRows';
 import type { HomePlans } from '@/sync/api/home/apiHomePlans';
 import { showsHostedPrices } from '@/sync/domains/purchases/purchaseFlow';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import {
@@ -49,7 +49,7 @@ const NO_CHOICES: readonly HomeBillingPlanChoice[] = Object.freeze([]);
  */
 export function homeBillingPlanChoices(
   plans: HomePlans | null,
-  locale = getPreferredLanguage(),
+  locale?: string,
 ): readonly HomeBillingPlanChoice[] {
   if (!plans) return NO_CHOICES;
   const priced = showsHostedPrices();
@@ -96,7 +96,7 @@ export function homeBillingCurrency(plans: HomePlans | null): string {
 /** What a grant costs the person ("$0" in the Home's currency), where this app shows prices. */
 export function homeBillingNoCharge(
   plans: HomePlans | null,
-  locale = getPreferredLanguage(),
+  locale?: string,
 ): string | null {
   return showsHostedPrices()
     ? formatMinorAmount(0, homeBillingCurrency(plans), locale)
@@ -131,7 +131,7 @@ export function homeBillingFacts(
   plans: HomePlans | null,
   /** Name the payer in the line, where no source mark stands beside it (a sheet's who line). */
   options: Readonly<{ namePayer?: boolean }> = {},
-  locale = getPreferredLanguage(),
+  locale?: string,
 ): string[] {
   const facts: string[] = [];
   const { effective } = person;
@@ -238,7 +238,7 @@ export function homeBillingCancelTargets(
 const BILLING_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({
   maximumFractionDigits: 1,
 });
-const NUMBER = (value: number, locale: string) =>
+const NUMBER = (value: number, locale: string | undefined) =>
   formatWithCachedNumberFormatter(value, locale, BILLING_NUMBER_OPTIONS);
 
 /** A reset's meter in words ("Inbound events"); one this client does not know reads "a limit". */
@@ -253,7 +253,7 @@ export function homeBillingMeterLabel(meter: string): string {
 export function formatHomeBillingResetAmount(
   meter: string,
   amount: number,
-  locale = getPreferredLanguage(),
+  locale?: string,
 ): string {
   const metric = planQuotaMetricOf(meter);
   if (metric === 'voice_seconds') {
@@ -266,7 +266,7 @@ export function formatHomeBillingResetAmount(
 export function formatHomeBillingCreditAmount(
   meter: PrepaidCreditMeter,
   amount: number,
-  locale = getPreferredLanguage(),
+  locale?: string,
 ): string {
   return t('homeGovernance.billing.timeline.minutes', {
     count: NUMBER(prepaidCreditToDisplay(meter, amount), locale),
@@ -277,7 +277,7 @@ export function formatHomeBillingCreditAmount(
 export function formatHomeBillingCreditChange(
   meter: PrepaidCreditMeter,
   amount: number,
-  locale = getPreferredLanguage(),
+  locale?: string,
 ): string {
   const display = NUMBER(
     Math.abs(prepaidCreditToDisplay(meter, amount)),
