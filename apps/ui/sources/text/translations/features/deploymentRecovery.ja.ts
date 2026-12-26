@@ -3,6 +3,7 @@ import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTrans
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "サービス {service} のイメージ {image}",
  imageUnnamed: "サービス {service} のイメージ",
+ folderFilesOnlyOn: "このアプリのファイルは {machine} にのみあります。",
  remedy: {
   re_link_required: "このマシンではアカウントの暗号化されたコンテンツを開けません。自分のマシンなら、もう一度リンクしてください。ほかの人のマシンなら、当面は自分のマシンからデプロイしてください。",
   cloudflare_build_token_missing: "Cloudflare で Workers Builds トークンを作成して、もう一度お試しください。",
@@ -36,6 +37,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "イメージのビルド中に実行ファイルを起動できませんでした。Dockerfile でアーキテクチャ、形式、インタープリターを確認してから、もう一度デプロイしてください。",
   native_build_failed: "イメージのビルドに失敗しました。ビルドの出力を読み、示されたコマンドや実行ファイルを修正してから、もう一度デプロイしてください。",
   deployment_source_unavailable: "ソースの詳細を開き、リポジトリのアドレスと、選んだブランチやリビジョンを確認してください。そのあと、デプロイをもう一度確認してください。",
+  deployment_folder_source_other_machine: "このアプリのファイルは別のコンピューターにあります。フォルダーのあるコンピューターでビルドするか、リポジトリを使用してください。",
+  folder_source_on_machine: "このアプリのファイルは {machine} にのみあります。{machine} でビルドするか、リポジトリを使用してください。",
   deployment_source_checkout_required: "環境のマシンには、このソースのチェックアウトがまだありません。そのマシンでチェックアウトを開いてから、もう一度デプロイしてください。",
   deployment_source_clone_failed: "選んだマシンにリポジトリをクローンできませんでした。ソースの詳細を開き、リポジトリのアドレスとアクセスを確認してから、もう一度デプロイしてください。",
   deployment_source_unpushed: "確認したコミットをリンク済みのリポジトリにプッシュして、デプロイをもう一度確認してください。",
@@ -296,6 +299,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "実行ファイルを確認",
   native_build_failed: "ビルドの出力を開く",
   deployment_source_unavailable: "ソースの詳細を開く",
+  deployment_folder_source_other_machine: "設定を開く",
+  folder_source_on_machine: "設定を開く",
   deployment_source_checkout_required: "チェックアウトを開く",
   deployment_source_clone_failed: "ソースの詳細を開く",
   deployment_source_unpushed: "ソースを開く",

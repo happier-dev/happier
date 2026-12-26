@@ -3,6 +3,7 @@ import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTrans
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "服務 {service} 的映像檔 {image}",
  imageUnnamed: "服務 {service} 的映像檔",
+ folderFilesOnlyOn: "此應用程式的檔案只在 {machine} 上。",
  remedy: {
   re_link_required: "這台機器無法開啟你帳戶的加密內容。如果機器是你的，請重新關聯。如果屬於他人，請暫時從你自己的機器部署。",
   cloudflare_build_token_missing: "請在 Cloudflare 中建立 Workers Builds 權杖，然後重試。",
@@ -36,6 +37,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "映像檔建置中有可執行檔案無法執行。請在 Dockerfile 中檢查其架構、格式和解釋器，然後重新部署。",
   native_build_failed: "映像檔建置失敗。請閱讀建置輸出，修復所報告的命令或可執行檔案，然後重新部署。",
   deployment_source_unavailable: "請開啟來源詳情，檢查儲存庫位址和所選分支或修訂版，然後重新檢查部署。",
+  deployment_folder_source_other_machine: "此應用程式的檔案在另一台電腦上。請在存放該資料夾的電腦上建置，或使用程式碼儲存庫。",
+  folder_source_on_machine: "此應用程式的檔案只在 {machine} 上。請在 {machine} 上建置，或使用程式碼儲存庫。",
   deployment_source_checkout_required: "環境所在的機器上還沒有此來源的簽出。請在該機器上開啟簽出，然後重新部署。",
   deployment_source_clone_failed: "Happier 無法在所選機器上複製儲存庫。請開啟來源詳情，檢查儲存庫位址及其存取權限，然後重新部署。",
   deployment_source_unpushed: "請將檢查過的提交推送到關聯的儲存庫，然後重新檢查部署。",
@@ -296,6 +299,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "檢查可執行檔案",
   native_build_failed: "開啟建置輸出",
   deployment_source_unavailable: "開啟來源詳情",
+  deployment_folder_source_other_machine: "開啟設定",
+  folder_source_on_machine: "開啟設定",
   deployment_source_checkout_required: "開啟簽出",
   deployment_source_clone_failed: "開啟來源詳情",
   deployment_source_unpushed: "開啟來源",

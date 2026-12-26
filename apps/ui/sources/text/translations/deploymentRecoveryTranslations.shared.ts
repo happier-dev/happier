@@ -8,6 +8,7 @@ export type DeploymentRecoveryCopy = Readonly<{
     /** What "{subject}" says in the image sentences, with and without the image's own name. */
     imageNamed: string;
     imageUnnamed: string;
+    folderFilesOnlyOn: string;
     remedy: Readonly<Record<Id, string>>;
     action: Readonly<Record<Id, string>>;
 }>;
@@ -20,6 +21,7 @@ export function createDeploymentRecoveryTranslations(copy: DeploymentRecoveryCop
     const { remedy } = copy;
     return {
         deploymentRecovery: {
+            folderFilesOnlyOn: fillTranslation<{ machine: string }>(copy.folderFilesOnlyOn),
             remedy: {
                 ...remedy,
                 docker_socket_access_denied_at: fillTranslation<{ endpoint: string }>(remedy.docker_socket_access_denied_at),
@@ -33,6 +35,7 @@ export function createDeploymentRecoveryTranslations(copy: DeploymentRecoveryCop
                 service_exited: fillTranslation<{ service: string; exitStatus: number }>(remedy.service_exited),
                 backup_service_not_running: fillTranslation<{ service: string }>(remedy.backup_service_not_running),
                 service_exited_variable_missing: fillTranslation<{ service: string; exitStatus: number; variable: string }>(remedy.service_exited_variable_missing),
+                folder_source_on_machine: fillTranslation<{ machine: string }>(remedy.folder_source_on_machine),
                 installation_key_unbound_on: fillTranslation<{ machine: string }>(remedy.installation_key_unbound_on),
                 secret_recipient_review_required_of: fillTranslation<{ person: string }>(remedy.secret_recipient_review_required_of),
                 environment_repository_changed: fillTranslation<{ repository: string }>(remedy.environment_repository_changed),

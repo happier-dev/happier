@@ -68,6 +68,7 @@ export type DeploymentFailureRecoveryPresentationV1 = Readonly<{
 export type DeploymentRecoveryNamedSentenceV1 =
     | Readonly<{ id: 'docker_socket_access_denied_at'; values: Readonly<{ endpoint: string }> }>
     | Readonly<{ id: 'clone_provider_unsupported'; values: Readonly<{ provider: string }> }>
+    | Readonly<{ id: 'folder_source_on_machine'; values: Readonly<{ machine: string }> }>
     | Readonly<{ id: 'source_file_missing' | 'source_file_unreadable'; values: Readonly<{ path: string }> }>
     | Readonly<{ id: 'image_not_found' | 'image_pull_denied' | 'image_network_unavailable' | 'image_command_failed';
         values: Readonly<{ service: string; image?: string }> }>
@@ -131,6 +132,7 @@ const recoveries = {
     deployment_build_input_missing: recovery('The Dockerfile tried to copy an input that is missing from its build context. Check the COPY path and ignored files, commit any required files, and deploy that revision.', 'source', 'Review build inputs'),
     deployment_execution_format_error: recovery('An executable could not run in the image build. Check its architecture, executable format and interpreter in the Dockerfile before deploying again.', 'source', 'Review build executable'),
     native_build_failed: recovery('The image build failed. Read its build output to fix the reported command or executable before deploying again.', 'logs', 'Open build output'),
+    deployment_folder_source_other_machine: recovery('This app’s files are on another computer. Build on the computer with the folder, or use a repository.', 'settings', 'Open Settings'),
     deployment_source_unavailable: recovery('Open Source details and check the repository address and selected branch or revision. Then review the deployment again.', 'source', 'Open Source details'),
     deployment_source_checkout_required: recovery("The Environment's Machine has no checkout of this Source yet. Open the Source's checkout on that Machine, then deploy again.", 'source', 'Open checkout'),
     deployment_source_clone_failed: recovery('Happier could not clone the repository on the selected Machine. Open Source details and check the repository address and its access, then deploy again.', 'source', 'Open Source details'),
@@ -571,6 +573,12 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     const code = codes.map(candidate => candidate === 'ENOSPC' ? 'deployment_disk_full' : candidate)
         .find((candidate): candidate is keyof typeof recoveries =>
         typeof candidate === 'string' && Object.hasOwn(recoveries, candidate));
+    if (code === 'deployment_folder_source_other_machine' && typeof details.sourceMachineName === 'string') {
+        const machine = details.sourceMachineName;
+        return namedRecovery({ id: 'folder_source_on_machine', values: { machine } },
+            `This app’s files are only on ${machine}. Build on ${machine}, or use a repository.`,
+            'settings', recoveries[code].nextAction.label);
+    }
     if (code === 'restore_destination_not_running' && request?.restoreInCopy) return cases.restore_in_copy;
     if (code === 'stateful_service_multi_machine') {
         const selected = recoveries.stateful_service_multi_machine;

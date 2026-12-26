@@ -3,6 +3,7 @@ import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTrans
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "image {image} for service {service}",
  imageUnnamed: "the image for service {service}",
+ folderFilesOnlyOn: "This app’s files are only on {machine}.",
  remedy: {
   re_link_required: "This Machine can't open your Account's encrypted content. If the Machine is yours, link it again. If someone else owns it, deploy from a Machine of your own for now.",
   cloudflare_build_token_missing: "Create a Workers Builds token in Cloudflare, then try again.",
@@ -36,6 +37,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "An executable could not run in the image build. Check its architecture, executable format and interpreter in the Dockerfile before deploying again.",
   native_build_failed: "The image build failed. Read its build output to fix the reported command or executable before deploying again.",
   deployment_source_unavailable: "Open Source details and check the repository address and selected branch or revision. Then review the deployment again.",
+  deployment_folder_source_other_machine: "This app’s files are on another computer. Build on the computer with the folder, or use a repository.",
+  folder_source_on_machine: "This app’s files are only on {machine}. Build on {machine}, or use a repository.",
   deployment_source_checkout_required: "The Environment's Machine has no checkout of this Source yet. Open the Source's checkout on that Machine, then deploy again.",
   deployment_source_clone_failed: "Happier could not clone the repository on the selected Machine. Open Source details and check the repository address and its access, then deploy again.",
   deployment_source_unpushed: "Push the reviewed commit to the linked repository, then review the deployment again.",
@@ -296,6 +299,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "Review build executable",
   native_build_failed: "Open build output",
   deployment_source_unavailable: "Open Source details",
+  deployment_folder_source_other_machine: "Open Settings",
+  folder_source_on_machine: "Open Settings",
   deployment_source_checkout_required: "Open checkout",
   deployment_source_clone_failed: "Open Source details",
   deployment_source_unpushed: "Open source",

@@ -51,6 +51,18 @@ describe('deployment refusals in the App language', () => {
         expect(refused('secret_recipient_review_required')?.remedy).toMatch(/^Damit würden Secrets an den Rechner einer anderen Person/);
     });
 
+    it('names the folder’s computer after the Action result keeps only its closed facts', async () => {
+        const code = 'deployment_folder_source_other_machine';
+        const details = DeploymentFailureRecoveryV1Schema.parse(projectDeploymentFailureRecoveryV1({ sourceMachineName: 'Studio' }, code));
+        await speak('de');
+        expect(readDeploymentRefusalRecovery(code, details)).toMatchObject({
+            remedy: 'Die Dateien dieser App liegen nur auf Studio. Baue die App auf Studio oder verwende ein Repository.',
+            nextAction: { destination: 'settings', label: 'Einstellungen öffnen' },
+        });
+        expect(readDeploymentRefusalRecovery(code)?.remedy)
+            .toBe('Die Dateien dieser App liegen auf einem anderen Rechner. Baue die App auf dem Rechner mit dem Ordner oder verwende ein Repository.');
+    });
+
     it('gives a readable general sentence for a code it does not know', async () => {
         await speak('de');
         expect(readDeploymentFailureRecoveryText('a_code_from_next_year').remedy).toMatch(/^Happier konnte diese Änderung nicht abschließen/);

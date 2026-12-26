@@ -3,6 +3,7 @@ import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTrans
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "Image {image} für Dienst {service}",
  imageUnnamed: "Image für Dienst {service}",
+ folderFilesOnlyOn: "Die Dateien dieser App liegen nur auf {machine}.",
  remedy: {
   re_link_required: "Dieser Rechner kann die verschlüsselten Inhalte deines Kontos nicht öffnen. Gehört der Rechner dir, verknüpfe ihn neu. Gehört er jemand anderem, stelle vorerst von einem eigenen Rechner aus bereit.",
   cloudflare_build_token_missing: "Erstelle in Cloudflare ein Workers-Builds-Token und versuche es dann erneut.",
@@ -36,6 +37,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "Eine Programmdatei ließ sich im Image-Build nicht ausführen. Prüfe Architektur, Dateiformat und Interpreter im Dockerfile, bevor du erneut bereitstellst.",
   native_build_failed: "Der Image-Build ist fehlgeschlagen. Lies die Build-Ausgabe und behebe den gemeldeten Befehl oder die Programmdatei, bevor du erneut bereitstellst.",
   deployment_source_unavailable: "Öffne die Quelldetails und prüfe die Repository-Adresse und den gewählten Branch oder die Revision. Prüfe dann das Deployment erneut.",
+  deployment_folder_source_other_machine: "Die Dateien dieser App liegen auf einem anderen Rechner. Baue die App auf dem Rechner mit dem Ordner oder verwende ein Repository.",
+  folder_source_on_machine: "Die Dateien dieser App liegen nur auf {machine}. Baue die App auf {machine} oder verwende ein Repository.",
   deployment_source_checkout_required: "Der Rechner der Umgebung hat noch keinen Checkout dieser Quelle. Öffne den Checkout der Quelle auf diesem Rechner und stelle dann erneut bereit.",
   deployment_source_clone_failed: "Happier konnte das Repository auf dem gewählten Rechner nicht klonen. Öffne die Quelldetails, prüfe die Repository-Adresse und den Zugriff darauf und stelle dann erneut bereit.",
   deployment_source_unpushed: "Pushe den geprüften Commit in das verknüpfte Repository und prüfe das Deployment dann erneut.",
@@ -296,6 +299,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "Programmdatei prüfen",
   native_build_failed: "Build-Ausgabe öffnen",
   deployment_source_unavailable: "Quelldetails öffnen",
+  deployment_folder_source_other_machine: "Einstellungen öffnen",
+  folder_source_on_machine: "Einstellungen öffnen",
   deployment_source_checkout_required: "Checkout öffnen",
   deployment_source_clone_failed: "Quelldetails öffnen",
   deployment_source_unpushed: "Quelle öffnen",

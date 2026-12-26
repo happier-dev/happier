@@ -52,6 +52,8 @@ import { subjectStarterEventSeed } from '@/components/workflows/triggers/subject
 import { AddCheckSetup } from './AddCheckSetup';
 import { inlineAddDraftKey, INLINE_ADD_OPEN, useInlineAddDraftField } from './inlineAddDraft';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useAccountInventoryDemand, useMachineDisplayNamesById } from '@/sync/domains/state/storage';
+import { useAddressedWorkspaceRefResolutionById } from '../detail/useWorkspaceRefById';
 import { t } from '@/text';
 
 import { useDeploymentEnvironmentRowParts } from './DeploymentEnvironmentCollection';
@@ -253,6 +255,15 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
     const section = (id: DeploymentEnvironmentSettingsSectionV1) =>
       `project-deployments.environment.settings.${id}`;
     const definition = detail.content?.definition;
+    const folderWorkspaceId = editing && definition?.kind === 'folder' ? definition.workspaceId : null;
+    const folderSourcePresented = folderWorkspaceId !== null && props.demand.mounted && props.demand.visible;
+    useAccountInventoryDemand(['projectRows'], folderSourcePresented, props.lifetime?.scope);
+    const folderWorkspace = useAddressedWorkspaceRefResolutionById(folderSourcePresented ? folderWorkspaceId : null, detail.environment.serverId);
+    const folderMachineId = folderWorkspace.kind === 'resolved' ? folderWorkspace.ref.machineId : undefined;
+    const folderMachineNames = useMachineDisplayNamesById([folderMachineId], { serverId: detail.environment.serverId });
+    const resolveBuildMachineAvailability = React.useCallback((machine: { id: string }) => ({
+      selectable: machine.id === folderMachineId,
+    }), [folderMachineId]);
     const railpack = definition?.kind === 'repository' && definition.railpack !== undefined;
     const rolloutOptions: ReadonlyArray<SegmentedChoiceOption<'recreate' | 'startFirst'>> = [
       { id: 'recreate', label: t('projects.deployments.settingsSections.rolloutRecreateShort') },
@@ -408,11 +419,15 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
               serverId={editing.serverId}
               icon={machineIcon}
               title={t('projects.deployments.buildsOn')}
+              subtitle={folderMachineId
+                ? t('deploymentRecovery.folderFilesOnlyOn', { machine: folderMachineNames[folderMachineId] ?? machineName(folderMachineId) })
+                : folderWorkspaceId ? t('common.unavailable') : undefined}
               machineId={buildMachineId ?? null}
               placeholder={t('projects.deployments.buildsOnTarget')}
               machineName={buildMachineId ? machineName(buildMachineId) : null}
               awayMachinesChoosable
-              disabled={change.running}
+              resolveMachineAvailability={folderMachineId ? resolveBuildMachineAvailability : undefined}
+              disabled={change.running || (folderWorkspaceId !== null && !folderMachineId)}
               onSelectMachine={(machine) => {
                 void change.press(() => editing.actions.updateEnvironment(detail.environment, { buildMachineId: machine.id }), 'servers-build');
               }}

@@ -3,6 +3,7 @@ import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTrans
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "образ {image}, сервис {service}",
  imageUnnamed: "образ сервиса {service}",
+ folderFilesOnlyOn: "Файлы этого приложения есть только на компьютере {machine}.",
  remedy: {
   re_link_required: "Этот компьютер не может открыть зашифрованное содержимое вашего аккаунта. Если он ваш, свяжите его заново. Если он чужой, пока развёртывайте со своего компьютера.",
   cloudflare_build_token_missing: "Создайте токен Workers Builds в Cloudflare и повторите попытку.",
@@ -36,6 +37,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "Исполняемый файл не запустился при сборке образа. Проверьте его архитектуру, формат и интерпретатор в Dockerfile, прежде чем развёртывать снова.",
   native_build_failed: "Сборка образа не удалась. Прочитайте её вывод и исправьте указанную команду или файл, прежде чем развёртывать снова.",
   deployment_source_unavailable: "Откройте сведения об источнике и проверьте адрес репозитория и выбранную ветку или ревизию. Затем снова проверьте развёртывание.",
+  deployment_folder_source_other_machine: "Файлы этого приложения находятся на другом компьютере. Выполните сборку на компьютере с этой папкой или используйте репозиторий.",
+  folder_source_on_machine: "Файлы этого приложения есть только на компьютере {machine}. Выполните сборку на компьютере {machine} или используйте репозиторий.",
   deployment_source_checkout_required: "На компьютере окружения ещё нет рабочей копии этого источника. Откройте её на этом компьютере и повторите развёртывание.",
   deployment_source_clone_failed: "Happier не смог клонировать репозиторий на выбранный компьютер. Откройте сведения об источнике, проверьте адрес репозитория и доступ к нему, затем повторите развёртывание.",
   deployment_source_unpushed: "Отправьте проверенный коммит в привязанный репозиторий и снова проверьте развёртывание.",
@@ -296,6 +299,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "Проверить исполняемый файл",
   native_build_failed: "Открыть вывод сборки",
   deployment_source_unavailable: "Открыть сведения об источнике",
+  deployment_folder_source_other_machine: "Открыть настройки",
+  folder_source_on_machine: "Открыть настройки",
   deployment_source_checkout_required: "Открыть рабочую копию",
   deployment_source_clone_failed: "Открыть сведения об источнике",
   deployment_source_unpushed: "Открыть источник",

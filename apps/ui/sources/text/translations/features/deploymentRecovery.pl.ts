@@ -3,6 +3,7 @@ import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTrans
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "obraz {image}, usługa {service}",
  imageUnnamed: "obraz usługi {service}",
+ folderFilesOnlyOn: "Pliki tej aplikacji są tylko na komputerze {machine}.",
  remedy: {
   re_link_required: "Ta maszyna nie może otworzyć zaszyfrowanej zawartości Twojego konta. Jeśli należy do Ciebie, połącz ją ponownie. Jeśli należy do kogoś innego, wdrażaj na razie ze swojej maszyny.",
   cloudflare_build_token_missing: "Utwórz token Workers Builds w Cloudflare i spróbuj ponownie.",
@@ -36,6 +37,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "Plik wykonywalny nie mógł się uruchomić podczas kompilacji obrazu. Sprawdź jego architekturę, format i interpreter w Dockerfile, zanim wdrożysz ponownie.",
   native_build_failed: "Kompilacja obrazu nie powiodła się. Przeczytaj jej wynik i popraw wskazane polecenie lub plik, zanim wdrożysz ponownie.",
   deployment_source_unavailable: "Otwórz szczegóły źródła i sprawdź adres repozytorium oraz wybraną gałąź lub rewizję. Potem sprawdź wdrożenie ponownie.",
+  deployment_folder_source_other_machine: "Pliki tej aplikacji są na innym komputerze. Zbuduj aplikację na komputerze, na którym jest folder, lub użyj repozytorium.",
+  folder_source_on_machine: "Pliki tej aplikacji są tylko na komputerze {machine}. Zbuduj aplikację na komputerze {machine} lub użyj repozytorium.",
   deployment_source_checkout_required: "Maszyna środowiska nie ma jeszcze kopii roboczej tego źródła. Otwórz ją na tej maszynie i wdróż ponownie.",
   deployment_source_clone_failed: "Happier nie mógł sklonować repozytorium na wybranej maszynie. Otwórz szczegóły źródła, sprawdź adres repozytorium i dostęp do niego, a potem wdróż ponownie.",
   deployment_source_unpushed: "Wypchnij sprawdzony commit do połączonego repozytorium i sprawdź wdrożenie ponownie.",
@@ -296,6 +299,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "Sprawdź plik wykonywalny",
   native_build_failed: "Otwórz wynik kompilacji",
   deployment_source_unavailable: "Otwórz szczegóły źródła",
+  deployment_folder_source_other_machine: "Otwórz ustawienia",
+  folder_source_on_machine: "Otwórz ustawienia",
   deployment_source_checkout_required: "Otwórz kopię roboczą",
   deployment_source_clone_failed: "Otwórz szczegóły źródła",
   deployment_source_unpushed: "Otwórz źródło",

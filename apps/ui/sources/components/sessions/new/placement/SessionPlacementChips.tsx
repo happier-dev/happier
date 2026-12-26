@@ -488,6 +488,7 @@ export function SessionMachineField(props: Readonly<{
   defaultChoice?: Omit<NonNullable<SessionMachineChoiceParams['defaultChoice']>, 'selected'>
     & Readonly<{ value?: string; selected?: boolean }>;
   awayMachinesChoosable?: boolean;
+  resolveMachineAvailability?: SessionMachineChoiceParams['resolveMachineAvailability'];
   disabled?: boolean;
   /** Flow presentation: the field shows the Machine at full ink and does not open (a saved draft's Setup under its ask). */
   readOnly?: boolean;
@@ -543,6 +544,7 @@ export function SessionMachineField(props: Readonly<{
     ...(machineGroups === undefined ? { machineInventory } : { machineGroups }),
     useMachinePickerSearch: true,
     awayMachinesChoosable: props.awayMachinesChoosable === true,
+    resolveMachineAvailability: props.resolveMachineAvailability,
     ...(defaultChoice ? { defaultChoice: { ...defaultChoice, selected: defaultSelected } } : {}),
     ...(props.testID === undefined ? {} : { testIdPrefix: `${props.testID}-machine` }),
   });

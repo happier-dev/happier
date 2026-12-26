@@ -569,6 +569,29 @@ async function mountReviewedCheckoutGit() {
     });
 }
 
+it('names the other computer that owns a folder when the chosen builder cannot read it', async () => {
+    const environment = createDeploymentEnvironmentDetailV1();
+    environment.content.definition = { kind: 'folder', workspaceId: 'folder' };
+    mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow({ id: 'folder', serverId: 'home',
+        machineId: 'source-computer', rootPath: '/project', createdAtMs: 1 })]);
+    const readMachine = async (id: string): Promise<import('@/api/types').Machine | null> => id === 'source-computer'
+        ? { id, encryptionMode: 'plain', metadata: { displayName: 'Studio', host: 'studio.local', platform: 'linux',
+            happyCliVersion: '0.3.0', homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' },
+            metadataVersion: 1, daemonState: null, daemonStateVersion: 0 }
+        : null;
+    const host = { credentials: { token: 'fixture', encryption: null }, serverId: 'home',
+        serverHttpBaseUrl: 'https://home.test', machineId: 'chosen-builder', async assertAuthority() {}, readMachine,
+        async resolveRequesterIdentity() {
+            return { kind: 'owner_person' as const, requester: { serverId: 'home', accountId: 'owner',
+                machineId: 'chosen-builder', installationId: 'installation' } };
+        } };
+    const request = { environment, context: {}, retainFolderExport: true } as const;
+    const failure = await readDeploymentSourceIntentForHost({ request, host }).catch(projectDeploymentException);
+    expect(failure).toMatchObject({ ok: false, errorCode: 'deployment_folder_source_other_machine',
+        details: { sourceMachineName: 'Studio',
+            remedy: 'This app’s files are only on Studio. Build on Studio, or use a repository.' } });
+});
+
 it('refuses a proven writable host folder in Duplicate using the selected Compose captured by folder preview', async () => {
     const runtime = await mountReviewedCheckoutGit();
     onTestFinished(() => runtime.dispose());

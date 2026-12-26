@@ -431,9 +431,9 @@ function SubscribedMachineSelectionContent(props: Readonly<{
       currentUiContextForegroundOverlay={renderParams.currentUiContextCommandScope !== undefined}
       maxHeight={maxHeight}
       presentation={inline ? 'inline' : undefined}
-      {...(renderParams.awayMachinesChoosable
-        ? { disableOfflineMachines: false, resolveMachineAvailability: AWAY_MACHINE_CHOOSABLE }
-        : { resolveMachineAvailability: renderParams.resolveMachineAvailability })}
+      disableOfflineMachines={renderParams.awayMachinesChoosable ? false : undefined}
+      resolveMachineAvailability={renderParams.resolveMachineAvailability
+        ?? (renderParams.awayMachinesChoosable ? AWAY_MACHINE_CHOOSABLE : undefined)}
       leadingOptions={leadingOptions && {
         selectedId: leadingOptions.selectedId,
         options: leadingOptions.options.map(option => ({

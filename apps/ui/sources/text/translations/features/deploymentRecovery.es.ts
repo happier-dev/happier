@@ -3,6 +3,7 @@ import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTrans
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "imagen {image} del servicio {service}",
  imageUnnamed: "imagen del servicio {service}",
+ folderFilesOnlyOn: "Los archivos de esta aplicación solo están en {machine}.",
  remedy: {
   re_link_required: "Esta máquina no puede abrir el contenido cifrado de tu cuenta. Si es tuya, vuelve a vincularla. Si es de otra persona, despliega por ahora desde una máquina tuya.",
   cloudflare_build_token_missing: "Crea un token de Workers Builds en Cloudflare y vuelve a intentarlo.",
@@ -36,6 +37,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "Un ejecutable no pudo ejecutarse al compilar la imagen. Revisa su arquitectura, formato e intérprete en el Dockerfile antes de volver a desplegar.",
   native_build_failed: "La compilación de la imagen falló. Lee su salida para corregir el comando o ejecutable indicado antes de volver a desplegar.",
   deployment_source_unavailable: "Abre los detalles de la fuente y revisa la dirección del repositorio y la rama o revisión elegida. Después revisa de nuevo el despliegue.",
+  deployment_folder_source_other_machine: "Los archivos de esta aplicación están en otro equipo. Compila en el equipo que tiene la carpeta o usa un repositorio.",
+  folder_source_on_machine: "Los archivos de esta aplicación solo están en {machine}. Compila en {machine} o usa un repositorio.",
   deployment_source_checkout_required: "La máquina del entorno aún no tiene una copia de trabajo de esta fuente. Ábrela en esa máquina y vuelve a desplegar.",
   deployment_source_clone_failed: "Happier no pudo clonar el repositorio en la máquina elegida. Abre los detalles de la fuente, revisa la dirección del repositorio y su acceso, y vuelve a desplegar.",
   deployment_source_unpushed: "Sube el commit revisado al repositorio vinculado y revisa de nuevo el despliegue.",
@@ -296,6 +299,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "Revisar el ejecutable",
   native_build_failed: "Abrir la salida de compilación",
   deployment_source_unavailable: "Abrir detalles de la fuente",
+  deployment_folder_source_other_machine: "Abrir ajustes",
+  folder_source_on_machine: "Abrir ajustes",
   deployment_source_checkout_required: "Abrir la copia de trabajo",
   deployment_source_clone_failed: "Abrir detalles de la fuente",
   deployment_source_unpushed: "Abrir la fuente",

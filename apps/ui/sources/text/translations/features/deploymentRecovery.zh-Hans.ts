@@ -3,6 +3,7 @@ import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTrans
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "服务 {service} 的镜像 {image}",
  imageUnnamed: "服务 {service} 的镜像",
+ folderFilesOnlyOn: "此应用的文件只在 {machine} 上。",
  remedy: {
   re_link_required: "这台机器无法打开你账户的加密内容。如果机器是你的，请重新关联。如果属于他人，请暂时从你自己的机器部署。",
   cloudflare_build_token_missing: "请在 Cloudflare 中创建 Workers Builds 令牌，然后重试。",
@@ -36,6 +37,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "镜像构建中有可执行文件无法运行。请在 Dockerfile 中检查其架构、格式和解释器，然后重新部署。",
   native_build_failed: "镜像构建失败。请阅读构建输出，修复所报告的命令或可执行文件，然后重新部署。",
   deployment_source_unavailable: "请打开来源详情，检查仓库地址和所选分支或修订版，然后重新检查部署。",
+  deployment_folder_source_other_machine: "此应用的文件在另一台电脑上。请在存放该文件夹的电脑上构建，或使用代码仓库。",
+  folder_source_on_machine: "此应用的文件只在 {machine} 上。请在 {machine} 上构建，或使用代码仓库。",
   deployment_source_checkout_required: "环境所在的机器上还没有此来源的检出。请在该机器上打开检出，然后重新部署。",
   deployment_source_clone_failed: "Happier 无法在所选机器上克隆仓库。请打开来源详情，检查仓库地址及其访问权限，然后重新部署。",
   deployment_source_unpushed: "请将检查过的提交推送到关联的仓库，然后重新检查部署。",
@@ -296,6 +299,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "检查可执行文件",
   native_build_failed: "打开构建输出",
   deployment_source_unavailable: "打开来源详情",
+  deployment_folder_source_other_machine: "打开设置",
+  folder_source_on_machine: "打开设置",
   deployment_source_checkout_required: "打开检出",
   deployment_source_clone_failed: "打开来源详情",
   deployment_source_unpushed: "打开来源",

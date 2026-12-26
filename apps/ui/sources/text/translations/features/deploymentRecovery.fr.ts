@@ -3,6 +3,7 @@ import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTrans
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "image {image} du service {service}",
  imageUnnamed: "image du service {service}",
+ folderFilesOnlyOn: "Les fichiers de cette application se trouvent uniquement sur {machine}.",
  remedy: {
   re_link_required: "Cette machine ne peut pas ouvrir le contenu chiffré de ton compte. Si elle t’appartient, associe-la de nouveau. Sinon, déploie pour l’instant depuis une de tes machines.",
   cloudflare_build_token_missing: "Crée un jeton Workers Builds dans Cloudflare, puis réessaie.",
@@ -36,6 +37,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "Un exécutable n’a pas pu s’exécuter pendant le build de l’image. Vérifie son architecture, son format et son interpréteur dans le Dockerfile avant de redéployer.",
   native_build_failed: "Le build de l’image a échoué. Lis sa sortie pour corriger la commande ou l’exécutable signalé avant de redéployer.",
   deployment_source_unavailable: "Ouvre les détails de la source et vérifie l’adresse du dépôt et la branche ou révision choisie. Vérifie ensuite de nouveau le déploiement.",
+  deployment_folder_source_other_machine: "Les fichiers de cette application se trouvent sur un autre ordinateur. Lancez la compilation sur l’ordinateur qui contient le dossier ou utilisez un dépôt.",
+  folder_source_on_machine: "Les fichiers de cette application se trouvent uniquement sur {machine}. Lancez la compilation sur {machine} ou utilisez un dépôt.",
   deployment_source_checkout_required: "La machine de l’environnement n’a pas encore de copie de travail de cette source. Ouvre-la sur cette machine, puis redéploie.",
   deployment_source_clone_failed: "Happier n’a pas pu cloner le dépôt sur la machine choisie. Ouvre les détails de la source, vérifie l’adresse du dépôt et son accès, puis redéploie.",
   deployment_source_unpushed: "Pousse le commit vérifié vers le dépôt associé, puis vérifie de nouveau le déploiement.",
@@ -296,6 +299,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "Vérifier l’exécutable du build",
   native_build_failed: "Ouvrir la sortie du build",
   deployment_source_unavailable: "Ouvrir les détails de la source",
+  deployment_folder_source_other_machine: "Ouvrir les paramètres",
+  folder_source_on_machine: "Ouvrir les paramètres",
   deployment_source_checkout_required: "Ouvrir la copie de travail",
   deployment_source_clone_failed: "Ouvrir les détails de la source",
   deployment_source_unpushed: "Ouvrir la source",

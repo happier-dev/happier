@@ -3,6 +3,7 @@ import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTrans
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "imatge {image} del servei {service}",
  imageUnnamed: "imatge del servei {service}",
+ folderFilesOnlyOn: "Els fitxers d’aquesta aplicació només són a {machine}.",
  remedy: {
   re_link_required: "Aquesta màquina no pot obrir el contingut xifrat del teu compte. Si és teva, torna-la a vincular. Si és d’algú altre, desplega de moment des d’una màquina teva.",
   cloudflare_build_token_missing: "Crea un testimoni de Workers Builds a Cloudflare i torna-ho a provar.",
@@ -36,6 +37,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "Un executable no s’ha pogut executar en compilar la imatge. Revisa’n l’arquitectura, el format i l’intèrpret al Dockerfile abans de tornar a desplegar.",
   native_build_failed: "La compilació de la imatge ha fallat. Llegeix-ne la sortida per corregir l’ordre o l’executable indicat abans de tornar a desplegar.",
   deployment_source_unavailable: "Obre els detalls de la font i revisa l’adreça del repositori i la branca o revisió triada. Després torna a revisar el desplegament.",
+  deployment_folder_source_other_machine: "Els fitxers d’aquesta aplicació són en un altre ordinador. Fes la compilació a l’ordinador que té la carpeta o utilitza un repositori.",
+  folder_source_on_machine: "Els fitxers d’aquesta aplicació només són a {machine}. Fes la compilació a {machine} o utilitza un repositori.",
   deployment_source_checkout_required: "La màquina de l’entorn encara no té una còpia de treball d’aquesta font. Obre-la en aquesta màquina i torna a desplegar.",
   deployment_source_clone_failed: "Happier no ha pogut clonar el repositori a la màquina triada. Obre els detalls de la font, revisa l’adreça del repositori i l’accés, i torna a desplegar.",
   deployment_source_unpushed: "Puja el commit revisat al repositori vinculat i torna a revisar el desplegament.",
@@ -296,6 +299,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "Revisa l’executable",
   native_build_failed: "Obre la sortida de compilació",
   deployment_source_unavailable: "Obre els detalls de la font",
+  deployment_folder_source_other_machine: "Obre la configuració",
+  folder_source_on_machine: "Obre la configuració",
   deployment_source_checkout_required: "Obre la còpia de treball",
   deployment_source_clone_failed: "Obre els detalls de la font",
   deployment_source_unpushed: "Obre la font",

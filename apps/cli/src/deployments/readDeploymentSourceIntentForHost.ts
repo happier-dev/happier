@@ -18,7 +18,7 @@ import type { DeploymentTargetRepositoryAccessV1 } from '@happier-dev/protocol/p
 import type { DeploymentEnvironmentDetailV1, DeploymentSourceIntentV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentSourceAdmissionFailureV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { projectDeploymentSourceCheckoutRequiredV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { projectDeploymentFailureRecoveryV1, projectDeploymentSourceCheckoutRequiredV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -32,6 +32,8 @@ import { fetchWorkspaceCommitRef, requireWorkspaceCommitRepository, resolveWorks
 import { isScmRequesterAccountWithheld, readScmRequesterCredentials, runWithAdmittedScmRequesterCredentials, runWithPublicScmRepositoryRead, selectActionRequesterCustody } from '@/scm/accountScope';
 import { createHostScmCommandRunner, isRequesterScmCommandRunnerSelected, runScmCommand, runWithRequesterScmCommandRunner } from '@/scm/runtime';
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
+import { readMachineName } from '@happier-dev/protocol/machines/machineDisplayNames';
+import { readDeploymentMachineForHost } from './readDeploymentMachineForHost';
 import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { requireRepositorySavedForEnvironment } from './secrets/environmentSecretAnchor';
 import { captureDeploymentFolderSourceForHost } from './captureDeploymentFolderSourceForHost';
@@ -75,7 +77,7 @@ const refuse = (code: string): never => { throw createActionExecuteFailureError(
 /** Exact source selection shared by native materialization and provider Git deployment. */
 type DeploymentSourceReadInput = Readonly<{
     request: DeploymentSourceRequest;
-    host: Readonly<{
+    host: Pick<Parameters<typeof readDeploymentMachineForHost>[0], 'readMachine'> & Readonly<{
         credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; machineId: string;
         resolveRequesterIdentity: DeploymentSourceRequesterIdentityResolver;
         resolveRepositoryRef?(repository: ProjectSourceRepositorySelectorV1, ref: string, context: ActionExecutorContext): Promise<string>;
@@ -105,8 +107,18 @@ function runWithAdmittedDaemonScmRunner<T>(signal: AbortSignal | undefined, run:
 
 type FolderSelection = Parameters<typeof captureDeploymentFolderSourceForHost>[0]['selection'];
 
-function captureOwnedFolder(workspace: WorkspaceRefV1 | undefined, folder: FolderSelection, signal?: AbortSignal) {
+async function captureOwnedFolder(workspace: WorkspaceRefV1 | undefined, folder: FolderSelection,
+    host: DeploymentSourceReadInput['host'], machineRead: Parameters<typeof readDeploymentMachineForHost>[2]) {
     if (!workspace || isManagedWorkspaceRefV2(workspace)) return refuse('deployment_source_unavailable');
+    const { signal } = machineRead;
+    if (workspace.machineId !== host.machineId) {
+        const errorCode = 'deployment_folder_source_other_machine';
+        const machine = await readDeploymentMachineForHost(host, workspace.machineId, machineRead).catch(() => null);
+        signal?.throwIfAborted();
+        const sourceMachineName = readMachineName(machine?.metadata);
+        throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, effectAttempted: false,
+            details: projectDeploymentFailureRecoveryV1(sourceMachineName ? { sourceMachineName } : {}, errorCode) });
+    }
     const { kind, workspaceId, includeEnvFiles, compose } = folder;
     return runWithAdmittedDaemonScmRunner(signal, () => runWithWorkspaceSource(localWorkspaceSource, () => captureDeploymentFolderSourceForHost({ workspace,
         selection: { kind, workspaceId, ...(includeEnvFiles === undefined ? {} : { includeEnvFiles }),
@@ -125,8 +137,10 @@ export async function previewDeploymentFolderOnHost(folder: FolderSelection, con
         selection: { key: { kind: 'workspace-ref', serverId: host.serverId, id: folder.workspaceId } },
     }));
     const workspace = rows.snapshot.workspaceRefs.find(ref => ref.id === folder.workspaceId
-        && ref.serverId === host.serverId && ref.machineId === host.machineId);
-    const captured = await captureOwnedFolder(workspace, folder, context.signal);
+        && ref.serverId === host.serverId);
+    const captured = await captureOwnedFolder(workspace, folder, host, {
+        authorization, effectActionId: authorization?.binding.actionId, signal: context.signal,
+    });
     try {
         if (copyReview && folder.compose) {
             const path = normalizeWorkspacePath(folder.compose.path);
@@ -229,21 +243,22 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
             return refuse('needsGitAccess');
         }
     }
+    const requesterRows = authorization ? { authorization,
+        effectActionId: readHostAdmittedReviewedChildV1(request.context)?.actionId ?? childActionId ?? authorization.binding.actionId,
+    } : undefined;
     const rows = needsWorkspace ? await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => readProjectAccountRowsObservation({
-        ...(authorization ? { authorization, effectActionId: readHostAdmittedReviewedChildV1(request.context)?.actionId
-            ?? childActionId ?? authorization.binding.actionId } : { credentials: host.credentials }),
+        ...(requesterRows ?? { credentials: host.credentials }),
         serverId: host.serverId, signal, assertCurrentAuthority: assertAuthority,
         selection: folder
             ? { key: { kind: 'workspace-ref', serverId: host.serverId, id: folder.workspaceId } }
             : { kinds: ['workspace-ref'], serverId: host.serverId },
     })) : undefined;
-    const machineCheckouts = rows?.snapshot.workspaceRefs.filter(ref => ref.serverId === host.serverId
-        && ref.machineId === host.machineId) ?? [];
-    let workspace = folder ? machineCheckouts.find(ref => ref.id === folder.workspaceId) : undefined;
+    const workspaceRefs = rows?.snapshot.workspaceRefs ?? [];
+    const machineCheckouts = folder ? [] : workspaceRefs.filter(ref => ref.serverId === host.serverId && ref.machineId === host.machineId);
+    let workspace = folder ? workspaceRefs.find(ref => ref.serverId === host.serverId && ref.id === folder.workspaceId) : undefined;
     let folderExport: DeploymentSourceIntentForHost['folderExport'];
     if (folder) {
-        // This owned ref addresses this Machine, even when the caller has a Session workspace.
-        const captured = await captureOwnedFolder(workspace, folder, signal);
+        const captured = await captureOwnedFolder(workspace, folder, host, { ...requesterRows, signal });
         if (intent?.kind === 'folder' && intent.manifestFingerprint !== captured.sourceIntent.manifestFingerprint) {
             await captured.captured.dispose();
             return refuse('deployment_conflict');

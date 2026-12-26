@@ -3,6 +3,7 @@ import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTrans
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "immagine {image} del servizio {service}",
  imageUnnamed: "immagine del servizio {service}",
+ folderFilesOnlyOn: "I file di questa app sono solo su {machine}.",
  remedy: {
   re_link_required: "Questa macchina non può aprire i contenuti cifrati del tuo account. Se è tua, collegala di nuovo. Se è di un’altra persona, per ora distribuisci da una tua macchina.",
   cloudflare_build_token_missing: "Crea un token Workers Builds in Cloudflare, poi riprova.",
@@ -36,6 +37,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "Un eseguibile non è partito durante la build dell’immagine. Controlla architettura, formato e interprete nel Dockerfile prima di distribuire di nuovo.",
   native_build_failed: "La build dell’immagine non è riuscita. Leggi il suo output per correggere il comando o l’eseguibile segnalato prima di distribuire di nuovo.",
   deployment_source_unavailable: "Apri i dettagli della sorgente e controlla l’indirizzo del repository e il branch o la revisione scelta. Poi controlla di nuovo il deploy.",
+  deployment_folder_source_other_machine: "I file di questa app sono su un altro computer. Esegui la build sul computer che contiene la cartella o usa un repository.",
+  folder_source_on_machine: "I file di questa app sono solo su {machine}. Esegui la build su {machine} o usa un repository.",
   deployment_source_checkout_required: "La macchina dell’ambiente non ha ancora un checkout di questa sorgente. Aprilo su quella macchina, poi distribuisci di nuovo.",
   deployment_source_clone_failed: "Happier non ha potuto clonare il repository sulla macchina scelta. Apri i dettagli della sorgente, controlla l’indirizzo del repository e il suo accesso, poi distribuisci di nuovo.",
   deployment_source_unpushed: "Invia il commit controllato al repository collegato, poi controlla di nuovo il deploy.",
@@ -296,6 +299,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_execution_format_error: "Controlla l’eseguibile della build",
   native_build_failed: "Apri l’output della build",
   deployment_source_unavailable: "Apri i dettagli della sorgente",
+  deployment_folder_source_other_machine: "Apri le impostazioni",
+  folder_source_on_machine: "Apri le impostazioni",
   deployment_source_checkout_required: "Apri il checkout",
   deployment_source_clone_failed: "Apri i dettagli della sorgente",
   deployment_source_unpushed: "Apri la sorgente",

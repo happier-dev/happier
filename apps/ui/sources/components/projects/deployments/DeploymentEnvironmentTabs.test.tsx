@@ -41,6 +41,18 @@ vi.mock('react-native-unistyles', async () => {
 vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 vi.mock('@/components/ui/popover', async (importOriginal) => (await import('@/dev/testkit/mocks/popover'))
   .createInlinePopoverModuleMock(importOriginal, { maxHeight: 640, maxWidth: 280, placement: 'bottom' }));
+const pickerViewport = vi.hoisted(() => ({ mounted: false }));
+vi.mock('@legendapp/list/react-native', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@legendapp/list/react-native')>();
+  const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+  const viewport = createCapturingLegendListMock({ renderItems: true, memoizeItems: true });
+  const LegendList = React.forwardRef<import('@legendapp/list/react-native').LegendListRef,
+    React.ComponentPropsWithoutRef<typeof original.LegendList>>((props, ref) => {
+    const List = pickerViewport.mounted ? viewport.module.LegendList : original.LegendList;
+    return <List {...props} ref={ref} />;
+  });
+  return { ...original, LegendList };
+});
 const routerMock = await vi.hoisted(async () => {
   const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
   return createExpoRouterMock();
@@ -1188,6 +1200,86 @@ describe('Environment → manager edits', () => {
       await vi.waitFor(() => expect(effects).toHaveLength(2));
       expect(effects[1]).toMatchObject({ patch: { ingress: { kind: 'cloudflareTunnel' } } });
     } finally { await screen.unmount(); controller.retire(); account.dispose(); await homes.reset(); }
+  });
+
+  it.each([
+    { kind: 'folder', otherHome: false },
+    { kind: 'repository', otherHome: false },
+    { kind: 'folder', otherHome: true },
+  ] as const)('shows which computers can build a saved $kind source (other Home: $otherHome)', async ({ kind, otherHome }) => {
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+    const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const previous = storage.getState();
+    await homes.reset();
+    const activeAccountId = 'other-build-account';
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    const activeServerId = otherHome ? resolveServerProfileScopeIdForIdentifier(await homes.addHome({ name: 'Current Home',
+      serverUrl: 'https://current-build-home.test', serverIdentityId: 'srv_current_build_home', accountId: activeAccountId,
+      currentAccount: true })) : null;
+    const serverId = await homes.addHome({ name: 'Build placement', serverUrl: 'https://build-placement.test',
+      serverIdentityId: 'srv_deploy_build_home', accountId: scope.accountId, currentAccount: !otherHome, active: !otherHome });
+    const account = await captureLazyActionAccountContext(serverId);
+    const home = account.accountLifetime.scope;
+    storage.setState({ profileScope: activeServerId ? { serverId: activeServerId, accountId: activeAccountId } : home,
+      endpointStatus: 'online' });
+    const workspaceRefs = [{ id: 'folder', serverId: home.serverId,
+      machineId: 'machine-a', rootPath: '/project', createdAtMs: 1 }];
+    if (otherHome) {
+      applyProjectAccountRowsFixture(storage, { workspaceRefs: [] });
+      homes.answer(home.serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, {
+        body: createPlainProjectAccountRowListFixture({ workspaceRefs }),
+      });
+    } else {
+      applyProjectAccountRowsFixture(storage, { workspaceRefs });
+    }
+    await publishMachineInventoryForTest(home, [
+      createMachineFixture({ id: 'machine-a', activeAt: Date.now(), metadata: createMachineMetadataFixture({ displayName: 'Studio' }) }),
+      createMachineFixture({ id: 'machine-b', activeAt: Date.now(), metadata: createMachineMetadataFixture({ displayName: 'Laptop' }) }),
+    ]);
+    if (activeServerId) {
+      expect(storage.getState().profileScope).toEqual({ serverId: activeServerId, accountId: activeAccountId });
+    }
+    const detail = createDeploymentEnvironmentDetailV1();
+    detail.environment.serverId = home.serverId;
+    detail.content.definition = kind === 'folder' ? { kind, workspaceId: 'folder' } : { kind, ref: 'main' };
+    detail.environment.buildMachineId = 'machine-b';
+    const updateEnvironment = vi.fn(async () => ({ ok: true as const, environmentId: detail.environment.id, revision: 2 }));
+    const settings = await renderTab('settings', detail, {}, { serverId: home.serverId, lifetime: account.accountLifetime,
+      environmentActions: { updateEnvironment } });
+    try {
+      const field = 'project-deployments.environment.settings.servers-build.buildsOn';
+      expect(await settings.settle(field)).not.toBeNull();
+      if (kind === 'folder') {
+        await vi.waitFor(() => expect(settings.screen.getTextContent()).toContain('This app’s files are only on Studio.'));
+      }
+      // The test renderer has no measured viewport for the open machine list.
+      pickerViewport.mounted = true;
+      await settings.screen.pressByTestIdAsync(field);
+      const studio = settings.screen.findHostByTestId(`${field}-machine-option:machine-a`);
+      const laptop = settings.screen.findHostByTestId(`${field}-machine-option:machine-b`);
+      expect(studio, settings.screen.getTextContent()).toBeTruthy();
+      expect(studio?.props.accessibilityState?.disabled ?? false).toBe(false);
+      expect(laptop, settings.screen.getTextContent()).toBeTruthy();
+      if (kind === 'folder') {
+        expect(laptop?.props.accessibilityState?.disabled).toBe(true);
+        expect(updateEnvironment).not.toHaveBeenCalled();
+      } else {
+        expect(laptop?.props.accessibilityState?.disabled ?? false).toBe(false);
+      }
+      await settings.screen.pressByTestIdAsync(`${field}-machine-option:machine-a`);
+      expect(updateEnvironment).toHaveBeenCalledExactlyOnceWith(detail.environment, { buildMachineId: 'machine-a' });
+    } finally {
+      pickerViewport.mounted = false;
+      await settings.screen.unmount();
+      settings.controller.retire();
+      account.dispose();
+      await homes.reset();
+      storage.setState({ profileScope: previous.profileScope, projectAccountRows: previous.projectAccountRows,
+        endpointStatus: previous.endpointStatus });
+    }
   });
 
   it('moves the controller and the build Machine, and changes who may deploy, through the Environment Actions', async () => {

@@ -23,9 +23,10 @@ export type WorkspaceRefHomeUnbound = Readonly<{
 }>;
 
 /** Deep links retain qualified candidates for the incumbent choose/repair surface. */
-export function useWorkspaceRefResolutionById(workspaceRefId: string, explicitServerId?: string | null): WorkspaceRefResolutionV1 | WorkspaceRefUnconfirmed {
-    const workspaceRefsV1 = useWorkspaceRefs();
-    const census = useProjectAccountRows();
+export function useWorkspaceRefResolutionById(workspaceRefId: string | null, explicitServerId?: string | null): WorkspaceRefResolutionV1 | WorkspaceRefUnconfirmed {
+    const enabled = workspaceRefId !== null;
+    const workspaceRefsV1 = useWorkspaceRefs(enabled);
+    const census = useProjectAccountRows(rows => rows, enabled);
     const censusComplete = isProjectAccountRowsCensusComplete(census);
     const censusStatus = census?.status ?? 'idle';
     return React.useMemo(() => {
@@ -38,14 +39,14 @@ export function useWorkspaceRefResolutionById(workspaceRefId: string, explicitSe
 }
 
 /** The Project destination qualifies its checkout against the Home named in the route. */
-export function useAddressedWorkspaceRefResolutionById(workspaceRefId: string, serverId?: string | null): WorkspaceRefResolutionV1 | WorkspaceRefUnconfirmed | WorkspaceRefHomeUnbound {
+export function useAddressedWorkspaceRefResolutionById(workspaceRefId: string | null, serverId?: string | null): WorkspaceRefResolutionV1 | WorkspaceRefUnconfirmed | WorkspaceRefHomeUnbound {
     const local = useWorkspaceRefResolutionById(workspaceRefId, serverId);
-    const activeScope = useActiveServerAccountScope();
-    const foreignHome = serverId && !areServerProfileIdentifiersEquivalent(serverId, activeScope?.serverId ?? '') ? serverId : null;
+    const activeScope = useActiveServerAccountScope(undefined, workspaceRefId !== null);
+    const foreignHome = workspaceRefId !== null && serverId && !areServerProfileIdentifiersEquivalent(serverId, activeScope?.serverId ?? '') ? serverId : null;
     const { binding, resolution: credential } = useServerCredentialAccountScopeBinding(foreignHome);
     const { result: addressed, retry } = useAddressedProjectCheckoutCensus(binding);
     return React.useMemo(() => {
-        if (!foreignHome) return local;
+        if (!foreignHome || workspaceRefId === null) return local;
         if (!binding && credential.kind !== 'resolving' && credential.kind !== 'bound') {
             return { kind: 'homeUnbound', serverId: foreignHome, resolution: credential };
         }
