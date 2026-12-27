@@ -1484,6 +1484,32 @@ describe('Design Home (native)', () => {
       expect(folderReads(view)).toHaveLength(1);
     });
 
+    it('refreshes placements in one batch when returning to Home and reads nothing when switching folders', async () => {
+      const tab = keptTab(renderHome);
+      let folder = 'launches';
+      const view = await mount(tab.surface, (id, input) => id === 'artifact.folders.list'
+        ? folderList(FOLDERS, [['pricing', folder], ['northstar', 'marketing']])
+        : catalog(id, input));
+      await view.pressStarting('Open folder Archive');
+      expect(await shown(view, 'Pricing')).toBe(false);
+      act(() => tab.present(false));
+      folder = 'archive';
+      await view.settle();
+      expect(folderReads(view)).toEqual([['northstar', 'pricing', 'scratch']]);
+
+      act(() => tab.present(true));
+      await view.settle();
+      expect(await shown(view, 'Pricing')).toBe(true);
+      const back = await view.page.getByRole('link', { name: 'All designs' });
+      await act(async () => view.page.press(back));
+      await view.pressStarting('Open folder Marketing');
+      expect(await shown(view, 'Pricing')).toBe(false);
+      expect(folderReads(view)).toEqual([
+        ['northstar', 'pricing', 'scratch'],
+        ['northstar', 'pricing', 'scratch'],
+      ]);
+    });
+
     /** Works are listed only when asked again, so their designs reach Home after the design systems'. */
     const worksOnRetry = (respond: Respond): Respond => {
       let failures = 1;

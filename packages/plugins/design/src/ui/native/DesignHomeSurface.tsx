@@ -255,8 +255,8 @@ type FolderIndex = Readonly<{
 
 /**
  * The person's folders and where each listed design is filed: one `artifact.folders.list` for the designs Home has
- * listed, once both listings have answered, then one more for only the designs a listing read again brings. Never one
- * read per card, and moving between folders reads nothing.
+ * listed, once both listings have answered. On return, refresh the listed designs together. A listing can also
+ * introduce unseen designs, which are read together. Moving between folders reads nothing.
  */
 function useDesignFolders(
   hostApi: PluginUiHostApi,
@@ -266,13 +266,14 @@ function useDesignFolders(
   const [index, setIndex] = useState<FolderIndex>({ placements: NO_PLACEMENTS });
   const asked = useRef(new Set<string>());
   const read = useCallback(
-    async (ids: readonly string[]) => {
+    async (ids: readonly string[], signal?: AbortSignal) => {
       for (const id of ids) asked.current.add(id);
       setIndex((current) => (current.error ? { ...current, error: undefined } : current));
       try {
         const answer = readDesignFolderList(
-          await hostApi.executeAction('artifact.folders.list', { artifactIds: [...ids] }),
+          await hostApi.executeAction('artifact.folders.list', { artifactIds: [...ids] }, signal ? { signal } : undefined),
         );
+        if (signal?.aborted) return;
         setIndex((current) => {
           const placements = new Map(current.placements);
           // A design the answer leaves out is one this person can no longer file: it stays under All designs.
@@ -281,10 +282,11 @@ function useDesignFolders(
           return { folders: answer.folders, revision: answer.revision, placements };
         });
       } catch (error) {
+        if (signal?.aborted) return;
         // Asked again on Try again, or with the designs a listing read again brings.
         for (const id of ids) asked.current.delete(id);
-        const message = await errorText(hostApi, error, foldersFailure());
-        setIndex((current) => ({ ...current, error: message }));
+        const message = await errorText(hostApi, error, foldersFailure(), signal);
+        if (!signal?.aborted) setIndex((current) => ({ ...current, error: message }));
       }
     },
     [hostApi],
@@ -298,6 +300,9 @@ function useDesignFolders(
     const ids = unasked();
     if (ids.length > 0) void read(ids);
   }, [read, settled, unasked]);
+  useReadOnReturn((signal) => {
+    if (rows.length > 0) void read(rows.map((row) => row.id), signal);
+  });
   const create = async (name: string, parentId: string | null) => {
     if (index.revision === undefined) throw new Error(foldersFailure());
     await createDesignFolder(hostApi, { name, parentId }, index.revision, () => read([]));
