@@ -128,6 +128,28 @@ describe('Team and Home subjects through the credential usage HTTP query', () =>
         await expectPublicWindow('cached');
     });
 
+    it("stops showing limits and usage to a provider who left the Team, and still lets them withdraw", async () => {
+        const f = await fixture();
+        const [resource] = f.resources;
+        const membership = { teamId_accountId: { teamId: f.teams[0]!.id, accountId: f.member.id } };
+        await db.teamMembership.update({ where: membership, data: { role: 'member' } });
+        const read = async () => {
+            const responses = [
+                await query(f.member.id, { resourceId: resource!.id, startMs: f.startMs, endMs: f.endMs }),
+                await app.inject({ method: 'POST', url: '/v1/teams/credential-resources/limits/list',
+                    headers: { 'x-test-user-id': f.member.id }, payload: { resourceId: resource!.id } }),
+            ];
+            return responses.map(response => ({ status: response.statusCode, error: response.json().error }));
+        };
+        expect(await read()).toEqual([{ status: 200 }, { status: 200 }]);
+        await db.teamMembership.delete({ where: membership });
+        const hidden = { status: 404, error: 'not_found_or_not_visible' };
+        expect(await read()).toEqual([hidden, hidden]);
+        const withdrawn = await app.inject({ method: 'POST', url: '/v1/teams/credential-resources/delete',
+            headers: { 'x-test-user-id': f.member.id }, payload: { resourceId: resource!.id, expectedRevision: resource!.revision } });
+        expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+    });
+
     it('returns a seated-role refusal for a paid guest with an explicit credential grant', async () => {
         const f = await fixture();
         const membership = await db.teamMembership.findFirstOrThrow({ where: { teamId: f.teams[0]!.id, accountId: f.member.id } });

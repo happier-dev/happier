@@ -25,8 +25,7 @@ import { resolveTeamCredentialCapabilities } from '../capabilities';
 import { publishTeamChangedInTx } from '../teamChanges';
 import { recordTeamCredentialResourceActivityInTx } from './resourceActivity';
 import { canonicalUsageLimitMaximum, projectTeamCredentialUsageLimitV1, projectTeamCredentialUsageLimitsInTx, type TeamCredentialUsageLimitRow } from './teamCredentialUsageLimits';
-import { resolveTeamCredentialEntitlementInTx } from './resourceAccess';
-import { qualifyTeamCredentialOperationInTx } from './resourceRead';
+import { admitTeamCredentialResourceReaderInTx, qualifyTeamCredentialOperationInTx } from './resourceRead';
 import { resolveCurrentTeamCredentialUsageCapabilitiesForResource } from './usageCapabilities';
 import { admitTeamCredentialWithdrawalInTx } from './resourceWithdrawalAdmission';
 import { readTeamCredentialResourceDisplayNameStored } from './privateLabels';
@@ -101,29 +100,8 @@ async function resolveReadableResourceInTx(
         select: READABLE_RESOURCE_SELECT,
     });
     if (!resource) return { ok: false as const, error: 'not_found_or_not_visible' as const };
-    const actor = await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId });
-    if (!actor || actor.accountStatus !== AccountStatus.active) {
-        return { ok: false as const, error: 'not_found_or_not_visible' as const };
-    }
-    const caps = resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt });
-    if (resource.custodianAccountId === actorAccountId) {
-        const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, authentication);
-        if (!qualification.ok) return qualification;
-        return { ok: true as const, resource, manager: true as const, membershipId: actor.membership?.id ?? null };
-    }
-    if (caps.manageCredentials) {
-        const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, authentication);
-        if (!qualification.ok) return qualification;
-        return { ok: true as const, resource, manager: true as const, membershipId: actor.membership?.id ?? null };
-    }
-    const entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId, accountId: actorAccountId });
-    if (!entitlement.ok || !actor.membership) {
-        return { ok: false as const, error: !entitlement.ok && entitlement.reason === 'team_seat_required'
-            ? entitlement.reason : 'not_found_or_not_visible' as const };
-    }
-    const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, authentication);
-    if (!qualification.ok) return qualification;
-    return { ok: true as const, resource, manager: false as const, membershipId: actor.membership.id };
+    const admitted = await admitTeamCredentialResourceReaderInTx(tx, { resource, actorAccountId, authentication });
+    return admitted.ok ? { ok: true as const, resource, manager: admitted.manager } : admitted;
 }
 
 type UsageLimitSubject = Pick<TeamCredentialUsageLimitUpsertInputV1['limit'], 'subjectKind' | 'subjectId'>;

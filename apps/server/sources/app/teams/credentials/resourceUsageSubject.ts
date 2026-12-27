@@ -3,12 +3,11 @@ import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance
 import type { Tx } from '@/storage/inTx';
 import { AccountStatus } from '@/storage/enums.generated';
 import { readHomeGovernanceAccountInTx, resolveHomeGovernanceAuthority } from '@/app/home/governance/homeCapabilities';
-import { readsWholeTeamCredentialUsage } from '@/app/usage/teamCredentialUsageInvalidation';
 import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from '../actorContext';
 import { isEffectiveTeamMembership } from '../memberships/effectiveMembership';
 import { resolveTeamCredentialCapabilities } from '../capabilities';
-import { qualifyTeamCredentialOperationInTx } from './resourceRead';
-import { requiresTeamCredentialSeat, resolveTeamCredentialEntitlementInTx } from './resourceAccess';
+import { admitTeamCredentialResourceReaderInTx, qualifyTeamCredentialOperationInTx } from './resourceRead';
+import { requiresTeamCredentialSeat } from './resourceAccess';
 import { hasTeamCredentialNonBrokeredRoute, readTeamCredentialAllowedRoutes } from './resourceDeliveryRead';
 import { hasTeamCredentialDirectDeliveryActivityInTx, hasTeamCredentialResourceDirectDeliveryActivityInTx } from './resourceActivity';
 
@@ -86,29 +85,21 @@ async function authorizeResourceUsageInTx(tx: Tx, accountId: string, resourceId:
         select: { ...usageResourceSelect, displayName: true },
     });
     if (!resource) return { ok: false as const, error: 'not_found_or_not_visible' as const };
-    const actor = await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId: accountId });
-    if (!actor || actor.accountStatus !== AccountStatus.active) return { ok: false as const, error: 'not_found_or_not_visible' as const };
-    const caps = resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt });
-    if (readsWholeTeamCredentialUsage({ viewerAccountId: accountId,
-        custodianAccountId: resource.custodianAccountId, manageCredentials: caps.manageCredentials })) {
+    const admitted = await admitTeamCredentialResourceReaderInTx(tx, { resource, actorAccountId: accountId, authentication });
+    if (!admitted.ok) return admitted;
+    const { actor, manager } = admitted;
+    if (manager) {
         if (actor.membership && isEffectiveTeamMembership({ accountStatus: actor.accountStatus,
             membershipStatus: actor.membership.status, teamArchivedAt: actor.team.archivedAt })
             && requiresTeamCredentialSeat(actor.team, actor.membership.role)) {
             return { ok: false as const, error: 'team_seat_required' as const };
         }
-        const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, authentication);
-        if (!qualification.ok) return qualification;
-        return { ok: true as const, resource, manager: true as const,
+        return { ok: true as const, resource, manager,
             directUsePossible: hasEnabledNonBrokeredRoute(resource)
                 || await hasTeamCredentialResourceDirectDeliveryActivityInTx(tx, { resourceId }) };
     }
-    const entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId, accountId });
-    if (!entitlement.ok) return { ok: false as const,
-        error: entitlement.reason === 'team_seat_required' ? entitlement.reason : 'not_found_or_not_visible' as const };
-    const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, authentication);
-    if (!qualification.ok) return qualification;
-    return { ok: true as const, resource, manager: false as const,
-        directUsePossible: entitlement.allowedRoutes.some(route => route !== 'brokered')
+    return { ok: true as const, resource, manager,
+        directUsePossible: admitted.allowedRoutes.some(route => route !== 'brokered')
             || await hasTeamCredentialDirectDeliveryActivityInTx(tx, { resourceId, recipientAccountId: accountId }) };
 }
 

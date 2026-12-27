@@ -23,9 +23,11 @@ import {
     type TeamActorContext,
 } from "../actorContext";
 import { resolveTeamCredentialCapabilities } from "../capabilities";
+import { readsWholeTeamCredentialUsage } from '@/app/usage/teamCredentialUsageInvalidation';
 import { readTeamCredentialBrokerPlacement } from "./brokerPlacementResolver";
 import {
     projectTeamCredentialEntitlement,
+    resolveTeamCredentialEntitlementInTx,
     isTeamCredentialEntitlementCatalogVisible,
     type TeamCredentialEntitlementDecision,
     teamCredentialRecipientCatalogSql,
@@ -884,6 +886,33 @@ async function qualifyTeamCredentialOperationsInTx(
         teamId,
         result.ok ? result : { ok: false as const, error: credentialQualificationError(result.error) },
     ]));
+}
+
+/**
+ * The one admission for a shared credential's limits and usage. Its Team's
+ * credential managers and the person who provided it read all of it, an entitled
+ * member their own part. Who left the Team can still withdraw what they provided,
+ * but no longer reads what its members do with it.
+ */
+export async function admitTeamCredentialResourceReaderInTx(tx: Tx, input: Readonly<{
+    resource: Readonly<{ id: string; teamId: string; custodianAccountId: string }>;
+    actorAccountId: string;
+    authentication: TeamOperationAuthenticationContext;
+}>) {
+    const { resource, actorAccountId } = input;
+    const actor = await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId });
+    if (!actor?.capabilities.viewTeam || actor.accountStatus !== 'active') {
+        return { ok: false as const, error: 'not_found_or_not_visible' as const };
+    }
+    const manager = readsWholeTeamCredentialUsage({ viewerAccountId: actorAccountId, custodianAccountId: resource.custodianAccountId,
+        manageCredentials: resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials });
+    const entitlement = manager ? null : await resolveTeamCredentialEntitlementInTx(tx, { resourceId: resource.id, accountId: actorAccountId });
+    if (entitlement && !entitlement.ok) {
+        return { ok: false as const, error: entitlement.reason === 'team_seat_required' ? entitlement.reason : 'not_found_or_not_visible' as const };
+    }
+    const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
+    if (!qualification.ok) return qualification;
+    return { ok: true as const, manager, actor, allowedRoutes: entitlement?.allowedRoutes ?? [] };
 }
 
 type CredentialReadInput = Readonly<{

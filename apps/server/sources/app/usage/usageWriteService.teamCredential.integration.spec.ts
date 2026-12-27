@@ -705,7 +705,7 @@ describe("usageWriteService Team credential attribution", () => {
         })).resolves.toMatchObject({ sessionId: personalSession.id, teamCredentialResourceId: null, executionRunId: null });
         console.info("USAGE_INGEST_SQL", JSON.stringify(counts));
         expect(counts, JSON.stringify(counts)).toEqual({
-            "multi-observation": { total: 17, admissionReads: 1, usageEventWrites: 0, teamScans: 1, parses: 1, accountingPublications: 1 },
+            "multi-observation": { total: 16, admissionReads: 1, usageEventWrites: 0, teamScans: 1, parses: 1, accountingPublications: 1 },
             "personal-observation": { total: 7, admissionReads: 1, usageEventWrites: 0, teamScans: 0, parses: 1, accountingPublications: 1 },
             "personal-session-observation": { total: 7, admissionReads: 1, usageEventWrites: 0, teamScans: 0, parses: 1, accountingPublications: 1 },
         });
@@ -773,6 +773,9 @@ describe("usageWriteService Team credential attribution", () => {
         // Overlapping Home and Team audiences still receive one wake per fact.
         await db.account.update({ where: { id: manager.id }, data: { homeRole: "admin" } });
         await db.teamMembership.create({ data: { teamId: fixture.team.id, accountId: manager.id, role: "admin" } });
+        const custodianMembership = await db.teamMembership.create({
+            data: { teamId: fixture.team.id, accountId: fixture.storageAccount.id, role: "member" },
+        });
         await db.teamMembership.create({
             data: { teamId: fixture.team.id, accountId: suspendedManager.id, role: "owner", status: "suspended" },
         });
@@ -828,12 +831,12 @@ describe("usageWriteService Team credential attribution", () => {
                     credentialDeliveryMode: "brokered",
                 },
             });
-            const admit = () => inTx((tx) => recordTeamCredentialAdmissionUsageEventInTx(tx, {
+            const admit = (externalKey = "wake-request-1") => inTx((tx) => recordTeamCredentialAdmissionUsageEventInTx(tx, {
                 accountId: fixture.storageAccount.id,
                 sessionId: session.id,
                 turnId,
                 observedAt: new Date("2026-09-08T12:00:00.000Z"),
-                externalKey: "wake-request-1",
+                externalKey,
                 authority: admissionAuthority({ actorAccountId: fixture.actorA.id, resourceId: fixture.resourceA.id }),
             }));
 
@@ -884,6 +887,12 @@ describe("usageWriteService Team credential attribution", () => {
             expect(homeAdminDaemon).toEqual([]);
             expect(suspendedHomeAdminApp).toEqual([]);
             expect(outsiderApp).toEqual([]);
+
+            // Who left the Team no longer reads its members' usage, also on their own credential.
+            await db.teamMembership.delete({ where: { id: custodianMembership.id } });
+            await expect(admit("wake-request-2")).resolves.toMatchObject({ created: true });
+            expect(managerApp).toEqual([wake, wake, wake]);
+            expect(custodianApp).toEqual([wake, wake]);
         } finally {
             for (const { accountId, connection } of connections) eventRouter.removeConnection(accountId, connection);
         }
