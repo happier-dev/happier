@@ -6325,6 +6325,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             title: '此裝置的本機通知',
             footer: '這些控制會影響通知在此裝置上的顯示方式。',
             enabledSubtitle: '允許此裝置顯示本機通知',
+            browserPermissionBlocked: '通知已封鎖。請在瀏覽器的網站設定中允許通知。',
 	            readyTitle: '就緒',
 	            readySubtitle: '當一輪完成時顯示本機通知',
 	            readyPreviewTitle: '就緒訊息預覽',

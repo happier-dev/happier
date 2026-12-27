@@ -11,7 +11,11 @@ import {
     areLocalNotificationsOff, readLocalNotificationPreference, type LocalNotificationPreferenceId,
 } from '@/components/settings/notifications/localNotificationPreferences';
 import type { DeclaredSettingsWrite } from '@/components/settings/shell/useSettingActionFeedback';
-import { requestWebLocalNotificationPermission } from '@/activity/notifications/channels/sendWebLocalNotification';
+import {
+    readWebLocalNotificationPermission,
+    requestWebLocalNotificationPermission,
+    subscribeWebLocalNotificationPermission,
+} from '@/activity/notifications/channels/sendWebLocalNotification';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -20,6 +24,9 @@ type NotificationLocalDeviceSectionProps = Readonly<{
     setSetting: DeclaredSettingsWrite;
 }>;
 
+const subscribeWithoutBrowser = () => () => {};
+const readWithoutBrowser = () => undefined;
+
 export function NotificationLocalDeviceSection({
     localSettings,
     setSetting,
@@ -27,6 +34,13 @@ export function NotificationLocalDeviceSection({
     const disabled = areLocalNotificationsOff(localSettings);
     const events = localSettings.attentionDeviceOverridesV1.localNotifications.events;
     const read = (id: LocalNotificationPreferenceId) => readLocalNotificationPreference(localSettings, id);
+    const usesBrowserPermission = Platform.OS === 'web' && !isDesktopHost();
+    const permission = React.useSyncExternalStore(
+        usesBrowserPermission ? subscribeWebLocalNotificationPermission : subscribeWithoutBrowser,
+        usesBrowserPermission ? readWebLocalNotificationPermission : readWithoutBrowser,
+        readWithoutBrowser,
+    );
+    const enabled = read('enabled');
 
     return (
         <ItemGroup
@@ -36,15 +50,16 @@ export function NotificationLocalDeviceSection({
             <SettingRow
                 testID="settings-notifications-local-enabled"
                 setting={NOTIFICATIONS_SETTINGS.settings.localEnabled}
+                subtitle={enabled && permission === 'denied' ? t('settingsNotifications.local.browserPermissionBlocked') : undefined}
                 rightElement={(
                     <Switch
-                        value={read('enabled')}
+                        value={enabled}
                         onValueChange={(value) => {
-                            const enabled = Boolean(value);
-                            void setSetting(NOTIFICATIONS_SETTINGS.settings.localEnabled, enabled);
+                            const nextEnabled = Boolean(value);
+                            void setSetting(NOTIFICATIONS_SETTINGS.settings.localEnabled, nextEnabled);
                             // Browsers only show their permission prompt for a user gesture. The
                             // desktop app requests permission from its own permission row.
-                            if (enabled && Platform.OS === 'web' && !isDesktopHost()) {
+                            if (nextEnabled && usesBrowserPermission) {
                                 fireAndForget(requestWebLocalNotificationPermission(), {
                                     tag: 'NotificationLocalDeviceSection.requestWebLocalNotificationPermission',
                                 });

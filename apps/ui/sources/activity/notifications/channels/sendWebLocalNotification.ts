@@ -11,21 +11,25 @@ function readBrowserNotificationApi(): BrowserNotificationApi | null {
 
 const permissionListeners = new Set<() => void>();
 
+export function readWebLocalNotificationPermission(): NotificationPermission | undefined {
+    return readBrowserNotificationApi()?.permission;
+}
+
 /**
  * Whether this browser can show Happier's notifications right now. Until it can, the browser has
  * no OS delivery channel and the notification runtime stays unmounted.
  */
 export function isWebLocalNotificationPermissionGranted(): boolean {
-    return readBrowserNotificationApi()?.permission === 'granted';
+    return readWebLocalNotificationPermission() === 'granted';
 }
 
 /** Publishes changes made through the browser or the in-app permission request. */
 export function subscribeWebLocalNotificationPermission(listener: () => void): () => void {
-    let granted = isWebLocalNotificationPermissionGranted();
+    let permission = readWebLocalNotificationPermission();
     const publish = () => {
-        const next = isWebLocalNotificationPermissionGranted();
-        if (next === granted) return;
-        granted = next;
+        const next = readWebLocalNotificationPermission();
+        if (next === permission) return;
+        permission = next;
         listener();
     };
     permissionListeners.add(publish);

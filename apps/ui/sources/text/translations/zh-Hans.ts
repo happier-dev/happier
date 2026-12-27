@@ -6883,6 +6883,7 @@ export const zhHans: TranslationStructure = {
       title: "此设备上的本地通知",
       footer: "这些控件会影响通知在此设备上的显示方式。",
       enabledSubtitle: "允许此设备显示本地通知",
+      browserPermissionBlocked: "通知已被阻止。请在浏览器的网站设置中允许通知。",
       readyTitle: "就绪",
       readySubtitle: "当一轮完成时显示本地通知",
       readyPreviewTitle: "就绪消息预览",

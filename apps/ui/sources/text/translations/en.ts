@@ -6911,6 +6911,7 @@ const enSettingsNotifications = {
     title: 'Device notifications',
     footer: 'Overrides synced account settings on this device.',
     enabledSubtitle: 'Allow local notifications on this device',
+    browserPermissionBlocked: 'Notifications are blocked. Allow notifications in your browser’s site settings.',
     readyTitle: 'Ready',
     readySubtitle: 'Show a local notification when a turn finishes',
     readyPreviewTitle: 'Ready message previews',

@@ -682,6 +682,34 @@ describe('NotificationsSettingsView', () => {
         }
     });
 
+    it('shows browser recovery after permission is denied and clears it after browser approval', async () => {
+        platformState.os = 'web';
+        const status = new EventTarget();
+        let permission: NotificationPermission = 'default';
+        vi.stubGlobal('navigator', { permissions: { query: async () => status } });
+        vi.stubGlobal('Notification', class {
+            static get permission() { return permission; }
+            static async requestPermission() { return permission = 'denied'; }
+        });
+        try {
+            const screen = await openNotificationsScreen();
+            const row = () => requireRow(screen, 'settings-notifications-local-enabled');
+            await act(async () => { row().props.rightElement.props.onValueChange(false); });
+            await act(async () => { row().props.rightElement.props.onValueChange(true); });
+
+            const recovery = 'settingsNotifications.local.browserPermissionBlocked';
+            expect(row().props.subtitle).toBe(recovery);
+
+            await act(async () => {
+                permission = 'granted';
+                status.dispatchEvent(new Event('change'));
+            });
+            expect(row().props.subtitle).not.toBe(recovery);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('leaves desktop app notification permission to the desktop permission row', async () => {
         platformState.os = 'web';
         tauriDesktopState.value = true;
