@@ -519,10 +519,11 @@ it('queues nothing when the access to a shared computer was withdrawn', async ()
     const grant = await db.machineGrant.create({ data: { principalKind: 'account', machineId: request.machine.id, accountId: request.account.id,
         accessLevel: 'view', createdByAccountId: request.custodian.id } });
     let forwarded = 0;
-    const answers = await routeComputerCalls(request, { beforeHome: async () => {
-        await db.machineGrant.deleteMany({ where: { id: grant.id } });
-    }, answerOnComputer: async () => { forwarded += 1; throw new Error('The computer never answered'); } });
+    const answers = await routeComputerCalls(request, {
+        answerOnComputer: async () => { forwarded += 1; throw new Error('The computer never answered'); } });
     try {
+        // The app still lists the computer; at the Home the access is gone before the person sends.
+        await db.machineGrant.deleteMany({ where: { id: grant.id } });
         const result = await request.send();
         expect(answers, JSON.stringify(result)).toHaveLength(1);
         // The Home itself refuses it, for the missing access, and the computer never hears of it.

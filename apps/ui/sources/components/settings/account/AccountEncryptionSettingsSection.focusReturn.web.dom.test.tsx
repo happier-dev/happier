@@ -24,7 +24,7 @@ vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mock
 installDisconnectedServerSocketBoundary();
 
 const { serveActionHomes, createServedHomeAccountToken, installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
-const { installBrowserStorageLockBoundary } = await import('@/dev/testkit');
+const { createDeferred, installBrowserStorageLockBoundary } = await import('@/dev/testkit');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { ModalProvider } = await import('@/modal/ModalProvider');
 const { AccountEncryptionSettingsSection } = await import('./AccountEncryptionSettingsSection');
@@ -34,9 +34,12 @@ it('returns focus to the same encryption switch after Escape and confirmation', 
     const credentials = { token: createServedHomeAccountToken(accountId, true), secret: 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc', custody: 'historical' as const };
     const restoreLocks = installBrowserStorageLockBoundary();
     const restoreExecutor = await installRealActionExecutorModuleLoader();
+    let homeAnswers = createDeferred<void>();
+    homeAnswers.resolve();
     const homes = await serveActionHomes({
         homes: [{ key: 'home', serverUrl: 'https://encryption-focus.test', serverIdentityId: 'srv_encryption_focus', accountId, credentials, currentAccount: true }],
-        route: request => {
+        route: async request => {
+            await homeAnswers.promise;
             if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
                 return Response.json(createRootLayoutFeaturesResponse({ features: {
                     encryption: { accountOptOut: { enabled: true }, plaintextStorage: { enabled: true } },
@@ -74,12 +77,14 @@ it('returns focus to the same encryption switch after Escape and confirmation', 
             });
             await act(async () => {
                 approve.focus();
-                if (answer === 'confirm') approve.click();
+                // Until the Home answers the switch stays busy; its refusal then opens a dialog that takes the focus.
+                if (answer === 'confirm') { homeAnswers = createDeferred<void>(); approve.click(); }
                 else approve.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
             });
             await vi.waitFor(() => expect(document.activeElement === trigger, answer).toBe(true));
         }
     } finally {
+        homeAnswers.resolve();
         await act(async () => root.unmount());
         container.remove();
         try { await homes.dispose(); } finally { restoreExecutor(); restoreLocks(); }

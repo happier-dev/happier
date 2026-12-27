@@ -306,7 +306,7 @@ it.each(['first comment', 'reply'] as const)('admits the selected Session before
     const content = { v: 1 as const, parts: [{ t: 'mention' as const, participant: { kind: 'session' as const, sessionId: 'bob-session' } }] };
     const localId = 'doc-root';
     const created = await client.create({ creationLocalId: deriveDocCommentDiscussionCreationLocalIdV1({ ref: passage.ref, localId }),
-        messageLocalId: localId, title: 'Document comments', content: { kind: 'doc_passage_comment', passage,
+        messageLocalId: localId, title: 'Document comments', expectedItemEncryptionMode: 'plain', content: { kind: 'doc_passage_comment', passage,
             content: entry === 'first comment' ? content : { v: 1, parts: [{ t: 'text', text: 'Review' }] } } });
     expect(created).toMatchObject({ kind: 'succeeded' });
     if (created.kind !== 'succeeded') throw new Error(JSON.stringify(created));
@@ -343,7 +343,7 @@ it('retains a Session-addressed draft when its explicit invitation is refused', 
     const passage = { ref: { kind: 'doc' as const, artifactId: 'doc', serverId }, revision: { headerVersion: 1, bodyVersion: 1 },
         range: { start: 0, end: 5 }, quote: 'again' };
     const created = await client.create({ messageLocalId: 'root', creationLocalId: deriveDocCommentDiscussionCreationLocalIdV1({ ref: passage.ref, localId: 'root' }),
-        title: 'Review', content: { kind: 'doc_passage_comment', passage, content: { v: 1, parts: [{ t: 'text', text: 'Review' }] } } });
+        title: 'Review', expectedItemEncryptionMode: 'plain', content: { kind: 'doc_passage_comment', passage, content: { v: 1, parts: [{ t: 'text', text: 'Review' }] } } });
     if (created.kind !== 'succeeded') throw new Error(JSON.stringify(created));
     const discussionId = created.value.discussion.id;
     homes.answer(serverId, `/v1/discussions/${discussionId}/participants`, { body: { discussionId, ownerAccountId: 'alice', access: 'owner', grants: [], participants: [] } });
@@ -408,7 +408,7 @@ it('invites an executable Session choice through the real captured-Home Action a
     expect(await repository.inviteExecutableParticipant({ discussionId: 'discussion-a',
         selection: { kind: 'session', session: { serverId, sessionId: 'another-session' } },
     })).toEqual({ kind: 'failed', errorCode: 'outcome_unknown', requestId: expect.any(String),
-        failureCause: expect.objectContaining({ phase: 'discussion.invite', errorCode: 'outcome_unknown' }) });
+        failureCause: { phase: 'discussion.home_request', errorClass: 'TypeError', errorCode: null, httpStatus: null } });
 });
 
 it('changes answer policy through the captured-Home client, real Action executor and repository', async () => {
