@@ -8,7 +8,7 @@ import { resolveLightSqliteBusyTimeoutMsFromEnv } from "@/flavors/light/sqliteCo
 import { AsyncLock } from "@/utils/runtime/lock";
 import { databaseQueryDurationHistogram, readDatabasePoolLogFields, registerDatabasePoolStatsReader } from "@/app/monitoring/metrics/databaseDriverMetrics";
 import { readMetricsServerConfigFromEnv } from "@/config/monitoring";
-import { readDatabaseTransactionConfigFromEnv } from "@/config/databaseTransactions";
+import { readDatabaseTransactionTimeoutsFromEnv } from "@/config/databaseTransactions";
 import { isSharedDatabaseConsumer } from "@/config/sharedDatabaseConsumer";
 import {
     createDefaultPrismaClient,
@@ -351,13 +351,13 @@ export async function withSqliteReadSnapshot<T>(
         // Give Prisma the transaction context so internally chunked relation reads
         // share this snapshot rather than attempting a second BEGIN on the connection.
         // Reuse the transaction owner's budgets instead of Prisma's shorter defaults.
-        const config = readDatabaseTransactionConfigFromEnv(process.env, "sqlite");
+        const { maxWaitMs, timeoutMs } = readDatabaseTransactionTimeoutsFromEnv(process.env, "sqlite");
         const readInTransaction = isSqlTelemetryEnabled() ? (tx: TransactionClient) => {
             recordSqlTransaction();
             return read(tx);
         } : read;
         return await client.$transaction(readInTransaction, {
-            isolationLevel: "Serializable", maxWait: config.maxWaitMs, timeout: config.timeoutMs,
+            isolationLevel: "Serializable", maxWait: maxWaitMs, timeout: timeoutMs,
         });
     }, options);
 }

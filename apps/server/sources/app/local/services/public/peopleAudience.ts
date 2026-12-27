@@ -1,5 +1,5 @@
 import type { LocalServicePublicExposureAudienceV1 } from '@happier-dev/protocol/local/services/public/v1';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot } from '@/storage/inTx';
 import { findSignInTeamId, readRefusedTeamCredentialsInTx, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { projectResourceGrantRows, readResourceGrantPrincipalRowsInTx, resolveResourceGrantAccessFromFacts, resourceGrantCallerTeams,
     validateResourceGrantPrincipalsInTx, withoutRefusedTeamGrants } from '@/app/teams/resourceGrantAccess';
@@ -14,7 +14,7 @@ export async function isLocalServicePublicAudienceEligible(input: Readonly<{
     actorAccountId: string; ownerAccountId: string; audience: LocalServicePublicExposureAudienceV1;
 }>): Promise<boolean> {
     if (input.audience.length === 0) return true;
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         const error = await validateResourceGrantPrincipalsInTx(tx, {
             actorAccountId: input.actorAccountId,
             ownerAccountId: input.ownerAccountId,
@@ -31,7 +31,7 @@ export type LocalServicePublicAudienceMembership = Readonly<{ inAudience: boolea
 export async function readLocalServicePublicAudienceMembership(input: Readonly<{
     sharerAccountId: string; audience: LocalServicePublicExposureAudienceV1; viewerAccountId: string; authentication?: SessionAccessAuthentication;
 }>): Promise<LocalServicePublicAudienceMembership> {
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         const { viewerAccountId, sharerAccountId, authentication } = input;
         const grants = await readResourceGrantPrincipalRowsInTx(tx, { principals: input.audience, actorAccountId: viewerAccountId });
         const refused = authentication && viewerAccountId !== sharerAccountId ? await readRefusedTeamCredentialsInTx(tx, {

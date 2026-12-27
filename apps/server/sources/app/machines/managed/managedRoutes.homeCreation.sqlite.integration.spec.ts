@@ -12,11 +12,13 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { storeOpaquePresetLaunch } from './managedRows';
 import { registerManagedMachineRoutes } from './managedRoutes';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 
 describe('Home-created computer reads the retained Plain start', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'managed-home-creation-', initAuth: true, initEncrypt: true, initFiles: false });
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'managed-home-creation-', initAuth: true, initEncrypt: true, initFiles: false,
+            env: { HAPPIER_SQL_TELEMETRY: '1' } });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
@@ -68,6 +70,36 @@ describe('Home-created computer reads the retained Plain start', () => {
             ) } });
             expect(current.statusCode).toBe(200);
             expect(current.json()).toEqual({ creation: { ...creation, projectFiles } });
+        });
+    });
+
+    it('reads pending and empty creation in one statement each and safely settles the current request', async () => {
+        const { ask, managed, agentStart } = await fixture();
+        await withAuthenticatedTestApp(registerManagedMachineRoutes, async app => {
+            const report = (requestId: string) => app.inject({
+                ...ask, payload: { ...ask.payload, settled: { requestId } },
+            });
+            const stale = await report(randomUUID());
+            expect(stale.statusCode).toBe(409);
+            expect(stale.json()).toEqual({ code: 'request_conflict' });
+
+            const pending = await captureSqlTelemetry(() => app.inject(ask));
+            expect(pending.result.statusCode).toBe(200);
+            expect(pending.result.json()).toEqual({
+                creation: { managedId: managed.id, requestId: managed.admittedActionRequestId, agentStart },
+            });
+
+            const settled = await captureSqlTelemetry(() => report(managed.admittedActionRequestId));
+            expect(settled.result.statusCode).toBe(200);
+            expect(settled.result.json()).toEqual({ creation: null });
+            expect(settled.summary!.txCount).toBe(1);
+
+            await db.managedMachine.update({ where: { id: managed.id }, data: { archivedAt: new Date() } });
+            const empty = await captureSqlTelemetry(() => app.inject(ask));
+            expect(empty.result.statusCode).toBe(200);
+            expect(empty.result.json()).toEqual({ creation: null });
+            expect(pending.summary).toMatchObject({ ormCount: 1, txCount: 0 });
+            expect(empty.summary).toMatchObject({ ormCount: 1, txCount: 0 });
         });
     });
 

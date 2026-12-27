@@ -441,7 +441,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
         async (request, reply) => respond(reply, async () => {
             const { homeId, machineId, settled } = request.body;
             if (!isMachineCliSignIn(request) || request.authMachineId !== machineId) throw new ManagedMachineError('permission_denied');
-            return await inTx(async tx => {
+            const readOrSettle = async (tx: Tx) => {
                 const row = await tx.managedMachine.findFirst({ where: { homeId, enrolledMachineId: machineId, custodianAccountId: request.userId,
                     controllerMachineId: null, creationState: 'active', desired: 'start', archivedAt: null } });
                 const { homeCreation } = row ? readManagedAdmissionState(row.admittedInput) : {};
@@ -455,7 +455,8 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 return ManagedHomeCreationOutputV1Schema.parse({ creation: { managedId: row.id, requestId: row.admittedActionRequestId,
                     ...(homeCreation.agentStart === undefined ? {} : { agentStart: homeCreation.agentStart }),
                     ...(preset.t === 'plain' && preset.v.projectFiles ? { projectFiles: preset.v.projectFiles } : {}) } });
-            });
+            };
+            return settled ? inTx(readOrSettle) : inReadSnapshot(readOrSettle, { singleStatementRead: true });
         }));
     app.post(managedMachineActionEndpointPathV1('machines.managed.setup.skip'), { preHandler: app.authenticate,
         schema: { body: ManagedMachineActionInputSchemasV1['machines.managed.setup.skip'],

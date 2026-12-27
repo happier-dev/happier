@@ -25,7 +25,12 @@ export function registerProjectAccountRowRoutes(app: Fastify): void {
         preHandler: app.authenticate, config,
         schema: { body: asServerProtocolZod(ProjectAccountRowReadRequestV1Schema), response: { 200: asServerProtocolZod(ProjectAccountRowReadResponseV1Schema), ...errors } },
     }, async (request, reply) => {
-        try { return reply.send(await inReadSnapshot(tx => readProjectAccountRowInTx(tx, { accountId: request.userId, ...request.body }))); }
+        try {
+            return reply.send(await inReadSnapshot(
+                tx => readProjectAccountRowInTx(tx, { accountId: request.userId, ...request.body }),
+                { singleStatementRead: true },
+            ));
+        }
         catch { return reply.code(500).send({ error: 'internal' }); }
     });
     app.post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, {

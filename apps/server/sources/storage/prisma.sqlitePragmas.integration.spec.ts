@@ -35,6 +35,29 @@ describe("storage/prisma sqlite pragmas", () => {
         }
     });
 
+    it("reads transaction bounds without reading retry settings for an interactive snapshot", async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-sqlite-snapshot-bounds-" });
+        // Warm the connection so this measures only an interactive snapshot.
+        const read = () => withSqliteReadSnapshot(reader => reader.$queryRawUnsafe("SELECT 1 AS value"));
+        await read();
+        const env = process.env;
+        let retryReads = 0;
+        process.env = new Proxy(env, {
+            get(target, key, receiver) {
+                if (typeof key === "string" && /^(HAPPIER|HAPPY)_DB_TX_(RETRY_|MAX_RETRIES|TOTAL_RETRY_BUDGET_MS)/.test(key)) {
+                    retryReads += 1;
+                }
+                return Reflect.get(target, key, receiver);
+            },
+        });
+        try {
+            expect(await read()).toEqual([{ value: 1n }]);
+            expect(retryReads).toBe(0);
+        } finally {
+            process.env = env;
+        }
+    });
+
     it("configures WAL and leaves busy waiting to the adapter for sqlite connections (stack stability)", async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-sqlite-pragmas-",
