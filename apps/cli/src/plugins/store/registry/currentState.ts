@@ -383,6 +383,10 @@ export function createPluginRegistryStateStore(params?: Readonly<{
   paths: PluginStorePaths;
   initialize: () => Promise<PluginStateFileV1>;
   read: () => Promise<PluginStateFileV1>;
+  readUpdateSources: () => Promise<Readonly<{
+    state: PluginStateFileV1;
+    admittedIntegrityByPluginId: Readonly<Record<string, string>>;
+  }>>;
   /** Verify retained rollback generations for these IDs only. Omit the selection for the full catalog. */
   readSnapshot: (options?: Readonly<{ rollbackPluginIds?: readonly string[] }>) => Promise<Readonly<{
     revision: number;
@@ -664,6 +668,16 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     const commit = await readCurrentCommit();
     if (!commit) return null;
     return await readCommittedState(paths, commit);
+  }
+
+  function projectAdmittedIntegrities(revision: PluginInstallationStateRevision) {
+    return Object.freeze(Object.fromEntries(
+      Object.entries(revision.plugins).flatMap(([pluginId, installation]) => (
+        installation.source.distribution.kind !== 'localPath' && installation.source.admittedIntegrity
+          ? [[pluginId, installation.source.admittedIntegrity] as const]
+          : []
+      )),
+    ));
   }
 
   function installationTrustState(pluginId: string, installation: PluginInstallationStateRevision['plugins'][string], catalogRecord: PluginStateRecord) {
@@ -1316,7 +1330,9 @@ export function createPluginRegistryStateStore(params?: Readonly<{
         const priorReference = current.commit.pluginOccurrenceIds[input.pluginId];
         const retainsPriorLineage = priorInstallation !== undefined
           && pluginDistributionRollbackLineagesEqual(priorInstallation.source.distribution, input.trust.distribution);
-        const priorGeneration = priorReference && retainsPriorLineage
+        const isIdenticalReinstall = retainsPriorLineage && admittedIntegrity !== undefined
+          && admittedIntegrity === priorInstallation.source.admittedIntegrity;
+        const priorGeneration = priorReference && retainsPriorLineage && !isIdenticalReinstall
           ? await readRetainableGeneration(priorReference.immutableGenerationId)
           : null;
         const keepsRetainedTarget = retainsPriorLineage && priorGeneration === null;
@@ -2064,6 +2080,12 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     paths,
     initialize,
     read: async () => (await readPersistedCurrent())?.catalog ?? emptyState(),
+    readUpdateSources: async () => {
+      const current = await readPersistedCurrent();
+      return current
+        ? { state: current.catalog, admittedIntegrityByPluginId: projectAdmittedIntegrities(current.revision) }
+        : { state: emptyState(), admittedIntegrityByPluginId: Object.freeze({}) };
+    },
     readAvailabilityInventory: async () => {
       const current = await readPersistedCurrent();
       return current
@@ -2122,14 +2144,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
           )),
         )),
         rollbackAvailabilityByPluginId: await inspectRollbackAvailability(current, options?.rollbackPluginIds),
-        admittedIntegrityByPluginId: Object.freeze(Object.fromEntries(
-          Object.entries(current.revision.plugins).flatMap(([pluginId, installation]) => (
-            installation.source.distribution.kind !== 'localPath'
-              && installation.source.admittedIntegrity
-              ? [[pluginId, installation.source.admittedIntegrity] as const]
-              : []
-          )),
-        )),
+        admittedIntegrityByPluginId: projectAdmittedIntegrities(current.revision),
         installReviewPrincipalDigestsByPluginId: Object.freeze(Object.fromEntries(
           Object.entries(current.revision.plugins).flatMap(([pluginId, installation]) => (
             installation.installReviewPrincipalDigest

@@ -311,6 +311,10 @@ Restore the retained prior generation through the same daemon owner:
 hdev plugins rollback com.example.my-plugin
 ```
 
+Reinstalling identical npm or archive bytes from the same source and channel
+installs a fresh copy and keeps the existing rollback target. Check for updates
+can detect changed bytes even when the version label stays the same.
+
 Rollback is available only while the prior immutable bytes are retained and
 still verify. Rollback preserves whether the plugin is enabled. It is distinct
 from automatic last-known-good recovery.

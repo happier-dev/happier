@@ -14,6 +14,7 @@ import { resolveAuthoritativePackagedRuntimeCustody } from '@/packagedRuntime/re
 import { decideUserPluginChange, describeUserPluginChangeFailure } from '@/plugins/daemon/changeClient';
 import { executePluginDevLoopAction } from '@/plugins/devLoop/actions';
 import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
+import { createPluginRegistryUpdateTracker } from '@/registries/updates/trackers/pluginUpdateTracker';
 import type { PluginGenerationCustodyRetirementRemoteDependencies } from '@/plugins/store/registry/generationCustodyRetirement';
 import { readPluginRegistryCommitRecord } from '@/plugins/store/registry/commitRecord';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
@@ -325,6 +326,80 @@ async function startArchiveServer(bytes: Buffer | (() => Buffer), expectedPath?:
 }
 
 describe('createDaemonArchivePluginChangePreparer', () => {
+  it.each(['intact install', 'missing runtime file'] as const)('preserves rollback on identical archive reinstall (%s)', async (installedState) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-archive-identical-home-'));
+    roots.push(happyHomeDir);
+    const first = await createArchiveFixture({ packageVersion: '1.2.3' });
+    const second = await createArchiveFixture({ packageVersion: '1.2.4' });
+    const locator = join(happyHomeDir, 'plugin.tgz');
+    const pluginId = 'acme.archive-candidate';
+    const runtimeLifecycle = { prepare: async () => ({ abort: async () => {}, adopt: async () => {} }) };
+    const store = createPluginRegistryStateStore({ happyHomeDir, runtimeLifecycle });
+    const prepare = createDaemonArchivePluginChangePreparer({ happyHomeDir, runtimeLifecycle });
+    const service = createDaemonPluginChangeService({ prepare: prepareInstallationOnly(prepare) });
+    async function install() {
+      const result = await service.requestPluginChange({ kind: 'installArchive', locator });
+      if (result.kind === 'reviewRequired') {
+        await expect(service.decidePluginChange({
+          pendingChangeId: result.pendingChangeId, decision: 'installAndTrust',
+        })).resolves.toMatchObject({ kind: 'committed', pluginId });
+      } else {
+        expect(result).toMatchObject({ kind: 'committed', pluginId });
+      }
+    }
+    try {
+      await writeFile(locator, await readFile(first.archivePath));
+      await install();
+      await writeFile(locator, await readFile(second.archivePath));
+      await install();
+      const installedPath = (await store.read()).plugins[pluginId]?.install.installedPath;
+      if (!installedPath) throw new Error('Expected installed plugin path');
+      const installedFile = join(installedPath, 'dist', 'daemon.mjs');
+      const original = await readFile(installedFile);
+      if (installedState === 'missing runtime file') await rm(installedFile);
+
+      await install();
+
+      const reinstalledPath = (await store.read()).plugins[pluginId]?.install.installedPath;
+      if (!reinstalledPath) throw new Error('Expected reinstalled plugin path');
+      await expect(readFile(join(reinstalledPath, 'dist', 'daemon.mjs'))).resolves.toEqual(original);
+      expect(reinstalledPath).not.toBe(installedPath);
+      expect((await store.rollbackWithResult(pluginId)).catalog.plugins[pluginId].install.manifestVersion).toBe('1.2.3');
+    } finally {
+      await service.shutdown();
+    }
+  });
+
+  it('reports changed archive bytes with the same version as an update', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-archive-same-version-home-'));
+    roots.push(happyHomeDir);
+    const installed = await createArchiveFixture();
+    const changed = await createArchiveFixture();
+    const locator = join(happyHomeDir, 'plugin.tgz');
+    const pluginId = 'acme.archive-candidate';
+    expect(changed.integrity).not.toBe(installed.integrity);
+    const runtimeLifecycle = { prepare: async () => ({ abort: async () => {}, adopt: async () => {} }) };
+    const prepare = createDaemonArchivePluginChangePreparer({ happyHomeDir, runtimeLifecycle });
+    const service = createDaemonPluginChangeService({ prepare: prepareInstallationOnly(prepare) });
+    try {
+      await writeFile(locator, await readFile(installed.archivePath));
+      const review = await service.requestPluginChange({ kind: 'installArchive', locator });
+      if (review.kind !== 'reviewRequired') throw new Error(`Expected review, received ${review.kind}`);
+      await expect(service.decidePluginChange({
+        pendingChangeId: review.pendingChangeId, decision: 'installAndTrust',
+      })).resolves.toMatchObject({ kind: 'committed', pluginId });
+
+      const tracker = createPluginRegistryUpdateTracker({ happyHomeDir });
+      expect((await tracker.check(await tracker.list([pluginId]))).get(pluginId)).toMatchObject({ state: 'current' });
+      await writeFile(locator, await readFile(changed.archivePath));
+      expect((await tracker.check(await tracker.list([pluginId]))).get(pluginId)).toMatchObject({
+        state: 'update_available', latest: { kind: 'version', version: '1.2.3' },
+      });
+    } finally {
+      await service.shutdown();
+    }
+  });
+
   it('isolates invalid Settings during archive admission and still requires installation review', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-archive-settings-home-'));
     roots.push(happyHomeDir);

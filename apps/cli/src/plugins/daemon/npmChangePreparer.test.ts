@@ -30,6 +30,7 @@ import {
 import type { PluginGenerationCustodyRetirementRemoteDependencies } from '@/plugins/store/registry/generationCustodyRetirement';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { createNpmRegistryProfileService } from '@/plugins/distribution/npm/profiles/service';
+import { createPluginRegistryUpdateTracker } from '@/registries/updates/trackers/pluginUpdateTracker';
 import {curatedMarketplaceSourceFixture,communityMarketplaceSourceFixture,publishAccountRegistrySourcesFixture,publishMarketplaceUserBindingFixture} from '@/plugins/testkit/accountRegistrySources';
 import {resetActiveAccountSettingsSnapshotForTests} from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import {createMarketplaceIndexService} from '@/plugins/store/marketplace/service';
@@ -606,6 +607,60 @@ async function requestCuratedUpdate(params: Readonly<{
     ),
   });
 }
+
+describe('npm generation and update checks', () => {
+  it.each(['reinstall', 'check'] as const)('uses admitted npm integrity for %s', async (kind) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-npm-identical-home-'));
+    roots.push(happyHomeDir);
+    const pluginId = 'acme.npm-candidate';
+    const first = await createNpmPackageFixture({ version: '1.2.3', markerPath: join(happyHomeDir, 'first') });
+    const second = await createNpmPackageFixture({ version: '1.2.4', markerPath: join(happyHomeDir, 'second') });
+    const changed = await createNpmPackageFixture({ version: '1.2.4', markerPath: join(happyHomeDir, 'changed') });
+    let upstream = first;
+    const runtimeLifecycle = { prepare: async () => ({ abort: async () => {}, adopt: async () => {} }) };
+    const store = createPluginRegistryStateStore({ happyHomeDir, runtimeLifecycle });
+    const prepare = createDaemonNpmPluginChangePreparer({
+      happyHomeDir, runtimeLifecycle, createClient: () => upstream.client,
+    });
+    const service = createDaemonPluginChangeService({ prepare: prepareInstallationOnly(prepare) });
+    async function install() {
+      const result = await service.requestPluginChange({
+        kind: 'installNpm', packageName: upstream.packageName, registryOrigin: 'https://registry.npmjs.org',
+      });
+      if (result.kind === 'reviewRequired') {
+        await expect(service.decidePluginChange({
+          pendingChangeId: result.pendingChangeId, decision: 'installAndTrust',
+        })).resolves.toMatchObject({ kind: 'committed', pluginId });
+      } else {
+        expect(result).toMatchObject({ kind: 'committed', pluginId });
+      }
+    }
+    try {
+      await install();
+      upstream = second;
+      await install();
+      if (kind === 'reinstall') {
+        const before = await store.readSnapshot();
+        await install();
+        const after = await store.readSnapshot();
+        expect(after.pluginOccurrenceIds[pluginId]).toBeDefined();
+        expect(after.pluginOccurrenceIds[pluginId]?.immutableGenerationId)
+          .not.toBe(before.pluginOccurrenceIds[pluginId]?.immutableGenerationId);
+        expect((await store.rollbackWithResult(pluginId)).catalog.plugins[pluginId].install.manifestVersion).toBe('1.2.3');
+      } else {
+        expect(changed.integrity).not.toBe(second.integrity);
+        const tracker = createPluginRegistryUpdateTracker({ happyHomeDir, createNpmClient: () => upstream.client });
+        expect((await tracker.check(await tracker.list([pluginId]))).get(pluginId)).toMatchObject({ state: 'current' });
+        upstream = changed;
+        expect((await tracker.check(await tracker.list([pluginId]))).get(pluginId)).toMatchObject({
+          state: 'update_available', latest: { kind: 'version', version: '1.2.4' },
+        });
+      }
+    } finally {
+      await service.shutdown();
+    }
+  });
+});
 
 describe('createDaemonNpmPluginChangePreparer', () => {
   it('admits an exact marketplace pointer once before review and sees removal on the next install', async () => {
