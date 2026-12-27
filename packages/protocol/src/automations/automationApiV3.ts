@@ -1907,6 +1907,8 @@ export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discri
   z.strictObject({
     placement: z.literal('server'), automationId: DeploymentIdentifierV1Schema, triggerId: AutomationTriggerIdSchema,
     expectedRevision: z.nullable(z.int().check(z.nonnegative())), definition: HomeMonitorPlacementDefinitionV1Schema,
+    /** A definition edit preserves the current enabled state. */
+    preserveEnabled: z.optional(z.literal(true)),
     /** A new check that takes over from a Machine source holding nothing else: they share its selector, and the source is switched off. */
     sourceSelectorId: z.optional(AutomationSourceSelectorIdV1Schema),
     /** A new check whose Machine already treated the current failure as one: it starts nothing a second time. */
@@ -1924,7 +1926,7 @@ export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discri
 export type HomeMonitorPlacementSetInputV1 = z.infer<typeof HomeMonitorPlacementSetInputV1Schema>;
 export type HomeCheckPlacementInputV1 = Extract<HomeMonitorPlacementSetInputV1, { placement: 'server' }>;
 /** `expectedRevision: null`: a check the Home does not run yet. */
-export type HealthCheckMonitorPlacementInputV1 = Readonly<Pick<HomeCheckPlacementInputV1, 'sourceSelectorId' | 'previousStatus' | 'startsNothing' | 'subject' | 'expectedRevision'> & {
+export type HealthCheckMonitorPlacementInputV1 = Readonly<Pick<HomeCheckPlacementInputV1, 'sourceSelectorId' | 'previousStatus' | 'startsNothing' | 'subject' | 'expectedRevision' | 'preserveEnabled'> & {
   automationId: string;
   triggerId: string;
   check: HealthCheckDefinitionV1;

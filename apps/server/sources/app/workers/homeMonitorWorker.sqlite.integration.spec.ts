@@ -639,6 +639,23 @@ it('keeps a check with the Environment it was added for: through a look, an edit
         expect(await setHomeMonitor({ accountId: account!.id, input: { placement: 'disabled', automationId, triggerId, expectedRevision: 1 } }))
             .toMatchObject({ ok: true });
         expect(await listed(account!.id, environmentId)).toEqual([triggerId]);
+        await worker.stop();
+        worker = undefined;
+        const edited = HomeMonitorPlacementSetInputV1Schema.parse({
+            placement: 'server', automationId, triggerId, expectedRevision: 2, preserveEnabled: true,
+            definition: { ...definition, intervalSeconds: 600 },
+        });
+        expect(await setHomeMonitor({ accountId: account!.id, input: edited })).toMatchObject({ ok: true, revision: 3 });
+        const saved = () => db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+        expect(await stored()).toMatchObject({ definition: { intervalSeconds: 600 } });
+        expect(await saved()).toMatchObject({ enabled: false, scheduledAt: null, revision: 3 });
+        const resume = HomeMonitorPlacementSetInputV1Schema.parse({
+            placement: 'server', automationId, triggerId, expectedRevision: 3,
+            definition: { ...definition, intervalSeconds: 600 },
+        });
+        const now = new Date();
+        expect(await setHomeMonitor({ accountId: account!.id, input: resume, now })).toMatchObject({ ok: true, revision: 4 });
+        expect(await saved()).toMatchObject({ enabled: true, scheduledAt: now, revision: 4 });
     } finally {
         await worker?.stop();
         await db.automationTrigger.updateMany({ where: { automation: { accountId: account!.id } }, data: { enabled: false, scheduledAt: null } });

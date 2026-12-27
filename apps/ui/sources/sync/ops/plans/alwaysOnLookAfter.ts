@@ -304,7 +304,7 @@ export async function setHealthCheckMonitorPlacement(params: Readonly<{
     if (offer.kind === 'hosted' && offer.status === 'available') return await openAlwaysOnPlanCheckout(scope, offer);
     const { automationId, triggerId, check } = seed;
     const input = buildHealthCheckMonitorPlacementInputV1({ automationId, triggerId, check,
-        ...(seed.placement === 'edited' ? { expectedRevision: seed.expectedRevision } : { expectedRevision: null,
+        ...(seed.placement === 'edited' ? { expectedRevision: seed.expectedRevision, preserveEnabled: true } : { expectedRevision: null,
             ...(seed.sourceSelectorId !== undefined && { sourceSelectorId: seed.sourceSelectorId }),
             ...(seed.previousStatus && { previousStatus: seed.previousStatus }),
             ...(seed.startsNothing && { startsNothing: seed.startsNothing }),

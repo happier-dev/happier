@@ -88,7 +88,8 @@ export async function setHomeMonitor(params: Readonly<{
                 return { ok: false, error: 'monitor_interval_too_short' };
             }
             const subject = current ? readStoredHomeMonitor(current.definitionEnvelope)?.subject : input.subject;
-            if (capacity.serverMonitors.effective !== null) {
+            const enabled = !input.preserveEnabled || current?.enabled !== false;
+            if (enabled && capacity.serverMonitors.effective !== null) {
                 const active = await readHomeMonitorPlacementUsageInTx(tx, accountId,
                     JSON.stringify({ definition: input.definition, subject }),
                     current?.enabled && current.watcherMachineId === null ? { envelope: current.definitionEnvelope } : null);
@@ -110,7 +111,7 @@ export async function setHomeMonitor(params: Readonly<{
             })) return { ok: false, error: 'machine_monitor_unavailable' };
             const state: StoredHomeMonitor = { v: 1, definition, ...(subject && { subject }), consecutiveFailures: 0,
                 ...(!current && input.previousStatus && { previousStatus: input.previousStatus }) };
-            const value = { definitionEnvelope: JSON.stringify(state), enabled: true, scheduledAt: now, revision, updatedAt: now,
+            const value = { definitionEnvelope: JSON.stringify(state), enabled, scheduledAt: enabled ? now : null, revision, updatedAt: now,
                 eventPluginId: HOME_MONITOR_EVENT_REFS_V1.monitor.pluginId, eventLocalId: HOME_MONITOR_EVENT_REFS_V1.monitor.localId,
                 subjectKind: null, subjectKey: null,
                 sourceContractVersion: 1, observationTransport: 'checkpointedPull',
