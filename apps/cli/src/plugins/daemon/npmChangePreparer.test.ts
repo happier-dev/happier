@@ -43,6 +43,7 @@ import { prepareInstallationOnly } from './installationPreparation.testkit';
 import { readPluginManifest } from '@/plugins/manifest/read';
 import type { DaemonPluginChangeService } from './changeService';
 import { resolveInstalledPluginUpdate } from './resolveInstalledUpdate';
+import { readInstalledPluginUpdateCandidate } from './updateCandidate';
 import {
   COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1,
   PluginInstallationReviewSchema,
@@ -982,6 +983,11 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-community-npm-change-home-'));
       roots.push(happyHomeDir);
       const fixture = await createNpmPackageFixture({ markerPath: join(happyHomeDir, 'never') });
+      const profiles = createNpmRegistryProfileService({ happyHomeDir, probe: async () => ({ status: 'available' }) });
+      await expect(profiles.mutate({
+        action: 'add', machineId: 'machine-1', expectedRevision: 0, mutationId: 'add-same-origin', profileId: 'registry_public',
+        profile: { displayName: 'Public', origin: 'https://registry.npmjs.org', scopes: ['@acme'], useAsDefault: true, allowPrivateNetwork: false },
+      })).resolves.toMatchObject({ status: 'success' });
       const service = createDaemonPluginChangeService({
         prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
           happyHomeDir,
@@ -1046,6 +1052,8 @@ describe('createDaemonNpmPluginChangePreparer', () => {
             resolvedVersion: fixture.version,
           },
         });
+      const installed = (await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins['acme.npm-candidate'];
+      expect(installed?.install.trust?.distribution).not.toHaveProperty('registryProfileId');
       expect(await candidateRoots(happyHomeDir)).toEqual([]);
     },
   );
@@ -2600,6 +2608,68 @@ describe('createDaemonNpmPluginChangePreparer', () => {
     expect(createClient).not.toHaveBeenCalled();
     expect(prepareRuntime).not.toHaveBeenCalled();
     expect(await candidateRoots(happyHomeDir)).toEqual([]);
+  });
+
+  it.each([true, false])('checks and updates a scoped install with profile present at installation: %s', async (profilePresentAtInstall) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-default-npm-update-'));
+    roots.push(happyHomeDir);
+    const pluginId = 'acme.npm-candidate';
+    const registryOrigin = 'https://registry.npmjs.org';
+    const initial = await createNpmPackageFixture({ markerPath: join(happyHomeDir, 'initial'), version: '1.2.3' });
+    const updated = await createNpmPackageFixture({ markerPath: join(happyHomeDir, 'updated'), version: '1.2.4' });
+    let candidate = initial;
+    const profiles = createNpmRegistryProfileService({ happyHomeDir, probe: async () => ({ status: 'available' }) });
+    const profileId = 'registry_default';
+    const addProfile = async () => await expect(profiles.mutate({
+      action: 'add', machineId: 'machine-1', expectedRevision: 0, mutationId: 'add-default', profileId,
+      profile: { displayName: 'Default', origin: registryOrigin, scopes: [], useAsDefault: true, allowPrivateNetwork: false },
+    })).resolves.toMatchObject({ status: 'success' });
+    if (profilePresentAtInstall) await addProfile();
+    const createClient = vi.fn(() => candidate.client);
+    const service = createNpmPluginChangeService({
+      happyHomeDir,
+      prepare: createDaemonNpmPluginChangePreparer({
+        happyHomeDir,
+        runtimeLifecycle: { prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }) },
+        createClient,
+      }),
+    });
+    try {
+      const request = { kind: 'installNpm' as const, packageName: initial.packageName, selector: initial.version };
+      const review = await service.requestPluginChange(request);
+      if (review.kind !== 'reviewRequired') throw new Error(JSON.stringify(review));
+      await expect(service.decidePluginChange({ pendingChangeId: review.pendingChangeId, decision: 'installAndTrust' }))
+        .resolves.toMatchObject({ kind: 'committed', pluginId });
+      const store = createPluginRegistryStateStore({ happyHomeDir });
+      const installed = (await store.read()).plugins[pluginId]!;
+      expect(installed.install.trust?.distribution).toMatchObject({ registryOrigin });
+      const installedDistribution = installed.install.trust?.distribution;
+      expect(installedDistribution?.kind === 'npm' && installedDistribution.registryProfileId)
+        .toBe(profilePresentAtInstall ? profileId : undefined);
+      if (!profilePresentAtInstall) {
+        await addProfile();
+        await expect(profiles.mutate({
+          action: 'login', machineId: 'machine-1', expectedRevision: 1, mutationId: 'sign-in-same-origin', profileId,
+          credential: { kind: 'bearer_token', secret: 'example-registry-credential' },
+        })).resolves.toMatchObject({ status: 'success' });
+      }
+      candidate = updated;
+
+      createClient.mockClear();
+      await expect(service.requestPluginChange({ ...request, registryProfileId: profileId }))
+        .resolves.toMatchObject({ kind: 'failed' });
+      expect(createClient).not.toHaveBeenCalled();
+      const checked = await readInstalledPluginUpdateCandidate({ happyHomeDir, pluginId, installed, createNpmClient: createClient });
+      expect(checked, JSON.stringify(checked)).toMatchObject({ state: 'resolved', candidateVersion: updated.version });
+      expect(createClient).toHaveBeenLastCalledWith({ registryOrigin });
+      await expect(service.requestPluginChange({ kind: 'update', pluginId }))
+        .resolves.toMatchObject({ kind: 'committed', pluginId });
+      expect(createClient).toHaveBeenLastCalledWith({ registryOrigin });
+      expect((await store.read()).plugins[pluginId]?.install).toMatchObject({
+        manifestVersion: updated.version,
+        trust: { distribution: installedDistribution },
+      });
+    } finally { await service.shutdown(); }
   });
 
   it('admits the exact private profile once and observes logout on the next install', async () => {

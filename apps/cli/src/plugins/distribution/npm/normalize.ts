@@ -83,18 +83,28 @@ export function normalizeNpmArtifactRequest(input: NormalizeNpmArtifactRequestIn
   if (input.profiles !== undefined && !Array.isArray(input.profiles)) throw new Error('Invalid npm registry profiles');
   const profiles = (input.profiles ?? []).map(canonicalProfile);
   if (new Set(profiles.map((profile) => profile.id)).size !== profiles.length) throw new Error('Duplicate npm registry profile id');
-  if (input.explicitProfileId !== undefined && typeof input.explicitProfileId !== 'string') throw new Error('Invalid npm registry profile id');
-  const explicitProfileId = input.explicitProfileId?.trim();
+  const exact = input.exactRegistry;
+  const requestedProfileId = exact ? exact.profileId : input.explicitProfileId;
+  if (requestedProfileId !== undefined && typeof requestedProfileId !== 'string') throw new Error('Invalid npm registry profile id');
+  const explicitProfileId = requestedProfileId?.trim();
   const explicit = explicitProfileId ? profiles.find((profile) => profile.id === explicitProfileId) : undefined;
   if (explicitProfileId && !explicit) throw new Error(`Unknown npm registry profile '${explicitProfileId}'`);
+
+  if (exact) {
+    const origin = normalizeNpmRegistryOrigin(exact.origin);
+    if (explicit && explicit.origin !== origin) throw new Error(`Npm registry profile '${explicit.id}' does not match the requested registry origin`);
+    return normalizedRequest(origin, {
+      packageName, origin, reason: 'exactRegistry', ...(explicit ? { profileId: explicit.id } : {}),
+    }, explicit);
+  }
 
   const scope = packageScope(packageName);
   const mappedProfiles = scope ? profiles.filter((profile) => profile.scopes.includes(scope)) : [];
   const defaultProfiles = profiles.filter((profile) => profile.useAsDefault);
-  if (!input.curatedExactOrigin && !input.registryOrigin && !explicit && mappedProfiles.length > 1) throw new Error(`Ambiguous npm registry scope mapping for '${scope}'`);
-  if (!input.curatedExactOrigin && !input.registryOrigin && !explicit && mappedProfiles.length === 0 && defaultProfiles.length > 1) throw new Error('Ambiguous default npm registry profile');
+  if (!input.registryOrigin && !explicit && mappedProfiles.length > 1) throw new Error(`Ambiguous npm registry scope mapping for '${scope}'`);
+  if (!input.registryOrigin && !explicit && mappedProfiles.length === 0 && defaultProfiles.length > 1) throw new Error('Ambiguous default npm registry profile');
   const inferredProfile = explicit ?? mappedProfiles[0] ?? defaultProfiles[0];
-  const requestedOrigin = normalizeNpmRegistryOrigin(input.curatedExactOrigin ?? input.registryOrigin ?? inferredProfile?.origin ?? PUBLIC_NPM_REGISTRY_ORIGIN);
+  const requestedOrigin = normalizeNpmRegistryOrigin(input.registryOrigin ?? inferredProfile?.origin ?? PUBLIC_NPM_REGISTRY_ORIGIN);
   if (explicit && explicit.origin !== requestedOrigin) throw new Error(`Npm registry profile '${explicit.id}' does not match the requested registry origin`);
   if (explicit && scope && !explicit.scopes.includes(scope)) throw new Error(`Npm registry profile '${explicit.id}' does not match the requested package scope`);
   // useAsDefault controls inference, not an explicit same-origin selection.
@@ -102,28 +112,33 @@ export function normalizeNpmArtifactRequest(input: NormalizeNpmArtifactRequestIn
   const scopedMatches = scope ? profiles.filter((profile) => profile.origin === requestedOrigin && profile.scopes.includes(scope)) : [];
   const defaultMatches = profiles.filter((profile) => profile.origin === requestedOrigin && profile.useAsDefault);
   const originMatches = profiles.filter((profile) => profile.origin === requestedOrigin);
-  if (!explicit && !input.curatedExactOrigin && scopedMatches.length > 1) throw new Error(`Ambiguous npm registry scope mapping for '${scope}'`);
-  if (!explicit && !input.curatedExactOrigin && scopedMatches.length === 0 && defaultMatches.length > 1) throw new Error('Ambiguous default npm registry profile');
+  if (!explicit && scopedMatches.length > 1) throw new Error(`Ambiguous npm registry scope mapping for '${scope}'`);
+  if (!explicit && scopedMatches.length === 0 && defaultMatches.length > 1) throw new Error('Ambiguous default npm registry profile');
   if (!explicit && input.registryOrigin && originMatches.length > 1) throw new Error('Ambiguous npm registry origin profile');
   const scoped = scopedMatches[0];
   const configuredDefault = defaultMatches[0];
-  const selected = explicit ?? (input.curatedExactOrigin
-    ? undefined
-    : input.registryOrigin ? originMatches[0] : scoped ?? configuredDefault);
+  const selected = explicit ?? (input.registryOrigin ? originMatches[0] : scoped ?? configuredDefault);
 
   let selection: NpmRegistrySelection;
-  if (input.curatedExactOrigin) selection = { packageName, origin: requestedOrigin, reason: 'curatedExact', ...(selected ? { profileId: selected.id } : {}) };
-  else if (explicit) selection = { packageName, origin: requestedOrigin, reason: 'explicitProfile', profileId: explicit.id };
+  if (explicit) selection = { packageName, origin: requestedOrigin, reason: 'explicitProfile', profileId: explicit.id };
   else if (input.registryOrigin && selected) selection = { packageName, origin: requestedOrigin, reason: 'originMapping', profileId: selected.id };
   else if (scoped) selection = { packageName, origin: requestedOrigin, reason: 'scopeMapping', profileId: scoped.id };
   else if (configuredDefault) selection = { packageName, origin: requestedOrigin, reason: 'configuredDefault', profileId: configuredDefault.id };
   else selection = { packageName, origin: requestedOrigin, reason: 'publicDefault' };
 
-  return {
-    registryOrigin: requestedOrigin,
-    packageName,
-    selector: normalizeNpmArtifactSelector(input.selector),
-    selection,
-    ...(selected?.credentialSecretRef ? { credentialSecretRef: selected.credentialSecretRef } : {}),
-  };
+  return normalizedRequest(requestedOrigin, selection, selected);
+
+  function normalizedRequest(
+    registryOrigin: string,
+    selection: NpmRegistrySelection,
+    selected: NpmRegistryProfile | undefined,
+  ): NormalizedNpmArtifactRequest {
+    return {
+      registryOrigin,
+      packageName,
+      selector: normalizeNpmArtifactSelector(input.selector),
+      selection,
+      ...(selected?.credentialSecretRef ? { credentialSecretRef: selected.credentialSecretRef } : {}),
+    };
+  }
 }

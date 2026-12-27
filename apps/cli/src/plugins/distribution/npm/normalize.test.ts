@@ -149,9 +149,9 @@ describe('normalizeNpmArtifactRequest', () => {
     });
   });
 
-  it('does not infer credentials by origin for a curated exact marketplace request', () => {
+  it('does not infer credentials by origin for an admitted exact registry', () => {
     expect(normalizeNpmArtifactRequest({
-      curatedExactOrigin: 'https://private.example.test',
+      exactRegistry: { origin: 'https://private.example.test' },
       packageName: 'curated-plugin',
       profiles: [{
         version: 1,
@@ -171,7 +171,7 @@ describe('normalizeNpmArtifactRequest', () => {
       selection: {
         packageName: 'curated-plugin',
         origin: 'https://private.example.test',
-        reason: 'curatedExact',
+        reason: 'exactRegistry',
       },
     });
   });
@@ -190,22 +190,24 @@ describe('normalizeNpmArtifactRequest', () => {
     });
   });
 
-  it.each(['registryOrigin', 'curatedExactOrigin'] as const)('uses an explicitly selected unscoped profile without making it the default registry (%s)', originField => {
+  it.each([true, false])('uses an explicitly selected unscoped profile without making it the default registry (exact: %s)', exact => {
     const profile = {
       version: 1 as const, id: 'selected', displayName: 'Selected registry', origin: 'https://private.example.test',
       scopes: [], useAsDefault: false, credentialSecretRef: 'secret:selected', createdAtMs: 1, updatedAtMs: 1,
     };
+    const select = (origin: string) => exact ? { exactRegistry: { origin, profileId: profile.id } }
+      : { registryOrigin: origin, explicitProfileId: profile.id };
     expect(normalizeNpmArtifactRequest({
-      [originField]: profile.origin, packageName: 'private-plugin', explicitProfileId: profile.id, profiles: [profile],
+      ...select(profile.origin), packageName: 'private-plugin', profiles: [profile],
     })).toMatchObject({
       registryOrigin: profile.origin,
-      selection: { reason: originField === 'curatedExactOrigin' ? 'curatedExact' : 'explicitProfile', profileId: profile.id },
+      selection: { reason: exact ? 'exactRegistry' : 'explicitProfile', profileId: profile.id },
       credentialSecretRef: 'secret:selected',
     });
     expect(normalizeNpmArtifactRequest({ packageName: 'another-plugin', profiles: [profile] }))
       .toMatchObject({ registryOrigin: 'https://registry.npmjs.org', selection: { reason: 'publicDefault' } });
     expect(() => normalizeNpmArtifactRequest({
-      [originField]: 'https://another.example.test', packageName: 'private-plugin', explicitProfileId: profile.id, profiles: [profile],
+      ...select('https://another.example.test'), packageName: 'private-plugin', profiles: [profile],
     })).toThrow(/profile.*origin/i);
   });
 

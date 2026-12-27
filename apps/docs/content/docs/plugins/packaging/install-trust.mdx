@@ -231,7 +231,8 @@ hdev plugins install ../my-plugin-0.2.0.tgz --kind archive
 Update requests carry no source of their own:
 `plugins update` rebuilds the artifact request from the plugin's trust record
 — the same saved archive path or URL, or the same npm registry origin, package,
-and registry profile it was trusted from — so it cannot be pointed at a different
+and registry profile it was trusted from. An installation made without a profile keeps that
+choice even if you add one for the same registry. An update cannot be pointed at a different
 source.
 
 An installed plugin is trusted code, so an update that only adds

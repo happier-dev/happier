@@ -70,6 +70,7 @@ import {
 } from './installationReview';
 import { projectPluginTransactionChangeResult } from './transactionChangeResult';
 import { updateSelectedPluginOptionalAccess } from './optionalAccessSelections';
+import { projectNpmArtifactRequest } from './resolveInstalledUpdate';
 import { createDaemonPluginCandidateOperationRoot } from './candidateStorage';
 import { createVerifiedPortablePluginInstallationAvailability } from '@/plugins/availability/releaseFacts';
 
@@ -252,26 +253,6 @@ function assertStagedCandidateMatchesMarketplaceListing(
   }
 }
 
-function npmArtifactRequestFor(
-  request: Extract<PluginChangeRequest, { kind: 'installNpm' }>,
-): Readonly<{
-  packageName: string;
-  selector?: string;
-  registryOrigin?: string;
-  curatedExactOrigin?: string;
-  explicitProfileId?: string;
-}> {
-  const expected = request.expectedMarketplaceListing;
-  return {
-    packageName: request.packageName,
-    ...(request.selector ? { selector: request.selector } : {}),
-    ...(expected?.source.kind === 'curated'
-      ? { curatedExactOrigin: expected.registryOrigin }
-      : request.registryOrigin ? { registryOrigin: request.registryOrigin } : {}),
-    ...(request.registryProfileId ? { explicitProfileId: request.registryProfileId } : {}),
-  };
-}
-
 function projectNpmSignature(
   candidate: StagedNpmArtifactCandidate,
 ): Extract<PluginInstallationReviewSourceFacts, { kind: 'npm' }>['signature'] {
@@ -395,7 +376,7 @@ export function createDaemonNpmPluginChangePreparer(params: Readonly<{
     let preparedGeneration: OwnedPreparedImmutablePluginGeneration | undefined;
     try {
       let resolvedRegistryProfileId: string | undefined;
-      const downloaded = await npmRegistryProfiles.runArtifactRequest(npmArtifactRequestFor(request), async (access) => {
+      const downloaded = await npmRegistryProfiles.runArtifactRequest(projectNpmArtifactRequest(request, installedUpdate ? request.registryOrigin : undefined), async (access) => {
         resolvedRegistryProfileId = access.request.selection.profileId;
         const client = createClient({
           registryOrigin: access.request.registryOrigin,

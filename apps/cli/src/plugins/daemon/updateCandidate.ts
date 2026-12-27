@@ -12,7 +12,7 @@ import { withResolvedGitPluginSource } from '@/plugins/discovery/sources/git';
 import { stageNpmCompatiblePluginArchive } from '@/plugins/distribution/archive';
 import { materializeArchive } from './archiveCandidate';
 import { DaemonPluginChangePreparationError } from './changeService';
-import { resolveInstalledPluginUpdate } from './resolveInstalledUpdate';
+import { projectNpmArtifactRequest, resolveInstalledPluginUpdate } from './resolveInstalledUpdate';
 
 export type InstalledPluginUpdateCandidate = Readonly<{
   pluginId: string; installedVersion: string;
@@ -35,7 +35,7 @@ export async function readInstalledPluginUpdateCandidate(input: Readonly<{
     let candidateVersion: string;
     if (update.kind === 'npm') {
       const profiles = createNpmRegistryProfileService({ happyHomeDir: input.happyHomeDir });
-      const candidate = await profiles.runArtifactRequest({ ...update.request, explicitProfileId: update.request.registryProfileId }, async access => {
+      const candidate = await profiles.runArtifactRequest(projectNpmArtifactRequest(update.request, update.request.registryOrigin), async access => {
         const client = (input.createNpmClient ?? createNpmRegistryHttpsClient)({ registryOrigin: access.request.registryOrigin,
           ...(access.authorizationHeader ? { authorizationHeader: access.authorizationHeader } : {}) });
         return await resolveNpmArtifactMetadata({ request: access.request, client, signal: input.signal });
