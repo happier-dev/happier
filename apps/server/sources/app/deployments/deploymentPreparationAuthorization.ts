@@ -77,7 +77,7 @@ import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
 import { artifactAccessFactsSelect } from '@/app/artifacts/artifactGrantStorageAdapter';
 import { projectArtifactSourceReadersFromFacts, readReceiptLinkGranteesInTx,
     type ArtifactSourceReader } from '@/app/artifacts/artifactSourceReaders';
-import type { ArtifactAccessGrantSetInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactReadBatchHttpInputV1Schema, type ArtifactAccessGrantSetInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { deploymentTargetLinkInventoryWhere } from './deploymentTargetLinkReadService';
 import { hasCurrentManagedDataTargetLinkInTx, readCurrentManagedDataTargetLinksInTx } from './deploymentTargetLinkService';
 import { resolveMachineAdmissionsInTx } from '@/app/machines/machineAccess';
@@ -490,6 +490,32 @@ export async function readAdmittedDeploymentScopeInTx(tx: Tx,
     return { environmentIds, sourceIds, artifactIds, machineIds,
         ...(deploymentIds ? { deploymentIds } : {}), ...(receiptTargets ? { receiptTargets } : {}),
         ...(preparationSource ? { preparationSource } : {}) };
+}
+
+/** A read-only Artifact transport of a preparation opens only content of its own Environment, or its own output. */
+async function isPreparationArtifactReadInJobInTx(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
+    proof: Readonly<{ method: string; path: string; body?: unknown }>, environmentId: string | null,
+    isJobContent: (artifactId: string) => Promise<boolean>): Promise<boolean> {
+    if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+    const batch = proof.path === '/v1/artifacts/read' ? ArtifactReadBatchHttpInputV1Schema.safeParse(proof.body) : undefined;
+    const selected = batch ? undefined : readDeploymentPreparationArtifactRoute(proof.path);
+    const artifactIds = batch?.success ? batch.data.artifactIds : selected && selected.step === undefined ? [selected.artifactId] : [];
+    if (artifactIds.length === 0) return false;
+    const scope = await readAdmittedDeploymentScopeInTx(tx, binding);
+    if (!scope) return false;
+    for (const artifactId of artifactIds) {
+        if (scope.artifactIds.has(artifactId)) continue;
+        if (environmentId && await tx.deployment.findFirst({ where: { environmentId, contentArtifactId: artifactId },
+            select: { id: true } })) continue;
+        if (!await isJobContent(artifactId)) return false;
+    }
+    return true;
+}
+
+/** The Domain content its reviewed child has prepared and not yet linked. */
+async function isUnlinkedDomainPublicationInTx(tx: Tx, accountId: string, artifactId: string): Promise<boolean> {
+    return await tx.artifact.findFirst({ where: { id: artifactId, accountId, deletedAt: null,
+        kind: DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, deploymentDomains: { none: {} } }, select: { id: true } }) !== null;
 }
 
 /**
@@ -1399,9 +1425,12 @@ export async function readDeploymentDomainPreparationHttpPurpose(tx: Tx, binding
         || environmentRead !== null && environmentRead.serverId === binding.serverIdentityId
             && environmentRead.environmentId === admission.environmentId)) {
         // Deploy may already have succeeded while its reviewed Domain child is
-        // preparing. Retain that root's Environment and ordinary requester Artifact
-        // access; do not reopen deployment authority or borrow an in-progress slot.
-        return await readTemplateDeploymentEnvironmentIdInTx(tx, binding) === admission.environmentId;
+        // preparing. Retain that root's Environment and its content; do not
+        // reopen deployment authority or borrow an in-progress slot.
+        return await readTemplateDeploymentEnvironmentIdInTx(tx, binding) === admission.environmentId
+            && (publication === true || !preparationRead?.artifact
+                || await isPreparationArtifactReadInJobInTx(tx, binding, proof, admission.environmentId,
+                    artifactId => isUnlinkedDomainPublicationInTx(tx, binding.accountId, artifactId)));
     }
     if (publication === null && admittedEnvironmentId === undefined) return null;
     if (reviewed && (!acceptedReceipt
@@ -1962,7 +1991,8 @@ export async function readDeploymentCreateHttpPurposeInTx(tx: Tx, binding: Exter
             && isNativeDeploymentPreparationRead(method, proof.path)
             ? reviewedDeploy ? admit(true) : { rootActionId: deploymentActionIds.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, effectActionId } : null;
     }
-    if (domainEffect && isReadOnlyArtifactPurpose?.(proof)) return admit(true);
+    if (domainEffect && isReadOnlyArtifactPurpose?.(proof)) return admit(await isPreparationArtifactReadInJobInTx(tx, binding, proof,
+        environmentId, artifactId => isUnlinkedDomainPublicationInTx(tx, binding.accountId, artifactId)));
     if (effectActionId === PROJECT_SOURCE_READ_ACTION_ID_V1) {
         const source = readDeploymentSourceReadOperands(binding.serverIdentityId, proof);
         if (admission.newProject) {
@@ -2794,7 +2824,15 @@ export async function isDeploymentPreparationHttpPurposeInTx(tx: Tx,
                 && proof.path === `/v1/projects/${encodeURIComponent(admission.source.id)}/deployment-defaults?serverId=${encodeURIComponent(binding.serverIdentityId)}`
                 && routeMatches({ serverId: binding.serverIdentityId, id: admission.source.id })) return true;
             if (proof.path === '/v1/account/encryption' && routeMatches({})) return true;
-            return isReadOnlyArtifactPurpose?.(proof) === true;
+            if (!isReadOnlyArtifactPurpose?.(proof)) return false;
+            return isPreparationArtifactReadInJobInTx(tx, binding, proof, environmentId ?? null, async artifactId =>
+                await isPreparationOutputArtifactIdInTx(tx, binding, admission, artifactId, false, environmentId ?? null)
+                || admission.source !== undefined && await tx.projectDeploymentDefaults.findFirst({
+                    where: { projectSourceId: admission.source.id, contentArtifactId: artifactId }, select: { projectSourceId: true } }) !== null
+                // Reattach compares this app with the one its definition was copied from.
+                || effectActionId === binding.actionId && admission.copyFrom !== undefined && await tx.deploymentEnvironment.findFirst({
+                    where: { id: admission.copyFrom.environmentId, OR: [{ contentArtifactId: artifactId },
+                        { targetLinks: { some: { contentArtifactId: artifactId } } }] }, select: { id: true } }) !== null);
         }
         if (admission.mode !== 'apply') return false;
         if (effectActionId === binding.actionId && admission.workspace && binding.custodianAccountId === binding.accountId

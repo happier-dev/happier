@@ -175,6 +175,11 @@ describe('signed deployment preparation for a Team Project Source', () => {
                 if (encryptionMode === 'e2ee') expect((await envelope(unrelated.body.id, unrelated)).statusCode).toBe(401);
                 expect(await db.artifactGrant.count({ where: { artifactId: unrelated.body.id } })).toBe(0);
 
+                if (!preview) {
+                    expect((await request('GET', `/v1/artifacts/${unrelated.body.id}`)).statusCode, 'requester document outside this job').toBe(401);
+                    expect((await request('GET', `/v1/artifacts/${unrelated.body.id}`, undefined, previewOnly)).statusCode).toBe(401);
+                }
+
                 const publishedIds = new Set<string>();
                 for (const slot of slots) {
                     const artifactId = createDeploymentPreparationContentArtifactIdV1(apply.binding, slot);
@@ -258,6 +263,22 @@ describe('signed deployment preparation for a Team Project Source', () => {
             contentArtifactId: content.id, contentHeaderVersion: 1, contentBodyVersion: 1 } });
         const unrelated = await publication(randomUUID());
         await db.artifact.create({ data: { ...unrelated.storedBytes, id: unrelated.body.id, accountId: account.id } });
+        const stored = async (kind: string) => db.artifact.create({ data: { ...(await publication(randomUUID())).storedBytes,
+            id: randomUUID(), accountId: account.id, kind } });
+        const linkContent = await stored(DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1);
+        const link = await db.deploymentTargetLink.create({ data: { environmentId: environment.id, createdByAccountId: account.id,
+            role: 'data', state: 'configured', sourceKind: 'plugin', targetKind: 'data', pluginId: 'data-plugin', contributionLocalId: 'data',
+            contentArtifactId: linkContent.id, contentHeaderVersion: 1, contentBodyVersion: 1 } });
+        const receiptContent = await stored('v1:other:deployment-receipt.v1');
+        const receipt = await db.deployment.create({ data: { environmentId: environment.id, targetLinkId: link.id, requestedByAccountId: account.id,
+            operation: 'deploy', actionOperationId: randomUUID(), requestKey: randomUUID(), state: 'succeeded', contentArtifactId: receiptContent.id, contentHeaderVersion: 1, contentBodyVersion: 1 } });
+        const defaults = await stored('v1:other:project-deployment-defaults.v1');
+        await db.projectDeploymentDefaults.create({ data: { projectSourceId: source.source.id,
+            contentArtifactId: defaults.id, contentHeaderVersion: 1, contentBodyVersion: 1 } });
+        const foreignContent = await stored(DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1);
+        await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id, createdByAccountId: account.id,
+            protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: machineId,
+            contentArtifactId: foreignContent.id, contentHeaderVersion: 1, contentBodyVersion: 1 } });
         const target = { kind: 'machine' as const, machineId };
         const mint = async () => {
             const requestId = randomUUID();
@@ -293,9 +314,18 @@ describe('signed deployment preparation for a Team Project Source', () => {
             const grant = (artifactId: string, authorization = apply) => request('PUT', `/v1/artifacts/${artifactId}/access/grants`,
                 { artifactId, principal: teamOwner, accessLevel: 'admin' }, authorization);
             expect((await grant(unrelated.body.id)).statusCode, 'unrelated requester-owned unkinded Artifact').toBe(401);
+            const jobContent = { environment: content.id, link: link.contentArtifactId!, receipt: receipt.contentArtifactId!, defaults: defaults.id };
+            for (const [name, id] of Object.entries(jobContent)) {
+                const opened = await request('GET', `/v1/artifacts/${id}`);
+                expect(opened.statusCode, `${name}: ${opened.body}`).toBe(200);
+            }
+            expect((await request('GET', `/v1/artifacts/${unrelated.body.id}`)).statusCode, 'requester document outside this job').toBe(401);
+            expect((await request('GET', `/v1/artifacts/${foreignContent.id}`)).statusCode, 'another Environment of the same Project').toBe(401);
             const artifactId = bindingsId(apply);
             const created = await publication(artifactId);
             expect((await request('POST', '/v1/artifacts', created.body)).statusCode).toBe(200);
+            expect((await request('GET', `/v1/artifacts/${artifactId}`)).statusCode, 'its own bindings candidate').toBe(200);
+            expect((await request('GET', `/v1/artifacts/${artifactId}`, undefined, another)).statusCode, 'another invocation’s candidate').toBe(401);
             expect((await grant(artifactId)).statusCode, 'grant on this invocation’s bindings candidate').toBe(200);
             expect((await grant(artifactId, another)).statusCode, 'another invocation').toBe(401);
             expect(bindingsId(another)).not.toBe(artifactId);

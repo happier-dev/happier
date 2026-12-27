@@ -2052,6 +2052,23 @@ describe('reviewed create preparation authority', () => {
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toMatchObject({ ok: true, environment: { id: sameSource.id, revision: sameSource.revision } });
         }, { authentication: 'real' });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            // Reattach compares the copied app with its own; no other app's content belongs to it.
+            for (const [label, artifactId, status] of [['its app', target.contentArtifactId, 200], ['its target', targetLink.contentArtifactId, 200],
+                ['the copied app', sameSource.contentArtifactId, 200], ['another app', differentSource.contentArtifactId, 401]] as const) {
+                const path = `/v1/artifacts/${artifactId}`;
+                const response = await app.inject({ method: 'GET', url: path, headers: {
+                    ...currentAccountStoredContentCompatibilityHeaders,
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(f.binding.target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
+                        effectActionId: actionId, target: f.binding.target, installationId: f.machine.installationId!,
+                        requestId: authorization.binding.requestId, method: 'GET', path, privateKey: f.key.secretKey }),
+                } });
+                expect.soft(response.statusCode, `${label}: ${response.body}`).toBe(status);
+            }
+        }, { authentication: 'real' });
     });
 
     it.each([false, true])('reads and publishes only the allocated template with a separate controller: %s', async separateController => {
@@ -2399,9 +2416,8 @@ describe('reviewed create preparation authority', () => {
         const discover = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'domainDiscover', actionId: reviewedChild.actionId, input,
             machineId: f.machine.id, installationId: f.machine.installationId });
         await withAuthenticatedTestApp(app => { registerDeploymentRoutes(app); artifactsRoutes(app); }, async app => {
-            const read = (artifactId: string) => {
-                const readPath = `/v1/artifacts/${artifactId}`;
-                return app.inject({ method: 'GET', url: readPath, headers: {
+            const send = (method: 'GET' | 'POST', readPath: string, readBody?: object) =>
+                app.inject({ method, url: readPath, ...(readBody ? { payload: readBody } : {}), headers: {
                     ...currentAccountStoredContentCompatibilityHeaders,
                     [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
                     [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: reviewedChild.actionId,
@@ -2409,11 +2425,23 @@ describe('reviewed create preparation authority', () => {
                     [EXTERNAL_ACTION_REVIEWED_CHILD_HEADER]: encodeReviewedActionChildHttpProofV1(reviewedChild),
                     [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
                         effectActionId: reviewedChild.actionId, target: f.binding.target, installationId: f.machine.installationId!,
-                        requestId: f.binding.requestId, method: 'GET', path: readPath, body: undefined, reviewedChild, privateKey: f.key.secretKey }),
+                        requestId: f.binding.requestId, method, path: readPath, body: readBody, reviewedChild, privateKey: f.key.secretKey }),
                 } });
-            };
+            const read = (artifactId: string) => send('GET', `/v1/artifacts/${artifactId}`);
+            const readMany = (artifactIds: string[]) => send('POST', '/v1/artifacts/read', { artifactIds });
             const opened = await read(input.contentArtifactId);
             expect(opened.statusCode, opened.body).toBe(200);
+            const jobContent = [input.contentArtifactId, environmentContent.contentArtifactId, target.contentArtifactId!];
+            const selected = await readMany(jobContent);
+            expect(selected.statusCode, selected.body).toBe(200);
+            expect(selected.json().items).toEqual(jobContent.map(artifactId => expect.objectContaining({ artifactId, ok: true })));
+            // The requester can open these, but they are not part of this job.
+            for (const kind of ['deployment-environment.v1', 'note.v1']) {
+                const unrelated = await f.artifact(f.actor.id, kind);
+                expect((await read(unrelated.contentArtifactId)).statusCode, kind).toBe(401);
+                expect((await readMany([unrelated.contentArtifactId])).statusCode, kind).toBe(401);
+                expect((await readMany([...jobContent, unrelated.contentArtifactId])).statusCode, `${kind} among job content`).toBe(401);
+            }
             if (discover.kind !== 'domainDiscover') throw new Error('Expected discover fixture');
             for (const transport of ['plain', 'sealed', 'digest'] as const) {
                 expect(await rpc(discover, transport)).toMatchObject({ deploymentChildAdmission: { routing: { kind: 'domainDiscover' } } });
@@ -2422,7 +2450,7 @@ describe('reviewed create preparation authority', () => {
             }
 
             const foreignArtifact = await f.artifact(f.owner.id, 'deployment-domain.v1');
-            expect((await read(foreignArtifact.contentArtifactId)).statusCode).toBe(404);
+            expect((await read(foreignArtifact.contentArtifactId)).statusCode).toBe(401);
             const request = (payload = body) => app.inject({ method: 'POST', url: path, payload, headers: {
                 [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
                 [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: reviewedChild.actionId,

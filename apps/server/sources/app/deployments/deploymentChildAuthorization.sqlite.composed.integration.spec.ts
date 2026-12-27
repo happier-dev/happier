@@ -5,6 +5,7 @@ import { startAutomationWorker } from '../../../../cli/src/daemon/automation/aut
 import { createDaemonExternalActionTargetResolver } from '../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
 import { registerExternalActionRpcHandler } from '../../../../cli/src/rpc/handlers/externalAction';
 import { dispatchOriginalAccountAction, verifyExternalActionExecutionAuthorizationCurrent } from '../../../../cli/src/api/externalActionExecutionAuthorization';
+import { createDeploymentPreparationContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -7685,16 +7686,15 @@ describe('deployment children retain their controller Action authority', () => {
         const f = await fixture('account', 'account', { readableEnvironment: true, contentMode });
         const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: f.accountEncryption };
-        const publish = async (addDatabase: boolean) => {
+        const publish = async (addDatabase: boolean, artifactId?: string) => {
             const document = JSON.stringify({ services: { app: { image: 'example/app:1' },
                 ...(addDatabase ? { postgres: { image: 'postgres:17' } } : {}) } });
             const content = { ...createDeploymentEnvironmentDetailV1().content, definition: { kind: 'stored', document,
                 contentRevision: addDatabase ? 2 : 1, composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`,
                 profiles: [], services: addDatabase ? ['app', 'postgres'] : ['app'] } };
-            return f.content('deployment-environment.v1', content);
+            return f.content('deployment-environment.v1', content, artifactId);
         };
         await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: await publish(false) });
-        const candidate = await publish(true);
         const input = { ...f.templateInput, environment: { ...f.templateInput.environment, expectedRevision: f.environmentRevision } };
         const target = { kind: 'machine' as const, machineId: f.controller.id };
         const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
@@ -7703,6 +7703,7 @@ describe('deployment children retain their controller Action authority', () => {
             actionId: 'deployments.templates.instantiate', machineId: f.controller.id, target, requestId: envelope.requestId,
             deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1('deployments.templates.instantiate', input),
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input });
+        const candidate = await publish(true, createDeploymentPreparationContentArtifactIdV1(root.binding, 'environment'));
         const exchanges: Array<{ method: string; path: string; status: number }> = [];
         await withAuthenticatedTestApp(app => {
             registerAccountProfileRoute(app);
@@ -10461,6 +10462,7 @@ describe('deployment children retain their controller Action authority', () => {
 
     it('refuses backup configure outside the Environment owner domain and after the receiver grant is revoked', async () => {
         const f = await fixture('team', 'account', { readableEnvironment: true });
+        await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { runtimeTargetLinkId: null } });
         const actionId = 'deployments.backups.configure';
         const input: DeploymentBackupConfigureInputV1 = { serverId, environmentId: f.environment.id,
             expectedRevision: f.environmentRevision, intent: 'test',
@@ -10969,7 +10971,19 @@ describe('deployment children retain their controller Action authority', () => {
             if (!unrelated.ok) throw new Error(unrelated.error);
             const unrelatedPath = `/v1/artifacts/${unrelated.artifact.id}`;
             const unreadable = await app.inject({ method: 'GET', url: unrelatedPath, headers: headers('GET', unrelatedPath) });
-            expect(unreadable.statusCode, unreadable.body).toBe(404);
+            expect(unreadable.statusCode, unreadable.body).toBe(401);
+            // The requester can open this one, but it is not part of this job.
+            const ownUnrelated = await f.content('deployment-environment.v1');
+            const jobIds = [f.environment.contentArtifactId, f.link.contentArtifactId, f.receipt.contentArtifactId];
+            for (const [artifactIds, status] of [[jobIds, 200], [[ownUnrelated.contentArtifactId], 401],
+                [[...jobIds, ownUnrelated.contentArtifactId], 401]] as const) {
+                const read = await app.inject({ method: 'POST', url: '/v1/artifacts/read', payload: { artifactIds },
+                    headers: headers('POST', '/v1/artifacts/read', { artifactIds }) });
+                expect(read.statusCode, read.body).toBe(status);
+            }
+            const ownUnrelatedPath = `/v1/artifacts/${ownUnrelated.contentArtifactId}`;
+            const ownRead = await app.inject({ method: 'GET', url: ownUnrelatedPath, headers: headers('GET', ownUnrelatedPath) });
+            expect(ownRead.statusCode, ownRead.body).toBe(401);
             const rootWrite = await app.inject({ method: 'POST', url: '/v1/artifacts', payload: body,
                 headers: headers('POST', '/v1/artifacts', body, null) });
             expect(rootWrite.statusCode, rootWrite.body).toBe(401);
