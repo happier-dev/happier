@@ -673,9 +673,13 @@ export function startSocket(app: Fastify, options: Readonly<{
             );
             let verifiedMachineInstallationId: string | null = null;
             let machineOwnershipClaimed = false;
+            const onHandshakeTransportClose = () => {
+                void releaseMachineOwnershipIfClaimed?.();
+            };
             releaseMachineOwnershipIfClaimed = async (): Promise<void> => {
                 if (!machineOwnershipClaimed || !machineId) return;
                 machineOwnershipClaimed = false;
+                socket.conn.off("close", onHandshakeTransportClose);
                 await machineOwnershipRegistry.releaseOwner({
                     accountId: verified.userId,
                     machineId,
@@ -727,6 +731,17 @@ export function startSocket(app: Fastify, options: Readonly<{
                     });
                 }
                 machineOwnershipClaimed = true;
+                if (socket.conn.readyState !== "open") {
+                    await releaseMachineOwnershipIfClaimed();
+                    return next();
+                }
+                // A transport can close before Socket.IO creates the namespace connection.
+                socket.conn.once("close", onHandshakeTransportClose);
+                socket.once("disconnecting", () => {
+                    // Once the namespace owns disconnect, let it publish offline before releasing.
+                    machineOwnershipClaimed = false;
+                    socket.conn.off("close", onHandshakeTransportClose);
+                });
                 // Retained capabilities describe the prior daemon, including a
                 // newer binary on this exact installation. Withdraw connection facts
                 // before connect can expose this new RPC owner to callers.
