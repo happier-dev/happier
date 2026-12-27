@@ -9717,6 +9717,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.tabs'
     | 'plugins.social.text.accountOverrides'
     | 'plugins.social.text.appPasswordForACustomService'
+    | 'plugins.social.text.calendarDateRangeDescription'
+    | 'plugins.social.text.calendarRange'
     | 'plugins.social.text.cancelAScheduledSocialPost'
     | 'plugins.social.text.cancelTheScheduledPostQuestion'
     | 'plugins.social.text.confirmTheOriginalSendHasStoppedBefore'
@@ -9735,8 +9737,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.text.previewAnAttachedSocialImage'
     | 'plugins.social.text.previewTrackedLinksInASocialDraft'
     | 'plugins.social.text.providerAccount'
-    | 'plugins.social.text.publicationRange'
-    | 'plugins.social.text.publicationsWhoseReceiptFallsInThisRange'
     | 'plugins.social.text.publishAScheduledSocialPost'
     | 'plugins.social.text.publishASocialPost'
     | 'plugins.social.text.publishTheScheduledPostQuestion'
@@ -21460,6 +21460,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.tabs",
   "plugins.social.text.accountOverrides",
   "plugins.social.text.appPasswordForACustomService",
+  "plugins.social.text.calendarDateRangeDescription",
+  "plugins.social.text.calendarRange",
   "plugins.social.text.cancelAScheduledSocialPost",
   "plugins.social.text.cancelTheScheduledPostQuestion",
   "plugins.social.text.confirmTheOriginalSendHasStoppedBefore",
@@ -21478,8 +21480,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.text.previewAnAttachedSocialImage",
   "plugins.social.text.previewTrackedLinksInASocialDraft",
   "plugins.social.text.providerAccount",
-  "plugins.social.text.publicationRange",
-  "plugins.social.text.publicationsWhoseReceiptFallsInThisRange",
   "plugins.social.text.publishAScheduledSocialPost",
   "plugins.social.text.publishASocialPost",
   "plugins.social.text.publishTheScheduledPostQuestion",
