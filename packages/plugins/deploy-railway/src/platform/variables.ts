@@ -111,7 +111,6 @@ async function sync(input: Sync, context: VariablesContext): Promise<SyncResult>
     return { snapshot, variables: [...snapshot.values()] };
   });
   if (planned.kind === 'custody_refused') return planned.result;
-  const observed = planned.snapshot;
   const updates = new Map(planned.set.map(({ key, value }) => [key, value]));
 
   async function apply(keys: readonly string[], effect: () => Promise<void>): Promise<{ ok: boolean; failureCode?: FailureCode }> {
@@ -159,10 +158,7 @@ async function sync(input: Sync, context: VariablesContext): Promise<SyncResult>
   }
   if (updated) for (const key of updatedKeys) {
     const row = settled?.get(key);
-    const previous = observed.get(key);
-    // The grouped Boolean cannot confirm an individual key. Unchanged metadata
-    // leaves the reviewed revision unconfirmed without reading secret values.
-    if (row && (row.providerId !== previous?.providerId || row.providerRevision !== previous?.providerRevision)) {
+    if (row) {
       planned.acknowledgeSet(row);
     } else planned.fail(key, 'outcome_unknown');
   }

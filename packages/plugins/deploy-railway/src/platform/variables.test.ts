@@ -1,5 +1,5 @@
 import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
-import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
+import { definePlugin, DeploymentTargetVariablesSyncResultV1ProtocolSchema, PluginError } from '@happier-dev/plugin-sdk';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { expect, it } from 'vitest';
@@ -135,13 +135,13 @@ it('merges reviewed values in one request, reconciles ownership, and deletes onl
   } finally { await kit.dispose(); }
 });
 
-it.each(['unacknowledged write', 'acknowledged write without metadata'] as const)(
+it.each(['unacknowledged write', 'failed metadata read', 'missing key after acknowledgement'] as const)(
   'preserves observed ownership and reports an unknown outcome on %s', async failure => {
     const fakePrivateValue = 'private-transport-diagnostic';
     const before = response(page([]));
     const lost = new Error(fakePrivateValue);
     const h = boundary(failure === 'unacknowledged write' ? [before, lost] :
-      [before, response({ variableCollectionUpsert: true }), lost]);
+      [before, response({ variableCollectionUpsert: true }), failure === 'failed metadata read' ? lost : before]);
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { http: h.http } });
     try {
       const result = await kit.invokeAction('variables-sync', { ...syncInput, set: [binding('REGION')] });
@@ -164,26 +164,31 @@ it('refuses to mutate when Railway does not confirm the exact environment and pr
   } finally { await kit.dispose(); }
 });
 
-it('settles only the grouped writes confirmed by new service metadata', async () => {
+it('settles two syncs of the same values even when service metadata stays unchanged', async () => {
   const existing = variable('UNCHANGED', 'existing-id');
   const retained = ownership('UNCHANGED', 'existing-id');
-  const h = boundary([
-    response(page([existing])),
-    response({ variableCollectionUpsert: true }),
-    response(page([existing, variable('NEW', 'new-id', { updatedAt: newRevision }),
-      variable('UNCHANGED', 'foreign-id', { serviceId: 'other-service', updatedAt: newRevision })])),
-  ]);
+  const settled = response(page([existing, variable('NEW', 'new-id', { updatedAt: newRevision }),
+    variable('UNCHANGED', 'foreign-id', { serviceId: 'other-service', updatedAt: newRevision })]));
+  const acknowledged = response({ variableCollectionUpsert: true });
+  const h = boundary([response(page([existing])), acknowledged, settled, settled, acknowledged, settled]);
   const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { http: h.http } });
   try {
-    const result = await kit.invokeAction('variables-sync', { ...syncInput, owned: [retained],
-      set: [binding('UNCHANGED'), binding('NEW')] });
-    expect(result).toMatchObject({ owned: [retained, { ...ownership('NEW', 'new-id', newRevision), desiredRevision: 2 }],
-      failures: [{ key: 'UNCHANGED', code: 'outcome_unknown' }] });
-    expect(h.requests.map(request => request.variables)).toEqual([
-      { projectId, environmentId, after: null },
+    const set = [binding('UNCHANGED'), binding('NEW')];
+    const owned = [
+      { ...retained, desiredRevision: syncInput.desiredRevision },
+      { ...ownership('NEW', 'new-id', newRevision), desiredRevision: syncInput.desiredRevision },
+    ];
+    const first = DeploymentTargetVariablesSyncResultV1ProtocolSchema.parse(
+      await kit.invokeAction('variables-sync', { ...syncInput, owned: [retained], set }),
+    );
+    expect(first).toMatchObject({ owned, failures: [] });
+    const second = await kit.invokeAction('variables-sync', { ...syncInput, owned: first.owned, set });
+    expect(second).toMatchObject({ owned, failures: [] });
+    expect(h.requests.filter(request => request.query.includes('mutation')).map(request => request.variables)).toEqual([
       { input: { projectId, environmentId, serviceId, replace: false, skipDeploys: true,
         variables: { UNCHANGED: 'plain-value', NEW: 'plain-value' } } },
-      { projectId, environmentId, after: null },
+      { input: { projectId, environmentId, serviceId, replace: false, skipDeploys: true,
+        variables: { UNCHANGED: 'plain-value', NEW: 'plain-value' } } },
     ]);
   } finally { await kit.dispose(); }
 });
