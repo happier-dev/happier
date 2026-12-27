@@ -1558,7 +1558,7 @@ writeFileSync(join(output, 'index.d.ts'), 'export declare const fresh: number;\\
     );
     const fullPublisher = sourceBetween(
       'async function generateBundledPluginEntries(',
-      'async function withGeneratorPublicationLock<T>(',
+      'function requireGeneratorPublicationLease(',
     );
     expect(aggregatePublisher).not.toContain('if (failures.length > 0) return failures;');
     expect(fullPublisher).not.toContain('if (failures.length > 0) return failures;');
