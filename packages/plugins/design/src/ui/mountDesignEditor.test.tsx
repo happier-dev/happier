@@ -1958,7 +1958,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector<HTMLButtonElement>('[aria-label="Add reaction 👍, 1"]')?.title).toBe('Mika Tanaka');
         await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Add reaction"]')!.click());
         expect(host.querySelector('[aria-label="Who reacted"] li')?.textContent).toBe('👍Mika Tanaka');
-        expect(resolvePackAsset).toHaveBeenCalledWith(packReaction);
+        expect(resolvePackAsset).toHaveBeenCalledWith(packReaction, false);
         expect(host.querySelector('[aria-label="Add reaction :celebrate:, 1"] img')?.getAttribute('alt')).toBe(':celebrate:');
     });
 

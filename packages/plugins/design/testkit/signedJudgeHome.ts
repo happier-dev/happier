@@ -18,13 +18,14 @@ import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStore
 
 // Load the cold Home module graph during test collection.
 const [{ createLightSqliteHarness }, { createAuthenticatedTestApp }, { registerWorkflowRunStorageRoutes },
-    { registerDiscussionRoutes }, { registerAccountEncryptionRoutes }, { auth }, { db }, { createArtifact, updateArtifact },
+    { registerDiscussionRoutes }, { artifactsRoutes }, { registerAccountEncryptionRoutes }, { auth }, { db }, { createArtifact, updateArtifact },
     { createTrustedMachineInstallation, createSignedPluginInstallationPublisherHeader }, { default: nacl },
     { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent }] = await Promise.all([
     import('../../../../apps/server/sources/testkit/lightSqliteHarness'),
     import('../../../../apps/server/sources/app/api/testkit/sqliteFastify'),
     import('../../../../apps/server/sources/app/api/routes/automations/registerWorkflowRunStorageRoutes'),
     import('../../../../apps/server/sources/app/api/routes/discussions/registerDiscussionRoutes'),
+    import('../../../../apps/server/sources/app/api/routes/artifacts/artifactsRoutes'),
     import('../../../../apps/server/sources/app/api/routes/account/registerAccountEncryptionRoutes'),
     import('../../../../apps/server/sources/app/auth/auth'),
     import('../../../../apps/server/sources/storage/db'),
@@ -46,6 +47,7 @@ export async function createSignedJudgeHome(runId: string) {
     onTestFinished(async () => { try { await app.close(); } finally { await harness.close(); } });
     registerWorkflowRunStorageRoutes(app);
     registerDiscussionRoutes(app);
+    artifactsRoutes(app);
     registerAccountEncryptionRoutes(app);
     const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
     const signIn = { none: 'readiness' } as const;
