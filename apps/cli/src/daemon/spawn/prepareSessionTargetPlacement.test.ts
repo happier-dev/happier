@@ -29,6 +29,7 @@ import { resolveSessionTargetWorkspaceTransfer } from '@/daemon/sessions/session
 import { deliverSessionTargetLaunch, observeSessionTargetRunnerExit, prepareSessionTargetPlacement, projectSessionTargetLaunchFailure, restoreSessionTargetRelay } from './prepareSessionTargetPlacement';
 import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveAgentCliManagedCommandPathForRuntime } from '@happier-dev/cli-common/agents';
 
 /**
  * The spawn owner places a Session on a managed target: the target's custody is
@@ -1078,24 +1079,24 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
     });
 
     it.each([
-        { os: 'linux', failure: null },
-        { os: 'darwin', failure: null },
-        { os: 'linux', failure: 'workspace' },
-        { os: 'linux', failure: 'release' },
-    ] as const)('overlaps Copy once with a staged $os release and settles both branches ($failure failure)', async ({ os, failure }) => {
+        { os: 'linux', failure: null, samePlatform: false },
+        { os: 'darwin', failure: null, samePlatform: false },
+        { os: 'linux', failure: 'workspace', samePlatform: false },
+        { os: 'linux', failure: 'release', samePlatform: false },
+        { os: 'linux', failure: null, samePlatform: true },
+    ] as const)('overlaps Copy once with a staged $os release ($samePlatform same platform, $failure failure)', async ({ os, failure, samePlatform }, context) => {
+        if (samePlatform && process.platform !== 'linux') context.skip();
         const { guest, target, channels } = await localGuest();
         const { mkdir: mkdirAsync, readFile: readFileAsync, writeFile: writeFileAsync } = await import('node:fs/promises');
-        // The target runs the other CPU architecture than this Machine (arm64 container on an x64 host, or the reverse).
-        const foreign = target.platform.arch === 'x64' ? 'arm64' as const : 'x64' as const;
+        const targetArch = samePlatform ? target.platform.arch : target.platform.arch === 'x64' ? 'arm64' as const : 'x64' as const;
         const elf = (arch: 'x64' | 'arm64') => { const header = Buffer.alloc(64); header.writeUInt32BE(0x7f454c46, 0); header[4] = 2; header[5] = 1; header.writeUInt16LE(arch === 'arm64' ? 0xb7 : 0x3e, 18); return header; };
         const binary = os === 'darwin' ? macho : elf;
-        // This Machine's own CLI: an executable for this Machine's architecture (no target of the other arch can run it).
         const hostCli = join(await mkdtemp(join(tmpdir(), 'stl-h-')), 'fakerel'); directories.push(dirname(hostCli));
-        await writeFileAsync(hostCli, binary(target.platform.arch));
+        await writeFileAsync(hostCli, samePlatform ? '#!/bin/sh\n' : binary(target.platform.arch));
         const tools = await mkdtemp(join(tmpdir(), 'stl-tools-')); directories.push(tools);
         const runtimeSpec = { id: 'fakerel', title: 'Fake release CLI', binaryName: 'fakerel', knownUserBinDirSuffixes: null,
             sourcePreferenceDefault: 'system-first' as const, manualInstallKind: null, manualInstallRecipes: null, acceptsJavaScriptFileOverride: false,
-            managedInstall: { kind: 'github_release_binary' as const, githubRepo: 'example/fakerel', releaseTag: 'v1', binaryName: 'fakerel',
+            managedInstall: { kind: 'github_release_binary' as const, githubRepo: 'example/fakerel', releaseTag: samePlatform ? undefined : 'v1', binaryName: 'fakerel',
                 assetNameByPlatform: { darwin: { arm64: 'fakerel-aarch64-apple-darwin.tar.gz', x64: 'fakerel-x86_64-apple-darwin.tar.gz' }, win32: { arm64: 'w-a', x64: 'w-x' },
                     linux: { arm64: 'fakerel-aarch64-unknown-linux-musl.tar.gz', x64: 'fakerel-x86_64-unknown-linux-musl.tar.gz' } },
                 archiveEntriesByPlatform: { win32: [], ...Object.fromEntries(['linux', 'darwin'].map(platform => [platform, [
@@ -1117,10 +1118,12 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
             signal?.addEventListener('abort', abort, { once: true });
             try { await gate.promise; } finally { signal?.removeEventListener('abort', abort); }
         }
+        const assets = ['aarch64', 'x86_64'].map(arch => ({ name: `fakerel-${arch}-${os === 'darwin' ? 'apple-darwin' : 'unknown-linux-musl'}.tar.gz`,
+            browser_download_url: `https://example.test/${arch}`, digest: `sha256:${'c'.repeat(64)}` }));
         const agentCliInstall = { env: { ...process.env, HAPPIER_MANAGED_TOOLS_ROOT: tools },
             deps: {
-                fetchGitHubReleaseByTag: async () => ({ assets: ['aarch64', 'x86_64'].map(arch => ({ name: `fakerel-${arch}-${os === 'darwin' ? 'apple-darwin' : 'unknown-linux-musl'}.tar.gz`,
-                    browser_download_url: `https://example.test/${arch}`, digest: `sha256:${'c'.repeat(64)}` })) }),
+                fetchGitHubReleaseByTag: async () => ({ assets }),
+                fetchGitHubLatestRelease: async () => ({ tag_name: 'v2', assets }),
                 downloadGitHubReleaseAsset: async (params: { url: string; destinationPath: string; signal?: AbortSignal }) => {
                     downloads.push(params.url);
                     await writeFileAsync(params.destinationPath, 'archive');
@@ -1136,7 +1139,13 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
                         await writeFileAsync(path, entry.destinationPath === 'bin/fakerel' ? binary(arch) : 'helper-bytes', { mode: 0o755 });
                     }
                 } } };
-        const base = { target: { ...target, platform: { ...target.platform, os, arch: foreign } }, runnerEnvironment: {}, materializedRoot: null,
+        const machineCommand = () => resolveAgentCliManagedCommandPathForRuntime(runtimeSpec, { processEnv: agentCliInstall.env });
+        const incumbent = Buffer.concat([binary(target.platform.arch), Buffer.from('machine release v1')]);
+        if (samePlatform) {
+            await mkdirAsync(dirname(machineCommand()), { recursive: true });
+            await writeFileAsync(machineCommand(), incumbent, { mode: 0o755 });
+        }
+        const base = { target: { ...target, platform: { ...target.platform, os, arch: targetArch } }, runnerEnvironment: {}, materializedRoot: null,
             agent: leasedAgent('fakerel', [], runtimeSpec), requestAuthMaterializedRoot: null, agentCommand: hostCli,
             workspace: { hostRoot: '/h', targetRoot: '/t' }, onSessionEnd: () => undefined, agentCliInstall };
         const source = { serverId: 'home', workspaceId: 'source', machineId: 'source-host', rootPath: '/host/source' };
@@ -1189,13 +1198,12 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         expect(launch.workspace?.hostRoot).toBe(source.rootPath);
         const placedCli = launch.executables[hostCli]!;
         expect(placedCli).toMatch(new RegExp(`^${join(guest, '.happier', 'agent-cli')}/[0-9a-f]{64}/bin/fakerel$`));
-        // The target-architecture release, not this Machine's: one download, staged apart from this Machine's managed CLI.
-        expect(downloads).toEqual([`https://example.test/${foreign === 'arm64' ? 'aarch64' : 'x86_64'}`]);
-        expect((await readFileAsync(placedCli)).equals(binary(foreign))).toBe(true);
+        expect(downloads).toEqual([`https://example.test/${targetArch === 'arm64' ? 'aarch64' : 'x86_64'}`]);
+        expect((await readFileAsync(placedCli)).equals(binary(targetArch))).toBe(true);
         await expect(readFileAsync(join(dirname(dirname(placedCli)), 'resources', 'helper'), 'utf8')).resolves.toBe('helper-bytes');
-        // Under its pinned release: a catalog pin change stages the new release instead of reusing this one.
-        expect(existsSync(join(tools, 'targets', `${os}-${foreign}`, 'providers', 'fakerel', 'v1'))).toBe(true);
-        expect(existsSync(join(tools, 'providers', 'fakerel'))).toBe(false);
+        if (samePlatform) await expect(readFileAsync(machineCommand())).resolves.toEqual(incumbent);
+        else expect(existsSync(join(tools, 'providers', 'fakerel'))).toBe(false);
+        expect(existsSync(join(tools, 'targets', `${os}-${targetArch}`, 'providers', 'fakerel', ...(samePlatform ? [] : ['v1'])))).toBe(true);
         const transfers = channels.length;
         expect(transfers).toBe(2);
 
@@ -1204,6 +1212,13 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         expect(again.executables[hostCli]).toBe(placedCli);
         expect(downloads).toHaveLength(1);
         expect(channels).toHaveLength(transfers);
+
+        if (samePlatform) {
+            const command = machineCommand();
+            const direct = await deliverSessionTargetLaunch({ ...base, agentCommand: command, sessionKey: 'spawn-22' });
+            await expect(readFileAsync(direct.executables[command]!)).resolves.toEqual(incumbent);
+            expect(downloads).toHaveLength(1);
+        }
     }, 60_000);
 
     it('reads the Agent\'s declared auth files and install recipe from the leased catalog; a nested auth path (Muse `muse/auth.json`) crosses alone', async () => {

@@ -627,10 +627,10 @@ explicit managed install or update refreshes the GitHub release lookup even
 when the update inventory already has a cached release. Plugin-managed release
 binaries promote their recorded version together with the executable, so the
 background updater can compare releases even when a binary lacks `--version`. A
-cross-platform acquisition reuses an existing staging directory when it already
+Session target acquisition reuses an existing staging directory when it already
 contains the selected release, or refreshes it at the next acquisition.
 
-In 0.3 development, a GitHub-release Agent CLI (`github_release_binary`) can also be staged for another platform than this Machine's, for a Session target (container, VM) of another CPU architecture: `installAgentCliForTarget` (`packages/cli-common/src/agents/install.ts`) plans with the target platform, selects the asset for the target architecture from the same catalog declaration (`assetNameByPlatform`, else the conventional names), downloads and digest-verifies it through the same managed installer and promotion, and keeps it under `tools/targets/<platform>-<arch>/providers/<id>` (resolved by `resolveAgentCliManagedInstallRootForRuntime(..., { target })`; the host's own platform resolves to the ordinary root). A staged release is never this Machine's CLI; detection is the same managed command path. The Session target launch step places its declared files in the target (`docs/cli-architecture.md`).
+In 0.3 development, `installAgentCliForTarget` (`packages/cli-common/src/agents/install.ts`) can stage a GitHub-release Agent CLI (`github_release_binary`) for a Session target (container, VM) on the same or a different platform. It selects the asset for the target OS and architecture from the same catalog declaration (`assetNameByPlatform`, else the conventional names) and uses the managed installer to download, verify and promote it. The target release lives under `tools/targets/<platform>-<arch>/providers/<id>`, with a release-tag subdirectory for pinned releases. Machine installation and launch use `tools/providers/<id>`. The Session target launch step places its declared files in the target (`docs/cli-architecture.md`).
 
 In 0.3 development, managed Agent installation publishes the providers directory, install
 root and promoted runtime code for separate execution users through the same
