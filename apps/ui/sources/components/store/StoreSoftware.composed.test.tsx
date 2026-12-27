@@ -111,23 +111,43 @@ async function setup(accountEncryptionMode?: 'plain') {
     const target = { scope, machine: { serverIdentityId: profile.serverIdentityId!, machineId: 'machine-0' } };
     const entries = Array.from({ length: 100 }, (_, i) => i === 0 ? recipe : PluginProjectedMachineRecipeEntryV1Schema.parse({ ...recipe,
         id: `${ref.pluginId}/other-${i}`, definition: { ...recipe.definition, id: `other-${i}`, title: `Other ${i}` } }));
-    const control: { targetFacts: { platform: string; arch: string }; failingMachineId?: string; firstMachineUnsupported?: boolean } = {
+    const control: { targetFacts: { platform: string; arch: string }; firstMachineRecipeRevision?: string } = {
         targetFacts: { platform: 'linux', arch: 'x64' },
     };
     network.setRpcAckResponder(async request => {
         const input = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload);
-        if (input.machineId === control.failingMachineId) return { ok: false, error: 'Machine read failed' };
-        const selected = input.recipeRefs === undefined ? entries : entries.filter(entry => input.recipeRefs?.some(pick =>
+        const targetEntries = input.machineId === 'machine-0' && control.firstMachineRecipeRevision
+            ? [{ ...recipe, definition: { ...recipe.definition, revision: control.firstMachineRecipeRevision } }, ...entries.slice(1)]
+            : entries;
+        const selected = input.recipeRefs === undefined ? targetEntries : targetEntries.filter(entry => input.recipeRefs?.some(pick =>
             entry.pluginId === pick.pluginId && entry.definition.id === pick.recipeId && entry.definition.revision === pick.revision));
         return { ok: true, result: DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
-            machineRecipeTarget: input.machineId === 'machine-0' && control.firstMachineUnsupported
-                ? { platform: 'darwin', arch: 'arm64' } : control.targetFacts,
+            machineRecipeTarget: control.targetFacts,
             projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1, installedPackagesById: {}, agentsById: {}, actionsById: {},
                 resourcesById: {}, settingsById: {}, familiesById: { machineRecipes: { family: 'machineRecipes',
                     entriesById: Object.fromEntries(selected.map(entry => [entry.id, entry])) } }, diagnostics: [] }),
         }) };
     });
     return { target, entries, homeId, control, machines };
+}
+
+async function publishSoftwareDeclarations(scope: { serverId: string; accountId: string }, entries: readonly typeof recipe[]) {
+    const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+    const { createEnabledMachinePluginIntentReadFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } =
+        await import('@/sync/domains/plugins/availability/projection');
+    const entry = entries[0];
+    const manifest = entry ? PluginPortableReleaseManifestV1Schema.parse({
+        schemaVersion: 2, id: entry.pluginId, version: entry.pluginVersion, displayName: 'Example Software',
+        runtime: { apiVersion: 1 }, entrypoints: { daemon: './dist/index.js' },
+        hostAccess: { required: [], optional: [] }, contributes: { machineRecipes: entries.map(entry => entry.definition) },
+    }) : null;
+    const intentReads = manifest ? [{ pluginId: manifest.id, response: createEnabledMachinePluginIntentReadFixture(manifest) }] : [];
+    onTestFinished(() => clearPluginAccountAvailabilityProjection());
+    await act(async () => {
+        replacePluginAccountAvailabilityProjection({ scope: { ...scope, serverId: resolveServerProfileScopeIdForIdentifier(scope.serverId) },
+            snapshot: { availabilityCursor: 1, intentReads, materializations: [], snapshots: [] } });
+    });
 }
 
 it('configures the selected journal remedy as the catalog’s Setup recipe', async () => {
@@ -202,8 +222,9 @@ it('mounts Software from the one option-demand owner: summaries only, exact sele
     expect(network.requests).toHaveLength(4);
 });
 
-it('withdraws native Software listing reads while its retained layout is hidden', async () => {
+it('withdraws the Software declaration while its retained layout is hidden', async () => {
     const { target } = await setup();
+    await publishSoftwareDeclarations(target.scope, [recipe]);
     const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
     const tree = (presented: boolean) => <PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
         <SoftwareListing target={target} item={{ value: ref, label: 'Exact package' }} machines={{ targets: [] }}
@@ -211,18 +232,19 @@ it('withdraws native Software listing reads while its retained layout is hidden'
     </PluginSurfaceFocusEligibilityProvider>;
     const screen = await renderScreen(tree(false));
     await flushHookEffects();
-    expect(network.requests).toHaveLength(0);
+    expect(screen.findByTestId('store.software.listing.addToPreset')).toBeNull();
     await screen.update(tree(true));
-    await waitForHomeGovernance(() => expect(network.requests).toHaveLength(1));
-    expect(network.requests[0]?.payload).toMatchObject({ recipeRefs: [ref], machineId: 'machine-0' });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.software.listing.addToPreset')).not.toBeNull());
     await screen.update(tree(false));
     await flushHookEffects();
-    expect(network.requests).toHaveLength(1);
+    expect(screen.findByTestId('store.software.listing.addToPreset')).toBeNull();
+    expect(network.requests).toHaveLength(0);
 });
 
-it('opens an editorial Software choice without a Machine read and can select a second Machine after a failed read', async () => {
-    const { target, machines, control } = await setup();
-    control.failingMachineId = 'machine-0';
+it('keeps recipe fields and presets available when a selected Machine lacks the recipe', async () => {
+    const { target, machines, entries, control } = await setup();
+    control.firstMachineRecipeRevision = '2';
+    await publishSoftwareDeclarations(target.scope, entries.slice(0, 2));
     const applied = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
     const previousState = storage.getState();
@@ -251,22 +273,27 @@ it('opens an editorial Software choice without a Machine read and can select a s
     const targetSwitch = (machineId: string) => screen.root.findByProps({
         testID: `store.software.listing.target.${machineId}`,
     }).findByType(Switch);
-    await waitForHomeGovernance(() => expect(targetSwitch('machine-1')).toBeDefined());
-    await flushHookEffects();
+    await waitForHomeGovernance(() => {
+        expect(targetSwitch('machine-1')).toBeDefined();
+        expect(screen.findByTestId('store.software.listing.addToPreset')).not.toBeNull();
+    });
     expect(switches().filter(node => node.props.value)).toHaveLength(0);
     expect(network.requests).toHaveLength(0);
-    // Opening from a Machine still selects that Machine and reports its own failed read.
-    await screen.update(<StoreSoftwareRouteListing key="for-one" reference={{ ...route.reference, target }} pushed={false} onClose={() => {}} />);
-    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Couldn’t read this recipe.'));
+    const { SoftwareTargetsDraftProvider } = await import('./StoreSoftwareTargets');
+    const page = (value: typeof ref) => <SoftwareTargetsDraftProvider>
+        <StoreSoftwareRouteListing key={value.recipeId} reference={{ ...route.reference, value }} pushed={false} onClose={() => {}} />
+    </SoftwareTargetsDraftProvider>;
+    await screen.update(page({ ...ref, recipeId: 'other-1' }));
+    await act(async () => { targetSwitch('machine-0').props.onValueChange(true); });
+    await screen.update(page(ref));
     expect(targetSwitch('machine-0').props.value).toBe(true);
-    expect(targetSwitch('machine-1').props.disabled).toBe(false);
     await act(async () => { targetSwitch('machine-1').props.onValueChange(true); });
-    await act(async () => { targetSwitch('machine-0').props.onValueChange(false); });
-    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(recipe.definition.title));
-    expect(network.requests.map(request => request.payload)).toMatchObject([
-        { recipeRefs: [ref], machineId: 'machine-0' },
-        { recipeRefs: [ref], machineId: 'machine-1' },
-    ]);
+    expect(targetSwitch('machine-1').props.value).toBe(true);
+    await waitForHomeGovernance(() => {
+        expect(screen.getTextContent()).toContain('Manager');
+        expect(screen.findByTestId('store.software.listing.addToPreset')).not.toBeNull();
+    });
+    expect(network.requests).toHaveLength(0);
 });
 
 it('saves a routed Software offering without reading an unanswered Machine', async () => {
@@ -533,6 +560,7 @@ it('collects deliberate Docker settings through the mounted native Software list
         id: `${dockerRef.pluginId}/${dockerRef.recipeId}`, pluginId: dockerRef.pluginId,
         pluginVersion: PLUGIN_MANIFEST.version, definition,
     }));
+    await publishSoftwareDeclarations(target.scope, entries);
     const screen = await renderScreen(<SoftwareListing target={target} item={{ value: dockerRef, label: 'Docker Engine' }}
         machines={{ targets: [{ target, machine: { machineId: target.machine.machineId, platform: 'posix', os: 'linux', arch: 'x64',
             agentIds: [], name: 'Docker host', online: true } }] }} pushed={false} onClose={() => {}} />);
@@ -680,7 +708,8 @@ it('keeps offline and retired Machines unavailable without a queued read or ambi
 });
 
 it('prepares one full-target review then submits one public Apply without executing effects during selection', async () => {
-    const { target, homeId, machines, control } = await setup();
+    const { target, homeId, machines } = await setup();
+    await publishSoftwareDeclarations(target.scope, [recipe]);
     const active = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
     const previousState = storage.getState();
@@ -716,6 +745,7 @@ it('prepares one full-target review then submits one public Apply without execut
     const effects: unknown[] = [];
     let confirmation: ActionExecutorContext['presentUserConfirmation'];
     let secondTargetUnavailable = false;
+    let firstTargetRecipe = recipe;
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { isApprovalExecutionOriginCurrentForAccountContext } = await import('@/sync/ops/actions/defaultActionExecutor');
     const { writeApprovalRequestArtifact } = await import('@/sync/ops/actions/approvalArtifactWriter');
@@ -764,7 +794,7 @@ it('prepares one full-target review then submits one public Apply without execut
             if (input.machineId === 'machine-1' && secondTargetUnavailable)
                 return { ok: false, errorCode: 'machine_offline', error: 'Target is offline' };
             if (input.mode === 'effects') effects.push(input);
-            return prepareMachineSetupPlanV1({ input, current, readRecipes: async () => [recipe, journal], runNative: async command => {
+            return prepareMachineSetupPlanV1({ input, current, readRecipes: async () => input.machineId === target.machine.machineId ? [firstTargetRecipe, journal] : [recipe, journal], runNative: async command => {
                 const ok = (stdout: string) => ({ code: 0, stdout, stderr: '' });
                 if (command.executable === 'dpkg') return ok('amd64\n');
                 if (command.executable === 'apt-get' && command.args[0] === '--version') return ok('apt 2.6\n');
@@ -870,7 +900,7 @@ it('prepares one full-target review then submits one public Apply without execut
     const targets = [target, { ...target, machine: { ...target.machine!, machineId: 'machine-1' } }];
     const inputs = { manager: 'apt', packages: [{ name: 'exact-package', version: '2.1' }] };
     let prepared: Awaited<ReturnType<StoreSoftwareEntryState['prepare']>> | undefined;
-    await act(async () => { prepared = await detail?.prepare?.({ inputs, targets }); });
+    await act(async () => { prepared = await detail?.prepare?.({ inputs, targets, planningMachine: target.machine }); });
     expect(prepared, JSON.stringify(prepared)).toMatchObject({ ok: true, input: { targets: targets.map(target => ({ machineId: target.machine!.machineId,
         sources: [{ kind: 'direct', setup: { scripts: [{ body: 'echo retained\r\n' }], items: [{ kind: 'softwareRecipe', selection: { ref, inputs } }] } }] })) } });
     expect(applied).toEqual([]);
@@ -968,7 +998,7 @@ it('prepares one full-target review then submits one public Apply without execut
     await act(async () => { recordMachineRequestFailed({ ...target.scope, machineId: 'machine-1', observedAtMs: Date.now() + 1 }); });
     secondTargetUnavailable = true;
     // Native combined Plan owns unavailable dispositions even when Store already holds an offline observation.
-    await act(async () => { prepared = await detail?.prepare({ inputs, targets }); });
+    await act(async () => { prepared = await detail?.prepare({ inputs, targets, planningMachine: target.machine }); });
     expect(prepared).toMatchObject({ ok: true, unavailableTargets: [{ homeId: target.machine.serverIdentityId,
         machineId: 'machine-1', status: 'unavailable', reason: 'offline', errorCode: 'machine_offline' }],
         input: { targets: [{ machineId: 'machine-0' }] } });
@@ -981,7 +1011,7 @@ it('prepares one full-target review then submits one public Apply without execut
         { targets: [{ machineId: 'machine-0', mode: 'effects' }] },
     ]);
     const beforeOfflineOnly = effects.length;
-    await act(async () => { prepared = await detail?.prepare({ inputs, targets: [targets[1]!] }); });
+    await act(async () => { prepared = await detail?.prepare({ inputs, targets: [targets[1]!], planningMachine: target.machine }); });
     expect(prepared).toMatchObject({ ok: false, errorCode: 'machine_offline', details: { targets: [
         { homeId: target.machine.serverIdentityId, machineId: 'machine-1', status: 'unavailable', reason: 'offline' },
     ] } });
@@ -990,10 +1020,23 @@ it('prepares one full-target review then submits one public Apply without execut
     // Recovery is a fresh native plan of B only, not a Store replay of settled A.
     secondTargetUnavailable = false;
     const settledAEffects = effects.length;
-    await act(async () => { prepared = await detail?.prepare({ inputs, targets: [targets[1]!] }); });
+    await act(async () => { prepared = await detail?.prepare({ inputs, targets: [targets[1]!], planningMachine: target.machine }); });
     expect(prepared).toMatchObject({ ok: true, input: { targets: [{ machineId: 'machine-1' }] } });
     expect(effects.slice(settledAEffects)).toMatchObject([{ machineId: 'machine-1' }]);
     expect(applied).toHaveLength(2);
+    // The receiving catalog owns the exact revision. An older declaration on A leaves B's plan usable.
+    firstTargetRecipe = { ...recipe, definition: { ...recipe.definition, revision: '2' } };
+    let mixedRevision: Awaited<ReturnType<StoreSoftwareEntryState['prepare']>> | undefined;
+    await act(async () => { mixedRevision = await detail?.prepare({ inputs, targets, planningMachine: target.machine }); });
+    expect(mixedRevision, JSON.stringify(mixedRevision)).toMatchObject({
+        ok: true, unavailableTargets: [{ machineId: 'machine-0', status: 'unavailable', reason: 'recipe_unavailable',
+            errorCode: 'machine_recipe_unavailable' }], input: { targets: [{ machineId: 'machine-1' }] },
+    });
+    let unavailableRecipe: Awaited<ReturnType<StoreSoftwareEntryState['prepare']>> | undefined;
+    await act(async () => { unavailableRecipe = await detail?.prepare({ inputs, targets: [targets[0]!], planningMachine: target.machine }); });
+    expect(unavailableRecipe).toMatchObject({ ok: false, errorCode: 'machine_recipe_unavailable', details: { targets: [
+        { machineId: 'machine-0', status: 'unavailable', reason: 'recipe_unavailable' },
+    ] } });
     if (!confirmation?.inputDigest) throw new Error('Expected the native confirmation recovered from the private invocation');
     const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
     const changedInput = { ...applyInput, targets: applyInput.targets.map(value => ({ ...value,
@@ -1011,15 +1054,14 @@ it('prepares one full-target review then submits one public Apply without execut
     expect(homes.artifacts(homeId).list()).toHaveLength(approvalsBeforeChangedInput);
     expect(applied).toHaveLength(2);
 
-    // A Store route can also choose and install on B when A would fail its exact declaration read.
-    control.failingMachineId = 'machine-0';
+    // A Store route keeps both choices and discloses why only B will receive the install.
     await act(async () => {
         recordMachineRequestSucceeded({ ...target.scope, machineId: 'machine-1', observedAtMs: Date.now() + 2 });
     });
     const readCount = network.requests.length;
     const { StoreSoftwareRouteListing } = await import('./StoreSoftwarePage');
     const { Switch } = await import('@/components/ui/forms/Switch');
-    await screen.update(<StoreSoftwareRouteListing reference={{ type: 'software', value: ref, inputs }}
+    await screen.update(<StoreSoftwareRouteListing reference={{ type: 'software', value: ref, inputs, target }}
         pushed={false} onClose={() => {}} />);
     const secondSwitch = () => screen.root.findByProps({ testID: 'store.software.listing.target.machine-1' }).findByType(Switch);
     await waitForHomeGovernance(() => expect(secondSwitch().props.disabled).toBe(false));
@@ -1029,12 +1071,13 @@ it('prepares one full-target review then submits one public Apply without execut
         expect(screen.findHostByTestId(primary)).not.toBeNull();
         expect(screen.findHostByTestId(primary)?.props.accessibilityState?.disabled).not.toBe(true);
     });
-    expect(network.requests.slice(readCount).map(request => request.payload)).toMatchObject([
-        { machineId: 'machine-1', recipeRefs: [ref] },
-    ]);
+    expect(network.requests.slice(readCount)).toHaveLength(0);
     await screen.pressByTestIdAsync(primary);
     await waitForHomeGovernance(() => expect(review.findByTestId('store.software.review.install')).not.toBeNull());
     expect(review.findByTestId('store.software.review.target.machine-0')).toBeNull();
+    const unavailableRow = review.findByTestId(`store.software.review.unavailable.${target.machine.serverIdentityId}.machine-0`);
+    expect(unavailableRow).not.toBeNull();
+    expect(review.getTextContent()).toContain('Couldn’t read this recipe.');
     await review.pressByTestIdAsync('store.software.review.install');
     await waitForHomeGovernance(() => expect(applied).toHaveLength(3));
     expect(applied[2]).toMatchObject({ targets: [{ machineId: 'machine-1' }] });
@@ -1114,7 +1157,7 @@ it('asks a package recipe for its declared fields and enables Install only for a
             steps: [{ id: 'install', kind: 'package', manager: { kind: 'input', path: 'package.manager' }, packages: [{ kind: 'input', path: 'package.identity' }] }],
         },
     });
-    const { SoftwareListing } = await import('./StoreSoftwarePage');
+    await publishSoftwareDeclarations(target.scope, [entries[0]!]);
     const machines = { targets: [{ target, machine: { machineId: 'machine-0', platform: 'posix' as const, os: 'linux', arch: 'x64',
         agentIds: [], name: 'Build box', online: true } }] };
     const item = { value: { pluginId: pkg.pluginId, recipeId: pkg.recipeId, revision: '1' }, label: 'Install a package by name',
@@ -1126,7 +1169,6 @@ it('asks a package recipe for its declared fields and enables Install only for a
     expect(text).not.toContain('Needs exact packages');
     expect(text).toContain('1.4.0');
     expect(text).toContain('Version of the plugin that offers this');
-    expect(text).toContain('Included with Happier');
     expect(primary().props.accessibilityHint).toBe('Enter Package manager first');
     await act(async () => { screen.root.findByProps({ accessibilityLabel: 'APT' }).props.onPress?.(); });
     await flushHookEffects();
@@ -1275,11 +1317,7 @@ it('saves exact Node.js configuration to a new preset and keeps a conflicting to
     const { createMachinePresetCollectionClient } = await import('@/sync/ops/machines/machinePresetCollectionClient');
     const scope = target.scope!;
     const identity = target.machine.serverIdentityId;
-    const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } =
-        await import('@/sync/domains/plugins/availability/projection');
-    onTestFinished(clearPluginAccountAvailabilityProjection);
-    replacePluginAccountAvailabilityProjection({ scope: { ...scope, serverId: resolveServerProfileScopeIdForIdentifier(scope.serverId) },
-        snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+    await publishSoftwareDeclarations(scope, []);
     const owner = { kind: 'account' as const, accountId: scope.accountId };
     const toolchain = { adapterId: 'mise', config: '[tools]\nnode = "22"' };
     const otherToolchain = { ...toolchain, config: '[tools]\nnode = "20"' };
@@ -1344,8 +1382,8 @@ it('saves exact Node.js configuration to a new preset and keeps a conflicting to
 });
 
 it('leads an unselected Node.js listing to the Machine chooser and leaves target support to Review', async () => {
-    const { target, control } = await setup();
-    control.firstMachineUnsupported = true;
+    const { target } = await setup();
+    await publishSoftwareDeclarations(target.scope, []);
     const item = { value: { kind: 'toolchain' as const, adapterId: 'mise', tool: 'node' }, label: 'Node.js' };
     const machines = { targets: ['machine-0', 'machine-1'].map(machineId => ({
         target: { ...target, machine: { ...target.machine, machineId } },
@@ -1371,8 +1409,6 @@ it('leads an unselected Node.js listing to the Machine chooser and leaves target
     await act(async () => { switchFor('machine-0').props.onValueChange(false); });
     await waitForHomeGovernance(() => expect(primary().props.accessibilityState?.disabled).not.toBe(true));
     expect(switchFor('machine-1').props.value).toBe(true);
-    expect(network.requests.map(request => request.payload)).toMatchObject([
-        { machineId: 'machine-0' }, { machineId: 'machine-1' },
-    ]);
+    expect(network.requests).toHaveLength(0);
     expect(screen.root.findAll(node => node.props.filter?.testID === 'store.software.listing.chooseMachine')).toHaveLength(0);
 });

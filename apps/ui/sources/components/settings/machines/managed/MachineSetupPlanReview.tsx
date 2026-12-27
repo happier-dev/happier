@@ -22,7 +22,7 @@ import { machineSetupSourceApplyOriginKeyV1 } from '@happier-dev/protocol/machin
 import { SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { z } from 'zod/mini';
-import { MachineSetupPlanUnavailableTargetV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MachineSetupPlanUnavailableTargetV1Schema, type MachineSetupPlanUnavailableTargetV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type {
@@ -244,16 +244,13 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
             />
           );
         })}
-        {/* A Machine that was offline when it was planned is left out, by its Home and its own name: nothing waits
-            for it, and the one Apply sets up only the Machines above. */}
+        {/* A Machine that couldn't be planned is left out. Apply sets up only the Machines above. */}
         {(prepared.unavailableTargets ?? []).map((unavailable) => (
           <Item
             key={`unavailable:${unavailable.homeId}:${unavailable.machineId}`}
             testID={`${props.testID}.unavailable.${unavailable.homeId}.${unavailable.machineId}`}
             title={nameOf(unavailable.machineId)}
-            subtitle={t('machinePresets.setup.review.leftOutOffline', {
-              home: resolveHomeDisplayLabelForServerIdentity(unavailable.homeId),
-            })}
+            subtitle={describeMachineSetupUnavailableTarget(unavailable)}
             subtitleLines={0}
             icon={
               <Icon
@@ -458,15 +455,24 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
   );
 });
 
+function describeMachineSetupUnavailableTarget(target: MachineSetupPlanUnavailableTargetV1): string {
+  const home = resolveHomeDisplayLabelForServerIdentity(target.homeId);
+  return target.reason === 'offline' ? t('machinePresets.setup.review.leftOutOffline', { home })
+    : `${home} · ${t('capabilities.store.softwarePage.readFailed')}`;
+}
+
+function readUnavailableMachineSetupTargets(details: unknown) {
+  return z.array(MachineSetupPlanUnavailableTargetV1Schema).safeParse(
+    details && typeof details === 'object' && 'targets' in details ? details.targets : undefined);
+}
+
 /**
  * Every chosen Machine was offline, so nothing was planned: the typed failure says which ones, by Machine and
  * Home, instead of a generic "couldn't prepare". Null for any other failure.
  */
 export function describeMachineSetupAllOffline(failure: ActionExecuteFailure, nameOf: (machineId: string) => string): string | null {
   if (failure.errorCode !== 'machine_offline') return null;
-  const details: unknown = failure.details;
-  const targets = z.array(MachineSetupPlanUnavailableTargetV1Schema).safeParse(
-    details && typeof details === 'object' && 'targets' in details ? details.targets : undefined);
+  const targets = readUnavailableMachineSetupTargets(failure.details);
   if (!targets.success || targets.data.length === 0) return null;
   return t('machinePresets.setup.review.allOffline', {
     machines: targets.data.map((target) => {
@@ -480,6 +486,11 @@ export function describeMachineSetupAllOffline(failure: ActionExecuteFailure, na
 export function describeMachineSetupPlanFailure(failure: ActionExecuteFailure, nameOf: (machineId: string) => string): string {
   const offline = describeMachineSetupAllOffline(failure, nameOf);
   if (offline) return offline;
+  if (failure.errorCode === 'machine_recipe_unavailable') {
+    const targets = readUnavailableMachineSetupTargets(failure.details);
+    if (targets.success && targets.data.length)
+      return targets.data.map(target => `${nameOf(target.machineId)} · ${describeMachineSetupUnavailableTarget(target)}`).join('\n');
+  }
   const technical = describeManagedOperationDiagnostic({ errorCode: failure.errorCode, error: failure.error });
   // A diagnostic that is only the refusal code says nothing to the person; the shared sentence does.
   const diagnostic = resolveActionExecutionFailureMessage(failure,

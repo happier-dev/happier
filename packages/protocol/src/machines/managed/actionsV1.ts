@@ -506,9 +506,15 @@ export function readMachineSetupPlanChildInputV1(params: Readonly<{
   }
   return null;
 }
-export const MachineSetupPlanUnavailableTargetV1Schema = lazyZodSchema(() => z.strictObject({
-  homeId: id(), machineId: id(), status: z.literal('unavailable'), reason: z.literal('offline'), errorCode: z.literal('machine_offline'),
-}));
+export const MachineSetupPlanUnavailableTargetV1Schema = lazyZodSchema(() => z.discriminatedUnion('reason', [
+  z.strictObject({
+    homeId: id(), machineId: id(), status: z.literal('unavailable'), reason: z.literal('offline'), errorCode: z.literal('machine_offline'),
+  }),
+  z.strictObject({
+    homeId: id(), machineId: id(), status: z.literal('unavailable'),
+    reason: z.literal('recipe_unavailable'), errorCode: z.literal('machine_recipe_unavailable'),
+  }),
+]));
 export type MachineSetupPlanUnavailableTargetV1 = z.infer<typeof MachineSetupPlanUnavailableTargetV1Schema>;
 export const MachineSetupCombinedPlanResultV1Schema: z.ZodMiniObject<{
     targets: z.ZodMiniArray<z.ZodMiniUnion<readonly [

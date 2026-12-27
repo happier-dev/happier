@@ -270,11 +270,11 @@ export function SoftwareListing(
   const visible = useLayoutPresentationActive();
   const demand = React.useMemo(() => ({ presented: focused && visible }), [focused, visible]);
   const targetsDraft = useSoftwareTargetsDraft(props.openedFor);
-  const target = targetsDraft.chosen.values().next().value ?? props.target;
+  const declarationTarget = React.useMemo(() => ({ scope: props.target.scope, machine: null }), [props.target.scope]);
   const toolchainOffering = toolchainOfferings.find(option => isSameActionInputOptionValue(option.value, props.item.value));
   return (
-    <StoreSoftwareEntry target={target} selection={props.item} demand={demand}>
-      {(state) => <SoftwareListingBody {...props} target={target} targetsDraft={targetsDraft}
+    <StoreSoftwareEntry target={declarationTarget} selection={props.item} demand={demand}>
+      {(state) => <SoftwareListingBody {...props} targetsDraft={targetsDraft}
         item={toolchainOffering ?? state.options.find(option =>
           isSameActionInputOptionValue(option.value, props.item.value)) ?? props.item} state={state} />}
     </StoreSoftwareEntry>
@@ -306,7 +306,7 @@ function SoftwareListingBody(
   const [touched, setTouched] = React.useState<ReadonlySet<string>>(() => new Set());
   const ready = state.status === 'ready';
   // The owner's own validation says whether this recipe asks for values the listing cannot collect.
-  const needsInputs = ready && !toolchain && props.target.machine !== null && !state.configure({}).ok;
+  const needsInputs = ready && !toolchain && !state.configure({}).ok;
   // The recipe's field titles are the declaring plugin's localized text, read by the one Action-presentation resolver.
   const localize = usePluginLocalizedTextResolver({ projection: null });
   const hints = React.useMemo(() => {
@@ -338,31 +338,33 @@ function SoftwareListingBody(
     ? readSoftwareFirewallRules(state.machineRecipeDetails?.[0]?.definition, packageInputs) : null;
   // A reachability/roster refresh cannot change the exact set the person chose.
   const selectedTargets = [...chosen.values()];
-  const disabledReason = props.target.machine === null
-    ? t('capabilities.store.softwarePage.chooseMachines')
-    : state.status === 'failed'
-      ? t('capabilities.store.softwarePage.readFailed')
-      : !ready
-        ? t('common.loading')
-        : unaskable
-          ? t('capabilities.store.softwarePage.needsPackagesTitle')
-          : hasForm && form.missing !== null
-            ? t('capabilities.store.softwarePage.needsField', {
-                field: form.missing,
-              })
-            : packageChecked && !packageChecked.ok
-              ? t('capabilities.store.softwarePage.invalidPackage')
-              : selectedTargets.length === 0
-                ? t('capabilities.store.softwarePage.chooseMachines')
-                : toolchain && !config.trim()
-                  ? t('capabilities.store.softwarePage.configLabel')
-                  : undefined;
+  const disabledReason = state.status === 'failed'
+    ? t('capabilities.store.softwarePage.readFailed')
+    : !ready
+      ? t('common.loading')
+      : unaskable
+        ? t('capabilities.store.softwarePage.needsPackagesTitle')
+        : hasForm && form.missing !== null
+          ? t('capabilities.store.softwarePage.needsField', {
+              field: form.missing,
+            })
+          : packageChecked && !packageChecked.ok
+            ? t('capabilities.store.softwarePage.invalidPackage')
+            : selectedTargets.length === 0
+              ? t('capabilities.store.softwarePage.chooseMachines')
+              : toolchain && !config.trim()
+                ? t('capabilities.store.softwarePage.configLabel')
+                : undefined;
   const review = async () => {
     const request = {
       inputs: toolchain ? config : packageInputs,
       targets: selectedTargets,
     };
-    const prepared = await state.prepare(request);
+    const prepare = (selectedMachineId?: string) => state.prepare({
+      ...request, selectedMachineId,
+      planningMachine: props.machines.targets.find(({ machine }) => machine.online === true && chosen.has(machine.machineId))?.target.machine ?? null,
+    });
+    const prepared = await prepare();
     if (!prepared.ok) {
       const nameOf = (machineId: string) => {
         const machine = props.machines.targets.find((entry) => entry.machine.machineId === machineId)?.machine;
@@ -375,7 +377,7 @@ function SoftwareListingBody(
       prepared,
       machines: props.machines,
       apply: state.apply,
-      prepareOn: (selectedMachineId) => state.prepare({ ...request, selectedMachineId }),
+      prepareOn: prepare,
       scope: props.target.scope!,
     });
     return null;

@@ -1665,9 +1665,11 @@ uses its admitted bundled declarations and a receiving daemon its own registry.
 These descriptors establish neither installation nor target support. A draft
 with both `homeId` and `machineId` retains target-qualified choices; partial
 targets and Plan/Apply recipe fields still require their target operands.
-Inert reads omit executable recipe details. Consumers hold one existing options
-subscription per open, with no idle refetch, and request target facts only when
-selecting a Machine. This changes no Action, wire shape or persisted format.
+Directory reads omit recipe configuration details. An open Software listing
+reads the exact Account declaration with the existing options subscription.
+Review uses a reachable selected Machine to call Plan for every selected target.
+A Machine that cannot resolve the requested revision appears as unavailable.
+Apply carries only the planned targets.
 Package declarations retain manager-specific identity and optional version pins;
 compact observations retain the exact observed manager, package and version.
 These fields do not establish native support for a package manager or pin.

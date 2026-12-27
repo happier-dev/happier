@@ -118,6 +118,11 @@ export async function openMachineSetupPlanScriptReview(params: Readonly<{
     return reviewMachineSetupPlanScripts(params.plan.review, presentations, params.requireAddresses);
 }
 
+function unavailableMachineSetupTargets(targets: readonly MachineSetupPlanUnavailableTargetV1[]): ActionExecuteFailure {
+    const errorCode = targets.find(target => target.reason !== 'offline')?.errorCode ?? 'machine_offline';
+    return { ok: false, errorCode, error: errorCode, details: { targets } };
+}
+
 /** One effects-Plan/result admission for preset Use and direct Software, before any Apply. */
 export async function prepareMachineSetupSourcesApplyInput(params: Readonly<{
     executeAction: ReturnType<typeof createDefaultActionExecutor>['execute']; context: ActionExecutorContext; homeId: string; machineId: string;
@@ -127,9 +132,8 @@ export async function prepareMachineSetupSourcesApplyInput(params: Readonly<{
     const fail = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
     const current = () => params.isCurrent() && !params.context.signal?.aborted;
     if (!current()) return fail('continuation_retired');
-    if (!params.targets.length) return params.unavailableTargets?.length ? {
-        ok: false, errorCode: 'machine_offline', error: 'machine_offline', details: { targets: params.unavailableTargets },
-    } : fail('invalid_parameters');
+    if (!params.targets.length) return params.unavailableTargets?.length
+        ? unavailableMachineSetupTargets(params.unavailableTargets) : fail('invalid_parameters');
     const targets = params.targets.map(target => ({ homeId: target.homeId, machineId: target.machineId,
         ...(target.candidatePreset ? { candidatePreset: target.candidatePreset } : { sources: target.sources }),
         mode: 'effects' as const, ...(target.appChildren === undefined ? {} : { appChildren: target.appChildren }),
@@ -212,7 +216,7 @@ export async function prepareMachineSetupSourcesApplyInput(params: Readonly<{
             ...(effects.removalOffers === undefined ? {} : { removalOffers: effects.removalOffers }) });
         sourcePresentations.push({ homeId: expected.homeId, machineId: expected.machineId, sources: presentations, ...(reviewedScripts ? { scripts: reviewedScripts } : {}) });
     }
-    if (!admitted.length) return { ok: false, errorCode: 'machine_offline', error: 'machine_offline', details: { targets: unavailableTargets } };
+    if (!admitted.length) return unavailableMachineSetupTargets(unavailableTargets);
     const machineId = combined?.success ? combined.data.review.machineId : params.machineId.trim();
     if (machineId === null) return fail('machine_unavailable');
     return { ok: true, ...(combined?.success ? { review: combined.data.review } : {}), facts,

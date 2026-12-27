@@ -319,9 +319,11 @@ export function createCombinedMachineSetupActionDeps(host: Readonly<{
         if (request.signal?.aborted || request.context.signal?.aborted) return failure('cancelled');
         const refused = ActionExecuteFailureSchema.safeParse(result);
         if (refused.success) {
-          if (refused.data.errorCode !== 'machine_offline') return refused.data;
-          targets.push({ homeId: target.homeId, machineId: target.machineId,
-            status: 'unavailable', reason: 'offline', errorCode: 'machine_offline' });
+          const unavailable = { homeId: target.homeId, machineId: target.machineId, status: 'unavailable' as const };
+          const { errorCode } = refused.data;
+          if (errorCode === 'machine_offline') targets.push({ ...unavailable, reason: 'offline', errorCode });
+          else if (errorCode === 'machine_recipe_unavailable') targets.push({ ...unavailable, reason: 'recipe_unavailable', errorCode });
+          else return refused.data;
           continue;
         }
         const plan = MachineSetupPlanResultV1Schema.safeParse(result);
