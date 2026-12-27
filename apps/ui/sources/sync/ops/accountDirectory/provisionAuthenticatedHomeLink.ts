@@ -1,6 +1,7 @@
 import type { AccountDirectoryCapabilities } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
 import { publishAccountServiceHomeLink } from '@happier-dev/cli-common/accountService';
 import {
+    AccountDirectoryRequestError,
     deleteHomeDirectoryLink,
     isAccountDirectoryRelinkConflict,
     putHomeDirectoryLink,
@@ -39,6 +40,8 @@ export type ProvisionAuthenticatedHomeLinkInput = Readonly<{
 }>;
 
 class HomeLinkTransportUnavailableError extends Error {}
+/** The Home itself refused its stored sign-in, as opposed to the Account Service refusing its own. */
+class HomeLinkCredentialsRefusedError extends Error {}
 
 type HomeLinkUnavailableReason = Extract<AuthenticatedHomeLinkProvisionResult, { kind: 'unavailable' }>['reason'];
 
@@ -179,6 +182,11 @@ export async function provisionAuthenticatedHomeLink(
                         },
                         { credentials: credential, relink },
                     );
+                } catch (error) {
+                    if (error instanceof AccountDirectoryRequestError && error.code === 'invalid_token') {
+                        throw new HomeLinkCredentialsRefusedError();
+                    }
+                    throw error;
                 } finally {
                     await resolvedTransport.transport.close().catch(() => {});
                 }
@@ -201,6 +209,9 @@ export async function provisionAuthenticatedHomeLink(
     }
     if (result.error instanceof HomeLinkTransportUnavailableError) {
         return { kind: 'unavailable', reason: 'home_transport_unavailable' };
+    }
+    if (result.error instanceof HomeLinkCredentialsRefusedError) {
+        return { kind: 'unavailable', reason: 'home_credentials_unavailable' };
     }
     if (input.relink !== true && isAccountDirectoryRelinkConflict(result.error)) {
         return { kind: 'relink_required', homeServerIdentityId };

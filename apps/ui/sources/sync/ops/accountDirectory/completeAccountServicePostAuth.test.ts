@@ -611,6 +611,29 @@ describe('exact Account post-auth continuation', () => {
             .toEqual({ kind: 'stopped', reason: 'superseded' });
     });
 
+    it.each([
+        { refusedBy: 'the Home', path: '/v1/account/directory-links/', recovery: 'use_home_auth' },
+        { refusedBy: 'the Account Service', path: '/v1/account-directory/homes/', recovery: 'reauthenticate_account' },
+    ] as const)('asks to sign in again where the sign-in ended when $refusedBy refuses it during a link', async ({ path: refusedPath, recovery }) => {
+        const fixture = createDirectoryHttpFixture();
+        const profile = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor, source: 'account-directory' });
+        await TokenStorage.setCredentialsForServerUrl(profile.serverUrl, { serverId: fixture.home.homeServerIdentityId }, { token: fixture.token });
+        request.mockImplementation(async (path: string) => {
+            if (path.startsWith(refusedPath)) return Response.json({ error: 'invalid_token' }, { status: 401 });
+            if (path === '/v1/account-directory/me') return Response.json({ v: 1, accountId: 'directory-subject', encryptionMode: 'plain',
+                displayName: null, avatar: null, linkedAuthenticationMethods: [] });
+            if (path === '/v1/account-directory/private-labels/recipient-census') return Response.json({ contentEncryptionMode: 'plain', recipients: [] });
+            if (path.startsWith('/v1/account/directory-links/')) return Response.json({ v: 1, issuerServerIdentityId: service.serverIdentityId,
+                issuerSubjectId: 'directory-subject', issuerSigningKeyId: service.capability.homeLoginAssertion.keyId,
+                issuerSigningPublicKeyBase64Url: service.capability.homeLoginAssertion.publicKeyBase64Url });
+            throw new Error(`Unexpected request ${path}`);
+        });
+        expect(await completeAccountServicePostAuth({ credentialTokenDigest: TEST_CREDENTIAL_TOKEN_DIGEST, service, session: session(),
+            intent: { kind: 'link', homeServerIdentityId: fixture.home.homeServerIdentityId } }))
+            .toMatchObject({ kind: 'failure', stage: 'link', recovery, targetHomeServerIdentityId: fixture.home.homeServerIdentityId });
+        expect(request.mock.calls.some(([path]) => String(path).startsWith(refusedPath))).toBe(true);
+    });
+
     it('retains account sign-in with no Homes and preserves an absent explicit target', async () => {
         expect(await completeAccountServicePostAuth({ credentialTokenDigest: TEST_CREDENTIAL_TOKEN_DIGEST, service, session: session(), intent: { kind: 'enter', target: { kind: 'automatic' } } }))
             .toEqual({ kind: 'account_connected_no_homes' });
