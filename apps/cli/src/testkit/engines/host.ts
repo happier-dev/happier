@@ -45,7 +45,7 @@ import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/se
 import { applySessionConfigOptionOverridesToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type { HostSessionRuntimeHookRuntime } from '@/agent/runtime/session/loop/runHostSessionRuntime';
 import { readReplaySeedV1FromMetadata } from '@/agent/runtime/replaySeed/replaySeedV1';
-import { createSessionProviderInputOutcomeBinding, type HostProviderInputOutcomeEvidence } from '@happier-dev/agent-session-host/providerInputOutcome';
+import { createSessionProviderInputOutcomeBinding, normalizeHostProviderInputOutcome, projectSessionProviderInputRuntimeIssue, type HostProviderInputOutcomeEvidence } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
 import { resolveAgentNativeHomeLaunchEnvironment } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { cleanupBackendRunResources } from '@/agent/runtime/cleanupBackendRunResources';
@@ -161,6 +161,10 @@ export async function openCloudSession(engine: CloudEngine, vendor: CloudVendor,
     waitForTurnPublication: (turnId: string) => client.awaitTurnPublication(turnId, AbortSignal.timeout(30_000)),
     readSubmitError: () => submitError,
     readRefusal: () => refusal?.diagnostic,
+    readRefusalIssue() {
+      const outcome = refusal && normalizeHostProviderInputOutcome(refusal);
+      return outcome ? projectSessionProviderInputRuntimeIssue(outcome, Date.now()) : undefined;
+    },
     readProviderId: () => operations.readSessionIdentity()?.sessionId ?? resume,
     async observe() {
       await nativeRuntime.observeCloudTranscript?.();

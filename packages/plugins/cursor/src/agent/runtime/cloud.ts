@@ -280,12 +280,12 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
           return nothingNew;
         } catch (error) {
           const failure = diagnostic(error, historyUnavailable);
-          if (isPluginError(error) && error.code === 'cursor_cloud_target_unavailable' && !run.ended) {
-            run.ended = true;
-            emit({ kind: 'turn-failed', turnId: run.turnId, agentTurnId: run.id, diagnostic: failure });
-          }
           return turn.readingFailed(error, failure.code === 'provider_endpoint_auth_required'
-            ? { ...failure, code: 'credential_unavailable' } : failure, run.ended ? undefined : run.turnId, signal);
+            ? { ...failure, code: 'credential_unavailable' } : failure, run === latestRun && !run.ended ? {
+              turnId: run.turnId,
+              agentTurnId: run.id,
+              finish: () => { run.ended = true; },
+            } : undefined, signal);
         } finally {
           if (run.ended) sending?.stream.abort();
         }

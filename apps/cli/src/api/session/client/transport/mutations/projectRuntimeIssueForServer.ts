@@ -1,6 +1,8 @@
 import {
     AGENT_TURN_OUTPUT_LIMIT,
     AGENT_TURN_OUTPUT_LIMIT_PREVIEW,
+    CLOUD_MESSAGE_REFUSED,
+    formatCloudMessageRefusalPreview,
     readProviderConnectionLostPreview,
     readSessionStartupFailurePreview,
     type SessionRuntimeIssueV1,
@@ -66,6 +68,7 @@ export function projectRuntimeIssueForServer({ inputRejected: refused, ...issue 
         ?? (readSessionModelTransitionFailureStatus(issue.code) === 'team_account_not_restored' ? SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW : null)
         ?? (issue.code === AGENT_TURN_OUTPUT_LIMIT ? AGENT_TURN_OUTPUT_LIMIT_PREVIEW : null)
         ?? (issue.code === INPUT_STOPPED_BEFORE_READ ? INPUT_STOPPED_PREVIEW : null)
+        ?? (issue.code === CLOUD_MESSAGE_REFUSED ? formatCloudMessageRefusalPreview(issue.failureCause?.httpStatus) : null)
         ?? readSessionStartupFailurePreview(issue.code, null, issue.failureCause)
         ?? presentNativeSessionSignInPreview(issue)
         ?? (providerCause.success ? presentProviderCliRefusal(createProviderErrorV1(providerCause.data)).slice(0, 2).join(' ') : null)

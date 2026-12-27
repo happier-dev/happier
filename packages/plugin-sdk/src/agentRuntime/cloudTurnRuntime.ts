@@ -1,14 +1,16 @@
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { canCloudAgentFollowPermissionV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
-import { AGENT_STARTUP_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { AGENT_STARTUP_FAILURE_PREVIEWS, CLOUD_MESSAGE_REFUSED, formatCloudMessageRefusalPreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import type { ConnectedAccountRef } from '../connectedAccounts.js';
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import { parseRetryAfterHeader } from '../cloud/quotaTiming.js';
 import { isPluginError, PluginError } from '../errors.js';
 import { buildQualifiedPluginContributionKey } from '../identity.js';
+import { isRecord } from '../sessions/fileStores/records.js';
 import type { AgentSessionInputFilesService, AgentSessionRuntimeContext } from './context.js';
 import { publishAgentSessionInputCustody } from './projections.js';
+import { buildAgentProviderLimitDiagnostic } from './providerFailureDiagnostic.js';
 import type {
   AgentSessionConfigurationResult,
   AgentSessionConfigurationSnapshot,
@@ -55,11 +57,41 @@ function readUnsentPrompt(error: unknown): PluginDiagnosticData | undefined {
   } : undefined;
 }
 
-/** What a failed vendor call says about calling again; undefined when the vendor did answer it. */
-function readCloudVendorFailure(error: unknown) {
-  if (!isPluginError(error)) return { reason: 'connection_failed' } as const;
-  const details = (error.data.details ?? {}) as Readonly<{ status?: unknown; httpStatus?: unknown; retryAfter?: unknown }>;
+function readCloudHttpDetails(error: PluginError) {
+  const details = isRecord(error.data.details) ? error.data.details : {};
   const { status = details.httpStatus, retryAfter } = details;
+  return { status, retryAfter };
+}
+
+function readPromptHttpRefusal(error: unknown, options?: { paymentRequiredIsUsageLimit: true }): PluginDiagnosticData | undefined {
+  if (!isPluginError(error)) return undefined;
+  const { status, retryAfter } = readCloudHttpDetails(error);
+  if (status === 429) {
+    const limit = buildAgentProviderLimitDiagnostic({
+      message: 'The Cloud vendor’s request limit was reached.',
+      limitCategory: 'rate_limit',
+      ...parseRetryAfterHeader(retryAfter, { nowMs: Date.now() }),
+    });
+    return { ...limit, details: {
+      ...(isRecord(limit.details) ? limit.details : {}),
+      failureCause: { phase: 'turn_start', failureReason: 'rate_limit', httpStatus: status },
+    } };
+  }
+  if (status !== 422 && (status !== 402 || options?.paymentRequiredIsUsageLimit)) return undefined;
+  return {
+    code: CLOUD_MESSAGE_REFUSED,
+    message: formatCloudMessageRefusalPreview(status),
+    severity: 'error',
+    details: { failureCause: { phase: 'turn_start', failureReason: 'unknown', httpStatus: status } },
+  };
+}
+
+/** What a failed read says about the turn or retrying the vendor. */
+function readCloudVendorFailure(error: unknown, taskMayBePending: boolean | undefined) {
+  if (!isPluginError(error)) return { reason: 'connection_failed' } as const;
+  const { status, retryAfter } = readCloudHttpDetails(error);
+  if (status === 404 && !taskMayBePending) return { code: 'cloud_task_gone' } as const;
+  if (status === 403) return { code: 'cloud_task_not_allowed' } as const;
   if (typeof status !== 'number' || (status !== 429 && status < 500)) return undefined;
   const { retryAfterMs } = parseRetryAfterHeader(retryAfter, { nowMs: Date.now() });
   if (status === 429) return { reason: 'rate_limited', retryAfterMs } as const;
@@ -161,8 +193,31 @@ export function createCloudTurnRuntime(
   }
 
   /** Vendor HTTP errors carry `details: { status, retryAfter }`, or `httpStatus` for the status; anything that isn't a PluginError never reached the vendor. */
-  function readingFailed(error: unknown, diagnostic: PluginDiagnosticData, turnId: string | undefined, signal: AbortSignal) {
-    const failure = signal.aborted ? undefined : readCloudVendorFailure(error);
+  function readingFailed(
+    error: unknown,
+    diagnostic: PluginDiagnosticData,
+    active: Readonly<{ turnId: string; agentTurnId?: string; taskMayBePending?: boolean; finish(): void }> | undefined,
+    signal: AbortSignal,
+  ) {
+    const failure = signal.aborted ? undefined : readCloudVendorFailure(error, active?.taskMayBePending);
+    if (failure?.code !== undefined) {
+      const problem: PluginDiagnosticData = {
+        code: failure.code,
+        message: AGENT_STARTUP_FAILURE_PREVIEWS[failure.code],
+        severity: 'error',
+      };
+      if (active) {
+        const { turnId, agentTurnId } = active;
+        unreached = null;
+        active.finish();
+        emit({ kind: 'turn-failed', turnId, agentTurnId, diagnostic: problem });
+      } else {
+        vendorReached();
+      }
+      return { status: 'unavailable' as const, diagnostic: problem };
+    }
+
+    const turnId = active?.turnId;
     if (!failure) {
       if (!signal.aborted) vendorReached();
     } else if (turnId !== undefined && (unreached?.turnId !== turnId || unreached.reason !== failure.reason)) {
@@ -248,5 +303,5 @@ export function createCloudTurnRuntime(
   } satisfies Pick<AgentSessionRuntime, 'nativeGoalControlsSupported' | 'inFlightSteerSupported' | 'skillsDelivered'
     | 'functionToolsDelivered' | 'explicitTurnCancellationSupported' | 'runtimeCapabilities' | 'updateConfiguration' | 'watch' | 'dispose'>;
 
-  return { runtime, stamp, emit, signalFor, reject, leaveRefusedAccount, readingAnswered, readingFailed, readTurnRefusal, readUnsentPrompt, readFixedConfigurationRefusal };
+  return { runtime, stamp, emit, signalFor, reject, leaveRefusedAccount, readingAnswered, readingFailed, readTurnRefusal, readUnsentPrompt, readPromptHttpRefusal, readFixedConfigurationRefusal };
 }

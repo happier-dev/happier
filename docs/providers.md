@@ -513,6 +513,15 @@ A turn ends only with its own end:
   already answered and then fell asleep, the turn is complete.
 - Factory can show the previous turn's `idle` right after a message. Only after
   it was seen working does `idle` without an answer end the turn as failed.
+- If a read for an active Cursor, Devin or Factory turn returns HTTP 404 or
+  403, Happier ends the turn as failed and says the task is gone or access was
+  denied at the vendor. The Session can accept the next message after that
+  failure, including when a Stop was requested. Factory can briefly report 404
+  just after accepting the first turn in a new Session. Happier keeps that turn
+  open while waiting for the first evidence of its activity.
+- When Devin or Factory refuses a message with HTTP 429, Happier reports a
+  request limit and retains any Retry-After value. An unexplained refusal
+  shows its HTTP number. Factory’s HTTP 402 still identifies spent allowance.
 
 Stop reaches the vendor where it documents one: Cursor's run cancel, Devin's
 `sleep` and Factory's `interrupt` (which Factory enables for some organizations

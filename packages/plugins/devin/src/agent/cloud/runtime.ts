@@ -284,6 +284,8 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                     } catch (error) {
                         const unsent = turn.readUnsentPrompt(error);
                         if (unsent) return reject(unsent);
+                        const refusal = sending ? turn.readPromptHttpRefusal(error) : undefined;
+                        if (refusal) return reject(refusal);
                         const status = readVendorStatus(error);
                         if (!sending || (isPluginError(error) && (error.data.effectAttempted === false
                             || (status !== null && status >= 400 && status < 500 && status !== 408)))) {
@@ -407,7 +409,10 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         const left = await leaveRefusedKey(error, account, signal, true);
                         return turn.readingFailed(error, left
                             ? issue('connected_account_refused', 'Devin declined this key. The next reading uses the current key of the pool.')
-                            : providerFailure(error), observedTurn?.id, signal);
+                            : providerFailure(error), observedTurn && observedTurn === activeTurn && !observedTurn.end ? {
+                                turnId: observedTurn.id,
+                                finish: () => { activeTurn = null; },
+                            } : undefined, signal);
                     }
                 },
             };

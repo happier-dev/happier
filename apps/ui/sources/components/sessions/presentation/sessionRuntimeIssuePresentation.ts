@@ -4,6 +4,7 @@ import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pa
 import { MachineTargetNotCurrentReasonV1Schema } from '@happier-dev/protocol/machines/machineTargetNotCurrentReasonV1';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import {
+    CLOUD_MESSAGE_REFUSED,
     CONNECTED_SERVICE_BINDING_UNSUPPORTED,
     AGENT_STARTUP_FAILURE_PREVIEWS,
     AGENT_TURN_OUTPUT_LIMIT,
@@ -711,7 +712,7 @@ const PROVIDER_ENDPOINT_TRANSCRIPT_COPY: Readonly<Partial<Record<ProviderErrorCo
 
 /** Every Agent's provider says it this way; only Claude also has its own code. */
 function needsProviderCredit(code: unknown, cause: SessionRuntimeIssueV1['failureCause']): boolean {
-    return code === 'claude_billing_error' || cause?.httpStatus === 402;
+    return code !== CLOUD_MESSAGE_REFUSED && (code === 'claude_billing_error' || cause?.httpStatus === 402);
 }
 
 export function isSessionProviderCapacityFailure(issue: SessionRuntimeIssueV1): boolean {
@@ -723,12 +724,19 @@ function presentProviderRefusal(issue: SessionRuntimeIssueV1 | null | undefined)
     if (issue?.source === 'usage_limit' && issue.failureCause?.providerErrorCode === 'billing_error') {
         return t('session.runtimeFailure.providerCreditRequired');
     }
+    const cause = issue?.failureCause;
+    if (cause?.httpStatus === 429 && cause.failureReason === 'rate_limit'
+        && (issue?.source === 'usage_limit' || issue?.source === 'agent_session_error' || issue?.source === 'agent_status_error')) {
+        return t('session.providerEndpointFailure.rateLimited');
+    }
     if (issue?.source !== 'agent_session_error' && issue?.source !== 'agent_status_error') return null;
-    const cause = issue.failureCause;
+    if (issue.code === CLOUD_MESSAGE_REFUSED) {
+        const message = t('session.startFailure.cause.cloud_message_refused');
+        return cause?.httpStatus === undefined ? message : `${message} (${t('runs.runDetails.httpStatus', { status: cause.httpStatus })})`;
+    }
     if (isSessionProviderCapacityFailure(issue)) return t('session.usageLimitRecovery.overloadTitle');
     if (needsProviderCredit(issue.code, cause)) return t('session.runtimeFailure.providerCreditRequired');
     if (cause?.failureReason === 'plan') return t('session.runtimeFailure.providerPlanEnded');
-    if (cause?.httpStatus === 429 && cause.failureReason === 'rate_limit') return t('session.providerEndpointFailure.rateLimited');
     if (cause?.phase === 'turn' && cause.providerErrorCode === 'CyberPolicy') return t('session.runtimeFailure.contentFlagged');
     return cause?.httpStatus === 403 ? t('session.runtimeFailure.providerRefused') : null;
 }

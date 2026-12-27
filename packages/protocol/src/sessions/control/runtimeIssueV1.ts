@@ -60,6 +60,12 @@ export type SessionRuntimeIssueSourceV1 = z.infer<typeof SessionRuntimeIssueSour
 /** Default English copy when the runtime stopped without a more specific explanation. */
 export const AGENT_STOPPED_WITH_ERROR_MESSAGE = 'The agent stopped with an error.';
 
+export const CLOUD_MESSAGE_REFUSED = 'cloud_message_refused';
+
+export function formatCloudMessageRefusalPreview(httpStatus: number | undefined): string {
+  return `The Cloud vendor refused the message${httpStatus === undefined ? '' : ` (HTTP ${httpStatus})`}.`;
+}
+
 /** Closed startup diagnostics shared by Agent adapters and the host issue projector. */
 export const AGENT_STARTUP_FAILURE_PREVIEWS = {
   agent_startup_rpc_rejected: 'Agent startup was rejected by its native API',
@@ -87,6 +93,8 @@ export const AGENT_STARTUP_FAILURE_PREVIEWS = {
   role_policy_unenforceable: 'This Agent can’t be limited to reading files. Choose another Agent.',
   codex_cloud_github_origin_required: 'The Agent cannot use the selected checkout for Cloud startup.',
   cloud_target_not_found: 'The saved Cloud environment or computer was not found. Check its ID, then start a new Session.',
+  cloud_task_gone: 'The Cloud task is gone at the vendor.',
+  cloud_task_not_allowed: 'The vendor did not allow access to the Cloud task.',
   plugin_services_managed_provider_authority_unavailable: 'Access to the shared provider is unavailable. Check the Gateway and its machine connection, then retry the session.',
   provider_endpoint_unavailable: 'The provider endpoint is unavailable. Check the Gateway and its machine connection, then retry the session.',
   session_holder_unavailable: 'This Happier installation is missing its Session holder. Reinstall Happier on this machine, then retry the session.',

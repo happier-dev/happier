@@ -214,6 +214,8 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         const code = isPluginError(error) ? error.code : null;
         if (isPluginError(error) && error.data.effectAttempted === false) return reject(issue(error.code, error.message));
         if (code && /^factory_cloud_http_(400|401|402|403|404|409|413|422|429|451)$/u.test(code)) {
+          const requestRefusal = cloudTurn.readPromptHttpRefusal(error, { paymentRequiredIsUsageLimit: true });
+          if (requestRefusal) return reject(requestRefusal);
           const { refusal } = await leaveRefusedAccount(error, account, signal);
           if (refusal?.kind === 'auth_expired') return reject(buildAgentProviderAuthDiagnostic('Factory declined the selected key.'));
           if (refusal) return reject(buildAgentProviderLimitDiagnostic({ ...refusal, limitCategory: 'usage_limit', quotaScope: 'account',
@@ -365,7 +367,13 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
           ? issue('connected_account_refused', 'Factory declined this account. The next reading uses the current account of the pool.')
           : issue(!isPluginError(error) ? 'factory_cloud_unreachable'
             : error.code === 'factory_cloud_http_401' ? 'credential_unavailable' : error.code, 'Factory history is unavailable.'),
-          turn && !turn.terminalTurn ? turn.turnId : undefined, signal);
+          turn && turn === active && !turn.terminalTurn ? {
+            turnId: turn.turnId,
+            agentTurnId: turn.messageId,
+            // Factory may return 404 just after accepting the first turn in a new Session.
+            taskMayBePending: !retained && !turn.ran && turn.promptTime === null,
+            finish: () => { active = null; },
+          } : undefined, signal);
       }
     },
   };

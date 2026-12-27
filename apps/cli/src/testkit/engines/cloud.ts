@@ -20,8 +20,8 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const bytes = (value: unknown) => encoder.encode(JSON.stringify(value));
 const body = (value: Uint8Array | undefined) => JSON.parse(decoder.decode(value));
-function response(url: string, value: unknown, status = 200) {
-  return { status, finalUrl: url, headers: {}, body: bytes(value) };
+function response(url: string, value: unknown, status = 200, headers: Record<string, string> = {}) {
+  return { status, finalUrl: url, headers, body: bytes(value) };
 }
 
 function pluginServices(service?: { pluginId: string; localId: string }): PluginServices {
@@ -54,6 +54,8 @@ function devin(): CloudVendor {
   let stops = 0;
   const path = '/v3/organizations/fixture-org/sessions';
   const retained = path + '/' + devinId;
+  let readingRefusal: 401 | 403 | 404 | null = null;
+  let submitRefusal: Parameters<NonNullable<CloudVendor['refuseNextSubmit']>>[0] | null = null;
   const row = () => ({ session_id: devinId, org_id: 'fixture-org', url: 'https://app.devin.ai/s/fixture',
     status, ...(detail ? { status_detail: detail } : {}), acus_consumed: 1, pull_requests: [], updated_at: Math.floor(Date.now() / 1000) });
   return {
@@ -63,6 +65,11 @@ function devin(): CloudVendor {
       if (request.method === 'POST' && (url.pathname === path || url.pathname === retained + '/messages')) {
         const prompt = body(request.body).prompt ?? body(request.body).message;
         submissions.push(prompt);
+        if (submitRefusal !== null) {
+          const status = submitRefusal;
+          submitRefusal = null;
+          return response(request.url, {}, status, status === 429 ? { 'retry-after': '7' } : {});
+        }
         if (exhaust) {
           exhaust = false;
           status = 'suspended';
@@ -86,17 +93,22 @@ function devin(): CloudVendor {
       }
       if (request.method === 'POST' && url.pathname === retained + '/sleep') {
         stops++;
+        if (readingRefusal) return response(request.url, {}, readingRefusal);
         status = 'suspended';
         detail = null;
         return response(request.url, row());
       }
-      if (request.method === 'GET' && url.pathname === retained) return response(request.url, row());
+      if (request.method === 'GET' && url.pathname === retained) {
+        return readingRefusal ? response(request.url, {}, readingRefusal) : response(request.url, row());
+      }
       if (request.method === 'GET' && url.pathname === retained + '/messages') {
         return response(request.url, { items: messages, has_next_page: false, end_cursor: null });
       }
       throw new Error(`Unexpected Devin request ${request.method} ${url.pathname}`);
     } } },
     exhaust() { exhaust = true; },
+    refuseNextSubmit(status) { submitRefusal = status; },
+    refuseReading(status) { readingRefusal = status; },
     repeatPriorEnd() { repeatPriorEnd = true; },
     end(outcome) {
       if (outcome === 'paused') {
@@ -127,6 +139,7 @@ function cursor(): CloudVendor {
   let stream = Promise.withResolvers<void>();
   let stops = 0;
   const root = '/v1/agents/' + cursorId + '/runs';
+  let readingRefusal: 401 | 403 | 404 | null = null;
   const latest = () => runs.get(`run-${submissions.length}`)!;
   return {
     submissions, reads, get turnId() { return latest()?.id; }, get stops() { return stops; },
@@ -145,10 +158,11 @@ function cursor(): CloudVendor {
         const run = runs.get(id);
         if (run && request.method === 'GET' && pathname === root + '/' + id) {
           reads.push(id);
-          return response(request.url, run);
+          return readingRefusal ? response(request.url, {}, readingRefusal) : response(request.url, run);
         }
         if (run && request.method === 'POST' && pathname.endsWith('/cancel')) {
           stops++;
+          if (readingRefusal) return response(request.url, {}, readingRefusal);
           if (run.status === 'FINISHED') return response(request.url, {}, 409);
           run.status = 'CANCELLED';
           stream.resolve();
@@ -172,6 +186,7 @@ function cursor(): CloudVendor {
         };
       },
     } },
+    refuseReading(status) { readingRefusal = status; },
     quiet() { stream.resolve(); },
     releaseFinishedStream() { stream.resolve(); },
     end(outcome) {
@@ -193,6 +208,8 @@ function droid(): CloudVendor {
   let awaitingInput = false;
   let stops = 0;
   const session = '/api/v0/sessions/' + droidId;
+  let readingRefusal: 401 | 403 | 404 | null = null;
+  let submitRefusal: Parameters<NonNullable<CloudVendor['refuseNextSubmit']>>[0] | null = null;
   const computerId = 'factory-computer';
   const turnId = () => `user-${submissions.length}`;
   return {
@@ -202,6 +219,11 @@ function droid(): CloudVendor {
       if (request.method === 'POST' && pathname === '/api/v0/droid/execute') {
         const { prompt } = body(request.body);
         submissions.push(prompt);
+        if (submitRefusal !== null) {
+          const status = submitRefusal;
+          submitRefusal = null;
+          return response(request.url, {}, status, status === 429 ? { 'retry-after': '7' } : {});
+        }
         if (exhaust) {
           exhaust = false;
           return response(request.url, { status: 402, title: 'Payment required' }, 402);
@@ -212,10 +234,13 @@ function droid(): CloudVendor {
       }
       if (request.method === 'POST' && pathname === session + '/interrupt') {
         stops++;
+        if (readingRefusal) return response(request.url, {}, readingRefusal);
         status = 'idle';
         return response(request.url, { sessionId: droidId, status });
       }
-      if (request.method === 'GET' && pathname === session) return response(request.url, { sessionId: droidId, computerId, status });
+      if (request.method === 'GET' && pathname === session) {
+        return readingRefusal ? response(request.url, {}, readingRefusal) : response(request.url, { sessionId: droidId, computerId, status });
+      }
       if (request.method === 'GET' && pathname === session + '/messages') {
         return response(request.url, { messages, pagination: { hasMore: false, nextCursor: null } });
       }
@@ -225,6 +250,8 @@ function droid(): CloudVendor {
       throw new Error(`Unexpected Factory request ${request.method} ${pathname}`);
     } } },
     exhaust() { exhaust = true; },
+    refuseNextSubmit(status) { submitRefusal = status; },
+    refuseReading(status) { readingRefusal = status; },
     end(outcome) {
       awaitingInput = outcome === 'paused';
       if (awaitingInput) return;
@@ -322,6 +349,7 @@ function kilo(): CloudVendor {
   const submissions: string[] = [];
   const reads: string[] = [];
   const results = new Map<string, CloudEnd | undefined>();
+  let signedIn = true;
   const messageId = () => `msg_${String(submissions.length).padStart(12, '0')}abcdefghijklmn`;
   let running: ReturnType<typeof child> | undefined;
   return {
@@ -347,6 +375,7 @@ function kilo(): CloudVendor {
         const id = args.at(-1);
         if (command === 'result' && id && args.join(' ') === `--pure cloud result --session-id ${kiloId} --message-id ${id}` && results.has(id)) {
           reads.push(id);
+          if (!signedIn) return processResult({ kind: 'exit', exitCode: 1 }, undefined, 'Error: Sign in to Kilo to use hosted sessions\n');
           const end = results.get(id);
           return processResult({ kind: 'exit', exitCode: 0 }, bytes({ cloudAgentSessionId: kiloId, messageId: id,
             status: end ? 'completed' : 'running', ...(typeof end === 'object' ? { assistant: { messageId: 'assistant-' + id, text: end.text } } : {}) }));
@@ -354,6 +383,7 @@ function kilo(): CloudVendor {
         throw new Error(`Unexpected Kilo Cloud command ${args.join(' ')}`);
       },
     } },
+    refuseReading(status) { signedIn = status === null; },
     end(outcome) {
       results.set(messageId(), outcome);
       running?.emit({ streamEventType: 'complete' });
@@ -376,7 +406,7 @@ export const cloudEngines: readonly CloudEngine[] = [
     environment: { savedEnvironmentId: 'fixture' }, createVendor: cursor, lateStopRace: true,
     unsupported: { paused: 'Cursor runs expose no paused state', credit: 'the recorded Cursor run contract has no credit-specific response' } },
   { agentId: 'droid', manifest: DROID, factory: createDroidAgentRuntime, retainedId: droidId,
-    environment: { savedEnvironmentId: 'environment:fixture' }, createVendor: droid,
+    environment: { savedEnvironmentId: 'environment:fixture' }, createVendor: droid, freshSession: 'readRefusal',
     pause: { notice: 'Factory is waiting for input.' }, creditRefusal: 'provider_usage_limit',
     emptyOutcome: { failure: 'factory_cloud_turn_without_answer' },
     unsupported: { quiet: 'Factory Execute and Session reads use request/response HTTP' } },

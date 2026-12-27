@@ -104,7 +104,7 @@ export type SimulatedEngine = Readonly<{
 
 export type WithSimulatedEngine = (run: (engine: SimulatedEngine) => Promise<void>) => Promise<void>;
 
-export type CloudSituation = 'paused' | 'credit' | 'empty' | 'quiet' | 'lateStop' | 'stop' | 'quick' | 'restartRunning' | 'restartEnded';
+export type CloudSituation = 'paused' | 'credit' | 'empty' | 'quiet' | 'readRefusal' | 'lateStop' | 'stop' | 'quick' | 'restartRunning' | 'restartEnded';
 export type CloudEnd = { text: string } | 'paused' | 'empty';
 
 export interface CloudVendor {
@@ -116,6 +116,8 @@ export interface CloudVendor {
   end(outcome: CloudEnd): void;
   /** The next submit or observation returns the vendor's exhausted-account response. */
   exhaust?(): void;
+  refuseNextSubmit?(status: 402 | 422 | 429): void;
+  refuseReading?(status: 401 | 403 | 404 | null): void;
   repeatPriorEnd?(): void;
   /** Release the disconnected observer while the vendor is still working. */
   quiet?(): void;

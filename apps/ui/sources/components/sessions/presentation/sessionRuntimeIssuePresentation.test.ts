@@ -56,6 +56,25 @@ it.each(['claude_billing_error', 'pi_provider_session_error'])('says that the pr
     expect(presented.summary).toBe(t('session.runtimeFailure.providerCreditRequired'));
 });
 
+it.each([402, 422, 429])('presents the recorded Cloud submission refusal (HTTP %i)', async (status) => {
+    const rateLimit = status === 429;
+    const runtimeIssue = issue({
+        code: rateLimit ? 'provider_usage_limit' : 'cloud_message_refused',
+        source: rateLimit ? 'usage_limit' : 'agent_session_error',
+        failureCause: { phase: 'turn_start', failureReason: rateLimit ? 'rate_limit' : 'unknown', httpStatus: status },
+    });
+    for (const language of SUPPORTED_LANGUAGE_CODES) {
+        await useLanguage(language);
+        const shown = presentSessionRuntimeIssue(runtimeIssue);
+        if (rateLimit) {
+            expect(shown.transcriptSummary).toBe(t('session.providerEndpointFailure.rateLimited'));
+        } else {
+            expect(shown.transcriptSummary).toContain(t('runs.runDetails.httpStatus', { status }));
+            expect(shown.transcriptSummary).not.toContain(t('session.runtimeFailure.providerCreditRequired'));
+        }
+    }
+});
+
 it('names exhausted Claude credit on a Session usage limit', async () => {
     await useLanguage('en');
     const presented = presentSessionRuntimeIssue(issue({

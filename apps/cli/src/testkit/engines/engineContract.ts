@@ -198,8 +198,8 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
         });
         if (!mayBeRefused) await working();
       };
-      const refused = (code: string) => waitFor(() => {
-        expect(active.readRefusal()).toMatchObject({ code });
+      const refused = (expected: string | Record<string, unknown>) => waitFor(() => {
+        expect(active.readRefusal()).toMatchObject(typeof expected === 'string' ? { code: expected } : expected);
       });
       const settled = () => waitFor(async () => {
         await observe();
@@ -236,6 +236,7 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
         active = await bind(providerId);
       };
       return { vendor, start, working, refused, settled, agentMessages, reply, visibleOnce, end, next, restart, observe, readTurn,
+        readRefusalIssue: () => active.readRefusalIssue(),
         stop: () => active.stop(),
         async close() {
           vendor.dispose?.();
@@ -272,6 +273,36 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
       await next();
     });
 
+    if (engine.agentId === 'devin' || engine.agentId === 'droid') {
+      const cases = engine.agentId === 'devin' ? [402, 422, 429] as const : [422, 429] as const;
+      for (const status of cases) {
+        check('credit', `describes an HTTP ${status} submission refusal and accepts the next message`, async ({
+          vendor, start, refused, next, readRefusalIssue,
+        }) => {
+          vendor.refuseNextSubmit!(status);
+          await start(true);
+          if (status === 429) {
+            await refused({
+              code: 'provider_usage_limit',
+              message: 'The Cloud vendor’s request limit was reached.',
+              details: { source: 'usage_limit', usageLimit: {
+                limitCategory: 'rate_limit', quotaScope: 'unknown', retryAfterMs: 7_000,
+              } },
+            });
+          } else {
+            await refused({ message: `The Cloud vendor refused the message (HTTP ${status}).` });
+          }
+          expect(readRefusalIssue()).toMatchObject({
+            code: status === 429 ? 'provider_usage_limit' : 'cloud_message_refused',
+            source: status === 429 ? 'usage_limit' : 'agent_session_error',
+            failureCause: { httpStatus: status, failureReason: status === 429 ? 'rate_limit' : 'unknown' },
+            ...(status === 429 ? { usageLimit: { retryAfterMs: 7_000, quotaScope: 'unknown' } } : {}),
+          });
+          await next();
+        });
+      }
+    }
+
     const empty = engine.emptyOutcome;
     check('empty', empty && 'failure' in empty
       ? 'reports a typed failure when Factory ends without an answer'
@@ -303,6 +334,53 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
         await working();
         end({ text: CLOUD_REPLY });
         await reply(CLOUD_REPLY);
+      }
+      await next();
+    });
+
+    check('readRefusal', 'handles a definitive observation failure and accepts the next message', async ({
+      vendor, start, observe, working, stop, settled, end, reply, next, visibleOnce,
+    }) => {
+      if (engine.agentId === 'droid') vendor.refuseReading!(404);
+      await start();
+      if (engine.agentId === 'droid') {
+        // Factory can accept a new turn before its Session record can be read.
+        await observe();
+        await working();
+        vendor.refuseReading!(null);
+      }
+      await observe(); // Establish that the admitted turn and its vendor account can be read.
+      if (engine.agentId === 'droid') await visibleOnce('Factory is running this turn.');
+
+      if (engine.agentId === 'codex') {
+        vendor.quiet!();
+        expect(await settled()).toMatchObject({ status: 'failed', lastRuntimeIssue: { code: 'codex_cloud_observation_lost' } });
+      } else if (engine.agentId === 'kilo') {
+        vendor.refuseReading!(401);
+        const reads = vendor.reads!.length;
+        await observe();
+        expect(vendor.reads!.length).toBeGreaterThan(reads);
+        await working();
+        vendor.refuseReading!(null);
+        end({ text: CLOUD_REPLY });
+        await reply(CLOUD_REPLY);
+      } else {
+        vendor.refuseReading!(404);
+        if (engine.agentId === 'cursor') {
+          await expect(stop()).rejects.toMatchObject({ code: 'cursor_cloud_target_unavailable' });
+        } else {
+          await stop();
+        }
+        expect(vendor.stops).toBe(1);
+        vendor.quiet?.();
+        expect(await settled()).toMatchObject({ status: 'failed', lastRuntimeIssue: { code: 'cloud_task_gone' } });
+        vendor.refuseReading!(null);
+        if (engine.agentId === 'devin') {
+          await start();
+          vendor.refuseReading!(403);
+          expect(await settled()).toMatchObject({ status: 'failed', lastRuntimeIssue: { code: 'cloud_task_not_allowed' } });
+          vendor.refuseReading!(null);
+        }
       }
       await next();
     });
