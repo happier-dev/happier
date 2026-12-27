@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, statSync } from 'node:fs';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, rm } from 'node:fs/promises';
 import { relative, resolve as resolvePath } from 'node:path';
 
 import { reserveAvailablePort } from '../network/reserveAvailablePort';
@@ -932,6 +932,12 @@ async function startUiWebMetroSingleAttempt(params: UiWebMetroStartParams): Prom
     },
   });
 
+  const stop = async () => {
+    await proc.stop().catch(() => {});
+    // Only Metro's own cache lies here: half a gigabyte that nothing reads again.
+    await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  };
+
   let baseUrl: string;
   let lastStatusDiagnostic: UiWebHttpProbeDiagnostic | null = null;
   let lastEntryDiagnostic: UiWebHttpProbeDiagnostic | null = null;
@@ -1031,7 +1037,7 @@ async function startUiWebMetroSingleAttempt(params: UiWebMetroStartParams): Prom
     }
     readiness.signal.throwIfAborted();
   } catch (e) {
-    await proc.stop().catch(() => {});
+    await stop();
     const stdoutText = await readFile(stdoutPath, 'utf8').catch(() => '');
     const stderrText = await readFile(stderrPath, 'utf8').catch(() => '');
     const tailLimit = 8_000;
@@ -1053,8 +1059,6 @@ async function startUiWebMetroSingleAttempt(params: UiWebMetroStartParams): Prom
     mode: 'metro',
     baseUrl,
     proc,
-    stop: async () => {
-      await proc.stop().catch(() => {});
-    },
+    stop,
   };
 }

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -204,7 +204,10 @@ describe('startUiWebMetro', () => {
             expect(startOrder).toEqual(['workspace-prebuild', 'spawn']);
             expect(lastSpawnEnv?.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY).toBe(join(tmpdir(), 'metro-inventory.js'));
 
+            const metroCache = String(lastSpawnEnv?.TMPDIR);
+            expect(existsSync(metroCache)).toBe(true);
             await started.stop();
+            expect(existsSync(metroCache)).toBe(false);
         } finally {
             await rm(testDir, { recursive: true, force: true });
         }
