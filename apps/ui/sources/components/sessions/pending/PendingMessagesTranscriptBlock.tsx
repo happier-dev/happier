@@ -29,6 +29,7 @@ import { emitSessionResumeRequest } from '@/components/sessions/model/sessionRes
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { derivePendingMessagesRuntimePresentation, getPendingMaterializingKey, getPendingMessageSendPresentation, sendPendingMessageWithIntent } from './pendingMessageSendActions';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { executePendingRecovery as runPendingRecovery, type PendingRecoveryActionId } from './executePendingRecovery';
 import { resendNewSessionFirstTurn } from './resendNewSessionFirstTurn';
 import { Modal } from '@/modal';
 import { isPrimaryModifierWebMouseEvent } from '@/keyboard/runtime';
@@ -113,7 +114,6 @@ import { useSessionMessageAuthorshipScope } from '@/components/sessions/transcri
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { UserMessageBubble, userMessageBubbleAlignerStyle, userMessageBubbleContentPadding } from '@/components/sessions/transcript/UserMessageBubble';
 import type { PendingMessageWithdrawRecoveryResult } from '@/components/sessions/composer/pendingMessageComposerDocumentOwner';
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { doesUsageLimitWaitHoldMessagesV1, isPendingUsageLimitRecoveryStatus, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -518,23 +518,12 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         }
     }, [setPendingMaterializing]);
 
-    const executePendingRecovery = React.useCallback(async (
-        actionId: 'session.pending.retry' | 'session.pending.markHandled' | 'session.pending.dismiss' | 'session.pending.sendAsNew' | 'session.pending.withdraw' | 'session.pending.requeue' | 'session.pending.action.set',
+    const executePendingRecovery = React.useCallback((
+        actionId: PendingRecoveryActionId,
         message: Pick<PendingMessage, 'id' | 'localId' | 'recipient'>,
-        fields: Readonly<Record<string, unknown>> = {},
-    ) => {
-        if (!accountActorViewerScope) throw new Error('action_account_scope_changed');
-        const { serverId, accountId } = accountActorViewerScope;
-        const input = { sessionId: props.sessionId, localId: message.localId ?? message.id };
-        const result = await pendingRecoveryExecutor.execute(actionId, actionId === 'session.pending.retry' ? input : {
-            ...input, ...fields, serverId,
-            ...(message.recipient ? { targetExecutionRunId: message.recipient.runId } : {}),
-        }, { surface: 'ui', authority: 'present_user', defaultSessionId: props.sessionId, serverId, expectedAccountId: accountId });
-        if (!result.ok && !isActionApprovalDeclinedErrorCode(result.errorCode)) {
-            throw new Error(resolveActionExecutionFailureMessage(result, result.error) ?? result.error);
-        }
-        return result.ok ? result.result : null;
-    }, [accountActorViewerScope, pendingRecoveryExecutor, props.sessionId]);
+        fields?: Readonly<Record<string, unknown>>,
+    ) => runPendingRecovery({ executor: pendingRecoveryExecutor, sessionId: props.sessionId, scope: accountActorViewerScope, actionId, message, fields }),
+    [accountActorViewerScope, pendingRecoveryExecutor, props.sessionId]);
 
     const handleRemove = React.useCallback(async (message: Pick<PendingMessage, 'id' | 'localId' | 'recipient'>, primaryModifier = false) => {
         // Holding Ctrl or Cmd is the answer.
