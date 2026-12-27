@@ -1539,7 +1539,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }
 
   /** The Run fails with this error, and its Agent ends with it. */
-  private async endFailedRun(run: ExecutionRunState, error: ReturnType<typeof projectExecutionRunError>, controller?: ExecutionRunBackendController): Promise<void> {
+  private async endFailedRun(
+    run: ExecutionRunState,
+    error: ReturnType<typeof projectExecutionRunError>,
+    controller?: ExecutionRunBackendController,
+    pendingReturn?: 'caller',
+  ): Promise<void> {
     const { runId } = run;
     if (controller) controller.cancelled = true;
     const finishedAtMs = this.getNowMs();
@@ -1548,7 +1553,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         output: { status: 'failed', summary: error.message, runId, callId: run.callId, sidechainId: run.sidechainId,
           backendTarget: run.backendTarget, intent: run.intent, startedAtMs: run.startedAtMs, finishedAtMs, error },
         isError: true,
-      });
+      }, undefined, pendingReturn);
     } finally {
       if (controller) await settleExecutionRunController({ runId, controller, controllers: this.controllers });
       this.emitPublicStateUpdated(runId);
@@ -1570,12 +1575,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     releaseInput();
     controller.cancelled = true;
     await settleExecutionRunController({ runId, controller, controllers: this.controllers });
-    const reopened = await this.ensure(runId, { resume: 'if_running', reopenedForInput: localId });
+    const reopened = await this.ensure(runId, { resume: 'if_running', reopenedForInput: localId, pendingReturn: 'caller' });
     if (reopened.ok) return true;
     const left = this.runs.get(runId);
     const holder = this.controllers.get(runId);
     if (left?.status === 'running' && (!holder || holder === controller)) {
-      await this.endFailedRun(left, projectExecutionRunError(createExecutionRunCodedError(reopened.errorCode, reopened.error), { runId }));
+      await this.endFailedRun(left, projectExecutionRunError(createExecutionRunCodedError(reopened.errorCode, reopened.error), { runId }), undefined, 'caller');
     }
     // The released message is told the Run's own reason, like those that waited behind it.
     this.returnWaitingRunInputs(runId, true);
@@ -3252,9 +3257,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     },
     toolResult: { output: any; isError?: boolean; meta?: Record<string, unknown> },
     structuredMeta?: ExecutionRunStructuredMeta,
+    pendingReturn?: 'caller',
   ): Promise<void> {
     await runInExecutionRunTranscriptSecretScope(this.readRunTranscriptSecrets(runId),
-      () => this.finishRunInRunSecretScope(runId, next, toolResult, structuredMeta));
+      () => this.finishRunInRunSecretScope(runId, next, toolResult, structuredMeta, pendingReturn));
   }
 
   private async settleRunRequests(run: ExecutionRunState, controller: ExecutionRunController | undefined): Promise<void> {
@@ -3292,6 +3298,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     },
     toolResult: { output: any; isError?: boolean; meta?: Record<string, unknown> },
     structuredMeta?: ExecutionRunStructuredMeta,
+    pendingReturn?: 'caller',
   ): Promise<void> {
     let terminalTransitionClaimed = false;
     try {
@@ -3349,6 +3356,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       this.emitPublicStateUpdated(runId);
       const completedRun = this.runs.get(runId);
       if (terminalTransitionClaimed && completedRun && completedRun.status !== 'running') {
+        if (pendingReturn !== 'caller' && completedRun.runClass === 'long_lived'
+          && completedRun.sessionId === this.sessionInteractionHost?.session.sessionId) {
+          this.returnWaitingRunInputs(runId);
+        }
         void this.emitLifecycleHookEvent({
           eventId: 'executionRun.completed',
           runId,
@@ -4713,6 +4724,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       startEnvironment?: RunStartEnvironmentV1;
       /** The waiting message whose refusal opens this Run again. */
       reopenedForInput?: string;
+      /** Pending-driven Ensure already owns returning waiting input if the Run ends. */
+      pendingReturn?: 'caller';
       admittedRun?: ExecutionRunState;
       resolveAccountSettingsSnapshot?: ExecutionRunRuntimeCreateOptions['resolveAccountSettingsSnapshot'];
       causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
@@ -4756,7 +4769,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         runs: this.runs,
         controllers: this.controllers,
         budgetRegistry: this.budgetRegistry,
-        finishRun: this.finishRun.bind(this),
+        finishRun: (id, next, result) => this.finishRun(id, next, result, undefined, params.pendingReturn),
         createRuntime: runtimeSnapshot.createRuntime,
         sendAcp: this.sendAcp,
         parentProvider: this.parentProvider,
@@ -4792,11 +4805,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
    * pending-version update. The Run registry is the only classification
    * authority: absence or a transient resume failure leaves the rows queued.
    *
+   * A return scheduled by this host uses its own Run state and skips ordinary-input recovery.
    * `returnLostClaims` also gives back what the Home handed out but this host never received. Only a Run whose
    * whole life was in this process may ask for it: after a restart the Agent may have taken such a message.
    */
   async reconcilePendingExecutionRunTarget(runId: string, options?: Readonly<{ returnLostClaims?: boolean }>): Promise<void> {
-    await this.recoverRetainedRun(runId);
+    const returningWaitingInputs = options !== undefined;
+    if (!returningWaitingInputs) await this.recoverRetainedRun(runId);
     const leaving = this.controllers.get(runId);
     if (leaving?.cancelled && this.runs.get(runId)?.status === 'running') {
       await leaving.terminalPromise;
@@ -4833,13 +4848,15 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           || (controller.runtimeId !== null && !controller.boundedInput)));
       }
       // Lifecycle owns ordinary-input admission as well as retained recovery.
-      // Live interaction remains independent of retention and transcript IO.
-      if (resolveExecutionRunLifecycle(run, controller ?? null, 'input').projection.state === 'unavailable') return true;
-      if (!controller) return false;
-      return controller.cancelled
-        || controller.kind !== 'backend'
+      // A scheduled return can outlive the occurrence that ended.
+      if (returningWaitingInputs && run.status === 'running') return false;
+      const inputController = returningWaitingInputs ? null : controller ?? null;
+      if (resolveExecutionRunLifecycle(run, inputController, 'input').projection.state === 'unavailable') return true;
+      if (!inputController) return false;
+      return inputController.cancelled
+        || inputController.kind !== 'backend'
         // Lazy runtime capabilities are unknown until this occurrence is provisioned.
-        || (controller.runtimeId !== null && controller.backend.interaction == null);
+        || (inputController.runtimeId !== null && inputController.backend.interaction == null);
     };
 
     const pendingRun = this.runs.get(runId);
@@ -4864,6 +4881,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const run = this.runs.get(runId);
     if (
       !shouldBlock
+      && !returningWaitingInputs
       && run
       && run.sessionId === host.sessionId
       // A starting one-shot Run has no Agent yet; its own start attaches the queue.
@@ -4872,7 +4890,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     ) {
       // Recheck input admission inside Ensure after its asynchronous preparation.
       // Only an explicit caller may recover a terminal checkpoint.
-      const ensureResult = await this.ensure(runId, { resume: 'if_running' });
+      const ensureResult = await this.ensure(runId, { resume: 'if_running', pendingReturn: 'caller' });
       // The existing backend ensure owner may positively prove that this
       // retained occurrence cannot resume. Guard that result with the same Run
       // object and the absence of a controller so a concurrent/superseding

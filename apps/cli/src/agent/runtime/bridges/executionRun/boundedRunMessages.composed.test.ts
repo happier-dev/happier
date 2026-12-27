@@ -38,6 +38,7 @@ async function withHandedOffTask(
         ioMode?: 'request_response' | 'streaming';
         /** The Provider connection and model the Run is started with, as the daemon prepares them. */
         provider?: Readonly<{ connectionId: string; modelId: string }>;
+        beforeNativeOpen?: () => Promise<void>;
         scheduleAcceptance?: Parameters<typeof createNativeSessionBoundary>[1]; onSteerRefused?: () => void;
         transcriptSaveFault?: NonNullable<Parameters<typeof withAdmittedSessionRun>[0]>['transcriptSaveFault'];
         /** The Agent takes the message at once and answers the command only when this settles. */
@@ -81,6 +82,7 @@ async function withHandedOffTask(
             if (!bridge) throw new Error('Expected the attached Session Run owner');
             const native = createNativeSessionBoundary(undefined, options.scheduleAcceptance);
             fixture.nativeOpen.mockImplementation(async request => {
+                if (options.beforeNativeOpen) await options.beforeNativeOpen();
                 const runtime = await native.open(request);
                 return options.onSteerRefused || options.answerLate ? { ...runtime, async send(input) {
                     if (input.delivery.kind !== 'steer' || !options.onSteerRefused) {
@@ -124,9 +126,11 @@ async function withHandedOffTask(
                     readRun: () => bridge.getPublic(runId),
                     waitForEnd: async () => { await bridge.waitForTerminal(runId); },
                 };
-                if (options.kept && !options.first) await task.send('Tidy the release notes.');
-                await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
-                if (options.kept && !options.first) await task.accepted('Tidy the release notes.');
+                if (!options.beforeNativeOpen) {
+                    if (options.kept && !options.first) await task.send('Tidy the release notes.');
+                    await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
+                    if (options.kept && !options.first) await task.accepted('Tidy the release notes.');
+                }
                 await run(task);
             } finally {
                 unsubscribe();
@@ -917,13 +921,45 @@ it('offers no message box for a task that owes one fixed answer, and refuses a m
     });
 });
 
-it('refuses messages still waiting when the person stops the task', { timeout: 90_000 }, async () => {
-    await withHandedOffTask({}, async task => {
-        await task.send('never read');
-        expect(await task.rows()).toMatchObject([{ deliveryStatus: { status: 'queued' } }]);
-        await task.fixture.bridge!.stop(task.runId);
-        await vi.waitFor(async () => expect(await task.rows()).toMatchObject([{ localId: 'never read',
-            deliveryStatus: { status: 'blocked', reason: 'session_input_target_unavailable' } }]), { timeout: 10_000 });
+it.each([
+    { kept: false, end: 'Stop', status: 'cancelled' },
+    { kept: true, end: 'Stop', status: 'cancelled' },
+    { kept: true, end: 'process exit', status: 'failed' },
+])('gives back waiting messages when a Run ends ($end, kept: $kept)', { timeout: 90_000 }, async ({ kept, end, status }) => {
+    await withHandedOffTask({ kept }, async task => {
+        if (end === 'process exit') {
+            await task.accepted(task.native.inputs[0]!.inputIds[0]!);
+            expect(task.readRun()).toMatchObject({ turnInFlight: true });
+        }
+        const messages = ['Check the links', 'Check the spelling'];
+        for (const message of messages) await task.send(message);
+        expect(await task.rows()).toMatchObject(messages.map(localId => ({ localId, deliveryStatus: { status: 'queued' } })));
+        if (end === 'Stop') await task.fixture.bridge!.stop(task.runId);
+        else task.native.end({ cause: 'processExited', retryable: true, diagnostic: { code: 'native_process_exited', severity: 'error' } });
+        await task.waitForEnd();
+        expect(task.readRun()).toMatchObject({ status });
+        await vi.waitFor(async () => expect(await task.rows()).toMatchObject(messages.map(localId => ({ localId,
+            deliveryStatus: { status: 'blocked', reason: 'session_input_target_unavailable' } }))), { timeout: 10_000 });
         expect(task.native.inputs).toHaveLength(1);
+    });
+});
+
+it('gives back waiting messages when Stop ends a kept Run during Agent startup', { timeout: 90_000 }, async () => {
+    const opening = Promise.withResolvers<void>();
+    const opened = Promise.withResolvers<void>();
+    await withHandedOffTask({ kept: true, beforeNativeOpen: () => { opening.resolve(); return opened.promise; } }, async task => {
+        try {
+            await opening.promise;
+            const messages = ['Check the links', 'Check the spelling'];
+            for (const message of messages) await task.send(message);
+            expect(await task.rows()).toMatchObject(messages.map(localId => ({ localId, deliveryStatus: { status: 'queued' } })));
+            await task.fixture.bridge!.stop(task.runId);
+            expect(task.readRun()).toMatchObject({ status: 'cancelled' });
+            await vi.waitFor(async () => expect(await task.rows()).toMatchObject(messages.map(localId => ({ localId,
+                deliveryStatus: { status: 'blocked', reason: 'session_input_target_unavailable' } }))), { timeout: 10_000 });
+            expect(task.native.inputs).toHaveLength(0);
+        } finally {
+            opened.resolve();
+        }
     });
 });
