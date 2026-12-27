@@ -209,6 +209,7 @@ describe(`Home Action transcript follow through real HTTP, RPC, Socket.IO and ${
             audienceReads: number; sqlStatements: number; accessKeyReads: number;
             sessionReads: number; inputAdmissions: number; http: number } | undefined;
         let baselineRead: (() => void) | undefined;
+        let retainedFollowAttached: (() => void) | undefined;
         let receivedRunner!: (socket: Socket) => void;
         const runnerSocket = new Promise<Socket>(resolve => { receivedRunner = resolve; });
         app.addHook('onRequest', async request => {
@@ -284,7 +285,11 @@ describe(`Home Action transcript follow through real HTTP, RPC, Socket.IO and ${
             targetBaseUrl: upstream, delayRequestMs: () => httpRoundTripDelayMs,
         }) : null;
         const endpoint = network?.baseUrl ?? upstream;
-        const registry = createSessionTranscriptFollowLeaseRegistry({ idleTtlMs: 600_000 });
+        const leases = createSessionTranscriptFollowLeaseRegistry({ idleTtlMs: 600_000 });
+        const registry = { ...leases, suspendIdleExpiry: (identity: Parameters<typeof leases.suspendIdleExpiry>[0]) => {
+            retainedFollowAttached?.();
+            return leases.suspendIdleExpiry(identity);
+        } };
         const store = createServerBackedSessionTranscriptStore({ token, sessionId: session.id, ...contentContext });
         const observedStore = { ...store,
             readAfter: async (input?: unknown) => {
@@ -434,12 +439,17 @@ describe(`Home Action transcript follow through real HTTP, RPC, Socket.IO and ${
                         .toMatchObject({ ok: true, didMaterialize: true });
                     admittedStepPolicyEvaluations += policyEvaluationCount() - beforeMaterialize;
                 }
-                const baseline = new Promise<void>(resolve => { baselineRead = resolve; });
+                // The first follow reads the transcript once to attach. A retained one holds every change
+                // since its last answer, so it waits without asking the Home again (40f9ee7cedf).
+                const baseline = new Promise<void>(resolve => {
+                    if (index === 1) baselineRead = resolve;
+                    else retainedFollowAttached = resolve;
+                });
                 for (const key of Object.keys(stamps)) delete stamps[key];
                 const response = follow(cursor);
                 // Observe completion or admission failure directly; never poll readiness.
                 await Promise.race([baseline, response.then(() => {
-                    throw new Error('Home follow returned before a transcript baseline was read');
+                    throw new Error('Home follow returned before it waited for a change');
                 })]);
                 const baselinePages = pages.length;
                 if (measureSocketFlow && index === 2) {
@@ -624,7 +634,7 @@ describe(`Home Action transcript follow through real HTTP, RPC, Socket.IO and ${
                     if (provider === 'sqlite' && httpRoundTripDelayMs === 0 && !measureTransfer) {
                         expect(flowAuthorizations).toBe(flowRpc);
                         expect(inputAdmissions.mock.calls).toHaveLength(index === 1 ? 1 : 0);
-                        expect(pages.slice(pagesBefore, baselinePages)).toHaveLength(1);
+                        expect(pages.slice(pagesBefore, baselinePages)).toHaveLength(index === 1 ? 1 : 0);
                         expect(pages.slice(baselinePages)).toHaveLength(items.length);
                         expect(flowMessagePushes).toBe(items.length * observerConnections);
                         expect(flowSql.statements,
