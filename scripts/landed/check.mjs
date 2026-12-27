@@ -47,7 +47,6 @@ export const LARGE = [...APPS, ['packages/tests']]; // each group has a loop of 
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
 const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
-const ARGUMENT = 100_000; // characters for the tests of one run: Linux takes at most 128 KB in one argument
 const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes
 
 /** Runs a shell command and returns its output, also when it fails. The two streams come mixed, but only in whole lines. */
@@ -182,7 +181,6 @@ export function diagnostics(output, folder) {
 
 const SOURCE = /\.[cm]?[jt]sx?$/u;
 const TEST = /\.(?:test|spec)\.[cm]?tsx?$/u;
-const legacyTestWait = ({ reason }) => reason === 'wait for the next rounds';
 const STACK_TEST = /^apps\/stack\/(?:scripts|tests)\/.*\.test\.mjs$/u;
 const NODE_TEST = /^(?:apps\/stack\/(?:scripts|tests)\/|scripts\/).*\.test\.mjs$/u;
 const TEXT = /\.(?:md|txt|css|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|mp[34]|wav)$/u;
@@ -319,6 +317,8 @@ function importLines(sha) {
     const [, file, text] = /^[^:]+:([^:]+):(.*)$/u.exec(line) ?? [];
     if (SOURCE.test(file)) texts.set(file, `${texts.get(file) ?? ''}${text}\n`);
   }
+  // A part of a text keeps the whole one in memory, here 270 MB for every commit a loop still holds.
+  for (const [file, text] of texts) texts.set(file, Buffer.from(text).toString());
   return file => texts.get(file) ?? '';
 }
 
@@ -412,8 +412,7 @@ async function each(items, minutes) {
 
 const ENTRY_LOADS = 'apps/stack/scripts/perf/entry-load.mjs';
 /** Whether every start file still loads. What made one fail is looked for since it last loaded. */
-async function entryLoads({ entry, sha, tell, read }) {
-  const { code, reports, reason } = await launch(sha, '.', `node ${ENTRY_LOADS}`);
+function startsLoad({ entry, sha, tell, read }, { code, reports, reason }) {
   const failures = new Map();
   const loaded = entry.loaded ??= {};
   const seen = new Set(reports.map(({ graph }) => `start file ${graph}`));
@@ -424,49 +423,48 @@ async function entryLoads({ entry, sha, tell, read }) {
   }
   const whole = code === 0 || code === 1 && failures.size > 0 && !/Entry loads incomplete/u.test(reason);
   entry.starts = whole ? undefined : `whether every start file loads: ${reason}`;
+  entry.startsSeen = sha;
   if (whole && !failures.size) entry.startsLoaded = { sha, at: Date.now(), count: reports.length };
-  tell({ events: compare(entry, { failures, keep: (_, key) => !seen.has(key) }, sha, 'tests', read) });
+  tell({ events: compare(entry, { failures, keep: (_, key) => !seen.has(key) }, sha, 'tests', read), now: [] });
 }
 
-/** Runs edited test files, with another attempt for red or interrupted files. */
-export async function tests({ entry, sha, tell }) {
-  // Older state recorded all test files, including files the follower never selected.
-  if ('files' in entry) { delete entry.files; delete entry.notes; }
-  for (const [file, gap] of Object.entries(entry.open ?? {})) {
-    if (legacyTestWait(gap)) delete entry.open[file];
-    if (gap.reason === 'requires the Node test runner') gap.next = 'round';
-  }
-  const retry = Object.entries(entry.open ?? {}).filter(([, { next }]) => next === 'round' || next === 'revision').map(([file]) => file);
-  const failed = Object.entries(entry.failures).flatMap(([key, { file }]) => !key.startsWith('start file ') && (TEST.test(file) || NODE_TEST.test(file)) ? [file] : []);
-  if (entry.sha === sha && !retry.length && !failed.length) return;
+/** Runs edited test files, the last landed first, then red and interrupted ones again. What a round has no room for waits in
+ *  `entry.open`, so a restart loses only what was running. `quick` takes the ordinary tests only, or only the others. */
+export async function tests({ entry, sha, tell, quick }) {
   if (!entry.sha) {
     Object.assign(entry, { sha, notRun: ['tests: not run yet, they start with the next change'] });
     return tell();
   }
   const started = Date.now();
-  const listed = revision => lines(git('ls-tree', '-r', '--name-only', revision, 'apps', 'packages', 'scripts')).filter(path => SOURCE.test(path));
-  const known = new Set(listed(sha));
-  let imports;
-  const read = file => (imports ??= importLines(sha))(file);
-  if (entry.sha !== sha && known.has(ENTRY_LOADS)) {
-    tell({ now: ['the start files'] });
-    await entryLoads({ entry, sha, tell, read });
+  const listed = revision => new Set(lines(git('ls-tree', '-r', '--name-only', revision, 'apps', 'packages', 'scripts')).filter(path => SOURCE.test(path)));
+  const known = listed(sha);
+  const read = file => revisionOf(sha).text(file);
+  const isTest = file => TEST.test(file) || NODE_TEST.test(file);
+  entry.open ??= {};
+  entry.ran ??= {};
+  entry.notRun ??= [];
+  const taken = new Map();
+  // One that landed again while it ran keeps its turn.
+  const same = file => !taken.has(file) || entry.open[file]?.since === taken.get(file);
+  const leave = (group, reason, next) => { for (const file of group) if (same(file)) entry.open[file] = { ...entry.open[file], reason, next, tried: Date.now() }; };
+  const waits = file => ['round', 'revision'].includes(entry.open[file]?.next);
+  const moved = entry.sha !== sha;
+  if (moved) {
+    entry.notRun = entry.notRun.filter(line => !line.startsWith('tests: '));
+    const changed = [...new Set(lines(git('log', '--no-merges', '--no-renames', '--name-only', '--format=', `${entry.sha}..${sha}`)))].filter(file => isTest(file) && known.has(file));
+    const before = changed.length ? listed(entry.sha) : undefined;
+    // A failure is somebody's only when the same file ran before, or did not exist.
+    for (const [i, file] of changed.entries()) entry.open[file] = { from: waits(file) ? entry.open[file].from : entry.ran[file] ?? (before.has(file) ? null : entry.sha), reason: 'waits for its turn', next: 'round', since: Date.now() - i };
+    if (!changed.length) entry.notRun.push('tests: no tests ran at this commit');
+    entry.sha = entry.at = sha;
   }
-  const changed = lines(git('diff', '--no-renames', '--name-only', entry.sha, sha)).filter(file => TEST.test(file) || NODE_TEST.test(file));
-  const due = [...new Set([...retry, ...changed, ...failed])].filter(file => known.has(file));
-  const open = entry.open = Object.fromEntries(Object.entries(entry.open ?? {}).filter(([file]) => known.has(file)));
-  const leave = (group, reason, next) => { for (const file of group) open[file] = { reason, next }; };
+  for (const list of [entry.open, entry.ran]) for (const file of Object.keys(list)) if (!known.has(file)) delete list[file];
+  const removed = compare(entry, { failures: new Map(), keep: (failure, key) => key.startsWith('start file ') || known.has(failure.file) }, sha, 'tests', read);
+  if (moved || removed.length) tell({ events: removed });
   const integrationNode = file => NODE_TEST.test(file) && isIntegrationTestFile(file);
-  const chosen = due.filter(file => !integrationNode(file));
-  leave(due.filter(integrationNode), 'needs the Node integration runner', 'change');
-  Object.assign(entry, { at: sha, notes: [], notRun: [], ran: Object.fromEntries(Object.entries(entry.ran ?? {}).filter(([file]) => known.has(file))) });
-  const keep = (failure, key) => key.startsWith('start file ') || known.has(failure.file);
-  const removed = compare(entry, { failures: new Map(), keep }, sha, 'tests', read);
-  if (removed.length) tell({ events: removed });
-  if (!chosen.length) entry.notRun.push('tests: no tests ran at this commit');
-  // A failure is somebody's only when the same file ran before, or did not exist.
-  let before;
-  const from = file => entry.ran[file] ?? ((before ??= new Set(listed(entry.sha))).has(file) ? null : entry.sha);
+  const waiting = Object.keys(entry.open).filter(waits);
+  leave(waiting.filter(integrationNode), 'needs the Node integration runner', 'change');
+  const failed = Object.entries(entry.failures).flatMap(([key, { file }]) => !key.startsWith('start file ') && isTest(file) ? [file] : []);
   const ran = new Set();
   // The usual setup leaves integration tests out. A package names the setups for them, one after the other, in its own script.
   const named = new Map();
@@ -476,7 +474,7 @@ export async function tests({ entry, sha, tell }) {
   };
   const testPackage = 'packages/tests';
   const testManifest = `${testPackage}/package.json`;
-  const testScripts = chosen.some(file => packageOf(file) === testPackage) && git('ls-tree', sha, '--', testManifest)
+  const testScripts = git('ls-tree', sha, '--', testManifest)
     ? JSON.parse(git('show', `${sha}:${testManifest}`)).scripts : {};
   const configuredSuites = [
     [/^suites\/core-e2e\/.*\.slow\.e2e\.test\.ts$/u, 'core:slow', 'slow'],
@@ -495,12 +493,18 @@ export async function tests({ entry, sha, tell }) {
     }
     return 'usual';
   };
+  const ordinary = kind => kind === 'usual' || kind === 'node';
+  const mine = [...new Set([...waiting, ...failed])].filter(file => !integrationNode(file) && (quick === undefined || quick === ordinary(kindOf(file))));
+  const [never, again] = [mine.filter(file => entry.open[file]?.since && !entry.open[file].tried), mine.filter(file => !entry.open[file]?.since || entry.open[file].tried)];
+  const [fresh, repeated] = quick === false ? [10, 5] : [160, 60];
+  const chosen = [...never.sort((a, b) => entry.open[b].since - entry.open[a].since).slice(0, fresh), ...again.sort((a, b) => (entry.open[a]?.tried ?? 0) - (entry.open[b]?.tried ?? 0)).slice(0, repeated)];
+  for (const file of chosen) taken.set(file, entry.open[file]?.since);
   const folderOf = file => NODE_TEST.test(file) && !STACK_TEST.test(file) ? '.' : packageOf(file);
   const groups = [...Map.groupBy(chosen, file => `${folderOf(file)} ${kindOf(file)}`).values()].flatMap(all => {
     const folder = folderOf(all[0]);
     const kind = kindOf(all[0]);
     const setups = kind === 'integration' ? setupsOf(folder) : configuredSuites.find(suite => suite.kind === kind)?.setups ?? [known.has(`${folder}/vitest.config.ts`) ? 'vitest.config.ts' : posix.relative(folder, 'vitest.config.ts')];
-    const size = kind === 'usual' || kind === 'node' ? TESTS_AT_ONCE : kind === 'slow' ? 1 : INTEGRATION_AT_ONCE;
+    const size = ordinary(kind) ? TESTS_AT_ONCE : kind === 'slow' ? 1 : INTEGRATION_AT_ONCE;
     return Array.from({ length: Math.ceil(all.length / size) }, (_, i) => ({ folder, kind, setups, setup: 0, group: all.slice(i * size, (i + 1) * size) }));
   });
   const command = ({ folder, group, setups, setup, kind }) => {
@@ -526,6 +530,7 @@ export async function tests({ entry, sha, tell }) {
       const strays = strayErrors(output);
       const belongsTo = (stray, file) => `/${stray.file}`.endsWith(`/${posix.relative(folder, file)}`);
       const unassigned = strays.filter(stray => !group.some(file => belongsTo(stray, file)));
+      entry.notRun = entry.notRun.filter(line => !line.startsWith(`tests of ${folder}: `));
       if (unassigned.length) entry.notRun.push(`tests of ${folder}: ${unassigned.map(({ text }) => cause(text)).join(' | ')}`);
       const healthy = code === 0 || kind === 'node' && code === 1 && report.numFailedTests > 0 || suites.some(suite => suite.status === 'failed') || strays.length > 0;
       // What failed did fail. Nothing else is known, not even that an earlier failure is gone.
@@ -538,44 +543,44 @@ export async function tests({ entry, sha, tell }) {
         if (!suite) { leftOut.push(file); continue; }
         for (const { status, fullName } of suite.assertionResults) if (!['passed', 'failed'].includes(status)) skipped.add(`${file} ${fullName}`);
         if (suite.status !== 'failed' && noneRan(suite.assertionResults.map(({ status }) => status))) { leave([file], 'skipped, no test of it ran', 'change'); continue; }
+        const from = entry.ran[file] ?? entry.open[file]?.from ?? null;
         if (!lost) {
           seen.add(file);
-          delete open[file];
-          if (suite.assertionResults.some(({ status }) => !['passed', 'failed'].includes(status))) leave([file], 'ran in part, some of its cases did not run', 'part');
+          if (suite.assertionResults.every(({ status }) => ['passed', 'failed'].includes(status))) { if (same(file)) delete entry.open[file]; }
+          else leave([file], 'ran in part, some of its cases did not run', 'part');
         }
         const outside = [...suite.message ? [suite.message] : [], ...strays.filter(stray => belongsTo(stray, file)).map(({ text }) => text)];
         if (outside.length || !red.length && suite.status === 'failed') red.push({ fullName: suite.assertionResults.length ? 'outside its tests' : 'does not load', failureMessages: [outside.map(cause).join(' | ')] });
         for (const { fullName, failureMessages } of red) {
-          failures.set(`${file} ${fullName}`, { file, from: from(file), text: `${file}: ${fullName}: ${cause(failureMessages?.[0] ?? '')}` });
+          failures.set(`${file} ${fullName}`, { file, from, text: `${file}: ${fullName}: ${cause(failureMessages?.[0] ?? '')}` });
         }
       }
     }
-    if (leftOut.length && setups[setup + 1]) groups.push({ folder, kind, setups, setup: setup + 1, group: leftOut });
+    const next = leftOut.length && setups[setup + 1] && { folder, kind, setups, setup: setup + 1, group: leftOut };
     if (kind === 'node') leave(leftOut, `Node did not finish these files: ${cause(reason)}`, 'round');
     else leave(leftOut, 'the configuration leaves it out', 'change');
     const events = compare(entry, { failures, keep: ({ file }, key) => !seen.has(file) || skipped.has(key) || key.startsWith('start file ') }, sha, 'tests', read);
     for (const file of seen) { ran.add(file); entry.ran[file] = sha; }
     tell({ events, now: [] });
+    return next;
   };
-  // Those that only name their test files share a run, as many as fit in its argument.
-  const argument = all => quote(JSON.stringify(all.map(one => [one.folder, command(one)])));
-  const runs = [];
-  for (const one of groups.filter(({ kind }) => kind === 'usual' || kind === 'node')) {
-    if (runs.length && argument([...runs.at(-1), one]).length <= ARGUMENT) runs.at(-1).push(one);
-    else runs.push([one]);
-  }
-  for (const together of runs) {
-    const { begun, reason } = await launchAll(sha, `--tests ${argument(together)}`, { onStart: i => tell({ now: [together[i].folder] }), onEnd: (i, run) => finish(together[i], run) });
-    for (const { group } of together.slice(begun)) leave(group, `the run ended before them: ${reason}`, 'round');
-  }
-  for (const one of groups) { // a group whose first setup leaves files out adds another
-    if (one.kind === 'usual' || one.kind === 'node') continue;
-    tell({ now: [one.folder] });
-    finish(one, await (one.kind === 'database'
+  // Ordinary tests share a run, behind the question whether the start files load. Each other group has its own place.
+  const together = groups.filter(({ kind }) => ordinary(kind)).map(one => [one.folder, command(one), run => finish(one, run), one.group]);
+  if (quick !== false && entry.startsSeen !== sha && known.has(ENTRY_LOADS)) together.unshift(['.', `node ${ENTRY_LOADS}`, run => startsLoad({ entry, sha, tell, read }, run), []]);
+  const shared = async () => {
+    if (!together.length) return;
+    const argument = quote(JSON.stringify(together.map(([folder, command]) => [folder, command])));
+    const { begun, reason } = await launchAll(sha, `--tests ${argument}`, { onStart: i => tell({ now: [together[i][0]] }), onEnd: (i, run) => together[i][2](run) });
+    for (const [, , , group] of together.slice(begun)) leave(group, `the run ended before them: ${reason}`, 'round');
+  };
+  const alone = async one => { // what its first setup leaves out goes to the next one
+    for (; one; one = finish(one, await (one.kind === 'database'
       ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${one.group.map(file => `--contract-file ${quote(posix.relative(one.folder, file))}`).join(' ')}`, { minutes: 45, options: '--required-tools=docker' })
-      : launch(sha, one.folder, command(one), { minutes: 45 })));
-  }
-  Object.assign(entry, { sha, notes: [`${ran.size} test files ran`, `${Math.round((Date.now() - started) / 1000)} s with waiting for a worker`] });
+      : launch(sha, one.folder, command(one), { minutes: 45 })))) tell({ now: [one.folder] });
+  };
+  await Promise.all([shared(), ...groups.filter(({ kind }) => !ordinary(kind)).map(alone)]);
+  if (!chosen.length) return;
+  entry.notes = [`${ran.size} test files ran`, `${Math.round((Date.now() - started) / 1000)} s with waiting for a worker`];
   tell();
 }
 
@@ -756,7 +761,9 @@ export function render(state, { running = {}, landing, note, restart }) {
     const own = [...entry?.stopped ? [`${name}: ${entry.stopped}`] : [], ...entry?.starts ? [entry.starts] : [], ...entry?.notRun ?? []];
     gaps.push(own);
     if (!entry?.sha) { out.push(`- **${name}**: not run yet`); continue; }
-    const open = Object.entries(entry.open ?? {}).filter(([, gap]) => !legacyTestWait(gap));
+    const open = Object.entries(entry.open ?? {}).filter(([, { reason }]) => reason !== 'waits for its turn');
+    const turn = Object.keys(entry.open ?? {}).length - open.length;
+    if (turn) own.push(`tests: ${turn} edited test files wait for their turn, the last landed comes first`);
     for (const [group, files] of Map.groupBy(open, ([file, { reason }]) => `tests of ${packageOf(file)}: ${reason}`)) {
       const names = files.map(([file]) => posix.relative(packageOf(file), file));
       own.push(`${group}: ${names.join(', ')}`);
@@ -770,7 +777,7 @@ export function render(state, { running = {}, landing, note, restart }) {
     const parts = apart(name, entry, newest);
     // A round's files count only once the follower has seen them arrive.
     const missing = name === 'generated' && entry.landed !== entry.sha && (entry.notLanded ?? `what was out of date at ${entry.sha.slice(0, 11)} is not on v0.3 yet`);
-    out.push(`- **${name}**: ${missing ? 'NOT LANDED, ' : ''}${own.length ? 'NOT COMPLETE' : count ? parts.length ? 'NOT GREEN' : `${count} failures` : missing ? 'made' : 'green'} at ${newest.slice(0, 11)}${name === 'types' ? `, which is ${entry.source ?? 'a commit of v0.3'} with its generated files: what landed after that is not in here` : ''}${entry.notes?.length && !(name === 'tests' && 'files' in entry) ? ` (${entry.notes.join(', ')})` : ''}`);
+    out.push(`- **${name}**: ${missing ? 'NOT LANDED, ' : ''}${own.length ? 'NOT COMPLETE' : count ? parts.length ? 'NOT GREEN' : `${count} failures` : missing ? 'made' : 'green'} at ${newest.slice(0, 11)}${name === 'types' ? `, which is ${entry.source ?? 'a commit of v0.3'} with its generated files: what landed after that is not in here` : ''}${entry.notes?.length ? ` (${entry.notes.join(', ')})` : ''}`);
     out.push(...parts.map(part => `  - ${part}`));
     // Nothing else looks at these files, so what is wrong with them stays here until it is repaired.
     if (name === 'generated') out.push(...[missing, ...Object.values(entry.failures).map(({ text }) => text)].filter(Boolean).map(text => `  - ${text.slice(0, 1500)}`));
@@ -910,7 +917,7 @@ async function follow(folder) {
       await new Promise(next => setTimeout(next, Math.max(5_000, MINUTE - (Date.now() - started))));
     }
   };
-  const loops = { generated: () => remote('generated'), tests: () => local('tests', tests, () => git('rev-parse', NEWEST).trim()),
+  const loops = { generated: () => remote('generated'), tests: () => Promise.all([true, false].map(quick => local('tests', options => tests({ ...options, quick }), () => git('rev-parse', NEWEST).trim(), quick ? 'tests' : 'tests that need more'))),
     // One group that waits long for a place holds up no other.
     types: () => Promise.all([...LARGE, undefined].map(large => local('types', options => types({ ...options, large }), () => {
       const sha = git('ls-remote', '--exit-code', 'origin', CURRENT).split(MARK)[0];

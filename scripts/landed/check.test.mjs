@@ -655,16 +655,45 @@ test('ordinary tests of several packages share one run', async t => {
   assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n');
 });
 
-test('more files than fit on one command line go in several runs', async t => {
-  const { write, commit, tests } = await repositoryWithTests(t);
-  write('packages/a/vitest.config.ts', 'export default { test: { passWithNoTests: true } };\n');
-  // Linux takes at most 128 KB in one argument.
-  const files = Array.from({ length: 40 }, (_, i) => `packages/a/src/${`${'long'.repeat(50)}/`.repeat(17)}${i}.test.ts`);
-  for (const file of files) write(file, "import { it } from 'vitest';\nit('is there', () => {});\n");
+test('a round takes the last landed files first, the others keep their turn through a restart', async t => {
+  const { entry, write, commit, tests } = await repositoryWithTests(t);
+  const add = (name, count) => { for (let i = 0; i < count; i += 1) write(`packages/a/src/${name}${i}.test.ts`, "import { it } from 'vitest';\nit('is there', () => {});\n"); };
+  add('early', 165);
   commit('test: add many', 'TWO');
-  const { ran, page } = await tests();
-  assert.doesNotMatch(page, /E2BIG/);
-  assert.equal(Object.keys(ran).length, files.length);
+  add('late', 3);
+  commit('test: add three', 'THREE');
+  const first = await tests();
+  const late = [0, 1, 2].map(i => `packages/a/src/late${i}.test.ts`);
+  assert.ok(late.every(file => first.ran[file] === first.sha), 'the last landing is not behind the others');
+  assert.equal(Object.keys(first.ran).length, 160);
+  assert.match(first.page, /not run: tests: 8 edited test files wait for their turn/u);
+  // What a restart reads is what the follower wrote.
+  const kept = JSON.parse(JSON.stringify(entry));
+  for (const key of Object.keys(entry)) delete entry[key];
+  Object.assign(entry, kept);
+  assert.equal(Object.keys((await tests()).ran).length, 168);
+});
+
+test('the slow tests have a loop of their own, and a file that lands again while it runs keeps its turn', async t => {
+  const { repo, entry, write, commit, file, tests } = await repositoryWithTests(t);
+  write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { 'test:integration:local': 'vitest run -c one.config.ts' } }));
+  write('packages/a/one.config.ts', "export default { test: { include: ['src/slow.*'] } };\n");
+  file('one', "it('is one', () => expect(value).toBe(1));");
+  file('slow.integration', "it('is slow', () => expect(value).toBe(1));");
+  commit('test: add an ordinary and a slow one', 'TWO');
+  const { tests: round } = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
+  const sha = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  await round({ entry, sha: sha(), tell: () => {}, quick: true });
+  assert.deepEqual(Object.keys(entry.ran), ['packages/a/src/one.test.ts']);
+  const old = sha();
+  file('slow.integration', "it('is slow', () => expect(value).toBe(2));");
+  commit('test: change the slow one', 'THREE');
+  const running = round({ entry, sha: old, tell: () => {}, quick: false });
+  await round({ entry, sha: sha(), tell: () => {}, quick: true });
+  await running;
+  assert.equal(entry.open['packages/a/src/slow.integration.test.ts'].next, 'round');
+  const { failures } = await tests();
+  assert.deepEqual(Object.keys(failures), ['packages/a/src/slow.integration.test.ts is slow']);
 });
 
 test('runs edited tests and retries red and interrupted files without a new landing', async t => {
@@ -673,15 +702,12 @@ test('runs edited tests and retries red and interrupted files without a new land
   commit('test: add untouched', 'TWO');
   const first = await tests();
   assert.equal(first.ran['packages/a/src/untouched.test.ts'], first.sha);
-  entry.files = { all: 999, never: 998 };
-  entry.open['packages/a/src/untouched.test.ts'] = { reason: 'wait for the next rounds', next: 'round' };
   write('packages/a/src/value.ts', 'export const value = 2;');
   file('red', "it('is red', () => expect(value).toBe(1));");
   commit('test: change the shared input and one test', 'THREE');
   const red = await tests();
   assert.deepEqual(Object.keys(red.failures), ['packages/a/src/red.test.ts is red']);
   assert.equal(red.ran['packages/a/src/untouched.test.ts'], first.sha);
-  assert.doesNotMatch(red.page, /never run:|of 999/u);
 
   const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
   write('apps/stack/bin/hstack-exec', '#!/bin/sh\nexit 124\n');
@@ -849,9 +875,8 @@ test('says apart what was read at this commit, what at an older one and what nev
   const types = render({ types: { sha: 'new', packages: { 'packages/a': { sha: 'new' }, 'packages/b': { sha: 'old1' }, 'packages/c': { sha: 'old1' }, 'packages/d': { sha: 'old2' }, 'packages/e': {} },
     failures: { a: error('packages/a/x.ts', 'packages/a'), b: error('packages/b/x.ts', 'packages/b'), c: error('packages/b/y.ts', 'packages/c') } } }, { restart: 'R' });
   assert.match(types, /types\*\*: NOT COMPLETE at new[^\n]*\n  - at this commit: 1 of 5 packages read, 1 errors\n  - at older commits: 3 packages, 1 errors \(old1: 2 packages, 1 errors; old2: 1 packages, 0 errors\)\n  - never read: 1 packages \(packages\/e\)\n/u);
-  const tests = render({ tests: { sha: 'before', at: 'new', startsLoaded: { sha: 'before', count: 13 }, files: 10, ran: { 'packages/a/x.test.ts': 'new', 'packages/a/y.test.ts': 'before' }, failures: { x: error('packages/a/y.test.ts'), z: error('packages/a/y.test.ts') },
-    open: { 'packages/a/z.test.ts': { reason: 'wait for the next rounds', next: 'round', at: Date.now() - 5 * 3_600_000 } } } }, { restart: 'R' });
-  assert.doesNotMatch(tests, /start files|never run:|wait for the next rounds/u);
+  const tests = render({ tests: { sha: 'before', at: 'new', startsLoaded: { sha: 'before', count: 13 }, ran: { 'packages/a/x.test.ts': 'new', 'packages/a/y.test.ts': 'before' }, failures: { x: error('packages/a/y.test.ts'), z: error('packages/a/y.test.ts') } } }, { restart: 'R' });
+  assert.doesNotMatch(tests, /start files|never run:/u);
   assert.match(tests, /tests\*\*: NOT GREEN at new[^\n]*\n  - at this commit: 1 test files run, 0 errors\n  - at older commits: 1 test files, 2 errors \(before: 1 test files, 2 errors\)\n/u);
 });
 
