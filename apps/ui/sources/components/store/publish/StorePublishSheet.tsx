@@ -402,7 +402,8 @@ export function StorePublishSheet(
   </ListPresentationProvider> : null;
   const content = isStoreArtifactPayload(payload) || isStoreExactDocumentPayload(payload) || payload.kind === 'asset' ? (
     <View style={styles.section} testID="store.publish.content">
-      {payload.kind === 'designTemplate' ? null : <View style={styles.asideHead}>
+      {/* A file's contents open under their own name below, so only an Asset pack's gallery needs the title. */}
+      {payload.kind === 'designTemplate' || (toFile && payload.kind !== 'asset') ? null : <View style={styles.asideHead}>
         <Text variant="label" emphasis="semiBold">{t(`${wording}.contentTitle`)}</Text>
         {publicDraft ? <Text variant="meta" style={styles.quiet}>
           {t('capabilities.store.community.publish.contentHint')}

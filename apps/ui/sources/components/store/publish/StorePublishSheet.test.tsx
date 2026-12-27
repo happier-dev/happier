@@ -131,14 +131,14 @@ describe('Publish to Store', () => {
     });
     if (!payload) throw new Error('Expected a portable Workflow bundle');
     expect(payload.members?.[0]?.definition.defaults.agentTarget).toBeUndefined();
-    const { screen, posts } = await open(() => Response.json({ slug: 'line-icons', version: '1' }, { status: 201 }),
+    const { screen, posts } = await open(() => Response.json({ error: 'invalid_payload' }, { status: 400 }),
       undefined, 'Public Creator', { registryKind: 'workflow', payload });
     try {
       expect(screen.getTextContent()).toContain(t('capabilities.store.community.listing.workflowNeedsMoreThanCopy'));
       expect(posts).toHaveLength(0);
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
       await screen.pressByTestIdAsync('store.publish.primary');
-      await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.failure')).not.toBeNull());
       expect(posts).toHaveLength(1);
     } finally {
       await screen.unmount();
@@ -423,6 +423,20 @@ describe('Publish to Store', () => {
       expect(screen.findByTestId('store.payload.exact.text')).not.toBeNull();
       expect(screen.getTextContent()).toContain('Ping ops@acme.test before shipping');
       expect(screen.getTextContent()).toContain('Morning timer');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('names what a catalog file contains once', async () => {
+    const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
+    const payload = freezeRegistryWorkflowV1({ version: '7', definition: { version: 1, inputs: [], defaults: {},
+      blocks: [{ kind: 'wait', id: 'ship', document: { text: 'Ping before shipping', references: [], attachments: [] } }] } });
+    const { screen } = await open(() => Response.json({ error: 'not_found' }, { status: 404 }), undefined, null,
+      { registryKind: 'workflow', payload: payload!, removed: [] }, undefined, []);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('store.payload.exact')).not.toBeNull());
+      expect(screen.getTextContent().split(t('capabilities.store.community.publish.file.contentTitle'))).toHaveLength(2);
     } finally {
       await screen.unmount();
     }
