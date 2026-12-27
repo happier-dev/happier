@@ -420,6 +420,47 @@ it.each(['plain', 'e2ee'] as const)('names shared model Agents before their rost
     }
 });
 
+it('gives two Agents of the same kind and model the same distinct names in the thread, To and the Agents panel', async () => {
+    const { serverId, fixture, client, roster, setRoster } = await prepareDiscussionHome();
+    const route = '/v1/discussions/committed-thread';
+    const text = (value: string) => ({ v: 1 as const, parts: [{ t: 'text' as const, text: value }] });
+    expect((await client.create({ creationLocalId: 'twins', messageLocalId: 'root', title: 'Twins', content: text('Which one?') })).kind).toBe('succeeded');
+    // The Home lists places by id; the Agent that joined first keeps the plain name.
+    const twins = [['later', 2, 'shared-model 2'], ['sooner', 1, 'shared-model']] as const;
+    for (const [id] of twins) {
+        expect((await client.post({ discussionId: 'committed-thread', localId: id, content: text(id) })).kind).toBe('succeeded');
+        fixture.messages.at(-1)!.producerV1 = DiscussionProducerV1Schema.parse({ v: 1, kind: 'agent', sessionId: `twin-${id}` });
+        homes.answer(serverId, `GET /v2/sessions/twin-${id}`, { status: 404, body: { error: 'Session not found' } });
+    }
+    homes.answer(serverId, `GET ${route}`, { body: { discussion: {
+        ...fixture.stored()!.discussion, participantSessionIds: twins.map(([id]) => `twin-${id}`),
+    } } });
+    setRoster(DiscussionParticipantsListResponseV1Schema.parse({ ...roster, participants: twins.map(([id, createdAt]) => ({
+        participant: { kind: 'model', participantSlotId: `slot-${id}` },
+        display: { agentIdentity: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, modelId: 'shared-model' },
+        sessionId: `twin-${id}`, answerPolicy: 'when_addressed', createdAt,
+    })) }));
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null} authenticatedDisplay>
+        <AppPaneProvider><DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }}
+            active standaloneSurface /></AppPaneProvider>
+    </InjectedAuthProvider>);
+    try {
+        await vi.waitFor(() => twins.forEach(([id, , name], index) => {
+            expect(screen.findHostByTestId(`session-discussion-message-actor-committed-${index + 2}`)?.props.children).toBe(name);
+            expect(screen.root.findByType(DiscussionComposer).props.recipients?.targets
+                .find((target: { id: string }) => target.id === `session:twin-${id}`)).toMatchObject({ label: name });
+        }));
+        await screen.pressByTestIdAsync('discussion-participants-toggle');
+        await vi.waitFor(() => {
+            const panel = screen.findByTestId('discussion-participants-panel');
+            for (const [, , name] of twins) expect(panel?.findAllByProps({ children: name }).length).toBeGreaterThan(0);
+        });
+    } finally {
+        await screen.unmount();
+    }
+});
+
 it('settles the roster after reopening a Discussion with its Agents panel through a membership change', async () => {
     const { serverId, scope, fixture, client, roster } = await prepareDiscussionHome();
     const discussionId = 'committed-thread';

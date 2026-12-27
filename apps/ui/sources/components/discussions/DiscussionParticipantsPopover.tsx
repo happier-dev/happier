@@ -1,4 +1,4 @@
-import { discussionParticipantSessionId, resolveDiscussionParticipantPresentation } from './discussionParticipantPresentation';
+import { discussionParticipantSessionId, resolveDiscussionParticipantPresentation, resolveDiscussionParticipantPresentations } from './discussionParticipantPresentation';
 import { useShareGrantRowPresentation } from '@/components/sharing/sharePresentationHost';
 import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -645,10 +645,11 @@ function useDiscussionRosterAgentSections(
     const machineById = machines.length > 0
       ? new Map(machines.map((entry) => [entry.id, entry]))
       : null;
+    const presentations = resolveDiscussionParticipantPresentations(roster.participants, props.serverId, agentTitles, isSessionVisible);
     roster.participants.forEach((participant, index) => {
       const testID = `discussion-agent-participant-${index}`;
       const sessionId = agentSessions[index]?.sessionId || null;
-      const presentation = resolveDiscussionParticipantPresentation(participant, props.serverId, agentTitles[index] ?? null, isSessionVisible);
+      const presentation = presentations[index]!;
       const { label, details, privateSession } = presentation;
       const policy = answerPolicyLabel(participant.answerPolicy);
       if ('sessionId' in participant) {

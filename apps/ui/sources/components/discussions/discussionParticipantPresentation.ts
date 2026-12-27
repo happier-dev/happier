@@ -44,3 +44,19 @@ export function resolveDiscussionParticipantPresentation(
         agentId: display?.agentId ?? null, machineId: display?.machineId ?? null, serverId, privateSession,
     };
 }
+
+/** The roster as this viewer reads it: Agents with the same name and Agent are numbered by who joined first. */
+export function resolveDiscussionParticipantPresentations(
+    participants: readonly RosterParticipant[],
+    serverId: string,
+    sessionTitles: readonly (string | null | undefined)[],
+    isSessionVisible: SessionRecordingVisibility,
+) {
+    const presentations = participants.map((participant, index) =>
+        resolveDiscussionParticipantPresentation(participant, serverId, sessionTitles[index] ?? null, isSessionVisible));
+    return presentations.map((presentation, index) => {
+        const earlier = presentations.filter((other, at) => other.label === presentation.label && other.agentId === presentation.agentId
+            && (participants[at]!.createdAt - participants[index]!.createdAt || at - index) < 0).length;
+        return earlier === 0 ? presentation : { ...presentation, label: `${presentation.label} ${earlier + 1}` };
+    });
+}

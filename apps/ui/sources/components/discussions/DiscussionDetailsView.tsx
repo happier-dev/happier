@@ -166,7 +166,7 @@ import { useDiscussionParticipantProfiles } from './useDiscussionParticipantProf
 import { joinList } from '@/utils/text/joinList';
 import { formatAccountDisplayName, resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { useDiscussionParticipantManagement } from './useDiscussionParticipantManagement';
-import { discussionParticipantSessionId, resolveDiscussionParticipantPresentation } from './discussionParticipantPresentation';
+import { discussionParticipantSessionId, resolveDiscussionParticipantPresentations } from './discussionParticipantPresentation';
 import { isSelectableDiscussionMessage, prepareDiscussionSelectionHandoff, projectWorkflowRunPublishedAnswerIds } from '@/components/discussions/prepareDiscussionSelectionHandoff';
 import { sendDiscussionSelectionToSession } from '@/components/discussions/sendDiscussionSelectionToSession';
 import { DiscussionComposer } from '@/components/discussions/DiscussionComposer';
@@ -987,12 +987,12 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const rosterSessionAgentIds = useSessionDisplayNameProjections(rosterSessionAddresses, readVisibleAgentId);
     const rosterPresentations = React.useMemo(() => {
         const titles = new Map(rosterSessionAddresses.map(({ sessionId }, index) => [sessionId, rosterSessionTitles[index] ?? null]));
-        const presentations = new Map<string, ReturnType<typeof resolveDiscussionParticipantPresentation>>();
-        for (const row of roster?.participants ?? []) {
-            const sessionId = discussionParticipantSessionId(row);
-            if (sessionId) presentations.set(sessionId, resolveDiscussionParticipantPresentation(
-                row, props.scope.serverId, titles.get(sessionId) ?? null, isSessionVisible));
-        }
+        const participants = roster?.participants ?? [];
+        const presentations = new Map(resolveDiscussionParticipantPresentations(participants, props.scope.serverId,
+            participants.map(row => titles.get(discussionParticipantSessionId(row) ?? '')), isSessionVisible).flatMap((presentation, index) => {
+            const sessionId = discussionParticipantSessionId(participants[index]!);
+            return sessionId ? [[sessionId, presentation] as const] : [];
+        }));
         // Two Agents on the same model share a name; their Agent tells them apart.
         const names = [...presentations.values()].map(({ label }) => label);
         for (const [sessionId, row] of presentations) {
