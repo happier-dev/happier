@@ -167,6 +167,8 @@ function describeAccountServiceEntryOutcome(result: AccountServiceEntryOutcome):
             return RestrictedMachineRecoveryKeySignInError.message;
         case 'key_required':
             return 'That account needs its account key to sign in on this computer. You can still connect directly to a Home.';
+        case 'account-not-found':
+            return 'No account on that sign-in service uses this account key. Check the key, or connect directly to a Home.';
         case 'update_required':
             return 'This Happier version cannot complete sign-in with that service. Update Happier, or connect directly to a Home.';
         case 'identity_mismatch':
@@ -1050,6 +1052,7 @@ export async function handleSetupCommand(
             || result.kind === 'home_unavailable'
             || result.kind === RestrictedMachineRecoveryKeySignInError.code
             || result.kind === 'key_required'
+            || result.kind === 'account-not-found'
             || result.kind === 'update_required'
             || result.kind === 'identity_mismatch'
             || result.kind === 'destination_mismatch'

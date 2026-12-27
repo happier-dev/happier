@@ -125,6 +125,19 @@ describe('happier auth service', () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it('says that no account uses the entered key', async () => {
+    const output = captureLog();
+    await handleAuthServiceCommand(['use', 'https://service.example'], undefined, {
+      createSession: () => sessionOwner(),
+      runSetupEntry: async () => ({ kind: 'account-not-found' }),
+      isInteractiveTerminal: () => true,
+      promptInput: async () => 'k',
+    });
+
+    expect(output.mock.calls.flat().join('\n')).toContain('uses this account key');
+    expect(process.exitCode).toBe(1);
+  });
+
   it('drops only this CLI\'s service credential on logout', async () => {
     const output = captureLog();
     const logout = vi.fn(async () => {});

@@ -2486,6 +2486,49 @@ describe('CLI named-account key login accepts the displayed recovery-key form', 
     expect(await readStoredCredentials()).toMatchObject({ token: installedToken, encryption: null });
   });
 
+  it.each([undefined, 'sign_in'] as const)('says that no Account uses the entered key and saves no sign-in (stopAfter=%s)', async (stopAfter) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-unknown-key-'));
+    roots.push(happyHomeDir);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
+    fetchServerFeaturesSnapshotMock.mockResolvedValue(readyAccountServiceFeatures(accountService));
+    authenticateCliAccountServiceMock.mockImplementation(async (input: unknown) =>
+      await authenticateCliAccountServiceActual.fn!(
+        input as Parameters<NonNullable<typeof authenticateCliAccountServiceActual.fn>>[0],
+      ));
+    vi.stubGlobal('fetch', vi.fn(async (urlInput: string | URL | Request, init?: RequestInit) => {
+      const url = String(urlInput);
+      if (url.endsWith('/v1/auth/account-directory/challenge')) {
+        return Response.json({
+          challengeId: 'challenge_unknown_key', nonce: 'bm9uY2U',
+          audience: { origin: accountService.canonicalServerUrl, serverIdentityId: accountService.serverIdentityId },
+          issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        });
+      }
+      if (url.endsWith('/v1/auth/account-directory')) {
+        const proof = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        if (proof.proofSuite !== 'ed25519') return Response.json({ error: 'Invalid signature' }, { status: 401 });
+        return proof.requireExistingAccount
+          ? Response.json({ error: 'account-not-found' }, { status: 401 })
+          : Response.json({ token: 'new-empty-account-token' });
+      }
+      if (url.endsWith('/v1/account-directory/me')) return Response.json(directoryAccountSummary());
+      if (url.endsWith('/v1/account-directory/homes')) {
+        return Response.json({ v: 1, homes: [], preferredHomeServerIdentityId: null });
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    await expect(runCliAccountServiceSetupEntry({
+      endpoint: accountService.endpoint,
+      promptInputFn: async () => 'k',
+      promptSecretInputFn: async () => 'AAAQE-AYEAU-DAOCA-JBIFQ-YDIOB-4IBCE-QTCQK-RMFYY-DENBW-HA5DY-PQ',
+      timeoutMs: 10_000,
+      ...(stopAfter ? { stopAfter } : {}),
+    })).resolves.toEqual({ kind: 'account-not-found' });
+    await expect(createCliAccountServiceSessionOwner({ happyHomeDir }).readCredential(accountService)).resolves.toBeNull();
+  });
+
   it('authenticates a displayed dashed recovery key through the real parser and real auth owner', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-dashed-key-'));
     roots.push(happyHomeDir);

@@ -706,7 +706,7 @@ export async function runCliAccountServiceSetupEntry(
       const outcome = typeof auth.error === 'object' && auth.error !== null && 'outcome' in auth.error
         ? (auth.error as { outcome?: unknown }).outcome
         : null;
-      if (outcome === RestrictedMachineRecoveryKeySignInError.code || outcome === 'key_required') return { kind: outcome };
+      if (outcome === RestrictedMachineRecoveryKeySignInError.code || outcome === 'key_required' || outcome === 'account-not-found') return { kind: outcome };
       if (outcome === 'update_required') return { kind: 'update_required' };
       if (outcome === 'account_service_unavailable') return { kind: 'account_service_unavailable' };
       if (outcome === 'identity_mismatch') return { kind: 'identity_mismatch' };

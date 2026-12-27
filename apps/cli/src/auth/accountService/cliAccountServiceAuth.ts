@@ -38,7 +38,7 @@ export type CliAccountServiceAuthOutcome =
       credential: CliAccountServiceRestrictedCredential;
       recoveryKey?: Uint8Array;
     }>
-  | Readonly<{ kind: 'key_required' | 'update_required' | 'account_service_unavailable' | 'cancelled' | 'timed_out' | 'identity_mismatch' | 'destination_mismatch' | typeof RestrictedMachineRecoveryKeySignInError.code | 'failed' }>;
+  | Readonly<{ kind: 'key_required' | 'account-not-found' | 'update_required' | 'account_service_unavailable' | 'cancelled' | 'timed_out' | 'identity_mismatch' | 'destination_mismatch' | typeof RestrictedMachineRecoveryKeySignInError.code | 'failed' }>;
 
 type CallbackBinding = Readonly<{
   pending: string;
@@ -217,7 +217,7 @@ export async function authenticateCliAccountService(
     });
   const keyedCredential = async (
     token: string,
-    acquireContentKeys: () => ReturnType<typeof deriveDirectoryContentKeys> | ReturnType<typeof recoverDirectoryContentKeys>,
+    acquireContentKeys: () => ReturnType<typeof deriveDirectoryContentKeys> | ReturnType<typeof recoverDirectoryContentKeys> | null,
   ): Promise<CliAccountServiceRestrictedCredential | null> => {
     const account = AccountDirectoryMeResponseV1Schema.parse(await readJson(await request(ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, {
       headers: { Authorization: `Bearer ${token}` }, signal: input.signal,
@@ -266,7 +266,7 @@ export async function authenticateCliAccountService(
         }
         input.signal?.throwIfAborted();
         const proof = await signCliRecoveryChallenge({ key, locator, legacySigningKey: keyPair?.secretKey, proofSuite,
-          credentialKind: 'account_directory', challenge: { ...issue.data, ...(rotatedKey ? { requireExistingAccount: true } : {}) } });
+          credentialKind: 'account_directory', challenge: { ...issue.data, ...(bootstrap ? {} : { requireExistingAccount: true }) } });
         input.signal?.throwIfAborted();
         const response = await request('/v1/auth/account-directory', {
           method: 'POST',
@@ -288,6 +288,12 @@ export async function authenticateCliAccountService(
           }
         }
         if (attempt.kind !== 'response') return attempt;
+        if (attempt.response.status === 401) {
+          const failure: unknown = await attempt.response.clone().json().catch(() => null);
+          if (typeof failure === 'object' && failure !== null && 'error' in failure && failure.error === 'account-not-found') {
+            return { kind: 'account-not-found' };
+          }
+        }
         authPayload = await readJson(attempt.response);
       } finally {
         keyPair?.secretKey.fill(0);
@@ -424,9 +430,13 @@ export async function authenticateCliAccountService(
     }
     const finalized = ExternalOAuthFinalizeAuthSuccessResponseSchema.safeParse(await finalizeResponse.json());
     if (!finalized.success) return { kind: 'key_required' };
-    const { token } = finalized.data;
-    const credential = recoveryKey ? await keyedCredential(token, () => deriveDirectoryContentKeys(recoveryKey)) : { token };
-    return credential ? { kind: 'authenticated', credential, ...(recoveryKey ? { recoveryKey } : {}) } : { kind: 'failed' };
+    const { token, accountCreated } = finalized.data;
+    // The key made above belongs only to an Account this sign-in created. An existing Account keeps its own key.
+    const createdKey = accountCreated ? recoveryKey : null;
+    const credential = recoveryKey
+      ? await keyedCredential(token, () => createdKey && deriveDirectoryContentKeys(createdKey))
+      : { token };
+    return credential ? { kind: 'authenticated', credential, ...(createdKey ? { recoveryKey: createdKey } : {}) } : { kind: 'key_required' };
   } catch (error) {
     return mapError(error);
   }

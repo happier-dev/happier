@@ -65,6 +65,14 @@ function directoryAccount(accountId = 'directory-e2ee', encryptionMode: 'plain' 
   return { v: 1, accountId, encryptionMode, displayName: null, avatar: null, linkedAuthenticationMethods: [] };
 }
 
+function keyChallenge(challengeId: string) {
+  return {
+    challengeId, nonce: 'bm9uY2U',
+    audience: { origin: selection.canonicalServerUrl, serverIdentityId: selection.serverIdentityId },
+    issuedAt: new Date(0).toISOString(), expiresAt: new Date(60_000).toISOString(),
+  };
+}
+
 describe('CLI Account Service recovery-key representation', () => {
   it('accepts canonical display and raw forms without lossy cleanup', () => {
     const bytes = Uint8Array.from({ length: 32 }, (_, index) => index);
@@ -341,6 +349,7 @@ describe('CLI Account Service authentication', () => {
       },
       recoveryKey: generatedRecoveryKey,
     });
+    expect(proof).not.toHaveProperty('requireExistingAccount');
     // The Home makes an encrypted Account only with the content key the new key itself vouches for.
     const contentPublicKey = decodeBase64(proof.contentPublicKey ?? '');
     expect(contentPublicKey).toEqual(tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(generatedRecoveryKey)).publicKey);
@@ -427,7 +436,7 @@ describe('CLI Account Service authentication', () => {
         locator, challenge, continuation: operation.digest,
       });
       expect(tweetnacl.sign.detached.verify(transcript, decodeBase64(proof.signature), locator)).toBe(true);
-      return new Response(JSON.stringify({ success: true, token: 'keyed-directory-token' }), { status: 200 });
+      return new Response(JSON.stringify({ success: true, token: 'keyed-directory-token', accountCreated: true }), { status: 200 });
     });
     const recoveryKey = new Uint8Array(32).fill(11);
 
@@ -459,6 +468,95 @@ describe('CLI Account Service authentication', () => {
       },
       recoveryKey,
     });
+  });
+
+  async function continueWithGitHub(input: Readonly<{
+    action: 'login' | 'provision';
+    encryptionMode: 'plain' | 'e2ee';
+    finalize: () => Response;
+  }>) {
+    const paths: string[] = [];
+    const outcome = await authenticateCliAccountService({
+      service: selection,
+      method: { kind: 'provider', providerId: 'github', action: input.action, mode: 'keyed' },
+    }, {
+      randomBytes: () => new Uint8Array(32).fill(11),
+      request: async (path) => {
+        paths.push(path);
+        if (path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) return Response.json(directoryAccount('directory-github', input.encryptionMode));
+        if (path === '/v1/auth/challenge') return Response.json(keyChallenge('github-challenge'));
+        return input.finalize();
+      },
+      runBrowserCallback: async ({ expected }) => ({ pending: 'pending_github', ...expected }),
+    });
+    return { outcome, paths };
+  }
+
+  it.each(['login', 'provision'] as const)('keeps the new key away from an Account that already exists (%s)', async (action) => {
+    const finalize = () => Response.json({ success: true, token: 'existing-directory-token' });
+
+    expect((await continueWithGitHub({ action, encryptionMode: 'plain', finalize })).outcome)
+      .toEqual({ kind: 'authenticated', credential: { token: 'existing-directory-token' } });
+    expect((await continueWithGitHub({ action, encryptionMode: 'e2ee', finalize })).outcome)
+      .toEqual({ kind: 'key_required' });
+  });
+
+  it('gives a person who creates a Plain Account with a provider their key', async () => {
+    const { outcome } = await continueWithGitHub({ action: 'provision', encryptionMode: 'plain',
+      finalize: () => Response.json({ success: true, token: 'new-directory-token', accountCreated: true }) });
+
+    expect(outcome).toEqual({ kind: 'authenticated', credential: { token: 'new-directory-token' },
+      recoveryKey: new Uint8Array(32).fill(11) });
+  });
+
+  // Services from before `accountCreated` also can't check this proof: they refuse before they create an Account.
+  it('shows no key when an older Account Service refuses the proof of a new Account', async () => {
+    const { outcome, paths } = await continueWithGitHub({ action: 'provision', encryptionMode: 'e2ee',
+      finalize: () => Response.json({ error: 'invalid-signature' }, { status: 400 }) });
+
+    expect(outcome).toEqual({ kind: 'account_service_unavailable' });
+    expect(paths).not.toContain(ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1);
+  });
+
+  it('asks only for an existing Account with an entered key and says when there is none', async () => {
+    const key = new Uint8Array(32).fill(7);
+    const locator = tweetnacl.sign.keyPair.fromSeed(key).publicKey;
+    const proofs: Array<Record<string, unknown>> = [];
+    const paths: string[] = [];
+    const outcome = await authenticateCliAccountService({ service: selection, method: { kind: 'key', action: 'login', mode: 'keyed' }, key }, {
+      request: async (path, init) => {
+        paths.push(path);
+        if (path.endsWith('/challenge')) return Response.json(keyChallenge('entered-key-challenge'));
+        const proof: Record<string, unknown> = JSON.parse(String(init?.body));
+        proofs.push(proof);
+        // The service has no newer signing key for an unknown Account, so only the older proof verifies.
+        return Response.json({ error: proof.proofSuite === 'ed25519' ? 'account-not-found' : 'Invalid signature' }, { status: 401 });
+      },
+    });
+
+    expect(outcome).toEqual({ kind: 'account-not-found' });
+    expect(proofs).toMatchObject([
+      { proofSuite: 'ml-dsa-65', requireExistingAccount: true },
+      { proofSuite: 'ed25519', requireExistingAccount: true },
+    ]);
+    // The wish is signed too, or the service would refuse the proof.
+    const transcript = createKeyChallengeProofSigningInputV3({ proofSuite: 'ed25519', purpose: 'account_directory',
+      credentialKind: 'account_directory', locator, challenge: { ...keyChallenge('entered-key-challenge'), requireExistingAccount: true } });
+    expect(tweetnacl.sign.detached.verify(transcript, decodeBase64(String(proofs[1]?.signature)), locator)).toBe(true);
+    expect(paths).not.toContain(ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1);
+  });
+
+  it.each([
+    [400, { error: 'Bad Request' }],
+    [401, { error: 'Invalid signature' }],
+  ] as const)('does not sign in with an entered key when an older Account Service answers %s', async (status, body) => {
+    await expect(authenticateCliAccountService({
+      service: selection, method: { kind: 'key', action: 'login', mode: 'keyed' }, key: new Uint8Array(32).fill(7),
+    }, {
+      request: async (path) => path.endsWith('/challenge')
+        ? Response.json(keyChallenge('older-service-challenge'))
+        : Response.json(body, { status }),
+    })).resolves.toEqual({ kind: 'account_service_unavailable' });
   });
 
   it('does not finalize a provider callback whose exact destination binding changed', async () => {

@@ -67,6 +67,7 @@ export type CliAccountServiceHomeEntryOutcome =
       retry?: () => Promise<CliAccountServiceHomeEntryOutcome>;
     }>
   | Readonly<{ kind: 'key_required' }>
+  | Readonly<{ kind: 'account-not-found' }>
   | Readonly<{ kind: typeof import('@/auth/assertRecoveryKeySignInAllowed').RestrictedMachineRecoveryKeySignInError.code }>
   | Readonly<{ kind: 'update_required' }>
   | Readonly<{ kind: 'account_service_unavailable' }>

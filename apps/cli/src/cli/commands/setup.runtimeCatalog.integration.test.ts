@@ -1144,6 +1144,7 @@ function withoutAgentCliPathOverrides(): () => void {
 
   it.each([
     ['key_required', 'account key'],
+    ['account-not-found', 'uses this account key'],
     ['update_required', 'cannot complete sign-in'],
     ['identity_mismatch', 'different identity'],
     ['destination_mismatch', 'different destination'],
