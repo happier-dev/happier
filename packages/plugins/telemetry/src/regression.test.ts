@@ -174,7 +174,12 @@ describe('retained regression Actions', () => {
         } finally { await host.dispose(); }
     });
 
-    it.each(['clean', 'regression'] as const)('retries the Sentry side of %s settlement after a sibling conflicts', async comparison => {
+    it.each([
+        ['clean', 'ready_for_review'],
+        ['regression', 'ready_for_review'],
+        ['clean', 'completed'],
+        ['regression', 'completed'],
+    ] as const)('retries the Sentry side of %s settlement after a sibling conflicts with a %s Task', async (comparison, initialState) => {
         const prRef = { url: 'https://github.com/journey/app/pull/53' };
         const target = comparison === 'clean' ? 'completed' : 'unstarted';
         const issueStatus = comparison === 'clean' ? 'resolved' : 'unresolved';
@@ -186,9 +191,10 @@ describe('retained regression Actions', () => {
             }, facts: [] },
         } });
         const handoff: { sentryIssueId: string; prRef: typeof prRef; deployTo: { environmentId: string; projectSourceId: string };
-            deploymentId?: string } = { sentryIssueId: '53', prRef, deployTo: { environmentId: 'env', projectSourceId: 'source' } };
+            deploymentId?: string; mergeCommitSha?: string } = { sentryIssueId: '53', prRef, deployTo: { environmentId: 'env', projectSourceId: 'source' } };
         let stale = { id: 'stale', ownerAccountId: 'owner', version: 7, state: 'ready_for_review', handoff };
-        let healthy = { ...stale, id: 'healthy' };
+        let healthy = { ...stale, id: 'healthy', state: initialState as string,
+            handoff: initialState === 'completed' ? { ...handoff, mergeCommitSha: 'a'.repeat(40) } : handoff };
         let sentryAttempts = 0;
         const execute = async (id: string | { pluginId: string; localId: string }, input: unknown) => {
             if (id === 'tasks.internal.list') {
@@ -199,9 +205,9 @@ describe('retained regression Actions', () => {
                     stale = { ...stale, state: 'in_progress', version: 8 };
                     return { status: 'refused', reason: 'task_version_conflict' };
                 }
-                expect(healthy.state).toBe('ready_for_review');
+                expect(healthy.state).toBe(initialState);
                 expect(input).toMatchObject({ taskId: 'healthy', expectedVersion: 7, state: target });
-                healthy = { ...healthy, state: target, version: 8, handoff: { ...handoff, deploymentId: 'live' } };
+                healthy = { ...healthy, state: target, version: 8, handoff: { ...healthy.handoff, deploymentId: 'live' } };
                 return { status: 'applied', todo: healthy };
             }
             if (typeof id !== 'string') {

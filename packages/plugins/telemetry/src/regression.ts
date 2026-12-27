@@ -85,9 +85,11 @@ export const telemetryRegressionActions = {
                 return tasks.todos;
             }
             const tasks = await listTasks('ready_for_review');
+            const completed = await listTasks('completed');
+            tasks.push(...completed.filter(({ handoff }) => handoff?.mergeCommitSha && !handoff.deploymentId));
 
             const targetState = comparison === 'clean' ? 'completed' : 'unstarted';
-            const movedTasks = await listTasks(targetState);
+            const movedTasks = targetState === 'completed' ? completed : await listTasks(targetState);
             const claim = { kind: 'deployment' as const, deploymentId, comparison };
             function linkedIncident(task: (typeof tasks)[number]) {
                 const handoff = task.handoff;
