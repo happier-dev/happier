@@ -119,7 +119,41 @@ async function mountWindowTabs(source = true, bodySessionId = 'session', full = 
     return { execute, read: () => state, bodyId };
 }
 
+/** The same Actions as the full window itself runs them: its own layout is the local one. */
+async function mountInsideFullWindow() {
+    await mountWindowTabs(true, 'session', true, false);
+    const scope = { serverId: 'home', accountId: 'account' };
+    const target = (id: string) => ({ kind: 'session' as const, params: { id, ...scope } });
+    let state = createWorkspaceState({ id: 'body', target: target('session'), pinned: true, preview: false });
+    for (const id of ['second', 'third']) state = reduceWorkspaceState(state, { type: 'openTab', groupId: 'group:1',
+        tab: { id, target: target(`${id}-session`), pinned: true, preview: false } });
+    const save = () => workspaceLayoutsState.set(workspaceLayoutScopeKey({ ...scope, windowId: 'window' }), serializeWorkspaceLayout(state));
+    save();
+    const dispatch = (action: WorkspaceAction) => { state = reduceWorkspaceState(state, action); save(); };
+    const navigation = createWorkspaceNavigationAdapter({ getState: () => state, getCatalog: () => [], dispatch,
+        transport: { commit: () => {} }, createId: () => 'replacement', onChange: () => {} });
+    const execute = createWorkspaceActionAdapter({ getState: () => state, navigation, readCanvas: () => null, createId: () => 'replacement',
+        owner: { ...scope, layoutId: 'window' },
+        appWindows: { scope, readLayouts: () => getDesktopAppWindowWorkspaceLayouts(scope), readPresentations: getDesktopAppWindowTabPresentations,
+            readWindows: () => getDesktopAppWindows(scope), activateWindow: windowId => focusDesktopAppWindow(windowId, scope),
+            activateTab: focusDesktopAppWindowTab, returnTab: returnDesktopAppWindowTab, closeTab: closeDesktopAppWindowTab } });
+    native.invoke.mockClear();
+    return { execute, group: () => state.groups['group:1'], address: (tabId: string) => ({ kind: 'workspaceTab' as const, ...scope, layoutId: 'window', tabId }) };
+}
+
 describe('workspace Actions for native window presentation', () => {
+    it.each(['tab id', 'address'] as const)('activates, moves and closes a full window’s own tab itself, by %s', async by => {
+        const inside = await mountInsideFullWindow();
+        const tab = (tabId: string) => by === 'address' ? { address: inside.address(tabId) } : { tabId };
+        const context = { surface: 'agent' as const, authority: 'account_automation' as const, actionRequestId: 'own-tab' };
+        expect(await inside.execute('workspace.tabs.activate', tab('body'), context)).toEqual({ ok: true });
+        expect(inside.group().activeTabId).toBe('body');
+        expect(await inside.execute('workspace.tabs.move', { ...tab('third'), targetGroupId: 'group:1', beforeTabId: 'body' }, context)).toEqual({ ok: true });
+        expect(inside.group().tabIds).toEqual(['third', 'body', 'second']);
+        expect(await inside.execute('workspace.tabs.close', tab('second'), context)).toMatchObject({ ok: true });
+        expect(inside.group().tabIds).toEqual(['third', 'body']);
+        expect(native.invoke.mock.calls.map(([command]) => command).filter(command => command.startsWith('desktop_window_') || command.startsWith('desktop_app_window_'))).toEqual([]);
+    });
     it('closes a full window tab through its guard while retaining the full shell', async () => {
         const owner = await mountWindowTabs(false, 'session', true, false);
         const context = { surface: 'agent' as const, authority: 'account_automation' as const, actionRequestId: 'close-full-tab' };

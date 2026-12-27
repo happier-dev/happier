@@ -358,8 +358,9 @@ export function createWorkspaceActionAdapter(input: Readonly<{
         const placed = windows.readPresentations().some(candidate => candidate.tabId === tabId
             && candidate.serverId === address.serverId && candidate.accountId === address.accountId
             && candidate.layoutId === address.layoutId);
-        if (local && !tab?.presentation && !shown?.presentation && !placed) return null;
-        if (!explicit && !tab?.presentation && !shown?.presentation && !placed) return null;
+        // The window list names a full window's own layout too; a tab in this layout is elsewhere only once moved out.
+        const elsewhere = placed || (tab ? tab.presentation : shown?.presentation) !== undefined;
+        if ((local || !explicit) && !elsewhere) return null;
         if (request.actionId === 'workspace.tabs.move' && local && !state.groups[request.data.targetGroupId]) {
             return Promise.resolve(workspaceActionFailure('workspace_group_not_found'));
         }
