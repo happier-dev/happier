@@ -1282,6 +1282,8 @@ describe('workflow Session step executor', () => {
     { name: 'reviewed detach', approvalProfileId: null, review: 'approve' },
     { name: 'reviewed change', approvalProfileId: 'builtin:full-trust', review: 'approve' },
     { name: 'reviewed parent covers Agent install before Workflow birth', approvalProfileId: 'builtin:full-trust', review: 'approve', readiness: 'install' },
+    { name: 'inline Workflow start already approved the Session profile', approvalProfileId: STORED_APPROVAL_PROFILE.id,
+      review: 'none', inlineStart: true },
     { name: 'same selection', approvalProfileId: 'builtin:full-trust', review: 'none' },
     { name: 'omitted selection', approvalProfileId: undefined, review: 'none' },
     { name: 'No folder Workflow birth uses a managed directory', approvalProfileId: undefined, review: 'none',
@@ -1460,6 +1462,7 @@ describe('workflow Session step executor', () => {
     setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network', settings,
       rawSettings: {}, settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: Date.now(),
       ...(artifactProfiles ? { approvalProfileCatalog: [] } : {}),
+      ...('inlineStart' in testCase ? { approvalProfileCatalog: [STORED_APPROVAL_PROFILE] } : {}),
       promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
     if (artifactProfiles) {
       const { createAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
@@ -1539,6 +1542,48 @@ describe('workflow Session step executor', () => {
       });
     const create = createProductionFreshWorkflowSessionConversation({ credentials, serverId: 'server-1', machineId,
       workDepth: 0, originRunId: 'run-profile', machineAdmissionTransport: vi.fn(), action, sessionStartup: startup });
+    if ('inlineStart' in testCase) {
+      const accountId = 'account-1';
+      const runId = 'run-profile';
+      const workspace = { machineId, directory: '/repo', checkoutRootPath: '/repo' };
+      const definition: WorkflowDefinitionV1 = {
+        version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent',
+          identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+        blocks: [{ kind: 'step', id: 'launch', inputMode: 'none',
+          document: { text: '', references: [], attachments: [] }, input: [], result: { kind: 'text' },
+          execution: { conversation: { kind: 'fresh' }, approvalProfileId } }],
+      };
+      const admitted = await materializeWorkflowAcceptedSnapshotV1({
+        definition, effects: { resolveTargetAvailability: async () => true }, admission: { kind: 'user' },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+          workspaceTarget: { project: workspace },
+          authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+          origin: { kind: 'direct', originSessionId: 'origin-session', startApprovedBy: { accountId },
+            actionPolicy: { authority: 'account_automation', approvalProfileId: 'builtin:read_only' },
+            actionRequestAttributionV1: { requestRef: 'start', requester: { serverId: 'server-1', accountId },
+              persona: { serverId: 'server-1', sessionId: 'origin-session' }, origin: null } } },
+      });
+      if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
+      const executeStep = createProductionWorkflowSessionStepExecutor({
+        credentials, machineId, createFreshConversation: create,
+        machineAdmissionTransport: async () => { throw new Error('Inputless Session must not enqueue'); },
+        resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
+        resolveExistingSessionConversation: async () => null,
+      });
+      const coordinator = createTestWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(), action,
+        executeStep, resolveWorkspace: async () => ({ ok: true, workspace }) });
+      const abort = new AbortController();
+      const running = coordinator.run({ ...admitted.snapshot, runId, originSessionId: 'origin-session', signal: abort.signal });
+      try {
+        expect(await Promise.race([running, published])).toMatchObject({ state: 'succeeded' });
+        expect(artifacts.size).toBe(0);
+        expect(launches).toMatchObject([{ approvalProfileId }]);
+      } finally {
+        abort.abort();
+        await running.catch(() => undefined);
+      }
+      return;
+    }
     const originOffers: unknown[] = [];
     let executeRunStorage: ReturnType<typeof createWorkflowRunStorageTestkit>['execute'] | undefined;
     let readWebhookProgress: (() => unknown) | undefined;

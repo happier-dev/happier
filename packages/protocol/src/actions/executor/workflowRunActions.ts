@@ -48,7 +48,7 @@ import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRu
 import { materializeWorkflowAcceptedSnapshotV1, workflowStepStartsAgentV1, resolveWorkflowRunStartedByForActionCallerV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1,
   hasUnresolvedWorkflowValueV1, bindWorkflowActionFieldV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
-import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1 } from '../../workflows/workflowValidationV1.js';
+import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1, normalizeWorkflowIngress } from '../../workflows/workflowValidationV1.js';
 import { readNamedSessionIdsV1 } from '../../workflows/workflowRunSourcesV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundBindingV1.js';
 import { ActionIdSchema, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
@@ -2450,10 +2450,18 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (replaySource) await prepareRunRecipients(replayRequest!.runId, replaySource.enc,
         replaySource.snapshot.keyCensus, () => replaySource.accepted.visibleTeamId, context.signal);
       let accepted = snapshot;
-      // An Agent asked and the owner said yes. Somebody else's yes in a shared Session doesn't speak for the owner.
       if (accepted.origin && !accepted.origin.authenticatedStarterV1
-        && readApprovingAccountId(args.context, combined?.parent ?? args) === accountId) {
-        accepted = { ...accepted, origin: { ...accepted.origin, startApprovedBy: { accountId } } };
+        && readApprovingAccountId(context, combined?.parent ?? args) === accountId) {
+        let approvedGraph = true;
+        if (replaySource && rawSource.kind === 'inline') {
+          const submitted = normalizeWorkflowIngress(rawSource.definition, ingressContext);
+          const definition = replaySource.accepted.authoredDefinition;
+          // Run again can send the same authored graph with its recorded step targets spelled out.
+          approvedGraph = submitted.kind === 'parsed' && (sameStrictJsonValue(definition, submitted.definition)
+            || sameStrictJsonValue(prepareWorkflowRunStartV1({ definition, acceptedContext: replaySource.accepted }).definition,
+              submitted.definition));
+        }
+        if (approvedGraph) accepted = { ...accepted, origin: { ...accepted.origin, startApprovedBy: { accountId } } };
       }
       // Only the exact witnessed parent review covers its materialized children.
       // Ordinary starts and unsupported deferred/live-only inputs keep per-child approval.

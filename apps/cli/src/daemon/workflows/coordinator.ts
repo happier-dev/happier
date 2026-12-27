@@ -266,6 +266,7 @@ export type WorkflowStepExecutor = (params: Readonly<{
   frozenChildrenSavedBy?: WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy'];
   automationCause?: AutomationRunCause;
   workflowApprovalProfileSource?: WorkflowMaterializedLeafV1['approvalProfileSource'];
+  startReviewedProfile?: WorkflowStartReviewedProfile;
   step: WorkflowStep;
   /** Role projected by the same source-qualified materialized leaf as execution selection. */
   role?: WorkflowMaterializedLeafV1['role'];
@@ -401,8 +402,7 @@ export type WorkflowActionExecutor = Readonly<{
     sessionStartup?: true;
     approvalProfileId?: string | null;
     workflowApprovalProfileSource?: ActionExecutorContext['workflowApprovalProfileSource'];
-    startReviewedProfiles?: ReadonlyMap<string, WorkflowStartReviewedProfile>;
-    actionStep?: Readonly<{ id: string; actionId: string }>;
+    startReviewedProfile?: WorkflowStartReviewedProfile;
     role?: WorkflowMaterializedLeafV1['role'];
     inputRoles?: WorkflowMaterializedLeafV1['inputRoles'];
     signal?: AbortSignal }>) => Promise<ActionExecutorContext>;
@@ -1237,7 +1237,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           runId, source, definition, authoredDefinition, inputs, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy,
           seed,
           workDepth, sourceKey: '$root', authorization, originSessionId, heldOrigin, origin, automationCause,
-          startReviewedProfiles: readWorkflowStartReviewedProfiles(approvedOperation),
+          startReviewedProfiles: readWorkflowStartReviewedProfiles({ source, origin, authoredDefinition, approvedOperation }),
           ...(hasApprovedOperation === undefined ? {} : { hasApprovedOperation }),
           rootOwnerKey: root.conversationOwnerKey,
           deps: { ...deps, store: trackedStore,
@@ -2897,6 +2897,7 @@ async function executeCodeBlock(
       ...(context.automationCause ? { automationCause: context.automationCause } : {}),
       ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
       ...(frozenLeaf?.approvalProfileSource ? { workflowApprovalProfileSource: frozenLeaf.approvalProfileSource } : {}),
+      startReviewedProfile: context.startReviewedProfiles?.get(block.id),
       ...(frozenRole ? { role: frozenRole } : {}),
       ...(context.signal ? { signal: context.signal } : {}),
     }));
@@ -3487,7 +3488,7 @@ async function executeActionBlock(
     const boardSourceReceipts: Promise<WorkflowPaidWorkSourceV1 | undefined>[] = [];
     const builtActionContext: WorkflowActionApprovalContext = { ...await context.holds.track(() => context.deps.action!.buildContext({ runId: context.runId, invocationRecordId, authorization: context.authorization,
       source: context.source, sourceKey: context.sourceKey, frozenChildrenSavedBy: context.frozenChildrenSavedBy,
-      startReviewedProfiles: context.startReviewedProfiles, actionStep: leaf,
+      startReviewedProfile: context.startReviewedProfiles?.get(leaf.id),
       workDepth: context.workDepth, workspace: actionWorkspace, ...(context.originSessionId ? { originSessionId: context.originSessionId } : {}),
       ...(context.origin ? { origin: context.origin } : {}),
       ...(context.automationCause ? { automationCause: context.automationCause } : {}),
@@ -4449,6 +4450,7 @@ async function executeStepBlock(
       ...(context.frozenChildrenSavedBy ? { frozenChildrenSavedBy: context.frozenChildrenSavedBy } : {}),
       ...(context.automationCause ? { automationCause: context.automationCause } : {}),
       ...(selectedLeaf.approvalProfileSource ? { workflowApprovalProfileSource: selectedLeaf.approvalProfileSource } : {}),
+      startReviewedProfile: context.startReviewedProfiles?.get(effectiveStep.id),
       step: effectiveStep,
       ...(selectedLeaf.role ? { role: selectedLeaf.role } : {}),
       ...(selectedLeaf.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selectedLeaf.admittedPresetSecretBindingsV1 } : {}),

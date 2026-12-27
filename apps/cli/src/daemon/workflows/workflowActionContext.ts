@@ -44,8 +44,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
   sessionStartup?: true;
   approvalProfileId?: string | null;
   workflowApprovalProfileSource?: ActionExecutorContext['workflowApprovalProfileSource'];
-  startReviewedProfiles?: ReadonlyMap<string, WorkflowStartReviewedProfile>;
-  actionStep?: Readonly<{ id: string; actionId: string }>;
+  startReviewedProfile?: WorkflowStartReviewedProfile;
   workspace?: Readonly<{ machineId: string; workspaceRefId?: string }>;
   sessionAttentionProjectId?: string | null;
   signal?: AbortSignal;
@@ -87,10 +86,8 @@ export function buildWorkflowActionContext(execution: Readonly<{
     && (selectedProfile === READ_ONLY_APPROVAL_PROFILE_ID || selectedProfile === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)
     && requesterAccountId !== undefined && source !== undefined
     && isWorkflowStepOfOwner({ source, frozenChildrenSavedBy, origin }, execution.sourceKey, requesterAccountId);
-  const review = execution.sourceKey === '$root' && execution.actionStep
-    ? execution.startReviewedProfiles?.get(execution.actionStep.id) : undefined;
-  const shownAtStart = review !== undefined && review.actionId === execution.actionStep?.actionId
-    && review.accountId === startApprovedBy
+  const review = execution.sourceKey === '$root' ? execution.startReviewedProfile : undefined;
+  const shownAtStart = review !== undefined && startApprovedBy !== undefined
     && review.profileId === selectedProfile && review.from === approvalProfileSource;
   const approvalProfileChange = !personStarted && execution.approvalProfileId !== undefined
     && !((approvalProfileSource === 'step' || approvalProfileSource === 'workflow') && savedByOwner('person'))
@@ -234,7 +231,7 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
     ...(selected.inputRoles ? { inputRoles: selected.inputRoles } : {}),
     ...(context.signal ? { signal: context.signal } : {}),
     ...(accepted.origin ? { origin: accepted.origin } : {}),
-    startReviewedProfiles: readWorkflowStartReviewedProfiles(accepted.approvedOperation), actionStep: structure.leaf,
+    startReviewedProfile: readWorkflowStartReviewedProfiles(accepted)?.get(blockId),
     ...(frozen.approvalProfileSource ? { workflowApprovalProfileSource: frozen.approvalProfileSource } : {}),
     ...(selected.selection.approvalProfileId === undefined ? {} : { approvalProfileId: selected.selection.approvalProfileId }) };
   const policy = input.phase === 'approval_replay'

@@ -17,12 +17,22 @@ import { ProjectSessionDefaultsContextSelectionV1Schema } from '@happier-dev/pro
 import { ExecutionRunStartActionRequestSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import { EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
+import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import * as permissionPrivilege from '@happier-dev/protocol/actions/permissionPrivilege';
 
 import {
+  openWorkflowAcceptedSnapshotStoredEnvelopeV1,
+  parseWorkflowStoredContentEnvelopeV1,
+  WorkflowRunStartRequestV1Schema,
   projectWorkflowRetainedRuntimeSelectionV1,
+  prepareWorkflowRunStartV1,
+  WorkflowDefinitionV1Schema,
   WorkflowProgressEnvelopeV1Schema,
   type WorkflowStepExecutionSelection,
   type WorkflowDefinitionV1,
@@ -34,6 +44,7 @@ import {  workflowInvocationKey, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, Workflo
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { readHeldWorkflowStepInteraction } from './heldStepInteraction';
 import { buildWorkflowActionContext } from './workflowActionContext';
+import { readWorkflowRunConsents } from './workflowActionAdmission';
 import { resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createWorkflowProducerBinding } from './workflowScopeBinding';
@@ -174,6 +185,209 @@ function baseParams(overrides: Record<string, unknown> = {}) {
 }
 
 describe('workflow detached Execution Run step executor', () => {
+  it.each(['inline', 'run again unchanged', 'run again with recorded targets', 'run again', 'run again with Action',
+    'saved reference', 'combined start'] as const)(
+    'executes the stored Workflow after its owner answers a start request (%s)', async source => {
+    const matchingReplay = source === 'run again unchanged' || source === 'run again with recorded targets';
+    const differentReplay = source === 'run again' || source === 'run again with Action';
+    const replay = matchingReplay || differentReplay;
+    const combined = source === 'combined start';
+    const actionFirst = source === 'run again with Action';
+    const runsWithoutQuestion = source === 'inline' || matchingReplay;
+    const params = baseParams();
+    const accountId = 'account-1';
+    const profileId = 'routine-work';
+    const runId = '22222222-2222-4222-8222-222222222222';
+    const previousRunId = '33333333-3333-4333-8333-333333333333';
+    const workspace = { ...params.workspace, directory: process.cwd(), checkoutRootPath: process.cwd() };
+    const agent = {
+      ...params.step,
+      execution: { approvalProfileId: profileId, conversation: { kind: 'fresh' } },
+    };
+    const code = {
+      kind: 'code', id: 'answer', execution: { approvalProfileId: profileId },
+      code: 'return { outcome: "continue", data: 42 };', timeoutMs: 10_000, input: [],
+    };
+    const listing = { kind: 'action', id: 'list-machines', actionId: 'machines.list', input: {}, execution: { approvalProfileId: profileId } };
+    const first = { ...agent, id: 'first-agent', document: { text: 'Read the old report', references: [], attachments: [] } };
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1, defaults: { agentTarget: CLAUDE_TARGET },
+      blocks: [
+        ...(actionFirst ? [listing] : combined ? [{ ...listing, execution: {} }] : []),
+        first, { ...agent, id: 'second-agent' }, code,
+        ...(differentReplay && !actionFirst ? [listing] : []),
+      ],
+      finalOutput: { kind: 'result', producer: { blockId: code.id, scope: { kind: 'current' } }, path: [] },
+    });
+    const savedSource = { kind: 'saved' as const, definitionId: '11111111-1111-4111-8111-111111111111',
+      revision: { headerVersion: 1, bodyVersion: 1 } };
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId: workspace.machineId, origin: { kind: 'direct' } });
+    const previous = createWorkflowRunStorageTestkit({ runId: previousRunId, machineId: workspace.machineId, origin: { kind: 'direct' } });
+    const caller = { kind: 'session' as const, sessionId: 'origin', starterDepth: 0, turnDepth: 0 };
+    const resolveAgentStartContext: NonNullable<ActionExecutorDeps['resolveAgentStartContext']> = async () => ({
+        caller, baseline: { machineId: workspace.machineId, directory: workspace.directory, configuration: {
+          agentTarget: CLAUDE_TARGET, permissionMode: 'default' } },
+        workDepthLimit: 8, callerPermissionCeiling: 'safe-yolo', roles: {}, ledSubtreeSessionIds: [],
+      });
+    const owner = createWorkflowRunActionOwner({
+      storage: { execute: (operation, options) => (operation.runId === previousRunId ? previous : storage).execute(operation, options) },
+      resolveAccountId: async () => accountId,
+      definitions: { get: async () => ({ ...savedSource, definition,
+        savedBy: { kind: 'agent', accountId, sessionId: 'origin' }, metadata: { title: 'Reports' } }) },
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: workspace } }),
+      resolveRunReportPolicy: async () => ({ preset: 'important' }),
+      resolveAgentStartContext,
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+        readActionContract: async () => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec('machines.list'))) } }),
+    });
+    const requestId = 'start';
+    const target = { kind: 'machine', machineId: workspace.machineId,
+      project: { machineId: workspace.machineId, directory: workspace.directory } } as const;
+    const person = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: accountId, serverId: 'home', serverIdentityId: 'home',
+      externalActionTarget: target, callerPermissionMode: 'safe-yolo' } as const;
+    function openStart(runId: string, stored: ReturnType<typeof createWorkflowRunStorageTestkit>) {
+      const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+        envelope: parseWorkflowStoredContentEnvelopeV1(stored.acceptedEnvelope()) });
+      if (opened.kind !== 'available') throw new Error('Expected the accepted Run');
+      return opened.content;
+    }
+    let submittedDefinition = definition;
+    if (replay) {
+      await owner.execute({ actionId: 'workflow.run.start', context: person,
+        input: WorkflowRunStartRequestV1Schema.parse({ runId: previousRunId,
+          executionTarget: { kind: 'detached_run' }, source: { kind: 'inline', definition } }) });
+      if (source === 'run again with recorded targets') {
+        const acceptedContext = openStart(previousRunId, previous);
+        submittedDefinition = prepareWorkflowRunStartV1({ definition: acceptedContext.authoredDefinition, acceptedContext }).definition;
+        expect(submittedDefinition).not.toEqual(acceptedContext.authoredDefinition);
+      } else if (differentReplay) {
+        submittedDefinition = { ...definition, blocks: definition.blocks.map(block => block.id === first.id
+          ? { ...first, document: { ...first.document, text: 'Read the new report' } } : block) };
+      }
+    }
+    const proposed = WorkflowRunStartRequestV1Schema.parse({
+      runId, executionTarget: { kind: 'detached_run' },
+      source: source === 'saved reference' ? savedSource : { kind: 'inline', definition: submittedDefinition,
+        ...(replay ? { replay: { runId: previousRunId } } : {}) },
+    });
+    const startAction = combined ? 'machines.setup.apply' : 'workflow.run.start';
+    const setup = getActionSpec('machines.setup.apply').inputSchema.parse({
+      homeId: 'home', machineId: workspace.machineId,
+      targets: [{ homeId: 'home', machineId: workspace.machineId, desiredRevision: 0,
+        recipePlans: [], sources: [{ kind: 'direct', setup: {} }] }],
+    });
+    let startApproval: ApprovalRequestV2 | null = null;
+    const startActions = createActionExecutor({
+      prepareHostReviewedChildren: request => request.actionId === 'workflow.run.start'
+        ? owner.prepareStartApproval({ actionId: request.actionId, context: request.context,
+          input: WorkflowRunStartRequestV1Schema.parse(request.input) }, {}) : Promise.resolve(null),
+      machineSetupApply: async ({ input, context }) => {
+        await owner.startCombined({
+          parent: { actionId: 'machines.setup.apply', input }, start: proposed, context, orchestrationTarget: workspace,
+        });
+        return { operationId: 'setup-operation', runId };
+      },
+      approvalsCreate: async ({ request }) => { startApproval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'start-approval' }; },
+      approvalsGet: async () => startApproval,
+      approvalsUpdate: async ({ request, expectedStatus }) => {
+        if (!startApproval) throw new Error('Expected the start approval');
+        const next = ApprovalRequestV2Schema.parse(request);
+        const transition = decideApprovalRequestTransition(startApproval, next, { expectedStatus });
+        if (!transition.ok) return transition;
+        startApproval = next;
+        return { ok: true };
+      },
+      sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }),
+      isApprovalExecutionOriginCurrent: async () => true,
+      resolveAgentStartContext,
+    });
+    const requested = await startActions.execute(startAction, combined ? setup : proposed, {
+      ...person, surface: 'agent', authority: 'account_automation', actionCaller: caller, defaultSessionId: 'origin',
+      actionRequestId: requestId, actionRequestAttributionV1: { requestRef: requestId, requester: { serverId: 'home', accountId },
+        persona: { serverId: 'home', sessionId: 'origin' }, origin: null },
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        [startAction]: { approvalRequiredSurfaces: ['agent'] },
+      } }),
+    });
+    expect(requested, JSON.stringify(requested)).toMatchObject({ ok: true });
+    expect(startApproval).toMatchObject({ status: 'open', actionId: startAction });
+    expect(storage.acceptedEnvelope()).toBeNull();
+    const settled = await startActions.execute('approval.request.decide', { artifactId: 'start-approval', decision: 'approve' }, person);
+    expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true, result: { status: 'executed',
+      execution: { ok: true, result: combined ? { runId } : { admission: 'created' } } } });
+    const snapshot = openStart(runId, storage);
+    expect(snapshot.authoredDefinition.blocks.find(block => block.id === first.id)).toMatchObject({ document: first.document });
+    if (differentReplay || combined) {
+      expect(snapshot.approvedOperation).toMatchObject({ parent: { actionId: startAction },
+        steps: [{ actionId: 'machines.list', input: {} }] });
+    } else {
+      expect(snapshot.approvedOperation).toBeUndefined();
+    }
+
+    const consents = readWorkflowRunConsents(storage.run(), snapshot);
+    if (combined) {
+      expect(consents).toContainEqual(snapshot.approvedOperation);
+      expect(consents).toContainEqual(expect.objectContaining({ parent: { actionId: 'workflow.run.start', input: {} },
+        steps: expect.arrayContaining([expect.objectContaining({ actionId: 'machines.list' })]) }));
+    }
+    const approvals: ApprovalRequestV2[] = [];
+    const starts = new Map<string, Readonly<{ localInputId: string; approvalProfileId?: string | null }>>();
+    const profile = { id: profileId, name: 'Routine work', actions: {} };
+    let ranListing = false;
+    const executor = createActionExecutor({
+      readApprovedOperation: async () => consents[0] ?? null,
+      machinesList: async () => {
+        ranListing = true;
+        return { items: [] };
+      },
+      readApprovalProfile: id => bindApprovalProfileV1([{ id: profileId, profile }], id),
+      approvalsCreate: async ({ request }) => { approvals.push(ApprovalRequestV2Schema.parse(request)); return { artifactId: 'profile-review' }; },
+      approvalsGet: async () => approvals.at(-1) ?? null,
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: workspace.machineId }),
+      executionRunStart: async (_sessionId, request) => {
+        const runId = `native-${starts.size + 1}`;
+        starts.set(runId, { localInputId: String(request.localInputId), approvalProfileId: request.approvalProfileId });
+        return { runId, callId: `call-${runId}`, sidechainId: `sidechain-${runId}` };
+      },
+      executionRunGet: async (_sessionId, { runId }) => completedRun(runId, starts.get(runId)!.localInputId, { done: true }),
+    });
+    const buildContext: WorkflowActionExecutor['buildContext'] = async execution => ({
+      ...buildWorkflowActionContext(execution), serverId: 'home', serverIdentityId: 'home',
+      runtimeAccountId: accountId, defaultSessionId: 'origin',
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+        ...(matchingReplay ? {} : { approvalWaivedSurfaces: {
+          'machines.command.run': ['agent'], 'execution.run.start': ['agent'],
+        } }),
+      }),
+    });
+    const executeStep = createWorkflowDetachedExecutionRunStepExecutor({
+      actionExecutor: executor, buildActionContext: buildContext, workDepth: 0,
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
+    });
+    const coordinator = createWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(), executeStep,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, buildContext, observeRun: async () => { throw new Error('No external Action Run'); } },
+    });
+    const result = await coordinator.run({ ...snapshot, runId, originSessionId: snapshot.origin?.originSessionId,
+      hasApprovedOperation: consents.length > 0 });
+    expect(approvals.map(approval => approval.actionId))
+      .toEqual(runsWithoutQuestion ? [] : [actionFirst ? 'machines.list' : 'execution.run.start']);
+    expect(ranListing).toBe(combined);
+    expect(snapshot.origin?.startApprovedBy).toEqual(differentReplay ? undefined : { accountId });
+    if (!runsWithoutQuestion) {
+      expect(result).toMatchObject({ state: 'paused', reason: 'approval_required' });
+      expect(approvals[0]).toMatchObject({ status: 'open', executionOriginV1: { approvalProfileId: profileId } });
+      expect(starts.size).toBe(0);
+    } else {
+      expect(result).toMatchObject({ state: 'succeeded', finalOutput: { outcome: 'continue', data: 42 } });
+      expect([...starts.values()].map(start => start.approvalProfileId)).toEqual([profileId, profileId]);
+    }
+  });
+
   it('keeps a native Workflow start prompt whole at the limit and classifies an over-limit start before launch', async () => {
     let localInputId = '';
     const sentPrompts: string[] = [];

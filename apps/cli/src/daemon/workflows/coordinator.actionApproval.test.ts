@@ -291,7 +291,6 @@ describe('workflow built-in Action approval holds', () => {
     { choice: 'approved', count: 1, questions: 0 },
     { choice: 'approved', count: 3, questions: 0 },
     { choice: 'approved_workflow_default', count: 3, questions: 0 },
-    { choice: 'approved_different_profile', count: 1, questions: 1 },
     { choice: 'approved_saved_reference', count: 1, questions: 1 },
     { choice: 'approved_other_account', count: 1, questions: 1 },
     { choice: 'other_person_saved', count: 1, questions: 1 },
@@ -306,7 +305,7 @@ describe('workflow built-in Action approval holds', () => {
     const profileId = choice === 'ask_me' ? EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID
       : usesAccountDefault ? READ_ONLY_APPROVAL_PROFILE_ID : 'builtin:full-trust';
     const inlineReview = choice === 'approved' || choice === 'approved_workflow_default'
-      || choice === 'approved_different_profile' || choice === 'approved_other_account';
+      || choice === 'approved_other_account';
     const setsWorkflowDefault = choice === 'approved_workflow_default';
     const approvedBy = choice === 'approved_other_account' ? 'other-account'
       : inlineReview || choice === 'approved_saved_reference' ? accountId : undefined;
@@ -340,17 +339,16 @@ describe('workflow built-in Action approval holds', () => {
       admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
         readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } });
     if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
-    const reviewedProfileId = choice === 'approved_different_profile' ? READ_ONLY_APPROVAL_PROFILE_ID : profileId;
     const parent = { actionId: 'workflow.run.start' as const, input: getActionSpec('workflow.run.start').inputSchema.parse({
       runId: '22222222-2222-4222-8222-222222222222',
-      source: choice === 'approved_saved_reference' ? savedSource : { kind: 'inline', definition: makeDefinition(reviewedProfileId) },
+      source: choice === 'approved_saved_reference' ? savedSource : { kind: 'inline', definition },
     }) };
     if (approvedBy) {
       const { rows } = describeApprovalRequestFields({ actionId: parent.actionId, actionArgs: parent.input });
       const shownProfiles = rows.flatMap(row => row.kind === 'value' && !row.technical
         ? (row.entries ?? []).filter(entry => !entry.technical && entry.reference?.kind === 'approvalProfile') : []);
       expect(shownProfiles.map(entry => entry.reference)).toEqual(inlineReview
-        ? Array.from({ length: setsWorkflowDefault ? 1 : count }, () => ({ kind: 'approvalProfile', id: reviewedProfileId })) : []);
+        ? Array.from({ length: setsWorkflowDefault ? 1 : count }, () => ({ kind: 'approvalProfile', id: profileId })) : []);
     }
     const snapshot = approvedBy ? await prepareWorkflowApprovedOperationSnapshot({
       snapshot: admitted.snapshot, parent, steps: admitted.snapshot.materializedLeaves.map(leaf => {
