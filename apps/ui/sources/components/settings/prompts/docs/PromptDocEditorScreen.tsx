@@ -24,6 +24,7 @@ import type { CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTyp
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
 import { ArtifactNotFound } from '@/components/artifacts/ArtifactNotFound';
 import { artifactKindLabel } from '@/components/artifacts/artifactKindPresentation';
+import { useArtifactAudienceWake } from '@/components/artifacts/useArtifactAudience';
 import { useLockedArtifact, type LockedArtifact } from '@/components/artifacts/useLockedArtifact';
 import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
 import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
@@ -57,6 +58,15 @@ import { findPromptFolderById, formatPromptTags, normalizePromptTags } from '@/s
 
 type EditorDocument = Readonly<{ artifact: PromptLibraryStoredArtifact; title: string; markdown: string;
   organization: ArtifactOrganizationHeaderV1 | null }>;
+
+async function readEditorDocument(store: ReturnType<typeof createUiPromptLibraryArtifactStore>, artifactId: string, signal: AbortSignal) {
+  const artifact = await store.read(artifactId, { signal });
+  if (!artifact) return null;
+  // The same observed read supplies the displayed fields and the revision a save may use.
+  const document = await readPromptDocInLibrary({ store: { read: async () => artifact }, artifactId, signal });
+  if (!document.ok) throw new Error(document.errorCode);
+  return { artifact, document };
+}
 
 const styles = StyleSheet.create((theme) => ({
   conflict: {
@@ -214,15 +224,12 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
         setEditingScope({ serverId: context.serverId, accountId: context.accountId });
         if (props.artifactId) {
           const store = createUiPromptLibraryArtifactStore(context.workflowArtifacts, context);
-          const artifact = await store.read(props.artifactId, { signal: controller.signal });
-          if (!artifact) {
+          const current = await readEditorDocument(store, props.artifactId, controller.signal);
+          if (!current) {
             if (!cancelled) setNotFound(true);
             return;
           }
-          // One observed read supplies both admission and display; no cache or
-          // second reader can advance the revision the draft was reviewed against.
-          const document = await readPromptDocInLibrary({ store: { read: async () => artifact }, artifactId: props.artifactId, signal: controller.signal });
-          if (!document.ok) throw new Error(document.errorCode);
+          const { artifact, document } = current;
           const folders = await readArtifactFolderCatalogV1({ port: store.organization!, signal: controller.signal });
           context.assertCurrent();
           if (cancelled) return;
@@ -261,6 +268,34 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
   }, [draftTitle, isNew, title]);
 
   const changed = titleField.changed || markdownField.changed || folderField.changed || tagsField.changed;
+  const wake = useArtifactAudienceWake(editingScope?.serverId ?? null, props.artifactId);
+  const canFollowPeer = React.useEffectEvent(() =>
+    !changed && !saving && (editorRef.current?.getValue() ?? markdown) === markdown);
+  React.useEffect(() => {
+    const account = accountRef.current;
+    const artifactId = props.artifactId;
+    const reviewed = revisionRef.current;
+    if (!wake || !artifactId || !account || !reviewed || !canFollowPeer()) return;
+    const controller = new AbortController();
+    const store = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account);
+    void readEditorDocument(store, artifactId, controller.signal).then(current => {
+      if (controller.signal.aborted || accountRef.current !== account || !account.accountLifetime.isCurrent()
+          || revisionRef.current !== reviewed || !canFollowPeer()) return;
+      if (!current) {
+        documentRef.current = null;
+        revisionRef.current = null;
+        setNotFound(true);
+        return;
+      }
+      const { artifact, document } = current;
+      documentRef.current = { artifact, title: document.title, markdown: document.markdown, organization: null };
+      revisionRef.current = document.revision;
+      applyArtifactState(artifactId);
+    }, () => {
+      // A failed refresh leaves the last reviewed version available.
+    });
+    return () => controller.abort();
+  }, [applyArtifactState, props.artifactId, wake]);
   // A draft is dirty once anything was typed; saving makes its values pristine, so the saved
   // draft can open in its place without asking.
   const dirty = changed;

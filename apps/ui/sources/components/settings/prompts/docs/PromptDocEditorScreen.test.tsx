@@ -269,6 +269,34 @@ describe('PromptDocEditorScreen', () => {
     expect(screen.findByTestId('promptDoc.title')).toBeNull();
   });
 
+  it('updates a pristine open Prompt after a peer edit and shows its later deletion', async () => {
+    const f = await home();
+    const id = await createPromptDoc({ title: 'Before', markdown: 'Original text' });
+    const opened = f.boundary.read(id)!;
+    const screen = await renderScreen(<PromptDocEditorScreen artifactId={id} />);
+    await vi.waitFor(() => expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Before'));
+    await act(async () => {
+      const updated = await f.boundary.handle(`/v1/artifacts/${id}`, { method: 'POST', body: JSON.stringify({
+        header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Peer title' }),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: 'Peer text', createdAtMs: 1, updatedAtMs: 2 }) }),
+        expectedHeaderVersion: opened.headerVersion, expectedBodyVersion: opened.bodyVersion,
+        provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId: id,
+          bodyVersion: opened.bodyVersion! + 1, provenance: { savedBy: { kind: 'person', accountId: opened.ownerAccountId! } } }),
+        provenanceDataEncryptionKey: null,
+      }) });
+      expect(await updated?.json()).toMatchObject({ success: true });
+      publishHomeAccountChange(f.home.id, [id], { changeKinds: ['artifact'] });
+    });
+    await vi.waitFor(() => expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Peer title'));
+    expect(screen.findByType(MarkdownCodeEditorField).props.value).toBe('Peer text');
+    await act(async () => {
+      expect((await f.boundary.handle(`/v1/artifacts/${id}`, { method: 'DELETE' }))?.ok).toBe(true);
+      publishHomeAccountChange(f.home.id, [id], { changeKinds: ['artifact'] });
+    });
+    await vi.waitFor(() => expect(screen.findByTestId('promptDoc.notFound')).not.toBeNull());
+    expect(screen.findByTestId('promptDoc.title')).toBeNull();
+  });
+
   it('opens a new empty document without a read error', async () => {
     await home();
     const screen = await renderScreen(<PromptDocEditorScreen artifactId={null} />);
@@ -530,6 +558,7 @@ describe('PromptDocEditorScreen', () => {
       provenanceDataEncryptionKey: null,
     }) });
     expect(await concurrentWrite?.json()).toMatchObject({ success: true });
+    await act(async () => publishHomeAccountChange(f.home.id, [id], { changeKinds: ['artifact'] }));
     await screen.pressByTestIdAsync('promptDoc.save');
     // A stale reviewed revision is a conflict the editor explains in place, not a generic failure.
     await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId('promptDoc.conflict')).toBeTruthy(); });
