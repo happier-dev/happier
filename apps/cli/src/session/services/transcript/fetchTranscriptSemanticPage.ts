@@ -244,20 +244,20 @@ export async function fetchTranscriptSemanticPage(params: Readonly<{
           ...(params.maxPayloadChars !== undefined ? { maxPayloadChars: params.maxPayloadChars } : {}),
         },
       });
-      if (extracted.item) {
-        if (eventKinds && eventKinds.length > 0 && !eventKinds.includes(extracted.item.kind)) {
+      let item = extracted.item;
+      if (item) {
+        if (eventKinds && eventKinds.length > 0 && !eventKinds.includes(item.kind)) {
           continue;
         }
         if (extracted.payloadTruncated) payloadTruncations += 1;
         if (extracted.payloadBytes > 0) {
           payloadBytesSeen.value += extracted.payloadBytes;
-          if (payloadBytesSeen.value > maxTotalPayloadBytes && extracted.item.raw !== undefined) {
+          if (payloadBytesSeen.value > maxTotalPayloadBytes && item.raw !== undefined) {
             payloadTruncations += 1;
-            items.push({ ...extracted.item, raw: undefined, rawTruncated: true });
-            continue;
+            item = { ...item, raw: undefined, rawTruncated: true };
           }
         }
-        items.push(extracted.item);
+        items.push(item);
       }
       if (items.length >= limit) {
         const hasUnscannedRowsInPage = index < page.messages.length - 1;

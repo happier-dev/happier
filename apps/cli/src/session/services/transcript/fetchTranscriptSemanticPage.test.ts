@@ -123,6 +123,26 @@ describe('fetchTranscriptSemanticPage', () => {
     expect(page.hasMore).toBe(true);
   });
 
+  it('keeps the cursor for the next event when a truncated event fills the page', async () => {
+    const row = (seq: number, type: 'text' | 'tool-call') => ({
+      id: `m${seq}`, seq, createdAt: seq,
+      content: { t: 'plain' as const, v: { role: 'agent', content: { type: 'codex',
+        data: type === 'tool-call' ? { type, name: 'Bash', input: { command: 'pwd' } } : { type, text: 'skip' },
+      } } },
+    });
+    const fetchPage = vi.fn<FetchTranscriptRawPage>()
+      .mockResolvedValueOnce({ messages: [row(12, 'text')], hasMore: true, nextBeforeSeq: 12, nextAfterSeq: null })
+      .mockResolvedValueOnce({ messages: [row(11, 'tool-call'), row(10, 'tool-call')], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null })
+      .mockResolvedValueOnce({ messages: [row(10, 'tool-call')], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
+    const options = { token: 'token', sessionId: 'session-1', contentContext, limit: 1, rawPageLimit: 2, maxRawRowsToScan: 10,
+      direction: 'before', scope: 'all', mode: 'events', eventKinds: ['tool_call'],
+      includeRaw: true, maxTotalPayloadBytes: 1, fetchPage } as const;
+    const page = await fetchTranscriptSemanticPage(options);
+    expect(page).toMatchObject({ items: [{ id: 'm11', rawTruncated: true }], nextCursor: '11', hasMore: true });
+    const next = await fetchTranscriptSemanticPage({ ...options, cursor: page.nextCursor });
+    expect(next).toMatchObject({ items: [{ id: 'm10' }], hasMore: false });
+  });
+
   it('logs safe scan budget telemetry without transcript content', async () => {
     const fetchPage = vi.fn<FetchTranscriptRawPage>()
       .mockResolvedValueOnce({
