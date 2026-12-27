@@ -5260,7 +5260,7 @@ describe("plugin Availability operations", () => {
         }
     });
 
-    it("publishes and rereads the exact release-declared package Asset archive through one protected Artifact link", async () => {
+    it("publishes and rereads the exact release-declared package Asset archive built under another locale through one protected Artifact link", async ({ onTestFinished }) => {
         await seedAccountAndMachine();
         const service = operations();
         const manifest = {
@@ -5272,20 +5272,34 @@ describe("plugin Availability operations", () => {
             runtime: { apiVersion: 1 },
             contributes: {
                 resources: [{
-                    id: "brand-icon",
+                    id: "chart",
                     kind: "asset",
-                    path: "assets/brand.png",
+                    path: "assets/chart.png",
                     contentType: "image/png",
+                }, {
+                    id: "css",
+                    kind: "asset",
+                    path: "assets/style.css",
+                    contentType: "text/css",
                 }],
             },
         };
+        const compare = vi.spyOn(String.prototype, "localeCompare");
+        onTestFinished(() => { compare.mockRestore(); });
+        const builderCollation = new Intl.Collator("cs-CZ");
+        compare.mockImplementation(function (this: string, right) { return builderCollation.compare(this, right); });
         const archive = createPackageAssetArchiveV1({
             manifest,
             files: [{
-                path: "assets/brand.png",
+                path: "assets/chart.png",
                 bytes: new Uint8Array([137, 80, 78, 71]),
+            }, {
+                path: "assets/style.css",
+                bytes: new TextEncoder().encode("body {}"),
             }],
         });
+        const serverCollation = new Intl.Collator("en-US");
+        compare.mockImplementation(function (this: string, right) { return serverCollation.compare(this, right); });
         if (!archive) throw new Error("Expected package Asset archive fixture");
         const facts = releaseFacts({
             normalizedManifest: manifest,

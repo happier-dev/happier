@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createPackageAssetArchiveV1,
   openPackageAssetArchiveV1,
+  isPackageAssetArchiveDescriptorDeclaredByManifestV1,
   PackageAssetArchiveDescriptorV1Schema,
   decodePackageAssetArchiveBodyV1,
   encodePackageAssetArchiveBodyV1,
@@ -142,6 +143,36 @@ describe('Package Asset archive v1', () => {
         ],
       },
     })).toBeNull();
+  });
+
+  it('opens a previously published archive in its original resource order', () => {
+    const declarations = manifest([
+      { id: 'chart', kind: 'asset', path: 'assets/chart.png', contentType: 'image/png' },
+      { id: 'css', kind: 'asset', path: 'assets/style.css', contentType: 'text/css' },
+    ]);
+    const archive = createPackageAssetArchiveV1({
+      manifest: declarations,
+      files: [
+        { path: 'assets/chart.png', bytes: new Uint8Array([1]) },
+        { path: 'assets/style.css', bytes: new Uint8Array([2]) },
+      ],
+    })!;
+    expect(archive.descriptor.resources.map(({ resourceId }) => resourceId)).toEqual(['chart', 'css']);
+
+    // Older builders using Czech collation placed css before chart.
+    const body = { ...archive.body, resources: [...archive.body.resources].reverse() };
+    const descriptor = {
+      archiveDigestSha256: computePluginUiArtifactSha256DigestV1(
+        new TextEncoder().encode(createCanonicalJsonSigningInput(body)),
+      ),
+      resources: [...archive.descriptor.resources].reverse(),
+    };
+    const header = { ...archive.header, descriptor };
+
+    expect(isPackageAssetArchiveDescriptorDeclaredByManifestV1({ manifest: declarations, descriptor })).toBe(true);
+    expect(openPackageAssetArchiveV1({ expectedDescriptor: descriptor, header, body })?.resources)
+      .toEqual(new Map([['css', new Uint8Array([2])], ['chart', new Uint8Array([1])]]));
+    expect(openPackageAssetArchiveV1({ expectedDescriptor: descriptor, header, body: archive.body })).toBeNull();
   });
 
   it('refuses a manifest asset path outside the portable package-relative ABI', () => {
