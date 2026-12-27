@@ -380,9 +380,23 @@ export async function copyDesignWorkToRepo(checkout: DesignRepoCheckout, input: 
         workspaceFileWrite: { workspaceId: ref.workspaceId, path: ref.path, hash: manifestHash } };
 }
 
+function sameInlineStyles(before: DesignFrameV1['styles'], next: DesignFrameV1['styles']): boolean {
+    if (before === next) return true;
+    const beforeKeys = Object.keys(before);
+    const nextKeys = Object.keys(next);
+    return beforeKeys.length === nextKeys.length && nextKeys.every((key, index) =>
+        key === beforeKeys[index] && before[key] === next[key]);
+}
+
 function changedFrameBytes(before: DesignFrameV1 | undefined, next: DesignFrameV1) {
     return {
-        html: !before || !pluginJsonValuesEqual(before.layerTree, next.layerTree) || !pluginJsonValuesEqual(before.styles, next.styles),
+        html: !before || !sameInlineStyles(before.styles, next.styles)
+            || !pluginJsonValuesEqual(before.layerTree, next.layerTree)
+            // A shorthand and a longhand can have identical values but a different winner.
+            || (before.layerTree !== next.layerTree && Object.entries(next.layerTree.nodes).some(([id, layer]) => {
+                const previous = before.layerTree.nodes[id];
+                return layer.kind === 'element' && previous?.kind === 'element' && !sameInlineStyles(previous.styles, layer.styles);
+            })),
         css: (before?.stylesheet ?? '') !== next.stylesheet,
     };
 }

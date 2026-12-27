@@ -476,6 +476,30 @@ function updateProperties(target: Record<string, string>, patch: Record<string, 
     return inverse;
 }
 
+function applyInlineStyleEdit(
+    target: Record<string, string>, edit: Extract<DesignLayerEditV1, { op: 'set_styles' | 'set_frame_styles' }>,
+): DesignLayerEditV1[] {
+    const patch = designCssPropertyNames(edit.styles);
+    const removesDeclaration = Object.entries(patch).some(([name, value]) => value === null && Object.hasOwn(target, name));
+    const original = removesDeclaration ? Object.entries(target) : [];
+    const firstRemoved = original.findIndex(([name]) => Object.hasOwn(patch, name) && patch[name] === null);
+    const restore = updateProperties(target, patch);
+    if (firstRemoved === -1) return [{ ...edit, styles: restore }];
+
+    // Reinserting a removed declaration appends it. Replay the affected suffix in its original cascade order.
+    const clear: Record<string, null> = Object.create(null);
+    const suffix = original.slice(firstRemoved);
+    for (const [name] of suffix) {
+        if (Object.hasOwn(target, name)) clear[name] = null;
+        delete restore[name];
+    }
+    for (const [name, value] of suffix) restore[name] = value;
+    return [
+        ...(Object.keys(clear).length ? [{ ...edit, styles: clear }] : []),
+        { ...edit, styles: restore },
+    ];
+}
+
 const designLockAttribute = 'data-design-lock';
 /** What an image shows and credits is content, which a Style lock leaves editable. */
 const contentAttributes: ReadonlySet<string> = new Set(['alt', ...DESIGN_MEDIA_CREDIT_ATTRIBUTES]);
@@ -785,14 +809,14 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
                 break;
             }
             case 'set_styles':
-                inverse.push([{ ...edit, styles: updateProperties(mutableElement(edit.nodeId).styles, designCssPropertyNames(edit.styles)) }]);
+                inverse.push(applyInlineStyleEdit(mutableElement(edit.nodeId).styles, edit));
                 break;
             case 'set_frame_styles':
                 if (!frameStylesDirty) {
                     frameStyles = { ...frameStyles };
                     frameStylesDirty = true;
                 }
-                inverse.push([{ ...edit, styles: updateProperties(frameStyles, designCssPropertyNames(edit.styles)) }]);
+                inverse.push(applyInlineStyleEdit(frameStyles, edit));
                 break;
             case 'set_stylesheet': {
                 const parsed = DesignStylesheetV1Schema.safeParse(edit.stylesheet);

@@ -26,7 +26,7 @@ import { moveDesignLayer } from '../ui/editor/designLayerCommands.js';
 import { mergeCheckoutDraft, readRepoDesignEditor } from '../ui/repoDesignEditor.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoListResultSchema, DesignRepoReadResultSchema, DesignRepoWorkReadResultSchema } from './designRepoContracts.js';
-import { copyDesignWorkToRepo, listDesignRepoWorks, openDesignRepoWork, saveDesignRepoWork, type DesignRepoCheckout } from './designRepoWork.js';
+import { copyDesignWorkToRepo, editDesignRepoFrame, listDesignRepoWorks, openDesignRepoWork, saveDesignRepoWork, type DesignRepoCheckout } from './designRepoWork.js';
 
 const ref = { kind: 'repo', workspaceId: 'site', machineId: 'laptop', path: '.happier/designs/launch/work.json' } as const;
 const folder = '.happier/designs/launch/';
@@ -845,12 +845,15 @@ it.each(['<div style="$">hello</div>', '<div data-design-repo-frame="" style="$"
         return saved;
     };
     expect(await save('color: red !important; color: blue')).toContain('style="color:red !important"');
-    expect(await save('color: blue; color: red !important; font-family: \'Inter\'')).toContain('color:red !important');
+    expect(await save('color: red; color: red !important; font-family: \'Inter\'')).toContain('color:red !important');
     expect(await save('color: red; color: red')).toContain('style="color:red"');
-    for (const style of ['display: block; display: flex', 'color: red; /* brand note */',
+    for (const style of ['display: block; display: flex', 'color: red; /* brand note */', 'color: /* brand */red',
+        'color:red; color:brand-new-value !important', 'display:flex;display:-ms-flexbox!important',
+        'color:blue; color:red !important; font-family: \'Inter\'',
+        'color /* brand */: red', 'color: red ! /* brand */important',
         'margin-top: 4px; margin: 0; margin-top: 8px', 'font-family: serif; font-family: \'Inter\'']) {
-        await expect(save(style)).rejects.toMatchObject({ code: 'design_repo_markup_confirmation_required' });
-        expect(decode.decode(await readFile(framePath))).toBe(markup.replace('$', style));
+        await expect.soft(save(style), style).rejects.toMatchObject({ code: 'design_repo_markup_confirmation_required' });
+        expect.soft(decode.decode(await readFile(framePath)), style).toBe(markup.replace('$', style));
     }
     expect(await save('margin-top: 4px; margin: 0; margin-top: 8px', true)).toContain('style="margin:0;margin-top:8px"');
 });
@@ -1072,6 +1075,29 @@ it('lists valid and unreadable repository Works together through the public Acti
     } finally {
         await kit.dispose();
     }
+});
+
+it.each(['frame', 'layer'] as const)('saves an order-only %s style edit', async target => {
+    const { port, writes } = await checkout();
+    const file = (await seed(port)).frames.Frame!.file;
+    await writeFile(join(root, folder, file), target === 'frame'
+        ? '<div data-design-repo-frame="" style="margin:0;margin-top:8px">Hello</div>'
+        : '<div data-node-id="box" style="margin:0;margin-top:8px">Hello</div>');
+    const before = await openDesignRepoWork(port, ref);
+    const apply = (basis: typeof before, operations: Parameters<typeof editDesignWorkLayers>[2]) =>
+        editDesignRepoFrame(port, { ref, repoSaveBasis: basis.repoSaveBasis, edit: {
+            frameId: 'Frame', expectedFrameRevision: basis.work.frames.Frame!.frameRevision, operations,
+        } }, async () => ({ breakpoints: [1200, 360], personalBreakpoints: [] }));
+    const style = (margin: string | null) => target === 'frame'
+        ? { op: 'set_frame_styles' as const, styles: { margin } }
+        : { op: 'set_styles' as const, nodeId: 'box', styles: { margin } };
+    writes.length = 0;
+    await apply(before, [style('0')]);
+    expect(writes).toEqual([]);
+    const changed = await apply(before, [style(null), style('0')]);
+    expect(writes).toEqual([folder + file]);
+    expect(changed.frameRevision).not.toBe(before.work.frames.Frame!.frameRevision);
+    expect(await readFile(join(root, folder, file), 'utf8')).toContain('style="margin-top:8px;margin:0"');
 });
 
 it.each([

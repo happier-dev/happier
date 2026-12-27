@@ -118,12 +118,14 @@ function setDesignDeclaration(styles: DesignStylesV1, name: string, value: strin
         styles[name] = value;
         return false;
     }
-    const important = [earlier, value].map(candidate => FAST_CSS_IMPORTANT_PATTERN.test(candidate));
-    if (important[0] && !important[1]) return false;
+    const earlierImportant = FAST_CSS_IMPORTANT_PATTERN.exec(earlier);
+    const laterImportant = FAST_CSS_IMPORTANT_PATTERN.exec(value);
+    if (earlierImportant && !laterImportant) return false;
     // A repeat takes its later place, so a shorthand between the two doesn't override it.
     delete styles[name];
     styles[name] = value;
-    return earlier !== value && important[0] === important[1];
+    // A browser that cannot use the winning value can still use the earlier fallback.
+    return (earlierImportant?.[1]?.trim() ?? earlier) !== (laterImportant?.[1]?.trim() ?? value);
 }
 
 type FastDeclarationsOutcome =
@@ -195,6 +197,10 @@ function readDesignCssDeclarations(source: string, reportDropped?: () => void): 
     stylesheet.walkDecls(declaration => {
         const name = declaration.prop.startsWith('--') ? declaration.prop : declaration.prop.toLowerCase();
         const value = declaration.value + (declaration.important ? ' !important' : '');
+        const { between, important, value: rawValue } = declaration.raws;
+        if (reportDropped && (between?.includes('/*') || important?.includes('/*') || rawValue?.raw.includes('/*'))) {
+            dropped = true;
+        }
         if (reportDropped && !isDesignCssDeclaration([name, value])) dropped = true;
         else if (setDesignDeclaration(styles, name, value)) dropped = true;
     });
