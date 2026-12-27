@@ -1253,8 +1253,12 @@ it.each([
       ...(scenario === 'Fix in this Session' ? { permissionMode: 'default' } : {}),
     }, true);
   });
-  const review = await guest.withPersonActionClient(async (execute, compose) => {
+  const review = await guest.withPersonActionClient(async (execute, compose, openSession) => {
     const { act } = guestCalls(execute, shared);
+    if (other) {
+      const page = await openSession(sessionId);
+      page.close();
+    }
     const engine = { kind: 'engine', engineId: 'claude', connectedServices } as const;
     console.info('Review origin Session', { scenario, sessionId });
     const input = { sessionId, reviewers: [engine], instructions: 'Review the changed line.',
@@ -1347,6 +1351,13 @@ it.each([
         expect(refused).toMatchObject({ ok: false, errorCode: 'approval_not_found' });
       }
       expect(await fixPrompts()).toHaveLength(0);
+      if (other) {
+        const runner = await readRunner(machine.homeDir, sessionId);
+        if (!runner) throw new Error('The Session has no process before approval');
+        process.kill(runner.pid, 'SIGKILL');
+        await waitFor(async () => !(await fetchSessionV2(shared.fixture.server.baseUrl, guest.auth.token, sessionId)).active,
+          { timeoutMs: 90_000, intervalMs: 1_000, context: 'the Session ended before approval' });
+      }
       const decision = await act('approval.request.decide', approve);
       const { status, execution } = decision as {
         status?: string;
@@ -1360,6 +1371,10 @@ it.each([
         await act('workflow.run.wait', { runId, conditions: ['terminal'], timeoutSeconds: 120 }),
       );
       await waitForFakeClaudeUserText(agent.logPath, prompt => prompt.includes('Fake finding summary'), { timeoutMs: 30_000 });
+      if (other) {
+        await waitFor(async () => JSON.stringify(await act('session.transcript.get', { sessionId })).includes('FAKE_REVIEW_SUMMARY_'),
+          { timeoutMs: 90_000, intervalMs: 1_000, context: 'the guest sees the answer to the approved Fix' });
+      }
       expect(await fixPrompts()).toHaveLength(1);
     }
     console.info('Review first wait', { scenario, observation: waited.observation, state: waited.run.state, custody: waited.run.workflowCustodyState });

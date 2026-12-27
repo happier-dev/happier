@@ -134,7 +134,7 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 import { resolveSessionTransportContext, type ResolvedSessionTransportTarget, type ResolveSessionTransportContextResult } from './resolveSessionTransportContext';
 import { isOwnHomeMcpSessionSendV1, rejectMissingOrArchivedSessionInputV1, requiresMachineAdmissionForSessionInput, readAgentRequestToSharedSession, resolveSessionInputTargetMachineId, supportsAccountPendingForCliSessionInput } from './sessionInputAdmissionIdentity';
 import { MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
-import { readSessionOwnerMetadata } from '@/daemon/workflows/heldWorkflowStepSession';
+import { isSessionNamedByHeldWorkflowStart, readSessionOwnerMetadata } from '@/daemon/workflows/heldWorkflowStepSession';
 import { resolveSessionRuntimePermission } from '@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import {
   resolveSessionMessageModel,
@@ -2163,8 +2163,11 @@ export async function sendSessionMessage(
     && params.resumeInactiveSession !== false
     && !heldExplicitSend
     && (receiverDelivery === undefined || receiverDelivery.disposition === 'wake');
-  // Home owns activation for shared Account Pending input: a guest's message only asks it for the start.
-  const shouldResumeInactiveSession = !usesSharedAccountPending && !params.targetRunsHere && messageStartsInactiveSession;
+  // Home starts a kept Session named by a guest's held Workflow once its protected input is pending.
+  const usesHeldWorkflowPending = requiresMachineAdmission && decryptedMetadata !== null && !crossesStopHold
+    && isSessionNamedByHeldWorkflowStart(ownerCredentials, sessionId);
+  const shouldResumeInactiveSession = messageStartsInactiveSession && !params.targetRunsHere
+    && !usesSharedAccountPending && !usesHeldWorkflowPending;
   if (protectedAdmission?.request.v === 2 && !executionRunRecipient && decryptedMetadata) {
     // When this send starts the owner's Session, use the same permission selection as resume.
     const launchPermission = shouldResumeInactiveSession && !params.recovery && sessionRole === 'owner'

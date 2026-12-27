@@ -240,9 +240,7 @@ it.each([
         stopAdmissionCurrentnessReads++;
       }
     }
-    if (path === `/v2/sessions/${h.sessionId}/follows/sessions`) return { status: 200, data: { sources: [{ source: followedRun,
-      destinationSessionId: h.sessionId, relation: 'follower', policy: { preset: 'important' }, deliveryState: 'eligible',
-      sourceAvailability: 'available', hasPendingUpdates: true }] } };
+    if (path === `/v2/sessions/${h.sessionId}/follows/sessions`) return { status: 200, data: { sources: [{ source: followedRun, deliveryState: 'eligible' }] } };
     if (path === `/v2/sessions/${h.sessionId}/pending`) return { status: 200, data: { pending: [
       { localId: requestId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' }, deliveryStatus: { status: 'queued' },
         ...(personMessageAt === undefined ? {} : { authorAccountId: 'requester', personMessageAt }) },
