@@ -1099,25 +1099,34 @@ async function runAttached(options, cdp) {
       await rec.quiet(quietMs, maxMs);
     };
     if (['turn', 'stream', 'stop', 'sendAfterStop'].some(flow => selected.includes(flow))) await onSession().catch(() => {});
-    const shortTurn = async () => {
+    const newAnswer = async prompt => {
       // The web transcript marks committed prose with its message identity.
       const passages = `[...document.querySelectorAll('[data-happier-transcript-passage]')]`;
       const before = await evaluate(cdp, `${passages}.map(e => e.dataset.happierTranscriptPassage)`);
-      await send(cdp, SHORT_PROMPT);
-      return turnEnd(180000, `${passages}.some(e => e.getClientRects().length > 0
+      return `${passages}.some(e => e.getClientRects().length > 0
         && !${JSON.stringify(before)}.includes(e.dataset.happierTranscriptPassage)
-        && e.innerText.trim() && e.innerText.trim() !== ${JSON.stringify(SHORT_PROMPT)})`);
+        && e.innerText.trim() && e.innerText.trim() !== ${JSON.stringify(prompt)})`;
+    };
+    const shortTurn = async () => {
+      const answer = await newAnswer(SHORT_PROMPT);
+      await send(cdp, SHORT_PROMPT);
+      return turnEnd(180000, answer);
     };
     await measure('turn', shortTurn);
     // Streaming: a known number of text deltas, the time to the first streamed text and the bytes per delta.
     await measure('stream', async () => {
       const prompt = String(options['stream-prompt'] ?? STREAM_PROMPT);
       const deltas = Number(/lsl\s+(\d+)\s+(\d+)/.exec(prompt)?.slice(1).reduce((a, b) => a * b, 1) ?? 0);
+      const answer = await newAnswer(prompt);
+      // Text still streaming has no message identity yet, but its row wasn't there before.
+      const rows = `[...document.querySelectorAll('[data-testid^="transcript-item-"]')]`;
+      const before = await evaluate(cdp, `${rows}.map(e => e.dataset.testid)`);
       const t0 = Date.now();
       await send(cdp, prompt);
-      const firstTextMs = await waitFor(cdp, `document.body.innerText.includes('item 0.0')`, 120000);
+      const firstTextMs = await waitFor(cdp, `${rows}.some(e => !${JSON.stringify(before)}.includes(e.dataset.testid)
+        && e.innerText.includes('item 0.0'))`, 120000);
       if (firstTextMs === null) throw new Error('stream text mark did not render');
-      return { deltas, firstTextMs: Date.now() - t0, ...(await turnEnd(300000)) };
+      return { deltas, firstTextMs: Date.now() - t0, ...(await turnEnd(300000, answer)) };
     });
     await measure('stop', async () => {
       await send(cdp, LONG_PROMPT);

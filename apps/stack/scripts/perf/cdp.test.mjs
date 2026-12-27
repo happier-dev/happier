@@ -113,7 +113,7 @@ test('capture composes CDP events and retains original or visibly unproven attri
   const rendererDelayMs = 15827;
   let rendererClockRequests = 0, navigations = 0;
   // The App draws its frame at once and its Sessions and messages only later.
-  let contentHeldMs = 0, contentAt = 0;
+  let contentHeldMs = 0, contentAt = 0, transcript = null;
   const asyncDepthCommands = [];
   let traceCategories;
   const map = 'data:application/json;base64,' + Buffer.from(JSON.stringify({ version: 3, sources: ['src/Owner.ts'], names: ['realOwner'], mappings: 'AAAAA' })).toString('base64');
@@ -172,6 +172,18 @@ test('capture composes CDP events and retains original or visibly unproven attri
           // The page answers a paint mark when the row stands, or null at its limit.
           const waitMs = Math.max(0, contentAt - Date.now()), limitMs = Number(paintLimit[1]);
           setTimeout(() => send({ id: message.id, result: { result: { value: waitMs <= limitMs ? waitMs + 5 : null } } }), Math.min(waitMs, limitMs));
+          return;
+        }
+        if (message.method === 'Input.insertText' && transcript) transcript.sentAt = Date.now();
+        if (message.method === 'Runtime.evaluate' && transcript && /transcript-|agent-input-abort/.test(message.params.expression)) {
+          // Run the page's own expression against a transcript that already holds an earlier stream.
+          const age = Date.now() - (transcript.sentAt ?? Infinity);
+          const element = (dataset, innerText) => ({ dataset, innerText, getClientRects: () => [{}] });
+          const rows = [element({ testid: 'transcript-item-old' }, 'item 0.0'), ...(age >= 700 ? [element({ testid: 'transcript-item-new' }, 'item 0.0')] : [])];
+          const passages = [element({ happierTranscriptPassage: 'old' }, 'item 0.0'), ...(age >= 1500 && transcript.answers ? [element({ happierTranscriptPassage: 'new' }, 'item 0.0')] : [])];
+          const document = { body: { innerText: 'item 0.0' }, querySelectorAll: selector => selector.includes('agent-input-abort') ? (age >= 0 && age < 1500 ? [element({}, '')] : [])
+            : selector.includes('passage') ? passages : rows };
+          send({ id: message.id, result: { result: { value: new Function('document', `return (${message.params.expression})`)(document) } } });
           return;
         }
         if (message.method === 'Runtime.evaluate') result = { result: { value: message.params.expression === 'Date.now()' ? epoch + rendererDelayMs
@@ -381,6 +393,19 @@ test('capture composes CDP events and retains original or visibly unproven attri
       for (const flow of ['cold', 'revisit']) {
         assert.equal(flows[flow].status, 'failed', flow);
         assert.match(flows[flow].reason, /--session/, flow);
+      }
+    });
+    await t.test('times the text of this stream, not one an earlier stream left on the page', async () => {
+      transcript = { answers: true };
+      try {
+        const { flows: { stream } } = await runLive({
+          cdp: `http://127.0.0.1:${server.address().port}`, ui: 'http://app.test', server: 'http://app.test',
+          session: 'fixture', flows: 'stream', 'quiet-ms': 0,
+        });
+        assert.equal(stream.status, 'ok', stream.reason);
+        assert.ok(stream.firstTextMs >= 700, String(stream.firstTextMs));
+      } finally {
+        transcript = null;
       }
     });
     await t.test('rejects a painted Home frame when the required Session row never arrives', async () => {
