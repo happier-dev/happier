@@ -1,20 +1,19 @@
 // Prepare the real normal-command runtime during collection, as before lazy worker dispatch.
 import './daemonControl';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import type { DaemonRunningInspection } from '@/daemon/controlClient';
-import { reloadConfiguration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { writeDaemonState } from '@/persistence';
 import { handleDaemonCliCommand } from './daemon';
 
-const { spawnDetachedDaemonStartSyncMock, startDaemonMock, checkIfDaemonRunningMock, inspectDaemonRunningStateMock } = vi.hoisted(() => ({
+const { spawnDetachedDaemonStartSyncMock, startDaemonMock, inspectDaemonRunningStateMock } = vi.hoisted(() => ({
     spawnDetachedDaemonStartSyncMock: vi.fn(async () => ({ unref() {} })),
     startDaemonMock: vi.fn(async () => undefined),
-    checkIfDaemonRunningMock: vi.fn(async () => true),
     inspectDaemonRunningStateMock: vi.fn<() => Promise<DaemonRunningInspection>>(async () => ({ status: 'not-running' })),
 }));
 
@@ -30,7 +29,6 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/daemon/controlClient')>();
     return {
         ...actual,
-        checkIfDaemonRunningAndCleanupStaleState: checkIfDaemonRunningMock,
         inspectDaemonRunningStateAndCleanupStaleState: inspectDaemonRunningStateMock,
     };
 });
@@ -42,12 +40,21 @@ describe('handleDaemonCliCommand takeover handling', () => {
         'HAPPIER_PUBLIC_RELEASE_CHANNEL',
     ]);
 
+    beforeEach(() => {
+        spawnDetachedDaemonStartSyncMock.mockImplementation(async () => {
+            inspectDaemonRunningStateMock.mockResolvedValue({
+                status: 'running',
+                state: { pid: 4242, httpPort: 43121, startedAt: Date.now(), startedWithCliVersion: configuration.currentCliVersion },
+                machineControlReady: true,
+            });
+            return { unref() {} };
+        });
+    });
+
     afterEach(() => {
         envScope.restore();
         spawnDetachedDaemonStartSyncMock.mockReset();
         startDaemonMock.mockReset();
-        checkIfDaemonRunningMock.mockReset();
-        checkIfDaemonRunningMock.mockResolvedValue(true);
         inspectDaemonRunningStateMock.mockReset();
         inspectDaemonRunningStateMock.mockImplementation(async () => ({ status: 'not-running' }));
         vi.restoreAllMocks();
@@ -203,7 +210,6 @@ describe('handleDaemonCliCommand takeover handling', () => {
         HAPPIER_ACTIVE_SERVER_ID: 'cloud',
         HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
       });
-      spawnDetachedDaemonStartSyncMock.mockResolvedValueOnce({ unref() {} });
       reloadConfiguration();
       const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
         throw new Error(`exit:${code ?? ''}`);

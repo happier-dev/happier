@@ -15,8 +15,7 @@ import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken'
 import { configuration, reloadConfiguration } from '@/configuration';
 import { handleDaemonCliCommand } from './daemon';
 
-const { checkIfDaemonRunningMock, inspectDaemonRunningStateMock, getLatestDaemonLogMock, restartDaemonAndWaitMock } = vi.hoisted(() => ({
-  checkIfDaemonRunningMock: vi.fn(async () => true),
+const { inspectDaemonRunningStateMock, getLatestDaemonLogMock, restartDaemonAndWaitMock } = vi.hoisted(() => ({
   inspectDaemonRunningStateMock: vi.fn<() => Promise<DaemonRunningInspection>>(async () => ({ status: 'not-running' })),
   getLatestDaemonLogMock: vi.fn(async () => null as null | { path: string }),
   restartDaemonAndWaitMock: vi.fn(async () => true),
@@ -70,6 +69,14 @@ function buildJwtWithSub(sub: string): string {
   return `${header}.${payload}.x`;
 }
 
+function publishReadyDaemonAfterLaunch() {
+  inspectDaemonRunningStateMock.mockResolvedValueOnce({ status: 'not-running' }).mockResolvedValue({
+    status: 'running',
+    state: { pid: 12345, httpPort: 43111, startedAt: Date.now(), startedWithCliVersion: '0.0.0-test' },
+    machineControlReady: true,
+  });
+}
+
 const { spawnDetachedDaemonStartSyncMock } = vi.hoisted(() => ({
   spawnDetachedDaemonStartSyncMock: vi.fn(async (): Promise<{ pid?: number; exitCode?: number; unref: () => void }> => ({ unref: () => {} })),
 }));
@@ -82,7 +89,6 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/daemon/controlClient')>();
   return {
     ...actual,
-    checkIfDaemonRunningAndCleanupStaleState: () => checkIfDaemonRunningMock(),
     inspectDaemonRunningStateAndCleanupStaleState: () => inspectDaemonRunningStateMock(),
   };
 });
@@ -97,8 +103,6 @@ vi.mock('@/daemon/restartDaemonAndWait', () => ({
 
 describe('happier daemon start output', () => {
   beforeEach(() => {
-    checkIfDaemonRunningMock.mockReset();
-    checkIfDaemonRunningMock.mockResolvedValue(true);
     inspectDaemonRunningStateMock.mockReset();
     inspectDaemonRunningStateMock.mockResolvedValue({ status: 'not-running' });
     getLatestDaemonLogMock.mockReset();
@@ -168,6 +172,7 @@ describe('happier daemon start output', () => {
         ),
       );
 
+      publishReadyDaemonAfterLaunch();
       const stdout = await runDaemonStartAndCapture(0);
 
       expect(stdout).toContain('- [..] Starting daemon');
@@ -226,6 +231,7 @@ describe('happier daemon start output', () => {
       });
       try {
         reloadConfiguration();
+        publishReadyDaemonAfterLaunch();
         await expect(handleDaemonCliCommand({
           args: ['daemon', 'start', '--json'],
           rawArgv: [],
@@ -265,7 +271,6 @@ describe('happier daemon start output', () => {
 
   it('prints the daemon log path when startup does not succeed', async () => {
     vi.useRealTimers();
-    checkIfDaemonRunningMock.mockResolvedValue(false);
     getLatestDaemonLogMock.mockResolvedValue({ path: '/tmp/happier-daemon.log' });
 
     const envScope = createEnvKeyScope(['HAPPIER_DAEMON_START_WAIT_TIMEOUT_MS']);
@@ -283,7 +288,6 @@ describe('happier daemon start output', () => {
 
   it('reports starting instead of failed when the daemon is still within startup grace after the wait budget', async () => {
     vi.useRealTimers();
-    checkIfDaemonRunningMock.mockResolvedValue(false);
     const startingState = {
       pid: 12345,
       httpPort: 43111,
@@ -315,7 +319,6 @@ describe('happier daemon start output', () => {
     { homeRoute: { carrier: null, certificateReason: 'expired' } as const, text: 'outside its validity period' },
   ])('ends the wait and names the repair once the daemon waits for its Home: $homeRoute.certificateReason', async ({ homeRoute, text }) => {
     vi.useRealTimers();
-    checkIfDaemonRunningMock.mockResolvedValue(false);
     inspectDaemonRunningStateMock
       .mockResolvedValueOnce({ status: 'not-running' })
       .mockResolvedValue({ status: 'starting', state: {
@@ -346,7 +349,6 @@ describe('happier daemon start output', () => {
       reloadConfiguration();
       // 0.2 wrote only the PID; after an unclean exit this live test process can own that number.
       await writeTextFile(configuration.daemonLockFile, String(process.pid));
-      checkIfDaemonRunningMock.mockResolvedValue(false);
       inspectDaemonRunningStateMock
         .mockResolvedValueOnce({ status: 'not-running' })
         .mockResolvedValue({ status: 'starting', pid: process.pid });
@@ -365,7 +367,6 @@ describe('happier daemon start output', () => {
 
   it('prints structured JSON for daemon start --json when startup is still in progress after the wait budget', async () => {
     vi.useRealTimers();
-    checkIfDaemonRunningMock.mockResolvedValue(false);
     const startingState = {
       pid: 12345,
       httpPort: 43111,

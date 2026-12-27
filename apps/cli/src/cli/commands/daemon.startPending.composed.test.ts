@@ -29,7 +29,7 @@ vi.mock('@/daemon/runtime/spawnDetachedDaemonStartSync', () => ({
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('daemon start pending readiness', () => {
-  it.each(['ready', 'failed'] as const)('waits beyond the checkpoint for its unpublished child to become %s', async outcome => {
+  it.each(['ready', 'pending', 'failed'] as const)('waits beyond the checkpoint for its unpublished child to become %s', async outcome => {
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL',
       'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_ACTIVE_SERVER_ID',
       'HAPPIER_DAEMON_START_WAIT_TIMEOUT_MS', 'HAPPIER_DAEMON_STARTUP_SOURCE',
@@ -64,7 +64,7 @@ describe('daemon start pending readiness', () => {
           vi.spyOn(performance, 'now').mockImplementation(() => {
             if (reads++ === 0) return 0;
             checkpointReached();
-            return 2;
+            return reads;
           });
           return child;
         });
@@ -76,22 +76,25 @@ describe('daemon start pending readiness', () => {
             .catch(error => error);
           await checkpoint;
           if (!child?.pid) throw new Error('Missing fixture process PID');
-          if (outcome === 'ready') {
+          if (outcome !== 'failed') {
             const listening = once(child, 'message');
             child.send(outcome);
             const [port] = await listening;
             if (typeof port !== 'number') throw new Error('Missing fixture control port');
             writeDaemonState({ pid: child.pid, httpPort: port, controlToken: 'fixture-control-token',
               startedAt: Date.now(), startedWithCliVersion: configuration.currentCliVersion,
-              startedWithPublicReleaseChannel: 'dev', machineControlReady: true, startupSource: 'manual' });
+              startedWithPublicReleaseChannel: 'dev', machineControlReady: outcome === 'ready', startupSource: 'manual' });
           } else {
             const exited = once(child, 'exit');
             child.send(outcome);
             await exited;
           }
-          expect(await invocation).toMatchObject({ message: outcome === 'ready' ? 'exit:0' : 'exit:1' });
-          expect(output.json()).toMatchObject(outcome === 'ready'
-            ? { ok: true, status: 'started' } : { ok: false, error: 'start_failed' });
+          expect(await invocation).toMatchObject({ message: outcome === 'failed' ? 'exit:1' : 'exit:0' });
+          expect(output.json()).toMatchObject(outcome === 'failed'
+            ? { ok: false, error: 'start_failed' }
+            : outcome === 'ready'
+              ? { ok: true, status: 'started' }
+              : { ok: true, status: 'starting', message: expect.stringContaining('Home') });
         } finally {
           if (child && child.exitCode === null && child.signalCode === null) {
             const exited = once(child, 'exit');
@@ -163,7 +166,7 @@ describe('daemon start pending readiness', () => {
           if (!httpPort) expect(await resolveLiveDaemonControlTargetForServer(configuration.activeServerId)).toBeNull();
           await expect(handleDaemonCliCommand({ args: ['daemon', 'stop', '--json'], rawArgv: [], terminalRuntime: null }))
             .rejects.toThrow(startupSource === 'manual' ? 'exit:0' : 'exit:1');
-          if (startupSource === 'manual') expect(child?.exitCode !== null || child?.signalCode !== null).toBe(true);
+          if (startupSource === 'manual') await vi.waitFor(() => expect(child?.exitCode !== null || child?.signalCode !== null).toBe(true));
           else expect(child?.exitCode).toBeNull();
         } finally {
           if (deadline) clearTimeout(deadline);

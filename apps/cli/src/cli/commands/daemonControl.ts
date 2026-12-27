@@ -1,6 +1,6 @@
 import { printDaemonHelp, shouldPrintDaemonHelp } from './daemonHelp';
 import type { RestartSessionRunnerResultV1 } from '@happier-dev/protocol';
-import type { DaemonSessionRunnerRestartMode, RestartAllDaemonSessionRunnersResult } from '@/daemon/controlClient';
+import type { DaemonRunningInspection, DaemonSessionRunnerRestartMode, RestartAllDaemonSessionRunnersResult } from '@/daemon/controlClient';
 import type { RestartDaemonAndWaitFailure } from '@/daemon/restartDaemonAndWait';
 
 import type { CommandContext } from '@/cli/commandRegistry';
@@ -8,6 +8,7 @@ import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { createStepPrinter, errorFrame, kv, neutral, ok, sectionTitle, warn } from '@happier-dev/cli-common/output';
 
 const forcedDaemonStopMessage = 'Daemon did not respond and was force-stopped';
+const pendingMachineControlMessage = 'This computer isn’t connected for Sessions yet. Its Home hasn’t confirmed Session controls are ready.';
 
 async function printDaemonJson(payload: unknown): Promise<void> {
   await writeJsonStdout(payload);
@@ -151,9 +152,11 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     const startupSource = resolveDaemonStartupSourceFromEnv(process.env);
     if (ownership.kind === 'compatible') {
       await exitIfDaemonStartupOwnerUnverified(ownership.owner.status, jsonRequested);
-      const homeRoute = ownership.owner.status === 'starting' ? ownership.owner.state?.homeRoute : undefined;
+      const { state } = ownership.owner;
+      const homeRoute = state.homeRoute?.carrier === null ? state.homeRoute : undefined;
       const homeWait = homeRoute?.carrier === null
-        ? await (await import('@/daemon/homeRouteStatus')).formatPublishedDaemonHomeRoute(homeRoute) : undefined;
+        ? await (await import('@/daemon/homeRouteStatus')).formatPublishedDaemonHomeRoute(homeRoute)
+        : state.machineControlReady === false && ownership.owner.status === 'running' ? pendingMachineControlMessage : undefined;
       if (jsonRequested) {
         await printDaemonJson({
           ok: true,
@@ -247,7 +250,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       { spawnDetachedDaemonStartSync },
       { readDaemonStartWaitPollMs, readDaemonStartWaitTimeoutMs },
       daemonWaitMod,
-      { checkIfDaemonRunningAndCleanupStaleState, inspectDaemonRunningStateAndCleanupStaleState },
+      { inspectDaemonRunningStateAndCleanupStaleState },
       { formatPublishedDaemonHomeRoute, readDaemonStartBlockedByHome },
     ] = await Promise.all([
       import('@/daemon/runtime/spawnDetachedDaemonStartSync'),
@@ -256,10 +259,11 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       import('@/daemon/controlClient'),
       import('@/daemon/homeRouteStatus'),
     ]);
-    // Starting waits until the daemon answers; show that as a timed step (never in --json).
+    // Starting waits for the daemon's published Home machine-control readiness.
     const steps = createStepPrinter({ enabled: !jsonRequested });
     steps.start('Starting daemon');
     let started = false;
+    let latestInspection: DaemonRunningInspection | undefined;
     let startProcessExited = () => false;
     try {
       const child = await spawnDetachedDaemonStartSync(spawnOptions);
@@ -269,13 +273,16 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       const timeoutMs = readDaemonStartWaitTimeoutMs();
       const pollMs = readDaemonStartWaitPollMs();
       started = await daemonWaitMod.waitForDaemonRunningWithinBudget({
-        isRunning: () => checkIfDaemonRunningAndCleanupStaleState(),
-        shouldAbort: async () => startProcessExited()
-          || readDaemonStartBlockedByHome(await inspectDaemonRunningStateAndCleanupStaleState()) !== undefined,
+        isRunning: async () => {
+          latestInspection = await inspectDaemonRunningStateAndCleanupStaleState();
+          return latestInspection.status === 'running' && latestInspection.machineControlReady === true;
+        },
+        shouldAbort: () => startProcessExited()
+          || (latestInspection !== undefined && readDaemonStartBlockedByHome(latestInspection) !== undefined),
         // Source loading may outlast the checkpoint before ownership is published.
-        // Published startup keeps the existing `starting` response below.
-        isStillStarting: async () => daemonWaitMod.hasObservableDaemonStartProcessRunning(child)
-          && (await inspectDaemonRunningStateAndCleanupStaleState()).status !== 'starting',
+        // Once it is published, a pending Home connection returns at the checkpoint.
+        isStillStarting: () => latestInspection?.status === 'not-running'
+          && daemonWaitMod.hasObservableDaemonStartProcessRunning(child),
         timeoutMs,
         pollMs,
       });
@@ -312,13 +319,16 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       }
     } else {
       const { getLatestDaemonLog } = await import('@/ui/logger');
-      const inspection = await inspectDaemonRunningStateAndCleanupStaleState().catch(() => ({ status: 'not-running' as const }));
+      const inspection = latestInspection ?? { status: 'not-running' as const };
       const latestDaemonLog = await getLatestDaemonLog().catch(() => null);
-      if (inspection.status === 'starting') {
+      if (inspection.status === 'starting' || inspection.status === 'running') {
         // A start process that already exited is not the one still starting.
         if (startProcessExited()) await exitIfDaemonStartupOwnerUnverified(inspection.status, jsonRequested);
-        const homeRoute = 'state' in inspection ? inspection.state?.homeRoute : undefined;
-        const homeWait = homeRoute?.carrier === null ? await formatPublishedDaemonHomeRoute(homeRoute) : undefined;
+        const publishedRoute = 'state' in inspection ? inspection.state?.homeRoute : undefined;
+        const homeRoute = publishedRoute?.carrier === null ? publishedRoute : undefined;
+        const homeWait = homeRoute
+          ? await formatPublishedDaemonHomeRoute(homeRoute)
+          : inspection.status === 'running' ? pendingMachineControlMessage : undefined;
         if (jsonRequested) {
           await printDaemonJson({
             ok: true,
