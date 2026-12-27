@@ -571,6 +571,7 @@ export function resolveMachineRpcGovernance(method: string): MachineRpcGovernanc
     || method === RPC_METHODS.DAEMON_LSP_QUERY
     || method === RPC_METHODS.DAEMON_LSP_WATCH
     || method === RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY
+    || method === RPC_METHODS.DAEMON_WORKFLOW_PROJECT_FILES_COPY
     || method === SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1
     || isPrivateSessionSpawnRpcMethodV1(method)
     || PMS5_DIRECT_INTERNAL_METHODS.has(method)

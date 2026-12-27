@@ -297,6 +297,16 @@ describe('MachineRpcRoutePolicyV1', () => {
     });
   });
 
+  it('keeps scheduled Project files copy on the authenticated Home route for the source custodian', async () => {
+    const { resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
+    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_WORKFLOW_PROJECT_FILES_COPY)).toMatchObject({
+      routeClass: 'server_required',
+      serverRequiredReason: 'auth',
+      rpcClassification: 'internal_only',
+      sharedMachineAccess: 'custodian_only',
+    });
+  });
+
   it('preserves declared methods and effective access through declaration consolidation', async () => {
     const { MACHINE_RPC_ROUTE_POLICIES, resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
     // Captured from the public table before removing access overlays, including
