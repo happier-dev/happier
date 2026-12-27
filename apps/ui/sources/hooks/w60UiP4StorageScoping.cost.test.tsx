@@ -19,6 +19,8 @@ vi.mock('react-native', async () => {
 
 vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
     useServerCredentialAccountScopeBindings: () => new Map(),
+    useServerCredentialAccountScopeResolutions: () => new Map(),
+    normalizeCredentialScopeServerId: (serverId: string) => serverId,
 }));
 
 vi.mock('@/components/workflows/gating/workflowsAvailability', () => ({

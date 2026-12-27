@@ -67,7 +67,7 @@ export default function OrdinarySessionRouteLayout() {
     // A workspace-hosted Session is qualified by its destination host (HostedSessionRouteQualification);
     // this layout qualifies only the Expo-owned (native/unhosted) route.
     const hosted = useDestinationInstanceKey() !== null;
-    const { sessionId, explicitServerId, resolvedServerId, homeQuestion, qualifiedHref } = useSessionRouteQualification({
+    const { sessionId, explicitServerId, resolvedServerId, homeQuestion, awaitingHome, qualifiedHref } = useSessionRouteQualification({
         params, query: routeQuery, pathname, enabled: !mirrorsWorkspace && !hosted,
     });
     const promotedServerId = explicitServerId === null ? resolvedServerId : null;
@@ -94,7 +94,7 @@ export default function OrdinarySessionRouteLayout() {
 
     // The nested route reconstructs its hydration scope from route params. Do not
     // mount it while the sole authoritative legacy candidate is still unqualified.
-    if (promotedServerId) {
+    if (promotedServerId || awaitingHome) {
         return null;
     }
 

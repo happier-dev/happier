@@ -45,10 +45,10 @@ export function HostedSessionRouteQualification(props: Readonly<{
         const pathParams = matchWorkspaceDestinationRoute(props.pathname)?.params ?? {};
         return Object.fromEntries(Object.entries(props.params).filter(([key]) => key !== 'id' && !Object.hasOwn(pathParams, key)));
     }, [props.pathname, props.params]);
-    const { homeQuestion, qualifiedHref } = useSessionRouteQualification({
+    const { homeQuestion, awaitingHome, qualifiedHref } = useSessionRouteQualification({
         params: props.params, query, pathname: props.pathname, enabled: true,
     });
     return homeQuestion
         ? <React.Suspense fallback={null}><HostedSessionHomeQuestion pathname={props.pathname} question={homeQuestion} /></React.Suspense>
-        : <>{qualifiedHref ? <QualifyFocusedDestination href={qualifiedHref} replace={props.replace} /> : null}{props.children}</>;
+        : <>{qualifiedHref ? <QualifyFocusedDestination href={qualifiedHref} replace={props.replace} /> : null}{awaitingHome ? null : props.children}</>;
 }

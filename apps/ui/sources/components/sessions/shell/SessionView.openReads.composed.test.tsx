@@ -1069,6 +1069,13 @@ async function saveOtherHome() {
     return upsertServerProfile({ serverUrl: 'https://other-session-home.test', name: 'Second Home', source: 'manual' });
 }
 
+async function signInTo(home: Awaited<ReturnType<typeof saveOtherHome>>) {
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const write = await TokenStorage.setCredentialsForServerUrlWithRollback(home.serverUrl, { serverId: home.id }, runtime.credentials);
+    if (!write) throw new Error('The second Home could not be signed in');
+    return write;
+}
+
 function listSessionOnHomes(id: string, serverIds: readonly string[]) {
     storage.setState(state => ({ ordinarySessionListMembershipByServerId: {
         ...state.ordinarySessionListMembershipByServerId,
@@ -1085,6 +1092,7 @@ it.each([
     installShippedNativeFrameScheduler();
     const { SessionDetailsDestinationBody } = await import('./SessionDetailsDestinationBody');
     const other = await saveOtherHome();
+    const otherSignIn = await signInTo(other);
     const id = `unclear-home-${route}-${known === 'no Home' ? 'none' : 'two'}`;
     coldOpenId = id;
     coldOpenRequests.length = 0;
@@ -1112,6 +1120,44 @@ it.each([
         await screen.update(tab(runtime.serverId));
         await act(async () => { await waitForHomeGovernance(() => expect(sessionReads()).not.toEqual([])); });
         expect(chooser()).toBeNull();
+    } finally {
+        await screen.unmount();
+        await otherSignIn.rollback();
+    }
+});
+
+it.each(['no Home', 'the signed-out Home'] as const)('opens a bare address on the Home the person signed in to without a question, unless a list says otherwise (%s)', async (known) => {
+    installShippedNativeFrameScheduler();
+    // The Home a build saves by itself: never signed in to.
+    const builtIn = await saveOtherHome();
+    const id = `one-sign-in-${known === 'no Home' ? 'none' : 'listed'}`;
+    coldOpenId = id;
+    coldOpenRequests.length = 0;
+    coldOpenRead = createDeferred<void>();
+    coldOpenRead.resolve();
+    serveColdTranscriptInBatch = true;
+    if (known === 'the signed-out Home') listSessionOnHomes(id, [builtIn.id]);
+    const sessionReads = () => [...coldOpenRequests, ...httpRequests.filter(request => new URL(request).pathname.includes(id))];
+    const seen = { questions: 0, readsBeforeHome: 0 };
+    const replace = vi.fn((_href: unknown) => { seen.readsBeforeHome = sessionReads().length; });
+    const navigation = { push: () => {}, replace, back: () => {}, isFocused: () => true };
+    const body = <SessionDestinationBody />;
+    const tab = (serverId?: string) => <DestinationInstanceHost tabId={`${id}-tab`} ref={{ kind: 'session', params: { id, ...(serverId ? { serverId } : {}) } }}
+        pathname={`/session/${id}`} focused visible navigation={navigation}>
+        {body}
+    </DestinationInstanceHost>;
+    const screen = await renderScreen(tab(), { wrapper: runtime.Wrapper });
+    const ask = () => { if (screen.findByTestId('session-home-chooser')) seen.questions += 1; };
+    try {
+        ask();
+        await act(async () => { await waitForHomeGovernance(() => { ask(); expect(replace).toHaveBeenCalled(); }); });
+        const home = known === 'no Home' ? runtime.serverId : builtIn.id;
+        expect(replace.mock.calls).toEqual([[`/session/${id}?serverId=${home}`]]);
+        if (known === 'the signed-out Home') return;
+        await screen.update(tab(home));
+        await act(async () => { await waitForHomeGovernance(() => { ask(); expect(screen.getTextContent()).toContain('Turn 1'); }); });
+        expect(seen).toEqual({ questions: 0, readsBeforeHome: 0 });
+        expect(httpRequests.filter(request => request.startsWith(builtIn.serverUrl) && request.includes(id))).toEqual([]);
     } finally {
         await screen.unmount();
     }

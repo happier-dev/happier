@@ -3156,6 +3156,26 @@ describe('serverProfiles', () => {
         expect(profiles.listServerProfiles().map((profile) => profile.serverUrl)).toEqual([expectedHome]);
     });
 
+    it.each([
+        { surface: 'phone', saved: ['https://api.happier.dev', 'https://own-home.example.test'] },
+        { surface: 'desktop', saved: ['https://api.happier.dev', 'https://own-home.example.test'] },
+        { surface: 'its own web', saved: ['https://own-home.example.test'] },
+    ])('keeps the Home of a release build saved beside the only Home the person added on $surface', async ({ surface, saved }) => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        delete process.env.EXPO_PUBLIC_HAPPY_SERVER_URL;
+        delete process.env.EXPO_PUBLIC_HAPPY_PRECONFIGURED_SERVERS;
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({ home: { url: 'https://api.happier.dev' } }));
+        if (surface === 'desktop') {
+            stubWebRuntime('http://tauri.localhost');
+            vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async () => null });
+        }
+        if (surface === 'its own web') stubWebRuntime('https://own-home.example.test');
+
+        await profiles.upsertServerProfile({ serverUrl: 'https://own-home.example.test', source: 'manual' });
+
+        expect(profiles.listServerProfiles().map((profile) => profile.serverUrl).sort()).toEqual(saved);
+    });
+
     it('seeds a same-origin server profile on web when no preconfigured env exists', async () => {
         const scope = randomScope();
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;
