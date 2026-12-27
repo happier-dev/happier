@@ -552,6 +552,27 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
     expect(result).toEqual({ acknowledgeable: true, reconciledGroupCount: 1, sessionDispositionCount: 3 });
   });
 
+  it.each([
+    ['unsupported', 'settles'],
+    ['unavailable', 'stays eligible for retry'],
+  ] as const)('with an %s live application the passive pool pass %s', async (status, _expected) => {
+    const applyCommittedGeneration = vi.fn();
+    const { consumer } = createConsumer(applyCommittedGeneration, {
+      resolveGenerationApplicationScope: async () => ({ status, errorCode: `scope_${status}` }),
+    });
+    const pass = reconcileConnectedServiceAuthGroupGenerations({
+      executionAuthority: 'passive_projection',
+      consumer,
+      listCurrentGroups: async () => [group({ generation: 8 })],
+      resolveCredentialRevision: () => 'csr_bbbbbbbbbbbbbbbbbbbbbb',
+      listRuntimeTargets: () => [groupTarget()],
+    });
+
+    if (status === 'unsupported') await expect(pass).resolves.toMatchObject({ acknowledgeable: true });
+    else await expect(pass).rejects.toThrow('connected_service_generation_reconciliation_not_acknowledgeable');
+    expect(applyCommittedGeneration).not.toHaveBeenCalled();
+  });
+
   it('catches up a temporarily disconnected group only when the runtime re-registers', async () => {
     const { consumer, applyCommittedGeneration } = createConsumer();
     await reconcileConnectedServiceAuthGroupGenerations({

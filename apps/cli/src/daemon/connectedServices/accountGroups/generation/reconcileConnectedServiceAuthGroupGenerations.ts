@@ -331,6 +331,13 @@ async function consumesRotatedCredentialWithoutApplication(
   return await decision;
 }
 
+/** An agent without live application picks up the pool on its next start; retrying until then is futile. */
+function requiresAnotherReconciliation(
+  result: Readonly<{ acknowledgeable: boolean; onlyUnsupportedRemaining?: true }>,
+): boolean {
+  return !result.acknowledgeable && result.onlyUnsupportedRemaining !== true;
+}
+
 async function reconcileKnownConnectedServiceAuthGroupScopes(params: Readonly<{
   scopes: readonly ConnectedServiceAuthGroupRuntimeScope[];
   consumer: ConnectedServiceAuthGroupGenerationConsumer;
@@ -393,7 +400,7 @@ async function reconcileKnownConnectedServiceAuthGroupScopes(params: Readonly<{
         })),
         ...(params.signal ? { signal: params.signal } : {}),
       });
-      if (!result.acknowledgeable) {
+      if (requiresAnotherReconciliation(result)) {
         throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
       }
       reconciledGroupCount += 1;
@@ -460,7 +467,7 @@ async function reconcileKnownConnectedServiceAuthGroupScopes(params: Readonly<{
       })),
       ...(params.signal ? { signal: params.signal } : {}),
     });
-    if (!result.acknowledgeable) {
+    if (requiresAnotherReconciliation(result)) {
       throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
     }
     if (sessionsRequiringCurrentTruthNotification.length > 0) {
@@ -481,7 +488,7 @@ async function reconcileKnownConnectedServiceAuthGroupScopes(params: Readonly<{
         })),
         ...(params.signal ? { signal: params.signal } : {}),
       });
-      if (!truthResult.acknowledgeable) {
+      if (requiresAnotherReconciliation(truthResult)) {
         throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
       }
     }

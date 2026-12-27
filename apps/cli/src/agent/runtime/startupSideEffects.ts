@@ -29,6 +29,8 @@ type InFlightDaemonSessionReport = {
 
 const inFlightDaemonSessionReports = new Map<string, InFlightDaemonSessionReport>();
 
+const DAEMON_REPORT_MAX_RETRY_DELAY_MS = 2_000;
+
 function isTransientDaemonReportError(error: string): boolean {
     const normalized = error.trim().toLowerCase();
     if (!normalized) return false;
@@ -146,6 +148,13 @@ async function runDaemonSessionReport(
 
     const startedAt = nowFn();
     let attempt = 0;
+    let retryDelayMs = retryIntervalMs;
+    const waitBeforeRetry = async (retryTimeoutMs: number): Promise<void> => {
+        const remainingMs = startedAt + retryTimeoutMs - nowFn();
+        const delayMs = remainingMs > 0 ? Math.min(retryDelayMs, remainingMs) : retryDelayMs;
+        retryDelayMs = Math.max(retryIntervalMs, Math.min(retryDelayMs * 2, DAEMON_REPORT_MAX_RETRY_DELAY_MS));
+        await sleepFn(delayMs);
+    };
     while (true) {
         attempt += 1;
         const revision = state.revision;
@@ -202,7 +211,7 @@ async function runDaemonSessionReport(
                 }
                 return;
             }
-            await sleepFn(retryIntervalMs);
+            await waitBeforeRetry(retryTimeoutMs);
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error ?? '');
             const timedOut = nowFn() - startedAt >= retryTimeoutMs;
@@ -213,7 +222,7 @@ async function runDaemonSessionReport(
                 }
                 return;
             }
-            await sleepFn(retryIntervalMs);
+            await waitBeforeRetry(retryTimeoutMs);
         }
     }
 }

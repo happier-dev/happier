@@ -46,11 +46,19 @@ type RecipientResult = Readonly<{
   disposition: 'applied_hot' | 'restart_requested' | 'failed' | 'unavailable';
   reconciliationDisposition: ConnectedServiceAuthGenerationReconciliationDisposition;
   errorCode: string | null;
+  /** The agent has no live application for this service. Repeating the attempt cannot change that. */
+  applicationUnsupported?: true;
   providerAdoptedTarget?: ConnectedServiceProviderAdoptedGenerationTarget;
 }>;
 
+function isSettledForPassiveProjection(result: RecipientResult): boolean {
+  return result.reconciliationDisposition === 'converged' || result.applicationUnsupported === true;
+}
+
 export type ConnectedServiceAuthGroupGenerationConsumptionResult = ApplyAuthGroupGenerationToSessionsResult & Readonly<{
   acknowledgeable: boolean;
+  /** Not every recipient applied, but only because its agent cannot apply this service live. */
+  onlyUnsupportedRemaining?: true;
   outcome: ConnectedServiceAuthGroupGenerationConsumptionOutcome;
   resultsBySessionId: Readonly<Record<string, RecipientResult>>;
 }>;
@@ -207,6 +215,7 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
           disposition: 'failed',
           reconciliationDisposition: 'failed',
           errorCode: application.errorCode,
+          ...(application.status === 'unsupported' ? { applicationUnsupported: true as const } : {}),
         };
         continue;
       }
@@ -236,6 +245,9 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
       failures,
       resultsBySessionId,
       acknowledgeable: failures.length === 0,
+      ...(failures.length > 0 && recipients.every(([, result]) => isSettledForPassiveProjection(result))
+        ? { onlyUnsupportedRemaining: true as const }
+        : {}),
       outcome: failures.length === 0 ? 'adopted_current' : 'retryable_not_acknowledged',
     };
   }
@@ -307,6 +319,7 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
           disposition: 'failed',
           reconciliationDisposition: 'failed',
           errorCode: application.errorCode,
+          ...(application.status === 'unsupported' ? { applicationUnsupported: true as const } : {}),
         };
         continue;
       }
@@ -409,12 +422,12 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
         }).catch(() => undefined);
       }
     }
-    const acknowledgeable = input.sessions.filter((session) => (
+    const currentResults = input.sessions.filter((session) => (
       session.activity === 'live' && isCurrentGenerationSession(session)
-    )).every((session) => {
-      const result = resultsBySessionId[session.sessionId];
-      return result?.reconciliationDisposition === 'converged';
-    });
+    )).map((session) => resultsBySessionId[session.sessionId]);
+    const acknowledgeable = currentResults.every((result) => result?.reconciliationDisposition === 'converged');
+    const onlyUnsupportedRemaining = !acknowledgeable
+      && currentResults.every((result) => result !== undefined && isSettledForPassiveProjection(result));
     const outcome: ConnectedServiceAuthGroupGenerationConsumptionOutcome = acknowledgeable
       ? 'adopted_current'
       : Object.values(resultsBySessionId).some((result) => result.reconciliationDisposition === 'superseded_after_apply')
@@ -437,6 +450,7 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
       failures,
       resultsBySessionId,
       acknowledgeable,
+      ...(onlyUnsupportedRemaining ? { onlyUnsupportedRemaining: true as const } : {}),
       outcome,
     };
   }
