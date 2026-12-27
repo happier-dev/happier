@@ -1,3 +1,4 @@
+import os from 'node:os';
 import { evaluateInputPredicate } from '@happier-dev/protocol/inputs';
 import {
   MachineRecipeTargetFactUnavailableErrorV1, resolveMachineRecipeStepInputsV1, isMachineRecipeImageTargetFactV1,
@@ -109,8 +110,11 @@ export async function prepareMachineRecipeProgramV1(input: Readonly<{
   & (Readonly<{ selection: MachineRecipeSelectionV1; inputs?: never }>
   | Readonly<{ selection?: never; inputs: unknown }>)): Promise<MachineSetupEffectPlanV1 | undefined> {
   const recipeInputs = input.selection === undefined ? input.inputs : input.selection.inputs;
-  const declarations = input.recipe[input.program];
-  if (declarations === undefined) return undefined;
+  const program = input.recipe[input.program];
+  if (program === undefined) return undefined;
+  const applicability = input.recipe.appliesWhen;
+  const declarations = applicability && 'excludePlatforms' in applicability
+    && applicability.excludePlatforms.some(platform => platform === os.platform()) ? [] : program;
   const invalidInputs = () => Object.assign(new Error('invalid_machine_recipe_inputs'), { code: 'invalid_machine_recipe_inputs' });
   const checksById = new Map<string, MachineRecipeCheckV1>();
   const factsByCheck = new Map<string, MachineSetupStepObservationV1>();

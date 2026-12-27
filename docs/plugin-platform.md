@@ -1625,6 +1625,9 @@ APT deb822 sources may retain vendor comments, display metadata and a supported
 native-only architecture without replaying the source effect. Chrome installs
 its key tools before the source, shares the existing manager selection and
 removes only the browser package, retaining the repository and signing trust.
+Browser bot uses the target package manager for DejaVu fonts on apt and DNF
+hosts. Its fonts recipe is inapplicable on macOS and Windows. The target host
+uses the recipe's platform applicability before planning effects.
 
 The host owns checking, effect review, admission, elevation, execution and
 observation. Bootstrap enrollment remains a host-owned flow behind the existing

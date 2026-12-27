@@ -18,6 +18,7 @@ import { sshFail2ban } from './sshFail2ban.js';
 import { auditLogging } from './auditLogging.js';
 import { boundedJournal } from './boundedJournal.js';
 import { tailscaleServer } from './tailscaleServer.js';
+import { packageSelection } from './packageSelection.js';
 
 /**
  * Spelled out because an inferred registry type expands the SDK recipe type structurally, which declaration emit cannot
@@ -57,8 +58,11 @@ export const machineRecipes: Readonly<Record<MachineRecipeName, Omit<MachineReci
     description: { key: 'bundledPlugins.machineRecipes.recipes.fonts.description', fallback: 'Fonts so screenshots and rendered pages read properly.' },
     software: true,
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    steps: [{ id: 'fonts', kind: 'package', manager: 'apt', packages: [{ name: 'fonts-dejavu-core' }] }],
-    removeSteps: [{ id: 'fonts', kind: 'package', manager: 'apt', state: 'absent', packages: [{ name: 'fonts-dejavu-core' }] }],
+    appliesWhen: { excludePlatforms: ['darwin', 'win32'] },
+    ...packageSelection({
+      apt: [{ name: 'fonts-dejavu-core' }],
+      dnf: [{ name: 'dejavu-sans-fonts' }],
+    }),
   },
   ffmpeg: {
     revision: '1',

@@ -18570,6 +18570,11 @@ Matching Protocol, SDK DTO projections, recipe manifests, review clients and the
 native interpreter load together. Earlier 0.3 strict readers reject DNF; this
 unpublished direct cut adds no predecessor adapter, alias, writer floor or gate.
 
+The unreleased Machine recipe `appliesWhen` field has a second closed form,
+`{ excludePlatforms: ['darwin', 'win32'] }`. The existing posture form stays
+closed. Use matching SDK and host versions for declarations that use the new
+form. The target host resolves it before observing install or removal effects.
+
 The development Action-operation V2 domain reference for runtime target linking
 retains its Home, Environment and original request key, with the producer identifying
 native creation separately from association. Current UI and daemon readers reload

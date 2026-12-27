@@ -1,9 +1,80 @@
-import { expect, it } from 'vitest';
+import os from 'node:os';
+import { lstat, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/machine-recipes/src/manifest';
+
 import { MachineRecipeV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
-import { createMachineSetupNativeBackend } from '@happier-dev/cli-common/machineSetup';
+import { createMachineSetupNativeBackend, findMachineSetupBlockingObservationV1 } from '@happier-dev/cli-common/machineSetup';
 import { prepareMachineRecipeProgramV1 } from './prepareMachineRecipeProgram';
 import { automaticSecurityUpdates } from '../../../../../packages/plugins/machine-recipes/src/automaticSecurityUpdates';
 
+it.each([
+    { platform: 'linux', manager: 'apt', font: 'fonts-dejavu-core' },
+    { platform: 'linux', manager: 'dnf', font: 'dejavu-sans-fonts' },
+    { platform: 'darwin', manager: 'brew', font: undefined },
+    { platform: 'win32', manager: 'winget', font: undefined },
+] as const)('prepares the bundled Browser bot on $manager', async ({ platform, manager, font }) => {
+    const brewPrefix = manager === 'brew' ? await mkdtemp(join(await realpath(os.tmpdir()), 'browser-bot-brew-')) : undefined;
+    const brewUid = brewPrefix ? (await lstat(brewPrefix)).uid : undefined;
+    const nativePlatform = vi.spyOn(os, 'platform').mockReturnValue(platform);
+    try {
+        const { machineSetupPresets, machineRecipes } = PLUGIN_MANIFEST.contributes;
+        const preset = machineSetupPresets?.find(candidate => candidate.id === 'browser-bot-v1');
+        if (!preset?.setup) throw new Error('Expected the bundled Browser bot setup');
+        const backend = createMachineSetupNativeBackend({ platform, async run({ executable, args }) {
+            const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
+            const names = args.slice(args.indexOf('--') + 1);
+            if (manager === 'apt') {
+                if (executable === 'apt-get') return ok('apt 2.6.1\n');
+                if (executable === 'lslocks') return ok('{"locks":[]}');
+                if (executable === 'dpkg') return ok('amd64\n');
+                if (executable === 'dpkg-query') return ok(names.map(name => `${name}\tinstall ok installed\t1\tamd64\n`).join(''));
+            }
+            if (manager === 'dnf') {
+                if (executable === 'dnf') return ok('dnf5 version 5.2.17.0\n');
+                if (executable === 'rpm') return ok(args[0] === '--eval' ? 'x86_64\n'
+                    : names.map(name => `${name}\t0:1-1\tx86_64\n`).join(''));
+            }
+            if (manager === 'brew') {
+                if (executable === 'brew') {
+                    if (args[0] === '--version') return ok('Homebrew 4.5.0\n');
+                    if (args[0] === '--prefix') return ok(brewPrefix + '\n');
+                    return ok(JSON.stringify({ formulae: [], casks: [{ token: 'google-chrome', installed: '1', artifacts: [{ app: ['Google Chrome.app'] }] }] }));
+                }
+                if (executable === 'id') return ok(brewUid + '\n');
+            }
+            if (manager === 'winget' && executable === 'whoami.exe') return ok('"fixture","S-1-5-21-111-222-333-1001"');
+            if (manager === 'winget' && executable === 'winget.exe') {
+                if (args[0] === '--version') return ok('v1.29.380\r\n');
+                return ok('Google Chrome [Google.Chrome]\r\nVersion: 1\r\nInstaller Category: exe\r\nInstalled Scope: user\r\n');
+            }
+            return { code: null, errorCode: 'ENOENT', stdout: '', stderr: '' };
+        } });
+        const programs = await Promise.all(preset.setup.items.map(async item => {
+            if (item.kind !== 'softwareRecipe') throw new Error('Expected Browser bot software recipes');
+            const { selection } = item;
+            const recipe = machineRecipes?.find(candidate => candidate.id === selection.ref.recipeId && candidate.revision === selection.ref.revision);
+            if (!recipe) throw new Error(`Missing recipe ${selection.ref.recipeId}`);
+            const input = { machineId: 'fixture', desiredRevision: 1, recipe, selection, backend };
+            return [recipe.id, {
+                install: await prepareMachineRecipeProgramV1({ ...input, program: 'steps' }),
+                remove: await prepareMachineRecipeProgramV1({ ...input, program: 'removeSteps' }),
+            }] as const;
+        }));
+        const byRecipe = new Map(programs);
+        expect(byRecipe.get('google-chrome')?.install?.steps).toContainEqual(expect.objectContaining({ kind: 'package', manager }));
+        const fonts = byRecipe.get('fonts');
+        for (const plan of [fonts?.install, fonts?.remove]) {
+            if (!plan) throw new Error('Expected a fonts plan');
+            expect(findMachineSetupBlockingObservationV1(plan)).toBeUndefined();
+            expect(plan.steps).toEqual(font ? [expect.objectContaining({ kind: 'package', manager, packages: [{ name: font }] })] : []);
+        }
+    } finally {
+        nativePlatform.mockRestore();
+        if (brewPrefix) await rm(brewPrefix, { recursive: true });
+    }
+});
 it('resolves only demanded OS facts at the native producer while daemon facts retain their P10 owner', async () => {
     let daemonReads = 0;
     const commands: string[] = [];

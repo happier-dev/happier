@@ -729,6 +729,12 @@ static choices. A saved-secret selection field can set
 picker scoped to the target Home. Other host/plugin input types, dynamic option
 sources and Connected Account inventories remain excluded. Omitting hints leaves
 the closed `inputSchema` as the input contract.
+
+Set `appliesWhen: { excludePlatforms: ['darwin', 'win32'] }` for a recipe that
+does not apply on macOS or Windows. List just one of these platforms if the
+recipe applies on the other. On an excluded Machine, the host prepares an empty
+plan for both installation and declared removal.
+
 Set `software: true` on recipes offered as Software. The existing
 `action.options.resolve` Action reads `machines.setup.software.available` for
 the plan/apply source-item reference field on the explicitly selected Home and

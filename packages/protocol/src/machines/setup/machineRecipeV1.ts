@@ -557,7 +557,10 @@ export const MachineRecipeV1Schema = z.object({
     inputConstraints: z.array(z.object({ kind: z.literal('pathWithin'), path: InputPathSchema, root: InputPathSchema }).strict()).optional(),
     checks: z.array(MachineRecipeCheckDeclarationV1Schema).optional(),
     steps: z.array(MachineRecipeStepDeclarationV1Schema), removeSteps: z.array(MachineRecipeStepDeclarationV1Schema).optional(),
-    appliesWhen: z.object({ posture: z.literal('publicSshOpen') }).strict().optional(),
+    appliesWhen: z.union([
+        z.object({ posture: z.literal('publicSshOpen') }).strict(),
+        z.object({ excludePlatforms: z.array(z.enum(['darwin', 'win32'])).min(1) }).strict(),
+    ]).optional(),
 }).strict().superRefine((recipe, context) => {
     recipe.inputHints?.fields.forEach((field, index) => {
         if (field.inputType !== undefined
