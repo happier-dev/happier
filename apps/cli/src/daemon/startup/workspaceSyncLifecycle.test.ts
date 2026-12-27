@@ -31,9 +31,8 @@ vi.mock('node:fs', async original => {
 });
 vi.mock('node:fs/promises', async original => {
   const actual = await original<typeof import('node:fs/promises')>();
-  const { requesterWorkspaceSyncInstallationPath } = await import('./requesterWorkspaceSyncFilesystem.testkit');
-  return { ...actual, readFile: ((path: Parameters<typeof actual.readFile>[0], ...args: unknown[]) =>
-    Reflect.apply(actual.readFile, actual, [requesterWorkspaceSyncInstallationPath(path), ...args])) as typeof actual.readFile };
+  const { requesterWorkspaceSyncInstallationPromisesBoundary } = await import('./requesterWorkspaceSyncFilesystem.testkit');
+  return requesterWorkspaceSyncInstallationPromisesBoundary(actual);
 });
 vi.mock('../../../../../packages/cli-common/src/process/execFileWithDeadline', async original => {
   const actual = await original<typeof import('../../../../../packages/cli-common/src/process/execFileWithDeadline')>();

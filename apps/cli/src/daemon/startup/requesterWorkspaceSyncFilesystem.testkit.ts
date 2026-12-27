@@ -17,6 +17,19 @@ export function requesterWorkspaceSyncInstallationFilesystemBoundary(actual: typ
   };
 }
 
+export function requesterWorkspaceSyncInstallationPromisesBoundary(
+  actual: typeof import('node:fs/promises'),
+  accountLookups?: ReadonlyMap<string, string>,
+): typeof import('node:fs/promises') {
+  return {
+    ...actual,
+    // Preserve the Node overloads when forwarding the original read options.
+    readFile: ((path: Parameters<typeof actual.readFile>[0], ...args: unknown[]) =>
+      (accountLookups && readRequesterWorkspaceSyncAccountFile(accountLookups, path, args[0]))
+      ?? Reflect.apply(actual.readFile, actual, [requesterWorkspaceSyncInstallationPath(path), ...args])) as typeof actual.readFile,
+  };
+}
+
 /** Project native setup can read the local account database before falling back to getent. */
 export function readRequesterWorkspaceSyncAccountFile(accountLookups: ReadonlyMap<string, string>, path: unknown, encoding: unknown) {
   if ((path !== '/etc/passwd' && path !== '/etc/group') || encoding !== 'utf8' || accountLookups.size === 0) return undefined;
