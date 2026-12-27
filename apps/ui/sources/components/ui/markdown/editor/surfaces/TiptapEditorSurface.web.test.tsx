@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import type { EditorOptions } from '@tiptap/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
@@ -75,6 +76,10 @@ function createFakeEditor(initialMarkdown: string) {
                 editor.focusCalled += 1;
                 return true;
             },
+        },
+        options: { editorProps: {} } satisfies Pick<EditorOptions, 'editorProps'>,
+        setOptions(options: Partial<EditorOptions>) {
+            editor.options = { ...editor.options, ...options };
         },
         setEditable: vi.fn(),
         isActive: () => false,
