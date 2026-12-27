@@ -314,7 +314,7 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
     }, [onConnected, selectedKey]);
     const reconnectAccountId = target.kind === 'reconnect' ? target.accountId : null;
     const reconnectRepair = target.kind === 'reconnect' ? target.repair : undefined;
-    const resumeAttemptId = target.resumeAttemptId;
+    const resumeAttemptId = target.kind === 'catalog' ? undefined : target.resumeAttemptId;
     const onPageChrome = props.chrome === 'page';
     const targetLocked = props.targetLocked === true;
     const controllerPanel = React.useMemo(() => ({

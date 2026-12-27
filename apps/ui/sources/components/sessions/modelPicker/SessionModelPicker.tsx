@@ -1084,7 +1084,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         }));
     }, [presentedSections, selectOption]);
     const boundFavorites = React.useMemo(() => new Map(props.favoriteEntries?.flatMap(entry => entry.connectedAccountBinding
-        ? [[entry.key, entry.connectedAccountBinding] as const] : [])), [props.favoriteEntries]);
+        ? [[favoriteModelPickerKey(sessionModelPickerValueFromRef(entry.ref)), entry.connectedAccountBinding] as const] : [])), [props.favoriteEntries]);
     const favoriteOptions = React.useMemo<OptionPickerFavoriteOptions<SessionModelPickerOptionValue> | undefined>(() => {
         if (!props.favoriteKeys || !props.onToggleFavorite) return undefined;
         const favorites = props.favoriteKeys;
