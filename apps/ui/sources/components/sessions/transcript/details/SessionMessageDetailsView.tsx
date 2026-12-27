@@ -305,7 +305,7 @@ export const SessionMessageDetailsView = React.memo((props: Readonly<{
     /** The page around this one already keeps the bottom clear. */
     bottomCleared?: boolean;
     recipientOverride?: ParticipantRecipientV1;
-    /** The tool-details page's own header; hosts that draw their own (a Run's page) omit it. */
+    /** What scrolls above the conversation: the tool-details page's own header, or a phone Run page's choices. */
     header?: React.ReactNode;
     declinedApproval?: DeclinedApprovalDisposition | null;
 }>) => {

@@ -28,6 +28,8 @@ import {
     isSidechainHydrationPendingStatus,
     useEnsureSidechainsLoaded,
 } from '@/hooks/session/useEnsureSidechainsLoaded';
+import { conversationStatesFailure } from '@/components/sessions/transcript/details/conversationStatesFailure';
+import { presentRunFailure } from '@/components/tools/renderers/workflow/subAgentRunFailure';
 import { ChainTranscriptList } from '@/components/sessions/transcript/ChainTranscriptList';
 import { SessionTranscriptSourceProvider, useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { toolDetailsTranscriptSource } from '@/components/sessions/transcript/source/toolDetailsTranscriptSource';
@@ -268,12 +270,14 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
     );
 
     if (canRenderTaskTranscript && normalizedSessionId) {
+        // The transcript below already ends in the Run's failure sentence: it is not said above it too.
+        const showsOwnResult = SpecializedFullView && !conversationStatesFailure(messages, presentRunFailure(toolForRendering));
         const toolTranscriptHeader =
             (messages.length === 0 || normalizedToolName === 'SubAgentRun' && toolForRendering.state !== 'running')
-                && (SpecializedFullView || showSidechainHydrationStatus) ? (
+                && (showsOwnResult || showSidechainHydrationStatus) ? (
                 <TextSelectabilityScope selectable>
                     <>
-                        {SpecializedFullView ? (
+                        {SpecializedFullView && showsOwnResult ? (
                             <SpecializedFullView
                                 tool={toolForRendering}
                                 metadata={metadata || null}

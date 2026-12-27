@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema, SessionConsumptionReplaceAckV1Schema } from '@happier-dev/protocol/sessions/sessionConsumptionV1';
 import { t } from '@/text';
-import { Platform } from 'react-native';
+import { Dimensions, Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
@@ -359,7 +359,7 @@ const animationFrames = new Set<ReturnType<typeof setTimeout>>();
 beforeEach(async ({ task }) => {
     const commandSuite = task.suite?.name === 'Teammate command Action admission';
     const walkthroughConversation = task.name.startsWith('sends a walkthrough conversation through');
-    const runNotifications = task.name.startsWith('loads Notify me for a');
+    const runNotifications = task.name.startsWith('loads Notify me for a') || task.name.includes('its room under Notify me');
     const portableIdentity = 'srv_run_details_' + (sequence + 1);
     const stopPolicy = (commandSuite || task.suite?.name === 'Neighboring user Run Stop admission') && task.name.startsWith('refuses ')
         ? { actionsSettingsV1: { v: 1 as const, actions: {
@@ -1786,6 +1786,24 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.getTextContent()).not.toContain('Provider session failed');
         expect(screen.findByTestId('session-run-details-turn-failure') === null).toBe(kind !== 'the reason of the Agent');
     });
+    it.each([
+        { last: 'the same words', answer: 'Not the asked result.' },
+        { last: 'other words', answer: 'Something else.' },
+    ])('says once why a Run with its tool marker failed when the conversation ends in $last', async ({ answer }) => {
+        recyclerBoundary.measured = true;
+        const reason = 'Not the asked result.';
+        runState = createRun({ intent: 'delegate', status: 'failed', finishedAtMs: 8, error: { code: 'invalid_output', message: reason } });
+        publishMarker('failed');
+        sidechainHistory = SessionMessagesPageV1Schema.parse({ hasMore: false, nextBeforeSeq: null, messages: [{
+            id: 'answer', seq: 7, createdAt: 7, sidechainId: runState.sidechainId, messageRole: 'agent',
+            content: { t: 'plain', v: { role: 'agent', isSidechain: true, sidechainId: runState.sidechainId,
+                content: { type: 'acp', agentId: 'droid', data: { type: 'message', message: answer, sidechainId: runState.sidechainId } } } },
+        }] });
+        await mount(); await loaded();
+        await vi.waitFor(() => expect(screen.findAllByType(ChainTranscriptList).some(list => list.props.messages.length > 0)).toBe(true));
+        expect(screen.getTextContent()).toContain(answer);
+        expect(screen.getTextContent().split(reason)).toHaveLength(2);
+    });
     it.each(['before its tool marker', 'under its tool marker'] as const)('keeps the composer above the phone\'s bottom bar %s', async placement => {
         runState = liveRun();
         if (placement === 'under its tool marker') publishMarker();
@@ -1810,6 +1828,21 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         }
         expect(around).toContain('agent-content-input-footer');
         expect(cleared.filter(padding => padding >= 94)).toEqual([94]);
+    });
+    it.each([
+        { device: 'phone', width: 390, height: 844, marker: false, scrolls: true },
+        { device: 'phone', width: 390, height: 844, marker: true, scrolls: true },
+        { device: 'desktop', width: 1440, height: 960, marker: false, scrolls: false },
+    ])('leaves a $device conversation its room under Notify me (tool marker=$marker)', async ({ width, height, marker, scrolls }) => {
+        const windowSize = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height, scale: 1, fontScale: 1 });
+        onTestFinished(() => windowSize.mockRestore());
+        runState = liveRun();
+        if (marker) publishMarker();
+        await mount(); await loaded();
+        const notify = 'notify-run-terminal-switch:run_1';
+        await vi.waitFor(() => expect(screen.findAllByTestId(notify).length).toBeGreaterThan(0));
+        // On a phone the choice scrolls with the conversation; beside a wide one it stands still above it.
+        expect(screen.findAllByType(ChainTranscriptList).some(list => list.findAllByProps({ testID: notify }).length > 0)).toBe(scrolls);
     });
     it('mounts the exact retained Run composer before any tool marker, with canonical queue/steer controls', async () => {
         runState = liveRun();

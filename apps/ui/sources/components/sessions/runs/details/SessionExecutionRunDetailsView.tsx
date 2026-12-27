@@ -58,6 +58,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { Text } from '@/components/ui/text/Text';
 import { buildToolCallMessageRouteId } from "@happier-dev/session-core/messages";
 import type { Message, ToolCall } from "@happier-dev/session-core/messages";
+import { useDeviceType } from '@/utils/platform/responsive';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { findTranscriptExecutionRunState } from '@/sync/domains/session/subagents/executionRuns/deriveTranscriptExecutionRunStateIndex';
@@ -69,7 +70,7 @@ import {
     useEnsureSidechainsLoaded,
 } from '@/hooks/session/useEnsureSidechainsLoaded';
 import { ConversationDetailsFrame } from '@/components/sessions/transcript/details/ConversationDetailsFrame';
-import { isRuntimeIssueMessageMeta } from '@/components/sessions/transcript/events/runtimeIssueMessage';
+import { conversationStatesFailure } from '@/components/sessions/transcript/details/conversationStatesFailure';
 import { ChainTranscriptList } from '@/components/sessions/transcript/ChainTranscriptList';
 import { resolveTranscriptMessageDisplayText } from '@/components/sessions/transcript/messageDisplayText';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -266,6 +267,7 @@ const DetachedRunPendingPrompts = React.memo(function DetachedRunPendingPrompts(
 const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDetailsViewHandle, SessionExecutionRunDetailsViewProps>((props, ref) => {
     const source = useOptionalSessionTranscriptSource();
     const { theme } = useUnistyles();
+    const deviceType = useDeviceType();
     const router = useRouter();
     const explicitServerId = props.serverId?.trim() || null;
     const storedSession = useSessionViewShellSession(props.sessionId ?? '', explicitServerId);
@@ -1112,11 +1114,6 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const turnFailure = presentExecutionRunFailure(runError, state.status === 'loaded'
         ? resolveExecutionRunBackendLabel(state.run.backendTarget, acpCatalogSnapshot) : null);
     const usageLimitRecovery = state.status === 'loaded' ? state.run.usageLimitRecovery : undefined;
-    const lastMessage = runTranscriptMessages.at(-1);
-    // The conversation below ends in a row that says the same sentence; a failure row may name the Agent before it.
-    const lastMessageText = lastMessage?.kind === 'agent-text' ? resolveTranscriptMessageDisplayText(lastMessage).text : null;
-    const conversationStatesFailure = turnFailure !== null && lastMessageText !== null && (lastMessageText === turnFailure.message
-        || isRuntimeIssueMessageMeta(lastMessage?.meta) && lastMessageText.includes(turnFailure.message));
     // The failure text a Run also returned as its latest result is that failure, already said above.
     const latestResultIsFailure = unfinishedAnswer === null && state.status === 'loaded' && (
         runError?.code === 'execution_run_host_lost' && state.run.status === 'failed' && state.run.error?.code === runError.code
@@ -1153,6 +1150,13 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const followSource: RunWorkNotificationSource | null = props.sessionId !== null
         ? { kind: 'execution_run', runId: props.runId, sessionId: props.sessionId }
         : props.workspace ? { kind: 'execution_run', runId: props.runId, machineId: props.workspace.machineId } : null;
+    // A walkthrough or commit-proposal Run offers its own notification beside the output it writes.
+    const notifyChoice = followSource && canMutateRunViaSessionRpc && state.status === 'loaded' && state.run.status === 'running'
+        && structuredMeta?.kind !== EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary
+        ? <RunWorkNotifications source={followSource} serverId={explicitServerId} sheet /> : null;
+    // On a phone the conversation gets the room: with the keyboard up, a choice standing above it left no line to read.
+    const showsMarkerConversation = props.sessionId !== null && Boolean(session) && !structuredCard && renderMarker;
+    const notifyScrolls = deviceType === 'phone' && (showsConversation || showsMarkerConversation);
     const conversationFoot = state.status !== 'loaded' ? null : (
         <View style={{ paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s12, gap: theme.space.s10 }}>
             {composerShown ? (
@@ -1284,10 +1288,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             <View style={{ flex: 1, minHeight: 0, paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12, gap: theme.space.s12 }}>
             <View style={{ gap: theme.space.s8 }}>
                 {startContentNotice}
-                {/* A walkthrough or commit-proposal Run offers its own notification beside the output it writes. */}
-                {followSource && canMutateRunViaSessionRpc && state.run.status === 'running' && structuredMeta?.kind !== EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary ? (
-                    <RunWorkNotifications source={followSource} serverId={explicitServerId} sheet />
-                ) : null}
+                {notifyScrolls ? null : notifyChoice}
                 {presented && pendingOutboxScope && state.source === 'session_rpc' ? <VoiceRunWatchControl
                     key={runAddressKey}
                     run={{ scope: pendingOutboxScope, sessionId: props.sessionId, workspace: props.workspace, runId: props.runId }}
@@ -1333,7 +1334,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             /> : null)}
                         />
                     </View>
-                ) : turnFailure && !transcriptStatesFailure && !conversationStatesFailure ? <>
+                ) : turnFailure && !transcriptStatesFailure && !conversationStatesFailure(runTranscriptMessages, turnFailure.message) ? <>
                     <Text testID="session-run-details-turn-failure" accessibilityRole="alert" style={{ color: theme.colors.text.secondary }}>
                         {[turnFailure.message, turnFailure.reset].filter(Boolean).join(' · ')}
                     </Text>
@@ -1506,13 +1507,14 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 Run's tool marker arrives. The message details host owns the Run's sidechain and its
                 exact-target pending rows; this view decides only whether the Run's own interaction
                 projection permits a composer. */}
-            {props.sessionId !== null && session && !structuredCard && renderMarker ? (
+            {showsMarkerConversation && props.sessionId !== null && session && transcriptMessage ? (
                 <SessionMessageDetailsView
                     sessionId={props.sessionId}
                     session={session}
                     message={transcriptMessage}
                     showComposer={composerShown && !keptDraftClosed ? 'host' : false}
                     bottomCleared
+                    header={notifyScrolls ? notifyChoice : null}
                     recipientOverride={executionRunParticipantTargets[0]!.recipient}
                 />
             ) : null}
@@ -1530,6 +1532,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         interaction={interaction}
                         isInitialLoadInFlight={isRunSidechainHydrating}
                         loadOlder={loadOlderRunSidechain}
+                        header={notifyScrolls && notifyChoice ? <View style={{ paddingBottom: theme.space.s12 }}>{notifyChoice}</View> : null}
                         pendingMessages={targetPending.messages}
                         discardedMessages={targetPending.discarded}
                         pendingRecipient={executionRunRecipient}
