@@ -239,6 +239,17 @@ describe('PublicProfileEditor', () => {
     expect(noticeKind(failed)).toBe('warning');
   });
 
+  it.each(['edit', 'preview'] as const)('shows a publish refusal matching the unavailable preview once on %s', async mode => {
+    const reason = t('publicIdentity.profile.reasons.usage_unavailable');
+    const onRetry = vi.fn();
+    const screen = await renderScreen(editor({ mode, ownerView: null, visitorView: null, shellView,
+      unavailable: { reason, onRetry }, notice: reason, noticeTone: 'warning' }));
+
+    expect(screen.getTextContent().split(reason).length - 1).toBe(1);
+    await screen.pressByTestIdAsync('public-profile-editor-retry');
+    expect(onRetry).toHaveBeenCalledOnce();
+  });
+
   it('arranges the owner’s widget area in place on Edit, also before a preview exists, and shows visitors’ blocks on Preview', async () => {
     const area = () => <Text testID="owner-area">area</Text>;
     const edit = await renderScreen(editor({ renderEditBlocks: area }));
