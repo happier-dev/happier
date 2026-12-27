@@ -1974,7 +1974,7 @@ async function createPiConversationRuntimeOperations(
               subject: { kind: 'tool', name: call.toolName, input: call.input },
               allowSessionPersistence: true,
               nativeChoices,
-            }, { signal: controller.signal, buildNativeChoices: ({ mcpTool }) => {
+            }, { signal: controller.signal, toolCallId: call.toolCallId, buildNativeChoices: ({ mcpTool }) => {
               const grant = nativeChoices.choices.find(choice => choice.id === 'allow_session')!;
               const catalogChoice = createMcpCatalogPermissionChoiceV1({ mcpTool, grant, existingChoices: nativeChoices.choices });
               return catalogChoice ? { ...nativeChoices, choices: [...nativeChoices.choices, catalogChoice] } : nativeChoices;

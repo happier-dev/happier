@@ -241,6 +241,7 @@ export type AgentStateOutstandingRequest = Readonly<{
     source?: string;
     responseTarget?: AgentStateRequestResponseTarget;
     subagentRef?: unknown;
+    toolCallId?: string;
     sidechainId?: string;
     permissionSuggestions?: readonly unknown[];
     owner?: PermissionRequestOwner;
@@ -306,6 +307,7 @@ type AgentStateRequestPublication = Readonly<{
     source?: string;
     responseTarget?: AgentStateRequestResponseTarget | null;
     subagentRef?: unknown;
+    toolCallId?: string;
     sidechainId?: string | null;
     permissionSuggestions?: readonly unknown[] | null;
     owner?: PermissionRequestOwner | null;
@@ -373,6 +375,7 @@ export type AgentStateRequestCompletion = Readonly<{
         source?: string;
         responseTarget?: AgentStateRequestResponseTarget | null;
         subagentRef?: unknown;
+        toolCallId?: string;
         sidechainId?: string | null;
         permissionSuggestions?: readonly unknown[] | null;
         owner?: PermissionRequestOwner | null;
@@ -1531,10 +1534,12 @@ export class AgentStateRequestStore {
         updatedPermissions?: unknown;
         extraCompletedFields?: Readonly<Record<string, unknown>> | null;
         createdAt?: number | null;
+        turnId?: string;
         kind?: string;
         source?: string;
         responseTarget?: AgentStateRequestResponseTarget | null;
         subagentRef?: unknown;
+        toolCallId?: string;
         sidechainId?: string | null;
         permissionSuggestions?: readonly unknown[] | null;
         owner?: PermissionRequestOwner | null;
@@ -1915,7 +1920,8 @@ export class AgentStateRequestStore {
         const session = this.session;
         if (!session?.enqueueAgentMessageCommitted || request.sidechainId
             || readRunScopedExecutionPermissionRequestIdentity(requestId)) return;
-        const { source, nativeChoices, turnId, createdAt, tool } = request;
+        const { source, nativeChoices, turnId, toolCallId, createdAt, tool } = request;
+        const link = toolCallId && turnId ? { toolCallId, turnId } : {};
         if (!nativeChoices || typeof createdAt !== 'number') return;
 
         const completed = 'status' in request ? request : undefined;
@@ -1924,8 +1930,8 @@ export class AgentStateRequestStore {
             type: 'tool-call', callId: requestId, id: localId, name: tool,
             input: completed ? {} : readOfferedToolInput(tool, request.arguments),
             permission: completed
-                ? { id: requestId, status: completed.status, ...(completed.decision ? { decision: completed.decision } : {}) }
-                : { id: requestId, status: 'pending', ...(source ? { source } : {}), ...(turnId ? { turnId } : {}), nativeChoices },
+                ? { id: requestId, status: completed.status, ...link, ...(completed.decision ? { decision: completed.decision } : {}) }
+                : { id: requestId, status: 'pending', ...(source ? { source } : {}), ...(turnId ? { turnId } : {}), ...link, nativeChoices },
         };
         // Transcript readers get the offered operands, never a copy of the private request entry.
         void session.enqueueAgentMessageCommitted('happier', body, {
@@ -2100,6 +2106,7 @@ type AgentStateRequestMetadata = Readonly<{
     lifetime?: 'turn' | 'occurrence';
     responseTarget?: AgentStateRequestResponseTarget;
     subagentRef?: unknown;
+    toolCallId?: string;
     sidechainId?: string;
     permissionSuggestions?: readonly unknown[];
     owner?: PermissionRequestOwner;
@@ -2217,6 +2224,7 @@ function readAgentStateRequestMetadata(entry: unknown): AgentStateRequestMetadat
         ...(record.lifetime === 'turn' || record.lifetime === 'occurrence' ? { lifetime: record.lifetime } : {}),
         ...(responseTarget ? { responseTarget } : {}),
         ...(typeof record.subagentRef !== 'undefined' ? { subagentRef: record.subagentRef } : {}),
+        ...(typeof record.toolCallId === 'string' ? { toolCallId: record.toolCallId } : {}),
         ...(typeof record.sidechainId === 'string' ? { sidechainId: record.sidechainId } : {}),
         ...(permissionSuggestions ? { permissionSuggestions } : {}),
         ...(owner ? { owner } : {}),
@@ -2235,6 +2243,7 @@ function applyAgentStateRequestMetadata(
         lifetime?: 'turn' | 'occurrence';
         responseTarget?: AgentStateRequestResponseTarget | null;
         subagentRef?: unknown;
+        toolCallId?: string;
         sidechainId?: string | null;
         permissionSuggestions?: readonly unknown[] | null;
         owner?: PermissionRequestOwner | null;
@@ -2261,6 +2270,7 @@ function applyAgentStateRequestMetadata(
     if (typeof metadata.subagentRef !== 'undefined') {
         entry.subagentRef = metadata.subagentRef;
     }
+    if (metadata.toolCallId) entry.toolCallId = metadata.toolCallId;
     if (typeof metadata.sidechainId === 'string') {
         entry.sidechainId = metadata.sidechainId;
     }

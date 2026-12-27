@@ -5923,6 +5923,7 @@ describe('createPublicAcpSession', () => {
           signal: expect.any(AbortSignal),
           permissionContext: {
             turnId: 'turn-permission',
+            toolCallId: 'tool-call-1',
             causalPermissionAuthority: {
               kind: 'admittedSessionInputV1',
               admittedPermissionCeiling: 'read-only',
@@ -6529,6 +6530,7 @@ describe('createPublicAcpSession', () => {
           signal: expect.any(AbortSignal),
           permissionContext: {
             turnId: 'turn-primary',
+            toolCallId: 'tool-call-after-steer',
             causalPermissionAuthority: {
               kind: 'admittedSessionInputV1',
               admittedPermissionCeiling: 'read-only',
@@ -6788,7 +6790,7 @@ describe('createPublicAcpSession', () => {
           causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' } })).resolves.toMatchObject({ status: 'unsupported' });
         await session.requestExtension('acme/probe_permission', { sessionId: session.getProviderSessionId() });
         expect(fixture.requestInteraction).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ permissionContext: {
-          turnId: 'turn-primary', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+          turnId: 'turn-primary', toolCallId: 'ongoing-turn-tool', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
           followsSessionPolicy: true,
         } }));
       } finally { await session.dispose(); }
@@ -6816,7 +6818,7 @@ describe('createPublicAcpSession', () => {
           { timeoutMs: 5_000, intervalMs: 10, label: 'both steers rejected before effect' });
         await session.requestExtension('acme/probe_permission', { sessionId: session.getProviderSessionId() });
         expect(fixture.requestInteraction).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ permissionContext: {
-          turnId: 'turn-primary', causalPermissionAuthority: primaryAuthority, followsSessionPolicy: true,
+          turnId: 'turn-primary', toolCallId: 'ongoing-turn-tool', causalPermissionAuthority: primaryAuthority, followsSessionPolicy: true,
         } }));
       } finally {
         subscription.dispose();

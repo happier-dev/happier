@@ -29,6 +29,8 @@ export type AcpPermissionCausalAuthority = SessionInputCausalPermissionAuthority
 export type AcpPermissionCallContext = Readonly<{
   buildNativeChoices?: import('@happier-dev/agents').SessionPermissionChoicesProducerV1;
   nativeChoices?: NativePermissionChoicesV1;
+  toolCallId?: string;
+  sidechainId?: string;
   /** This offer answers a native plan review and cannot establish a lasting tool grant. */
   nativePlanReview?: true;
   /** Cancellation of this exact native ACP request, independent of its turn. */

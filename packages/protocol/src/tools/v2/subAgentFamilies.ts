@@ -1,5 +1,11 @@
 export const LEGACY_SUBAGENT_TOOL_NAME_ALIASES = ['Task', 'Agent'] as const;
 
+export function namespaceSidechainCallId(params: { sidechainId: string; toolCallId: string }): string {
+  // Avoid collisions with main-thread tool ids: namespace under the parent tool-call id.
+  return `sc:${params.sidechainId}:${params.toolCallId}`;
+}
+
+
 export type LegacySubAgentToolNameAlias = (typeof LEGACY_SUBAGENT_TOOL_NAME_ALIASES)[number];
 
 export const GENERIC_SUBAGENT_TOOL_NAME_ALIASES = ['SubAgent', ...LEGACY_SUBAGENT_TOOL_NAME_ALIASES] as const;

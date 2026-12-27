@@ -53,8 +53,10 @@ export function runToolCallsPhase(params: Readonly<{
                 const c = msg.content[contentIndex]!;
                 if (c.type === 'tool-call' && !c.permission) {
                     const transcriptBlockIndex = transcriptBlockIndexFromContentIndex(contentIndex);
-                    // Direct lookup by tool ID (since permission ID = tool ID now)
-                    const existingMessageId = state.toolIdToMessageId.get(c.id);
+                    const candidateId = state.toolIdToMessageId.get(c.id);
+                    const candidate = candidateId ? state.messages.get(candidateId) : undefined;
+                    const linkedTurn = candidate?.tool?.permission?.toolCallId ? candidate.meta?.runtimeTurnId : undefined;
+                    const existingMessageId = linkedTurn && linkedTurn !== msg.meta?.runtimeTurnId ? undefined : candidateId;
 
                     if (existingMessageId != null) {
                         if (enableLogging) {

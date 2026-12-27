@@ -1,3 +1,4 @@
+import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import type { ACPMessageData, ACPProvider } from '../../../api/session/sessionMessageTypes';
 import {
   carriesLiveToolOutput,
@@ -11,7 +12,6 @@ import { buildTokenCountSessionMessageForForwarding } from '../runtime/tokenCoun
 import {
   forwardAcpToolCall,
   forwardAcpToolResult,
-  namespaceSidechainCallId,
   type AcpSendFn,
 } from './acpSessionForwarding';
 import { normalizePermissionRequestOptionsForAcp } from './acpCommonHandlers';
@@ -178,16 +178,21 @@ export function createAcpAgentMessageForwarder(params: {
           return;
         }
         const rowId = msg.localId ?? params.makeId();
-        runningCallRowIds.set(ns(msg.callId), rowId);
+        const callId = ns(msg.callId);
+        const isSnapshot = sidechainId !== undefined && runningCallRowIds.has(callId);
+        runningCallRowIds.set(callId, rowId);
         forwardAcpToolCall({
           sendAcp: params.sendAcp,
           provider: params.provider,
-          callId: ns(msg.callId),
+          callId,
           toolName: msg.toolName,
           input: msg.args,
           id: rowId,
           ...(msg.localId ? { localId: msg.localId } : {}),
           ...(sidechainId ? { sidechainId } : {}),
+          ...(isSnapshot ? { meta: {
+            source: 'runtime', runtimeEventKind: 'tool-call', runtimeToolSnapshotV1: { v: 1, mode: 'full' },
+          } } : {}),
         });
         return;
       }

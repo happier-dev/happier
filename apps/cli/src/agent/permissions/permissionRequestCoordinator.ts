@@ -52,6 +52,7 @@ export type PermissionRequestCoordinatorRequest = Readonly<{
     sourceLocalId?: string | null;
     responseTarget?: AgentStateRequestResponseTarget | null;
     subagentRef?: unknown;
+    toolCallId?: string;
     sidechainId?: string | null;
     permissionSuggestions?: readonly unknown[] | null;
     owner?: PermissionRequestOwner | null;
@@ -73,6 +74,7 @@ export type PermissionRequestCoordinatorContext = Readonly<{
     sourceLocalId: string | null;
     responseTarget?: AgentStateRequestResponseTarget;
     subagentRef?: unknown;
+    toolCallId?: string;
     sidechainId?: string;
     permissionSuggestions?: readonly unknown[];
     owner?: PermissionRequestOwner;
@@ -120,6 +122,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
         source?: string;
         responseTarget?: AgentStateRequestResponseTarget | null;
         subagentRef?: unknown;
+        toolCallId?: string;
         sidechainId?: string | null;
         permissionSuggestions?: readonly unknown[] | null;
         owner?: PermissionRequestOwner | null;
@@ -158,6 +161,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
             source?: string;
             responseTarget?: AgentStateRequestResponseTarget | null;
             subagentRef?: unknown;
+            toolCallId?: string;
             sidechainId?: string | null;
             permissionSuggestions?: readonly unknown[] | null;
             owner?: PermissionRequestOwner | null;
@@ -247,6 +251,7 @@ type PendingPermissionRequest<TResult> = {
     sourceLocalId: string | null;
     responseTarget?: AgentStateRequestResponseTarget;
     subagentRef?: unknown;
+    toolCallId?: string;
     sidechainId?: string;
     permissionSuggestions?: readonly unknown[];
     owner?: PermissionRequestOwner;
@@ -386,6 +391,7 @@ export class PermissionRequestCoordinator<TResult> {
             sourceLocalId: request.sourceLocalId ?? null,
             ...(request.responseTarget ? { responseTarget: request.responseTarget } : {}),
             ...(typeof request.subagentRef !== 'undefined' ? { subagentRef: request.subagentRef } : {}),
+            ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
             ...(typeof request.sidechainId === 'string' ? { sidechainId: request.sidechainId } : {}),
             ...(Array.isArray(request.permissionSuggestions)
                 ? { permissionSuggestions: [...request.permissionSuggestions] }
@@ -419,6 +425,7 @@ export class PermissionRequestCoordinator<TResult> {
                 ...(typeof entry.source === 'string' ? { source: entry.source } : {}),
                 ...(entry.responseTarget ? { responseTarget: entry.responseTarget } : {}),
                 ...(typeof entry.subagentRef !== 'undefined' ? { subagentRef: entry.subagentRef } : {}),
+                ...(entry.toolCallId ? { toolCallId: entry.toolCallId } : {}),
                 ...(typeof entry.sidechainId === 'string' ? { sidechainId: entry.sidechainId } : {}),
                 ...(typeof entry.permissionSuggestions !== 'undefined' ? { permissionSuggestions: entry.permissionSuggestions } : {}),
                 ...(entry.owner ? { owner: entry.owner } : {}),
@@ -502,6 +509,7 @@ export class PermissionRequestCoordinator<TResult> {
                 ...(typeof entry.source === 'string' ? { source: entry.source } : {}),
                 ...(entry.responseTarget ? { responseTarget: entry.responseTarget } : {}),
                 ...(typeof entry.subagentRef !== 'undefined' ? { subagentRef: entry.subagentRef } : {}),
+                ...(entry.toolCallId ? { toolCallId: entry.toolCallId } : {}),
                 ...(typeof entry.sidechainId === 'string' ? { sidechainId: entry.sidechainId } : {}),
                 ...(Array.isArray(entry.permissionSuggestions)
                     ? { permissionSuggestions: [...entry.permissionSuggestions] }
@@ -531,6 +539,7 @@ export class PermissionRequestCoordinator<TResult> {
             ...(typeof outstanding.source === 'string' ? { source: outstanding.source } : {}),
             ...(outstanding.responseTarget ? { responseTarget: outstanding.responseTarget } : {}),
             ...(typeof outstanding.subagentRef !== 'undefined' ? { subagentRef: outstanding.subagentRef } : {}),
+            ...(outstanding.toolCallId ? { toolCallId: outstanding.toolCallId } : {}),
             ...(typeof outstanding.sidechainId === 'string' ? { sidechainId: outstanding.sidechainId } : {}),
             ...(Array.isArray(outstanding.permissionSuggestions)
                 ? { permissionSuggestions: [...outstanding.permissionSuggestions] }
@@ -784,6 +793,7 @@ export class PermissionRequestCoordinator<TResult> {
                             ...(typeof entry.source === 'string' ? { source: entry.source } : {}),
                             ...(entry.responseTarget ? { responseTarget: entry.responseTarget } : {}),
                             ...(typeof entry.subagentRef !== 'undefined' ? { subagentRef: entry.subagentRef } : {}),
+                            ...(entry.toolCallId ? { toolCallId: entry.toolCallId } : {}),
                             ...(typeof entry.sidechainId === 'string' ? { sidechainId: entry.sidechainId } : {}),
                             ...(typeof entry.permissionSuggestions !== 'undefined'
                                 ? { permissionSuggestions: entry.permissionSuggestions }
@@ -968,6 +978,7 @@ export class PermissionRequestCoordinator<TResult> {
                             ...(typeof entry.source === 'string' ? { source: entry.source } : {}),
                             ...(entry.responseTarget ? { responseTarget: entry.responseTarget } : {}),
                             ...(typeof entry.subagentRef !== 'undefined' ? { subagentRef: entry.subagentRef } : {}),
+                            ...(entry.toolCallId ? { toolCallId: entry.toolCallId } : {}),
                             ...(typeof entry.sidechainId === 'string' ? { sidechainId: entry.sidechainId } : {}),
                             ...(typeof entry.permissionSuggestions !== 'undefined'
                                 ? { permissionSuggestions: entry.permissionSuggestions }
@@ -1249,6 +1260,7 @@ export class PermissionRequestCoordinator<TResult> {
                 ...(typeof entry.source === 'string' ? { source: entry.source } : {}),
                 ...(entry.responseTarget ? { responseTarget: entry.responseTarget } : {}),
                 ...(typeof entry.subagentRef !== 'undefined' ? { subagentRef: entry.subagentRef } : {}),
+                ...(entry.toolCallId ? { toolCallId: entry.toolCallId } : {}),
                 ...(typeof entry.sidechainId === 'string' ? { sidechainId: entry.sidechainId } : {}),
                 ...(typeof entry.permissionSuggestions !== 'undefined'
                     ? { permissionSuggestions: entry.permissionSuggestions }
@@ -1390,6 +1402,7 @@ function createPendingRequestFromOutstanding<TResult>(
         sourceLocalId: null,
         ...(outstanding.responseTarget ? { responseTarget: outstanding.responseTarget } : {}),
         ...(typeof outstanding.subagentRef !== 'undefined' ? { subagentRef: outstanding.subagentRef } : {}),
+        ...(outstanding.toolCallId ? { toolCallId: outstanding.toolCallId } : {}),
         ...(typeof outstanding.sidechainId === 'string' ? { sidechainId: outstanding.sidechainId } : {}),
         ...(Array.isArray(outstanding.permissionSuggestions)
             ? { permissionSuggestions: [...outstanding.permissionSuggestions] }

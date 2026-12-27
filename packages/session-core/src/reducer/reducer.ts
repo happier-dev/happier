@@ -129,7 +129,7 @@ import { runToolCallsPhase } from "./phases/toolCalls.js";
 import { runToolResultsPhase, markSidechainParentsChanged } from "./phases/toolResults.js";
 import { convertReducerMessageToMessage } from "./publishedMessages.js";
 import { runSidechainsPhase } from "./phases/sidechains.js";
-import { runTranscriptPermissionsPhase } from "./phases/transcriptPermissions.js";
+import { runTranscriptPermissionsPhase, type LinkedPermission } from "./phases/transcriptPermissions.js";
 import { runModeSwitchEventsPhase } from "./phases/modeSwitchEvents.js";
 import { equalOptionalStringArrays } from "./helpers/arrays.js";
 import { coerceStreamingToolResultChunk, mergeExistingStdStreamsIntoFinalResultIfMissing, mergeStreamingChunkIntoResult } from "./helpers/streamingToolResult.js";
@@ -215,7 +215,7 @@ export type ReducerMessage = {
 export type ReducerState = {
     /** One durable source can render as several text/tool/sidechain projections. */
     transcriptMetadataIndex?: TranscriptMetadataIndex;
-    toolIdToMessageId: Map<string, string>; // toolId/permissionId -> messageId (since they're the same now)
+    toolIdToMessageId: Map<string, string>; // Root tool ID to message ID
     sidechainToolIdToMessageId: Map<string, string>; // toolId -> sidechain messageId (for dual tracking)
     permissions: Map<string, ReducerStoredPermission>; // Store permission details by ID for quick lookup
     orphanToolResults: Map<string, OrphanToolResultBucket>; // Buffer tool results that arrive before their tool call
@@ -701,7 +701,9 @@ export function reducer(
                 : Math.max(latestReadyEventAt, conversion.latestReadyEventAt);
         }
 
+        const linkedPermissions: LinkedPermission[] = [];
 	    runAgentStatePermissionsPhase({
+            linkedPermissions,
 	        state,
 	        agentState,
 	        incomingToolIds,
@@ -759,6 +761,7 @@ export function reducer(
 
     runTranscriptPermissionsPhase({
         state,
+        linkedPermissions,
         nonSidechainMessages,
         changed,
         allocateId,

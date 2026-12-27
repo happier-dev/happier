@@ -4197,6 +4197,17 @@ export abstract class BasePermissionHandler {
             || this.isAllowedBySessionToolPolicy(toolName, input);
     }
 
+    private readPermissionToolCallLink(context: AcpPermissionCallContext | undefined) {
+        if (!context?.toolCallId) return {};
+        const { toolCallId, sidechainId } = context;
+        const turnId = resolvePermissionRequestTurnId(context);
+        return {
+            toolCallId,
+            ...(turnId ? { turnId } : {}),
+            ...(sidechainId ? { sidechainId } : {}),
+        };
+    }
+
     protected recordAutoDecision(
         toolCallId: string,
         toolName: string,
@@ -4207,6 +4218,7 @@ export abstract class BasePermissionHandler {
             source?: string | null;
             reason?: string;
             isCurrent?: () => boolean;
+            causalPermissionContext?: AcpPermissionCallContext;
         }>,
     ): Promise<boolean> {
         const allowedTools = decision === 'approved_for_session'
@@ -4225,6 +4237,7 @@ export abstract class BasePermissionHandler {
             ...(source ? { source } : {}),
             ...(owner ? { owner } : {}),
             ...(options?.isCurrent ? { isCurrent: options.isCurrent } : {}),
+            ...this.readPermissionToolCallLink(options?.causalPermissionContext),
         });
     }
 
@@ -4239,7 +4252,11 @@ export abstract class BasePermissionHandler {
         toolName: string;
         input: unknown;
         resolve: () => PermissionResult | null;
-        options?: Readonly<{ owner?: PermissionRequestOwner | null; source?: string | null }>;
+        options?: Readonly<{
+            owner?: PermissionRequestOwner | null;
+            source?: string | null;
+            causalPermissionContext?: AcpPermissionCallContext;
+        }>;
     }>): Promise<PermissionResult | null> | null {
         // Keep the existing pending-request admission synchronous when this
         // policy has no automatic answer. Only a real automatic answer needs
@@ -4260,6 +4277,7 @@ export abstract class BasePermissionHandler {
                     {
                         ...(params.options?.owner ? { owner: params.options.owner } : {}),
                         ...(params.options?.source ? { source: params.options.source } : {}),
+                        causalPermissionContext: params.options?.causalPermissionContext,
                         ...(candidate.rationale !== undefined ? { reason: candidate.rationale } : {}),
                         isCurrent: () => {
                             const current = params.resolve();
@@ -4477,6 +4495,7 @@ export abstract class BasePermissionHandler {
                 ...(options?.causalPermissionContext?.requesterAccountId
                     ? { requesterAccountId: options.causalPermissionContext.requesterAccountId } : {}),
                 ...(turnId ? { turnId } : {}),
+                ...this.readPermissionToolCallLink(options?.causalPermissionContext),
                 ...(options?.causalPermissionContext?.lifetime ? { lifetime: options.causalPermissionContext.lifetime } : {}),
                 ...(source ? { source } : {}),
                 ...(options?.nativeChoices ? { kind: 'permission' as const } : {}),

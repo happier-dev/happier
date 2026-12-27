@@ -1,12 +1,74 @@
 import { expect, it, vi } from 'vitest';
+import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
+import { resolveToolStatusIndicatorKind } from '@happier-dev/session-core/tools';
 import { withCursorEngine, withQuietCursorEngine, withCopilotEngine, withGrokEngine, withDroidEngine } from './acp';
 import { describeEngine } from './engineContract';
-import { openSession } from './host';
+import { createRunParentSession, openSession, startRun } from './host';
+import droidApproval from './recordings/droid-approval.conversation.json';
+import grokRefusedTool from './recordings/grok-refused-tool.json';
 
 describeEngine('Cursor', withCursorEngine, undefined, withQuietCursorEngine);
 describeEngine('Copilot', withCopilotEngine);
 describeEngine('Grok', withGrokEngine);
 describeEngine('Droid', withDroidEngine);
+
+it.each([
+  ['Session', 'approved'],
+  ['attached Run', 'approved'],
+  ['Session', 'denied'],
+  ['attached Run', 'denied'],
+  ['attached Run', 'automatically denied'],
+] as const)('shows one tool after a %s permission is %s', (surface, decision) =>
+  (decision === 'approved' ? withDroidEngine : withGrokEngine)(async engine => {
+    const conversation = surface === 'Session'
+      ? await openSession(engine, droidApproval.input)
+      : await startRun(engine, droidApproval.input, {
+        attached: createRunParentSession(engine),
+        ...(decision === 'automatically denied' ? { permissionMode: 'read_only' } : {}),
+      });
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      const approval = droidApproval.steps[0]!.frames;
+      const refusal = grokRefusedTool[surface];
+      let reply: Promise<unknown> | undefined;
+      if (decision === 'approved') {
+        await engine.vendor.replay!(approval);
+      } else {
+        await engine.vendor.replay!(refusal.slice(0, 2));
+        // Grok's update log records notifications only. Use the existing ACP permission options.
+        const { sessionUpdate, ...toolCall } = refusal[1]!.params.update;
+        reply = engine.vendor.requestAcpExtension!('session/request_permission', {
+          toolCall, options: approval.find(frame => frame.method === 'session/request_permission')!.params!.options,
+        });
+      }
+      if (decision !== 'automatically denied') await conversation.answer(decision);
+      if (reply) {
+        expect(await reply).toMatchObject({ outcome: { outcome: 'selected', optionId: 'cancel' } });
+        expect(conversation.openAsks).toBe(0);
+        await engine.vendor.replay!(refusal.slice(2));
+        await engine.vendor.finishTurn();
+      } else {
+        await engine.vendor.replay!(droidApproval.steps[1]!.frames);
+      }
+      await conversation.outcome();
+      const { rows, agentState, sidechainId } = conversation.readAppTranscriptSources();
+      const state = createReducer();
+      const { messages } = reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true });
+      const tools = (sidechainId ? projectSidechainMessages(state, sidechainId) : messages).flatMap(message =>
+        message.kind === 'tool-call' ? [message.tool] : []);
+      expect(tools.map(tool => resolveToolStatusIndicatorKind(tool))).toEqual([decision === 'approved' ? 'completed' : 'permission_blocked']);
+      const requestIds = Object.keys(agentState.completedRequests ?? {});
+      expect(requestIds).toEqual([tools[0]!.permission?.id]);
+      expect(tools[0]!.id).not.toBe(requestIds[0]);
+
+      if (surface === 'Session') {
+        const transcriptOnly = reducer(createReducer(), rows).messages.flatMap(message =>
+          message.kind === 'tool-call' ? [message.tool] : []);
+        expect(transcriptOnly.map(tool => resolveToolStatusIndicatorKind(tool))).toEqual([decision === 'approved' ? 'completed' : 'permission_blocked']);
+        expect(transcriptOnly[0]!.permission?.id).toBe(requestIds[0]);
+      }
+    } finally { await conversation.dispose(); }
+  }));
 
 it('shows why a Grok hook blocked a message', () => withGrokEngine(async engine => {
   const conversation = await openSession(engine, 'BLOCKME');

@@ -711,6 +711,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                         const runPermissionScope = host && options.runId
                             ? createRunScopedExecutionPermissionHandler({
                                 runId: options.runId,
+                                sidechainId: options.sidechainId,
                                 controllerOccurrenceId: options.controllerOccurrenceId ?? '',
                                 handler: host.permissionHandler,
                                 toolPolicy: resolveSessionOwnedRunToolPolicy({ options, parentMetadata: parentToolPolicy, agentId: nativeIdentity.agentId }),

@@ -924,7 +924,8 @@ export type AgentState = {
           /** Optional subagent/run reference carried for later permission routers. */
           subagentRef?: unknown
           /** Optional sidechain identifier carried for later permission routers. */
-          sidechainId?: string
+          sidechainId?: string,
+          toolCallId?: string
           /** Optional request source identifier for host-side correlation. */
           source?: string
           /** The plugin whose Agent asked; an equivalent retry matches only the same owner. */
@@ -970,7 +971,8 @@ export type AgentState = {
         updatedPermissions?: unknown
         responseTarget?: { kind: string, [key: string]: unknown }
         subagentRef?: unknown
-        sidechainId?: string
+        sidechainId?: string,
+        toolCallId?: string
         source?: string
         owner?: import('@/agent/permissions/permissionRequestOwner').PermissionRequestOwner
         permissionSuggestions?: unknown

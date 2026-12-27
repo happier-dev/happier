@@ -355,6 +355,7 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
       options: {
         ...(owner ? { owner } : {}),
         ...(persistedSource ? { source: persistedSource } : {}),
+        causalPermissionContext: options,
       },
     });
     if (automaticDecision) {

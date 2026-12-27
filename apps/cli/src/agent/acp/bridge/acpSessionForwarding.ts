@@ -7,11 +7,6 @@ export type AcpSendFn = (
   opts?: { meta?: Record<string, unknown>; localId?: string; toolNormalizationSource?: ToolNormalizationSourceV3 },
 ) => void;
 
-export function namespaceSidechainCallId(params: { sidechainId: string; toolCallId: string }): string {
-  // Avoid collisions with main-thread tool ids: namespace under the parent tool-call id.
-  return `sc:${params.sidechainId}:${params.toolCallId}`;
-}
-
 export function forwardAcpToolCall(params: {
   sendAcp: AcpSendFn;
   provider: ACPProvider;
@@ -21,6 +16,7 @@ export function forwardAcpToolCall(params: {
   id: string;
   localId?: string;
   sidechainId?: string;
+  meta?: Record<string, unknown>;
 }): void {
   params.sendAcp(params.provider, {
     type: 'tool-call',
@@ -29,7 +25,9 @@ export function forwardAcpToolCall(params: {
     input: params.input,
     id: params.localId ?? params.id,
     ...(params.sidechainId ? { sidechainId: params.sidechainId } : {}),
-  }, params.localId ? { localId: params.localId } : undefined);
+  }, params.localId || params.meta
+    ? { ...(params.localId ? { localId: params.localId } : {}), ...(params.meta ? { meta: params.meta } : {}) }
+    : undefined);
 }
 
 export function forwardAcpToolResult(params: {

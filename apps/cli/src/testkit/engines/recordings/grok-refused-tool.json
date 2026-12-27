@@ -1,0 +1,12 @@
+{
+  "Session": [
+    {"method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call","toolCallId":"recorded-grok-command","title":"run_terminal_command","rawInput":{"command":"git log -1"},"_meta":{"x.ai/tool":{"version":1,"name":"run_terminal_command","kind":"execute","namespace":"grok_build","label":"Run Command","read_only":false}}}}},
+    {"method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call_update","toolCallId":"recorded-grok-command","kind":"execute","title":"Execute `git log -1`","content":[{"type":"content","content":{"type":"text","text":"Read Git history"}}],"locations":[],"rawInput":{"command":"git log -1"},"_meta":{"x.ai/tool":{"version":1,"name":"run_terminal_command","kind":"execute","namespace":"grok_build","label":"Run Command","read_only":false,"input":{"command":"git log -1"}}}}}},
+    {"method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call_update","toolCallId":"recorded-grok-command","status":"failed","content":[{"type":"content","content":{"type":"text","text":"User rejected the execution for tool `run_terminal_command`"}}],"_meta":{"toolNotRun":"rejected"}}}}
+  ],
+  "attached Run": [
+    {"method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call","toolCallId":"recorded-grok-command","title":"run_terminal_command","rawInput":{"command":"git log -1; echo review > marker"},"_meta":{"x.ai/tool":{"version":1,"name":"run_terminal_command","kind":"execute","namespace":"grok_build","label":"Run Command","read_only":false}}}}},
+    {"method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call_update","toolCallId":"recorded-grok-command","kind":"execute","title":"Execute `git log -1; echo review > marker`","content":[{"type":"content","content":{"type":"text","text":"Read Git history"}}],"locations":[],"rawInput":{"command":"git log -1; echo review > marker"},"_meta":{"x.ai/tool":{"version":1,"name":"run_terminal_command","kind":"execute","namespace":"grok_build","label":"Run Command","read_only":false,"input":{"command":"git log -1; echo review > marker"}}}}}},
+    {"method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call_update","toolCallId":"recorded-grok-command","status":"failed","content":[{"type":"content","content":{"type":"text","text":"User rejected the execution for tool `run_terminal_command`"}}],"_meta":{"toolNotRun":"rejected"}}}}
+  ]
+}

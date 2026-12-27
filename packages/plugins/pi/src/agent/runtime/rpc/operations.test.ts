@@ -1482,7 +1482,8 @@ describe('createPiRuntimeOperations', () => {
       await emit(capture, { type: 'extension_ui_request', id: 'dialog/opaque', method: 'confirm', title: 'happier:mcp-approval:native-call', message: 'untrusted' });
       await vi.waitFor(() => expect(Object.keys(session.__getAgentState().requests ?? {})).toHaveLength(1));
       const [id, request] = Object.entries(session.__getAgentState().requests ?? {})[0]!;
-      expect(request.nativeChoices).toMatchObject({ requirementId: 'dialog/opaque', source: 'pi' });
+      expect(request).toMatchObject({ toolCallId: 'native-call', nativeChoices: { requirementId: 'dialog/opaque', source: 'pi' } });
+      expect(id).not.toBe('native-call');
       if (choiceId === 'mcp_always_allow') expect(request.nativeChoices?.choices.find(choice => choice.id === choiceId)).toMatchObject({
         scope: 'localPersistent', followUp: { actionId: 'mcp.servers.tools.set', input: { serverId: 'catalog-docs', tools: { echo: 'allow' } } },
       });

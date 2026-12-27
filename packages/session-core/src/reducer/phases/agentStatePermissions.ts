@@ -12,6 +12,7 @@ import type { ReducerState } from "../reducer.js";
 import { drainAndApplyOrphanToolResultsToMessage } from "../helpers/drainAndApplyOrphanToolResultsToMessage.js";
 import { setThinkingMergeCursor } from "../helpers/mergeCursors.js";
 import { resolveUnscopedToolMessageId } from "./toolResults.js";
+import type { LinkedPermission } from "./transcriptPermissions.js";
 import {
     buildReducerStoredPermissionFromCompletedRequest,
     buildToolPermissionFromStored,
@@ -103,6 +104,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
     agentState?: AgentState | null;
     requestCoverage?: AgentStateRequestCoverageOptions;
     incomingToolIds: Set<string>;
+    linkedPermissions?: LinkedPermission[];
     incomingToolResultIds?: ReadonlySet<string>;
     completedRequestHistoryStartAt?: number | null;
     mainHistoryStartLoaded?: boolean;
@@ -144,6 +146,21 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                         continue;
                     }
                     pendingOverridesCompleted.add(permId);
+                }
+
+                if (params.linkedPermissions && request.toolCallId && (request.turnId || typeof request.sidechainId === 'string')) {
+                    params.linkedPermissions.push({
+                        toolCallId: request.toolCallId,
+                        sidechainId: typeof request.sidechainId === 'string' ? request.sidechainId : undefined,
+                        permission: {
+                            id: permId, status: 'pending', turnId: request.turnId, source: request.source,
+                            kind: typeof request.kind === 'string' ? request.kind : undefined,
+                            nativeChoices: request.nativeChoices, nativeChoiceAvailability: request.nativeChoiceAvailability,
+                            suggestions: request.permissionSuggestions, mcpTool: request.mcpTool,
+                        },
+                        name: request.tool, input: request.arguments, createdAt: request.createdAt ?? 0,
+                    });
+                    continue;
                 }
 
                 // Check if we already have a message for this permission ID
@@ -357,6 +374,16 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                 let cachedStoredPermission: ReducerStoredPermission | undefined;
                 const getStoredPermission = (): ReducerStoredPermission =>
                     (cachedStoredPermission ??= buildReducerStoredPermissionFromCompletedRequest(completed));
+                if (params.linkedPermissions && completed.toolCallId && (completed.turnId || typeof completed.sidechainId === 'string')) {
+                    params.linkedPermissions.push({
+                        toolCallId: completed.toolCallId,
+                        sidechainId: typeof completed.sidechainId === 'string' ? completed.sidechainId : undefined,
+                        permission: buildToolPermissionFromStored(permId, getStoredPermission()),
+                        name: completed.tool, input: completed.arguments,
+                        createdAt: completed.completedAt ?? completed.createdAt ?? 0,
+                    });
+                    continue;
+                }
                 // Check if we have a message for this permission ID
                 const messageId = resolveUnscopedToolMessageId(state, permId);
                 if (messageId != null) {

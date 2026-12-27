@@ -63,7 +63,7 @@ export type SessionCompanionPresentationItem = CanonicalSessionCompanionPresenta
 export type InteractionOptions = PluginCancellationOptions & Readonly<{
     /** Defaults to the active turn. Native asynchronous questions may live until their occurrence retires. */
     lifetime?: 'turn' | 'occurrence';
-    /** For `askQuestions`: the Agent's own tool call that asks, whose transcript row then holds the answer. */
+    /** The Agent's own tool call whose transcript row holds the interaction's answer. */
     toolCallId?: string;
 }>;
 

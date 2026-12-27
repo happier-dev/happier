@@ -27,6 +27,7 @@ export function readRunScopedExecutionProviderRequestId(params: Readonly<{
 export function createRunScopedExecutionPermissionHandler(params: Readonly<{
   runId: string;
   controllerOccurrenceId: string;
+  sidechainId?: string;
   handler: AcpPermissionHandler & Partial<Pick<ExecutionRunPermissionHandler, 'respondToPermissionRequest' | 'settleObservedDecision'>>;
   /** Explicit detached scope has no Session startup question owner. */
   parentSessionId?: string | null;
@@ -76,6 +77,7 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
         : context?.mcpToolPolicy);
     return {
       ...context,
+      ...(context?.toolCallId && params.sidechainId ? { sidechainId: params.sidechainId } : {}),
       ...(toolPolicy ? { runToolPolicy: toolPolicy } : {}),
       ...(mcpToolPolicy ? { mcpToolPolicy } : {}),
       ...(params.readInteractionMode && !(isHostOccurrenceQuestion(toolName, context) && params.parentSessionId !== null)

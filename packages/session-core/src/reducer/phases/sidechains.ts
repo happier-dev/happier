@@ -12,7 +12,7 @@ import { drainAndApplyOrphanToolResultsToMessage } from "../helpers/drainAndAppl
 import { createEventRow, isUserStoppedAnswer } from "./modeSwitchEvents.js";
 import { toToolResultUpdate, markSidechainParentsChanged, resolveSidechainParentMessageId, resolveSidechainPermissionMirror, resolveSidechainToolMessage } from "./toolResults.js";
 import { readTranscriptIndex } from "../helpers/transcriptIndex.js";
-import { updatesAppliedToolCall } from "../helpers/runtimeToolSnapshot.js";
+import { readRuntimeFullToolSnapshotKind, updatesAppliedToolCall } from "../helpers/runtimeToolSnapshot.js";
 import { canExtendSidechainMessage, findSidechainMergeTarget, insertSidechainMessageInChronology, moveSidechainMessageToItsPlace } from "../helpers/sidechainChronology.js";
 
 export function runSidechainsPhase(params: Readonly<{
@@ -274,8 +274,9 @@ export function runSidechainsPhase(params: Readonly<{
                     // Live output and its stored call are one row, whichever arrives first.
                     const existingToolId = resolveSidechainToolMessage(state, c.id, sidechainId)?.messageId;
                     const existingTool = existingToolId !== undefined ? state.messages.get(existingToolId) : undefined;
-                    if (existingTool?.tool && (updatesTool || existingTool.seq === null)) {
-                        if (updatesTool) existingTool.tool.input = c.input;
+                    const isStoredSnapshot = readRuntimeFullToolSnapshotKind(msg) === 'tool-call';
+                    if (existingTool?.tool && (updatesTool || isStoredSnapshot || existingTool.seq === null)) {
+                        if (updatesTool || isStoredSnapshot) existingTool.tool.input = c.input;
                         else existingTool.realID = msg.id;
                         const storedSeq = normalizeTranscriptSeq(msg.seq);
                         if (existingTool.seq == null && storedSeq !== null) {

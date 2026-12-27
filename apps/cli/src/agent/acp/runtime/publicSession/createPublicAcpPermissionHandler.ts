@@ -166,7 +166,9 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
         }, {
           signal: AbortSignal.any([params.signal, controller.signal, ...(context?.signal ? [context.signal] : [])]),
           ...(context?.buildNativeChoices ? { buildNativeChoices: context.buildNativeChoices } : {}),
-          ...(custody.permissionContext ? { permissionContext: custody.permissionContext } : {}),
+          ...(context?.origin
+            ? (custody.permissionContext ? { permissionContext: custody.permissionContext } : {})
+            : { permissionContext: { ...custody.permissionContext, toolCallId } }),
         });
 
         if (result.status === 'declined') {

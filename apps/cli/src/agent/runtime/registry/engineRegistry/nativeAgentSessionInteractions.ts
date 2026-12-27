@@ -232,6 +232,8 @@ async function presentBoundPermissionRequest(
                     ? { source: request.allowedPersistenceScopes?.includes('session') === true
                         ? NATIVE_TOOL_APPROVAL_REQUEST_SOURCE : NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE }
                     : {}),
+                ...(request.kind === 'approval' && permissionContext?.toolCallId
+                    ? { toolCallId: permissionContext.toolCallId } : {}),
                 ...(request.kind === 'approval' && request.nativeChoices !== undefined
                     ? { nativeChoices: request.nativeChoices } : {}),
                 ...(request.kind === 'approval' && params.buildNativeChoices

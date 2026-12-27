@@ -45,6 +45,8 @@ export type ToolCall = {
         /** The offered choice that was applied; its label is read from `nativeChoices`. */
         nativeChoice?: NativePermissionChoiceAnswerV1;
         id: string;
+        /** Native tool identifier for approvals with a separate request id. */
+        toolCallId?: string;
         /** Exact request custody; never inferred from the Session's latest turn. */
         turnId?: string;
         /** Request-owned response scope, retained when full AgentState unloads. */

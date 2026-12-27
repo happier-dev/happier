@@ -130,7 +130,7 @@ describe('createPublicAcpPermissionHandler', () => {
     expect(request).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'approval',
       allowSessionPersistence: true,
-    }), { signal: expect.any(AbortSignal) });
+    }), { signal: expect.any(AbortSignal), permissionContext: { toolCallId: 'call-1' } });
   });
 
   it('forwards the active turn causal authority unchanged to the canonical interaction owner', async () => {
@@ -159,7 +159,7 @@ describe('createPublicAcpPermissionHandler', () => {
     });
     expect(request).toHaveBeenCalledWith(expect.objectContaining({ kind: 'approval' }), {
       signal: expect.any(AbortSignal),
-      permissionContext: { turnId: 'turn-1', causalPermissionAuthority },
+      permissionContext: { turnId: 'turn-1', toolCallId: 'call-causal', causalPermissionAuthority },
     });
   });
 

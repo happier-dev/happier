@@ -49,7 +49,7 @@ type NormalizedAgentContent =
         /** Original native correlation id, when this is an inherited source projection. */
         sourceToolId?: string;
         /** Present on a permission row: it annotates the call with this id and is no call itself. */
-        permission?: Pick<NonNullable<ToolCall['permission']>, 'status' | 'decision' | 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability'>;
+        permission?: Pick<NonNullable<ToolCall['permission']>, 'status' | 'decision' | 'toolCallId' | 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability'>;
         name: string;
         input: any;
         description: string | null;
@@ -1042,11 +1042,15 @@ function normalizeRawMessageFromRaw(
                 const pending = ownPermission?.status === 'pending' ? ownPermission : null;
                 const choices = pending ? NativePermissionChoicesV1Schema.safeParse(pending.nativeChoices) : null;
                 const availability = pending ? getNativePermissionChoiceAvailabilityListSchema().safeParse(pending.nativeChoiceAvailability) : null;
-                const permission = outcome ? { status: outcome, ...(decision ? { decision } : {}) } : pending && choices?.success ? {
+                const link = typeof ownPermission?.toolCallId === 'string' && ownPermission.toolCallId
+                    && typeof ownPermission.turnId === 'string' && ownPermission.turnId
+                    ? { toolCallId: ownPermission.toolCallId, turnId: ownPermission.turnId } : {};
+                const permission = outcome ? { status: outcome, ...(decision ? { decision } : {}), ...link } : pending && choices?.success ? {
                     status: 'pending' as const,
                     ...(typeof pending.turnId === 'string' ? { turnId: pending.turnId } : {}),
                     ...(typeof pending.source === 'string' ? { source: pending.source } : {}),
                     nativeChoices: choices.data,
+                    ...link,
                     ...(availability?.success ? { nativeChoiceAvailability: availability.data } : {}),
                 } : undefined;
                 if (shouldSuppressEmptyCanonicalTurnDiffToolCall({
