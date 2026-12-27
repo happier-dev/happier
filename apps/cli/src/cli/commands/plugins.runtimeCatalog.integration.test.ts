@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration, reloadConfiguration } from '@/configuration';
 import type { DaemonPluginChangeService } from '@/plugins/daemon/changeService';
+import { readCurrentDaemonPluginCatalog } from '@/plugins/daemon/currentCatalog';
 import { createDaemonPluginRuntimeOwner } from '@/plugins/daemon/runtimeOwner';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -3379,6 +3380,43 @@ describe('handlePluginsCommand', () => {
     }
   });
 
+  it('lists declared actions for a bundled plugin from the daemon catalog', async () => {
+    const happyHomeDir = await createTempDir('happier-plugin-bundled-actions-');
+    const reloadController = createPluginReloadController({ happyHomeDir });
+    const previousExitCode = process.exitCode;
+    const output = captureConsoleJsonOutput();
+    try {
+      daemonBoundary.readCatalog.mockResolvedValue({
+        kind: 'available',
+        plugins: await readCurrentDaemonPluginCatalog({ happyHomeDir, reloadController }),
+      });
+
+      await handlePluginsCommand(['actions', 'happier.inspector', '--json']);
+
+      expect(output.json()).toMatchObject({
+        ok: true,
+        kind: 'plugins_actions',
+        data: {
+          pluginId: 'happier.inspector',
+          actions: [expect.objectContaining({ actionId: 'self-check', kind: 'action' })],
+        },
+      });
+
+      const current = await readCurrentDaemonPluginCatalog({ happyHomeDir, reloadController });
+      daemonBoundary.readCatalog.mockResolvedValue({
+        kind: 'available',
+        plugins: current.map(entry => entry.pluginId === 'happier.inspector' ? { ...entry, enabled: false, manifest: null } : entry),
+      });
+      await handlePluginsCommand(['actions', 'happier.inspector', '--json']);
+      expect(output.json()).toMatchObject({ ok: false, error: { code: 'plugin_disabled' } });
+    } finally {
+      output.restore();
+      process.exitCode = previousExitCode;
+      await reloadController.shutdown();
+      await removeTempDir(happyHomeDir);
+    }
+  });
+
   it('lists invocable plugin actions for an installed plugin', async () => {
     const home = await createTempDir('happier-plugin-cli-actions-home-');
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'PATH']);
@@ -3390,6 +3428,10 @@ describe('handlePluginsCommand', () => {
 
     try {
       await installPluginThroughPresentUserTerminal(sourceRoot);
+      daemonBoundary.readCatalog.mockResolvedValue({
+        kind: 'available',
+        plugins: await readInstalledPluginCatalog({ happyHomeDir: home }),
+      });
 
       const output = captureConsoleJsonOutput();
       try {

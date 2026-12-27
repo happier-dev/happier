@@ -16,7 +16,7 @@ export function renderPluginHelp(): string {
     usage: [
       { label: `${pluginCommand} list [--json]`, description: 'List installed plugins and daemon-owned pending changes' },
       { label: `${pluginCommand} show <pluginId> [--json]`, description: 'Show one installed plugin in detail' },
-      { label: `${pluginCommand} actions <pluginId> [--json]`, description: 'List invocable actions and tools declared by one installed plugin' },
+      { label: `${pluginCommand} actions <pluginId> [--json]`, description: 'List actions declared by a plugin in the daemon catalog' },
       { label: `${pluginCommand} install <path|archive|package> [--kind path|archive|npm] [--selector <version>] [--integrity <sha256-SRI>] [--dev] [--dry-run] [--json]`, description: 'Install through the active daemon; an explicit local path is the code-trust action' },
       { label: `${pluginCommand} update <pluginId> [--json]`, description: 'Apply a compatible newer release to one installed plugin through its daemon-owned update channel' },
       { label: `${pluginCommand} rollback <pluginId> [--json]`, description: 'Restore the retained prior plugin version through the active daemon' },

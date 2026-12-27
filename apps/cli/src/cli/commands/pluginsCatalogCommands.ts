@@ -3,6 +3,7 @@ import { createOutputBuilder, dim, errorFrame, fail, neutral, ok, sectionTitle }
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import { listDaemonPluginChanges, readDaemonPluginCatalog } from '@/plugins/daemon/controlClient';
 import type { PluginPendingChangeEntry } from '@/plugins/daemon/changeContract';
+import type { PluginCatalogEntry } from '@/plugins/projection/catalog/installed';
 import type { PluginCatalogEntryIntrospectionSnapshot } from '@/plugins/projection/introspection/catalogSnapshot';
 import { printPluginUsage as printUsage } from './plugins';
 
@@ -137,7 +138,10 @@ export async function runPluginsListCommand(args: readonly string[]): Promise<vo
   await printHumanList(projectedEntries, pendingChanges.changes);
 }
 
-export async function runPluginsShowCommand(args: readonly string[]): Promise<void> {
+export async function runPluginsCatalogEntryCommand(
+  args: readonly string[],
+  subcommand: 'show' | 'actions',
+): Promise<void> {
   const pluginId = String(args[1] ?? '').trim();
   if (!pluginId || pluginId === 'help' || pluginId === '--help' || pluginId === '-h') {
     await printUsage();
@@ -146,13 +150,21 @@ export async function runPluginsShowCommand(args: readonly string[]): Promise<vo
 
   const catalog = await readDaemonPluginCatalog();
   if (catalog.kind === 'unavailable') {
-    await printPluginCatalogUnavailable(args, 'plugins_show', catalog.code);
+    await printPluginCatalogUnavailable(args, `plugins_${subcommand}`, catalog.code);
     return;
   }
   const entries = catalog.plugins;
   const entry = entries.find((candidate) => candidate.pluginId === pluginId);
   if (!entry) {
-    throw new Error(`Unknown plugin id: ${pluginId}`);
+    const message = `Unknown plugin id: ${pluginId}`;
+    if (subcommand === 'show') throw new Error(message);
+    await printPluginCatalogError(args, 'plugins_actions', 'plugin_not_found', message);
+    return;
+  }
+
+  if (subcommand === 'actions') {
+    await printPluginActions(args, entry);
+    return;
   }
 
   const { projectPluginCatalogEntrySnapshot } = await import('@/plugins/projection/introspection/catalogSnapshot');
@@ -171,12 +183,60 @@ export async function runPluginsShowCommand(args: readonly string[]): Promise<vo
   await printHumanShow(projected);
 }
 
+async function printPluginActions(args: readonly string[], entry: PluginCatalogEntry): Promise<void> {
+  // The catalog doesn't open a bundled plugin that is not in use, so its Actions are unknown, not absent.
+  if (!entry.manifest && !entry.enabled && entry.diagnostics.length === 0) {
+    const { describeUnavailableAgentPlugin } = await import('@/plugins/projection/registry/builtIn/enablement');
+    const code = entry.unavailableCode ?? 'plugin_disabled';
+    await printPluginCatalogError(args, 'plugins_actions', code, describeUnavailableAgentPlugin({ ...entry, code },
+      `${entry.title} is turned off, so its actions can’t be listed. Turn it on, then try again.`));
+    return;
+  }
+  const actions = (entry.manifest?.contributes.actions ?? []).map((action) => ({
+    actionId: action.id,
+    kind: 'action' as const,
+    title: typeof action.title === 'string' ? action.title : action.title.fallback,
+    description: typeof action.description === 'string' ? action.description : null,
+    surfaces: [...action.surfaces],
+  })).sort((left, right) => left.actionId.localeCompare(right.actionId));
+  if (wantsJson(args)) {
+    await printJsonEnvelope({
+      ok: true,
+      kind: 'plugins_actions',
+      data: { pluginId: entry.pluginId, actions, diagnostics: entry.diagnostics },
+    });
+    return;
+  }
+
+  const out = createOutputBuilder();
+  out.line(sectionTitle(`${entry.title} actions`));
+  if (actions.length === 0) {
+    out.line(neutral('(no plugin actions or tools declared)'));
+  }
+  for (const action of actions) {
+    out.line(`${action.actionId} ${dim(`(${action.kind})`)}`);
+    out.line(`  ${dim('Title:')} ${action.title}`);
+    out.line(`  ${dim('Surfaces:')} ${action.surfaces.join(', ') || '(none)'}`);
+  }
+  console.log(out.render());
+}
+
+type PluginCatalogCommandKind = 'plugins_list' | 'plugins_show' | 'plugins_actions';
+
 async function printPluginCatalogUnavailable(
   args: readonly string[],
-  kind: 'plugins_list' | 'plugins_show',
+  kind: PluginCatalogCommandKind,
   code: string,
 ): Promise<void> {
-  const message = `The active daemon plugin catalog is unavailable (${code})`;
+  await printPluginCatalogError(args, kind, code, `The active daemon plugin catalog is unavailable (${code})`);
+}
+
+async function printPluginCatalogError(
+  args: readonly string[],
+  kind: PluginCatalogCommandKind,
+  code: string,
+  message: string,
+): Promise<void> {
   if (wantsJson(args)) {
     await printJsonEnvelope({
       ok: false,

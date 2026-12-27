@@ -19,9 +19,14 @@ export async function handlePluginsCommand(
     await printPluginUsage();
     return;
   }
-  if (subcommand === 'list' || subcommand === 'show') {
-    const { runPluginsListCommand, runPluginsShowCommand } = await import('./pluginsCatalogCommands');
-    await (subcommand === 'list' ? runPluginsListCommand : runPluginsShowCommand)(args);
+  if (subcommand === 'list') {
+    const { runPluginsListCommand } = await import('./pluginsCatalogCommands');
+    await runPluginsListCommand(args);
+    return;
+  }
+  if (subcommand === 'show' || subcommand === 'actions') {
+    const { runPluginsCatalogEntryCommand } = await import('./pluginsCatalogCommands');
+    await runPluginsCatalogEntryCommand(args, subcommand);
     return;
   }
   if (subcommand === 'pack') {

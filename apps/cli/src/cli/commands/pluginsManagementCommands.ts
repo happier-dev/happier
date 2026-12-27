@@ -18,7 +18,6 @@ import {
 } from '@/cli/commands/shared/argvFlags';
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { resolveInvokerName } from '@/cli/runtime/resolveInvokerName';
-import type { PluginCatalogEntry } from '@/plugins/projection/catalog/installed';
 import type { PluginsRegistryCommandDeps } from './pluginsRegistry';
 import type { PluginsSettingsCommandDeps } from './pluginsSettings';
 import type { controlDaemonPluginDevelopment } from '@/daemon/controlClient';
@@ -86,85 +85,6 @@ async function resolveControlPluginDevelopment(
 async function ensureDaemonRunningForSessionCommand(): Promise<void> {
   const { ensureDaemonRunningForSessionCommand } = await import('@/daemon/ensureDaemon');
   await ensureDaemonRunningForSessionCommand();
-}
-
-type PluginActionCatalogRow = Readonly<{
-  actionId: string;
-  kind: 'action';
-  title: string;
-  description: string | null;
-  surfaces: readonly string[];
-}>;
-
-function readPluginActionCatalog(entry: PluginCatalogEntry): readonly PluginActionCatalogRow[] {
-  const manifest = entry.manifest;
-  if (!manifest) {
-    return [];
-  }
-  const actions = manifest.contributes.actions.map((action) => ({
-    actionId: action.id,
-    kind: 'action' as const,
-    title: typeof action.title === 'string' ? action.title : action.title.fallback,
-    description: typeof action.description === 'string' ? action.description : null,
-    surfaces: [...action.surfaces],
-  }));
-  return Object.freeze(actions.sort((left, right) => (
-    left.actionId.localeCompare(right.actionId)
-  )));
-}
-
-async function runPluginsActionsCommand(args: readonly string[]): Promise<void> {
-  const pluginId = String(args[1] ?? '').trim();
-  if (!pluginId || pluginId === 'help' || pluginId === '--help' || pluginId === '-h') {
-    await printUsage();
-    return;
-  }
-
-  const { readInstalledPluginCatalogEntry } = await import('@/plugins/projection/catalog/installed');
-  const entry = await readInstalledPluginCatalogEntry({ pluginId });
-  if (!entry) {
-    const message = `Unknown plugin id: ${pluginId}`;
-    if (wantsJson(args)) {
-      await printJsonEnvelope({
-        ok: false,
-        kind: 'plugins_actions',
-        error: {
-          code: 'plugin_not_found',
-          message,
-        },
-      }, { exitCode: 1 });
-      return;
-    }
-    console.error(errorFrame('Error:', [message]));
-    process.exitCode = 1;
-    return;
-  }
-
-  const actions = readPluginActionCatalog(entry);
-  if (wantsJson(args)) {
-    await printJsonEnvelope({
-      ok: true,
-      kind: 'plugins_actions',
-      data: {
-        pluginId: entry.pluginId,
-        actions,
-        diagnostics: entry.diagnostics,
-      },
-    });
-    return;
-  }
-
-  const out = createOutputBuilder();
-  out.line(sectionTitle(`${entry.title} actions`));
-  if (actions.length === 0) {
-    out.line(neutral('(no plugin actions or tools declared)'));
-  }
-  for (const action of actions) {
-    out.line(`${action.actionId} ${dim(`(${action.kind})`)}`);
-    out.line(`  ${dim('Title:')} ${action.title}`);
-    out.line(`  ${dim('Surfaces:')} ${action.surfaces.join(', ') || '(none)'}`);
-  }
-  console.log(out.render());
 }
 
 function pluginChangeReviewRejoinCommands(pendingChangeId: string): readonly string[] {
@@ -1444,12 +1364,6 @@ export async function handlePluginsManagementCommand(
       return;
     }
   }
-  if (subcommand === 'actions') {
-    await runPluginsActionsCommand(args);
-    return;
-  }
-
-
   if (subcommand === 'create') {
     await runPluginsCreateCommand(args);
     return;
