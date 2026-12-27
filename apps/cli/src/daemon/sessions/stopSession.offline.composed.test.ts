@@ -29,6 +29,49 @@ import { retireObservedSessionRunnerMetadata } from './plainRunnerRetirement';
 import { retireOrphanedTerminalControlServiceability } from './retireOrphanedTerminalControlServiceability';
 
 describe.skipIf(process.platform !== 'linux')('offline Stop through physical exit, marker custody and Home recovery', () => {
+  it('recovers the ended runner when its old PID belongs to a different process', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'offline-stop-reused-pid-' }, async ({ homeDir }) => {
+      const observed = await readProcessIdentityByPid(process.pid);
+      if (observed?.processStartTimeMs === undefined) throw new Error('Fixture process identity unavailable');
+      const marker = {
+        happyHomeDir: homeDir,
+        happySessionId: 'stopped-session',
+        trackingKey: mintSessionTrackingKey(),
+        pid: process.pid,
+        startedBy: 'daemon' as const,
+        processStartTimeMs: observed.processStartTimeMs - 10_000,
+        activeTurnId: 'old-turn',
+      };
+      await writeSessionMarker(marker);
+      const { processStartTimeMs: _oldGeneration, ...unproven } = marker;
+      const unprovenKey = mintSessionTrackingKey();
+      await writeSessionMarker({ ...unproven, trackingKey: unprovenKey, happySessionId: 'unproven-session' });
+      const expected = [{
+        sessionId: marker.happySessionId, trackingKey: marker.trackingKey, pid: marker.pid,
+        processStartTimeMs: marker.processStartTimeMs, activeTurnId: marker.activeTurnId,
+      }];
+      const recovery = await reattachTrackedSessionsFromMarkers({ trackedSessionsByKey: new Map() });
+      expect({
+        startup: recovery.orphanedDeadDaemonSessions,
+        reconnect: await readOrphanedDeadPlainRunnerMarkers(),
+      }).toEqual({ startup: expected, reconnect: expected });
+      const enqueue = vi.fn(async () => {});
+      await expect(publishOrphanedStartupSessionEnds({
+        serverId: 'home',
+        orphanedDeadDaemonSessions: recovery.orphanedDeadDaemonSessions,
+        apiMachine: {
+          captureMachineSessionTerminal: async sessionId => ({ v: 1, status: 'already_inactive', sessionId }),
+          enqueueDaemonTerminalExactTurnEnd: enqueue,
+          finalizeMachineSessionTerminal: async () => { throw new Error('Already inactive'); },
+        },
+      })).resolves.toEqual([]);
+      expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ sessionId: marker.happySessionId, turnId: 'old-turn' }));
+      expect(await readSessionMarker(marker.trackingKey)).toBeNull();
+      expect(await readSessionMarker(unprovenKey)).not.toBeNull();
+      expect(await readProcessIdentityByPid(process.pid)).toMatchObject({ processStartTimeMs: observed.processStartTimeMs });
+    });
+  });
+
   it.each(['bound', 'missing-owned-host', 'mode-only', 'mode-only-offline', 'terminal-started-offline', 'missing-marker', 'live-child',
     'unreported-dead-runner', 'unreported-live-runner', 'never-ready', 'ready-retired',
     'never-ready-e2ee', 'ready-retired-e2ee', 'session-host-offline'] as const)('releases only durably recoverable dead custody: %s', async wiring => {

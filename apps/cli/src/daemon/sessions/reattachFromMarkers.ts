@@ -52,7 +52,7 @@ import {
   PersistedProviderResumeBindingError,
   readPersistedProviderResumeState,
 } from '@/providers/lifecycle/readPersistedResumeSelection';
-import { readProcessIdentitiesByPid } from '../processIdentity';
+import { processGenerationProvesReuse, readProcessIdentitiesByPid } from '../processIdentity';
 import type { LocalServiceProcessFact } from '../local/services/inventory/provenance';
 import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
@@ -605,12 +605,21 @@ function projectOrphanedDeadDaemonSession(marker: DaemonSessionMarker): Orphaned
     ...(marker.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: marker.requesterWorkAttributionV1 } : {}) };
 }
 
+function isEndedMarkerRunner(marker: DaemonSessionMarker, identity?: LocalServiceProcessFact): boolean {
+  return Boolean(marker.hostedCommandEnded) || !isPidPresent(marker.pid)
+    || processGenerationProvesReuse(marker.processStartTimeMs, identity?.processStartTimeMs);
+}
+
 /** Reconnect consumes the same dead plain-runner evidence as cold startup. */
 export async function readOrphanedDeadPlainRunnerMarkers(): Promise<readonly OrphanedDeadDaemonSession[]> {
+  const markers = (await listSessionMarkers({ requireComplete: true })).filter(marker =>
+    (marker.startedBy === 'daemon' || marker.startedBy === 'terminal') && normalizeSessionId(marker.happySessionId));
+  const identities = await readProcessIdentitiesByPid(
+    [...new Set(markers.filter(marker => !marker.hostedCommandEnded).map(marker => marker.pid))],
+  );
   const orphans: OrphanedDeadDaemonSession[] = [];
-  for (const marker of await listSessionMarkers({ requireComplete: true })) {
-    if ((marker.startedBy !== 'daemon' && marker.startedBy !== 'terminal')
-      || !normalizeSessionId(marker.happySessionId) || (!marker.hostedCommandEnded && isPidPresent(marker.pid))) continue;
+  for (const marker of markers) {
+    if (!isEndedMarkerRunner(marker, identities.get(marker.pid))) continue;
     const attachment = await readTerminalHostAttachmentState({ happyHomeDir: marker.happyHomeDir, sessionId: marker.happySessionId });
     if (attachment.status === 'absent') orphans.push(projectOrphanedDeadDaemonSession(marker));
   }
@@ -689,9 +698,18 @@ export async function reattachTrackedSessionsFromMarkers(params: Readonly<{
   // On daemon restart, reattach to still-running sessions via disk markers (stack-scoped by HAPPIER_HOME_DIR).
   try {
     const markers = await listSessionMarkers({ requireComplete: true });
+    const markerlessRecoveryEnabled = shouldRecoverMarkerlessDaemonSpawnedSessions();
+    const happyProcesses = markerlessRecoveryEnabled ? await findAllHappyProcesses() : [];
+    const processPids = new Set([
+      ...markers.filter(marker => !marker.hostedCommandEnded).map(marker => marker.pid),
+      ...happyProcesses.map(processInfo => processInfo.pid),
+    ]);
+    const processIdentityByPid = await (
+      params.readProcessIdentitiesByPidFn ?? readProcessIdentitiesByPid
+    )([...processPids]);
     const aliveMarkers = [];
     for (const marker of markers) {
-      if (!marker.hostedCommandEnded && isPidPresent(marker.pid)) {
+      if (!isEndedMarkerRunner(marker, processIdentityByPid.get(marker.pid))) {
         aliveMarkers.push(marker);
       } else {
         const sessionId = normalizeSessionId(marker.happySessionId);
@@ -763,25 +781,10 @@ export async function reattachTrackedSessionsFromMarkers(params: Readonly<{
         continue;
       }
     }
-    const markerlessRecoveryEnabled = shouldRecoverMarkerlessDaemonSpawnedSessions();
-    const shouldRunFullProcessScan = markerlessRecoveryEnabled;
-    const happyProcesses = shouldRunFullProcessScan ? await findAllHappyProcesses() : [];
     const happyProcessesForReattach = await includePidSpecificHappyProcessesForAliveMarkers({
       happyProcesses,
       aliveMarkers,
     });
-    const processPids = new Set([
-      ...aliveMarkers.map(marker => marker.pid),
-      ...happyProcessesForReattach.map(processInfo => processInfo.pid),
-    ]);
-    const observedIdentities = await (
-      params.readProcessIdentitiesByPidFn ?? readProcessIdentitiesByPid
-    )([...processPids]);
-    const processIdentityByPid = new Map<number, LocalServiceProcessFact>();
-    for (const pid of processPids) {
-      const identity = observedIdentities.get(pid);
-      if (identity) processIdentityByPid.set(pid, identity);
-    }
     const { adopted } = await adoptSessionsFromMarkers({
       markers: aliveMarkers,
       happyProcesses: happyProcessesForReattach,
