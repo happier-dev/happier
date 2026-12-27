@@ -5,7 +5,7 @@ import type { BackgroundServiceRepairPlan } from '@/diagnostics/backgroundServic
 import { resolveDoctorRepairReport } from '@/diagnostics/doctorRepair';
 import type { DoctorRepairReport } from '@/diagnostics/doctorRepair/types';
 import { assertDaemonServiceModeSupported } from '@/daemon/service/assertDaemonServiceModeSupported';
-import { resolveDaemonServiceCliRuntimeFromEnv } from '@/daemon/service/cli';
+import { resolveDaemonServiceCliRuntimeFromEnv, uninstallSelectedDaemonService } from '@/daemon/service/cli';
 import type { DoctorSnapshot } from '@/ui/doctorSnapshot';
 import { formatReleaseChannel } from '@/ui/format/releaseChannel';
 import { bold, muted } from '@/ui/format/styles';
@@ -347,6 +347,12 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
     const { runGuidedRepair } = await import('./runGuidedRepair');
     const shouldApply = await runGuidedRepair({
       findings: report.findings,
+      removeInstalledService: async (entry) => {
+        const installed = plan.existingServices.find((service) => service.path === entry.path);
+        if (!installed) return false;
+        await uninstallSelectedDaemonService(runtime, installed);
+        return true;
+      },
       currentCli: {
         releaseChannel: report.currentCli.releaseChannel,
         version: report.currentCli.version,

@@ -1125,13 +1125,51 @@ function assertInstalledDaemonServiceHome(
   deadlineMs?: number,
 ): string {
   const installedPath = resolveInstalledDaemonServiceDefinitionPath({ platform: runtime.platform, path: paths.installedPath, taskName: paths.taskName, deadlineMs });
-  const definition = { platform: runtime.platform, path: installedPath, expectedLabel: paths.label };
-  if ((isValidInstalledDaemonServiceFile(definition)
-      || (runtime.platform === 'win32' && installedPath !== paths.installedPath))
-    && !isInstalledDaemonServiceForHappierHome({ ...definition, happierHomeDir: runtime.happierHomeDir })) {
-    throw Object.assign(new Error(`foreign_home_service: Background service ${paths.label} belongs to another or unknown Happier home; refusing to ${action} it.`), { code: 'foreign_home_service' });
-  }
+  assertDaemonServiceRemovalOrLifecycleHome(runtime, installedPath, paths.label, action, runtime.platform === 'win32' && installedPath !== paths.installedPath);
   return installedPath;
+}
+
+function assertDaemonServiceRemovalOrLifecycleHome(
+  runtime: Pick<DaemonServiceCliRuntime, 'platform' | 'happierHomeDir'>,
+  installedPath: string,
+  label: string,
+  action: 'start' | 'stop' | 'restart' | 'uninstall',
+  requireOwnershipEvidence: boolean,
+): void {
+  const definition = { platform: runtime.platform, path: installedPath, expectedLabel: label };
+  if ((isValidInstalledDaemonServiceFile(definition)
+      || requireOwnershipEvidence)
+    && !isInstalledDaemonServiceForHappierHome({ ...definition, happierHomeDir: runtime.happierHomeDir })) {
+    throw Object.assign(new Error(`foreign_home_service: Background service ${label} belongs to another or unknown Happier home; refusing to ${action} it.`), { code: 'foreign_home_service' });
+  }
+}
+
+export async function uninstallSelectedDaemonService(
+  runtime: Pick<DaemonServiceCliRuntime, 'platform' | 'uid' | 'userHomeDir' | 'happierHomeDir'>,
+  entry: DaemonServiceListEntry,
+): Promise<void> {
+  const mode = entry.mode ?? 'user';
+  assertDaemonServiceUninstallPrivileges(runtime.platform, mode);
+  assertDaemonServiceRemovalOrLifecycleHome(runtime, entry.path, entry.label, 'uninstall', true);
+  await (await import('./installer')).uninstallDaemonService({
+    platform: runtime.platform,
+    uid: runtime.uid ?? undefined,
+    userHomeDir: runtime.userHomeDir,
+    happierHomeDir: runtime.happierHomeDir,
+    mode,
+    channel: entry.releaseChannel,
+    targetMode: entry.targetMode,
+    instanceId: entry.serverId,
+    installedPath: entry.path,
+    runCommands: true,
+    commandFailureMode: 'strict',
+  });
+}
+
+function assertDaemonServiceUninstallPrivileges(platform: SupportedPlatform, mode: DaemonServiceMode): void {
+  if (platform === 'linux' && mode === 'system' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+    throw new Error('Root privileges are required for system mode service uninstall');
+  }
 }
 
 /** Desktop status records an actual consumer, independent of Login Items attribution. */
@@ -1981,11 +2019,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
   }
 
   if (action === 'uninstall') {
-    if (runtime.platform === 'linux' && mode === 'system') {
-      if (typeof process.getuid === 'function' && process.getuid() !== 0) {
-        throw new Error('Root privileges are required for system mode service uninstall');
-      }
-    }
+    assertDaemonServiceUninstallPrivileges(runtime.platform, mode);
 
     const wantsAll = parsed.argvFiltered.includes('--all');
     const confirmed = flags.yes;
