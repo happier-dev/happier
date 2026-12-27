@@ -1,4 +1,5 @@
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
 import { noteVoiceTurnTyped } from '@/components/voice/surface/voiceActivityFeedExpansionStore';
 import { getVoiceAdapterRegistry } from '@/voice/session/voiceAdapterRegistry';
@@ -9,7 +10,7 @@ import { translateVoiceReadiness } from '@/voice/settings/panels/voiceProviderRe
 import { sendVoiceSessionComposerText } from './sendVoiceSessionComposerText';
 
 export type VoiceComposerSubmission =
-    | Readonly<{ status: 'accepted' }>
+    | Readonly<{ status: 'accepted'; pending?: Readonly<{ target: SessionAddress; localId: string }> }>
     | Readonly<{ status: 'rejected'; errorCode?: string; message?: string }>;
 
 /**
@@ -51,6 +52,9 @@ export async function submitVoiceComposerText(input: Readonly<{
     if (sent.disposition === 'pending') return { status: 'rejected', message: t('session.pendingActivation.queued.title') };
     if (sent.disposition === 'ambiguous') {
         return { status: 'rejected', message: sent.message ?? t('errors.voiceServiceUnavailable') };
+    }
+    if ('directPendingTarget' in sent) {
+        return { status: 'accepted', pending: { target: sent.directPendingTarget, localId: sent.localId } };
     }
     return { status: 'accepted' };
 }

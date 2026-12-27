@@ -840,7 +840,14 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
       const call = await environment.createRuntime(browser);
       composed = call;
-      const starting = call.adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' });
+      const captureEnabled: boolean[] = [];
+      vi.mocked(browser.micSession.ensureActive).mockRestore();
+      const ensureActive = browser.micSession.ensureActive.bind(browser.micSession);
+      vi.spyOn(browser.micSession, 'ensureActive').mockImplementation(async () => {
+        await ensureActive();
+        captureEnabled.push(browser.micTrack.enabled);
+      });
+      const starting = call.adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '', startMuted: true });
       void starting.catch(() => {});
       await waitForTestEvent(XaiVoiceWebSocket.subscribe, () => XaiVoiceWebSocket.instances[0]?.readyState,
         state => state === XaiVoiceWebSocket.OPEN);
@@ -867,6 +874,9 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(XaiVoiceWebSocket.instances[1]?.readyState).toBe(XaiVoiceWebSocket.CLOSED);
       expect(XaiVoiceWebSocket.instances[2]?.protocols).toEqual(first.protocols);
       expect(call.controller?.getOwnedAttemptId()).toBe(attemptId);
+      expect(call.adapter.getSnapshot().micMuted).toBe(true);
+      expect(captureEnabled.length).toBeGreaterThan(0);
+      expect(captureEnabled).not.toContain(true);
       expect(voiceRequest.mock.calls.map(([path]) => path).filter(path => path.startsWith('/v1/voice/')))
         .toEqual(['/v1/voice/token']);
     } finally {

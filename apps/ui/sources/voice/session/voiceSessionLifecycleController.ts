@@ -99,6 +99,7 @@ type StartingAdapter = {
 
 type VoiceRecoveryBinding = Readonly<{
     conversationSelection?: VoiceConversationSelection;
+    startMuted?: boolean;
     providerId: VoiceAdapterId;
     sessionId: string;
     requestedTargetSessionAddress: SessionAddress | null;
@@ -347,7 +348,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         );
         let attemptBinding: VoiceRecoveryBinding = {
             providerId: adapter.id, sessionId: ownedSessionId,
-            requestedTargetSessionAddress, recoveryTarget, conversationSelection,
+            requestedTargetSessionAddress, recoveryTarget, conversationSelection, startMuted,
         };
         const canUpdateAttemptBinding = () => !disposed && startingAdapter === startAttempt
             && recoveryBinding === attemptBinding && configuredProviderId === adapter.id
@@ -900,9 +901,11 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             publishedSnapshot = { ...publishedSnapshot, recoveryTarget: previousSnapshot.recoveryTarget };
         }
         if (publishedSnapshot.status === 'disconnected' || publishedSnapshot.canStop !== true) {
-            // Input preference and native suspension leases belong to one
-            // admitted attempt. A later attempt, even through the same adapter
-            // and control-session id, starts from its own runtime snapshot.
+            if (muteAttemptOwner && recoveryBinding?.providerId === muteAttemptOwner.adapter.id
+                && recoveryBinding.sessionId === muteAttemptOwner.sessionId) {
+                recoveryBinding = { ...recoveryBinding, startMuted: muteAttemptOwner.userMuted };
+            }
+            // Retry keeps the person's mute choice. Native suspension leases end with this attempt.
             muteAttemptOwner = null;
             // A Start owns connectivity before the adapter has an active
             // snapshot. Initial/retiring snapshot emissions during that
@@ -1030,7 +1033,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         const activation = !failure && !adapter && providerId && providerId !== 'off'
             ? getCurrentAppShellVoiceProviderActivation(providerId) ?? deps?.activateProvider?.(providerId) : null;
         if (activation && providerId && providerId !== 'off') {
-            const request: VoiceRecoveryBinding = { providerId, conversationSelection,
+            const request: VoiceRecoveryBinding = { providerId, conversationSelection, startMuted,
                 sessionId: sessionId.trim() || VOICE_AGENT_GLOBAL_SESSION_ID, requestedTargetSessionAddress };
             pendingStart = request;
             publishSnapshot();
@@ -1057,6 +1060,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             if (configuredProviderId !== null && configuredProviderId !== 'off') {
                 const unavailable: VoiceRecoveryBinding = {
                     conversationSelection,
+                    startMuted,
                     providerId: configuredProviderId,
                     sessionId: sessionId.trim() || VOICE_AGENT_GLOBAL_SESSION_ID,
                     requestedTargetSessionAddress,
@@ -1066,6 +1070,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                     recoveryBinding?.providerId === unavailable.providerId
                     && recoveryBinding.failure?.reason === failure?.reason
                     && recoveryBinding.conversationSelection === conversationSelection
+                    && recoveryBinding.startMuted === startMuted
                     && recoveryBinding.sessionId === unavailable.sessionId
                     && (
                         recoveryBinding.requestedTargetSessionAddress
@@ -1152,8 +1157,9 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         if (retiringAttempt) retiringStops.push(retiringAttempt);
         if (retiringStops.length > 0) {
             if (configuredProviderId === null || configuredProviderId === 'off') return;
-            const request = {
+            const request: VoiceRecoveryBinding = {
                 conversationSelection,
+                startMuted,
                 providerId: configuredProviderId,
                 sessionId: requestedTargetSessionAddress?.sessionId.trim() || VOICE_AGENT_GLOBAL_SESSION_ID,
                 requestedTargetSessionAddress,
@@ -1165,7 +1171,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 await Promise.all(retiringStops);
                 if (disposed || pendingStart !== request) return;
                 pendingStart = null;
-                await startConfiguredAdapter(request.requestedTargetSessionAddress, request.conversationSelection, startMuted);
+                await startConfiguredAdapter(request.requestedTargetSessionAddress, request.conversationSelection, request.startMuted);
             } catch (error) {
                 if (disposed || configuredProviderId !== request.providerId
                     || (pendingStart !== request && recoveryBinding !== request)) return;
@@ -1646,7 +1652,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             }
             // The recovery surface's session id is a navigation hint, not
             // authority to retarget the failed attempt or change its Home.
-            await toggle(binding.requestedTargetSessionAddress, binding.conversationSelection);
+            await toggle(binding.requestedTargetSessionAddress, binding.conversationSelection, binding.startMuted);
         },
         setOutputFocusState: async (sessionId, state) => {
             if (disposed) return 'unsupported';

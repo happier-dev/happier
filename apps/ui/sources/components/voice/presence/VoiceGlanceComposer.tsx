@@ -3,10 +3,14 @@ import { View } from 'react-native';
 
 import { AgentInput } from '@/components/sessions/agentInput';
 import type { AgentInputSendOptions } from '@/components/sessions/agentInput/agentInputSendOptions';
+import { getPendingDeliveryBlockedReasonPresentation } from '@/components/sessions/pending/pendingMessageVisualState';
 import { RowStatusLine } from '@/components/ui/status/RowStatusLine';
 import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useStorage } from '@/sync/domains/state/storage';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { submitVoiceComposerText } from '@/voice/binding/submitVoiceComposerText';
@@ -28,18 +32,41 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
     const { voice } = props;
     const [text, setText] = React.useState('');
     const [sending, setSending] = React.useState(false);
-    const [refusal, setRefusal] = React.useState<string | null>(null);
+    const [feedback, setFeedback] = React.useState<string | {
+        target: SessionAddress;
+        localId: string;
+        account: ServerAccountScopeLifetime;
+    } | null>(null);
     const sendingRef = React.useRef(false);
+    const pending = typeof feedback === 'object' ? feedback : null;
+    const pendingSessionId = pending?.target.sessionId;
+    const blockedMessage = useStorage(state => {
+        if (!pending || !pending.account.isCurrent()) return null;
+        const row = state.sessionPending[pending.target.sessionId]?.messages.find(message =>
+            message.localId === pending.localId && message.pendingDeliveryStatus === 'blocked'
+            && areServerAccountScopesEqual(message.pendingOutboxScope, pending.account.scope));
+        if (!row) return null;
+        const reason = getPendingDeliveryBlockedReasonPresentation(row, false, state.sessions[pending.target.sessionId]);
+        return reason.message ?? t(reason.labelKey);
+    }, pendingSessionId ? { sessionPending: [pendingSessionId], sessions: [pendingSessionId] } : {});
+    const refusal = typeof feedback === 'string' ? feedback : blockedMessage;
+
+    React.useEffect(() => {
+        if (props.connected) setFeedback(current => typeof current === 'string' ? null : current);
+    }, [props.connected]);
 
     const submit = useEventCallback(async (words: string): Promise<boolean> => {
         const account = captureActiveServerAccountScopeLifetime();
         if (account && (props.connected || await voice.onStartMuted?.()) && account.isCurrent()) {
             const result = await submitVoiceComposerText({ text: words,
                 accountScope: account.scope, isCurrent: () => account.isCurrent() });
-            if (result.status === 'accepted') return true;
-            setRefusal(result.message ?? t('errors.voiceServiceUnavailable'));
+            if (result.status === 'accepted') {
+                if (result.pending) setFeedback({ ...result.pending, account });
+                return true;
+            }
+            setFeedback(result.message ?? t('errors.voiceServiceUnavailable'));
         } else {
-            setRefusal(voice.startRefusal?.reason ?? t('errors.voiceServiceUnavailable'));
+            setFeedback(voice.startRefusal?.reason ?? t('errors.voiceServiceUnavailable'));
         }
         return false;
     });
@@ -48,12 +75,12 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
         if (!words || sendingRef.current) return;
         sendingRef.current = true;
         setSending(true);
-        setRefusal(null);
+        setFeedback(null);
         fireAndForget(submit(words).then((accepted) => {
             // Words typed while the turn was on its way stay.
             if (accepted) setText(current => current.trim() === words ? '' : current);
         }).catch((error: unknown) => {
-            setRefusal(t('errors.voiceServiceUnavailable'));
+            setFeedback(t('errors.voiceServiceUnavailable'));
             throw error;
         }).finally(() => {
             sendingRef.current = false;
@@ -61,7 +88,7 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
         }), { tag: 'VoiceGlanceComposer.send' });
     }, [submit, text]);
     const changeText = React.useCallback((next: string) => {
-        setRefusal(null);
+        setFeedback(current => typeof current === 'string' ? null : current);
         setText(next);
     }, []);
 

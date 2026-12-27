@@ -19,7 +19,7 @@ import {
     getGlobalVoiceVisualAttemptId, getLocalVoiceVisualSessionAddress, getRegisteredVoiceVisualFeature, getVoiceSessionPresentedAttemptId,
     getVoiceSessionPresentedBinding, recordVoiceSessionFirstSuccessInput,
 } from '@/voice/session/voiceSessionStore';
-import { areSessionAddressesEqual } from '@/sync/domains/session/sessionAddress';
+import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { prepareMountedVoiceVisualTurn, type MountedVoiceVisualTurn, type VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 import { readSafeVoiceRuntimeFailureCode, readSafeVoiceRuntimeFailureFacts, type VoiceRuntimeFailureCause } from '@/voice/runtime/voiceRuntimeFailureCode';
@@ -294,6 +294,7 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
     visualObservation?: Pick<MountedVoiceVisualTurn, 'accountScope'> & Readonly<{ label: string }>;
 }>): Promise<
     | DurableVoiceTextTurnResult
+    | { ok: true; disposition: 'settled'; localId: string; directPendingTarget: SessionAddress }
     | { ok: false; reason: 'not_voice_session' | 'adapter_unavailable'; message?: string }
     | { ok: false; reason: 'direct_turn_refused'; errorCode?: string }
     | { ok: false; reason: 'visual_turn_refused'; errorCode: Extract<VoiceVisualMediaResult<never>, { status: 'refused' }>['code'] }
@@ -312,7 +313,8 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
             // continue or fail independently after the composer clears the draft.
             void dispatch({ onDirectSubmitted: submission => {
                 if (submission.localId && submission.persistence !== 'none') {
-                    resolve({ ok: true, localId: submission.localId, disposition: 'settled' });
+                    resolve({ ok: true, localId: submission.localId, disposition: 'settled',
+                        ...(submission.persistence === 'pending' ? { directPendingTarget: target } : {}) });
                 } else {
                     resolve({ ok: false, reason: 'direct_turn_refused', errorCode: submission.errorCode });
                 }

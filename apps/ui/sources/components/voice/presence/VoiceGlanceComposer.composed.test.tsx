@@ -7,7 +7,7 @@ import { changeTextTestInstance, renderScreen, standardCleanup } from '@/dev/tes
 import {
     acknowledgeLocalVoicePendingEnqueue, emitSpeechRecEvent, expoSpeechSpeak, getStorage,
     localVoiceHomeId, localVoicePendingEnqueue, publishLocalVoiceAssistantMessage,
-    publishLocalVoiceSubmittedUserMessage, registerLocalVoiceEngineHarnessHooks, speechRecStart,
+    publishLocalVoiceSubmittedUserMessage, registerLocalVoiceEngineHarnessHooks, setLocalVoiceHttpResponder, speechRecStart,
     speechRecStop, warmLocalVoiceEngineHarnessGraph,
 } from '@/voice/local/localVoiceEngine.testHarness';
 
@@ -22,6 +22,7 @@ const { readLocalDirectVoiceSettings, voiceSettingsParse } = await import('@/syn
 const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
 const { VoiceGlance } = await import('./VoiceGlance');
 const { t } = await import('@/text');
+const { sync } = await import('@/sync/sync');
 
 async function renderDirectVoice(spokenReplies: 'automatic' | 'always', hasTarget = true) {
     const storage = await getStorage();
@@ -53,6 +54,83 @@ async function renderDirectVoice(spokenReplies: 'automatic' | 'always', hasTarge
 }
 
 describe('typing to Direct Voice', () => {
+    it.each(['clears the stale refusal', 'keeps microphone mute'] as const)('Retry %s after the machine returns', async outcome => {
+        const { view, target, field, sendButton, controller } = await renderDirectVoice('always');
+        const storage = await getStorage();
+        const online = storage.getState().machines['machine-1'];
+        const words = 'Keep this question';
+        const offlineMessage = t('settingsProviders.errors.machineOfflineTitle');
+        const refusal = () => view.findAll(node => node.props?.text === offlineMessage &&
+            node.props?.testID?.endsWith('-composer-refusal'));
+        try {
+            await act(async () => { await controller.toggle(target); });
+            expect(speechRecStart).toHaveBeenCalledTimes(1);
+            await act(async () => { await controller.setMuted(target.sessionId, true); });
+            expect(controller.getSnapshot().micMuted).toBe(true);
+            await act(async () => {
+                storage.__setState({ machines: { ...storage.getState().machines,
+                    'machine-1': { ...online, active: false, presenceProtocolVersion: 1 } } });
+                changeTextTestInstance(field(), words);
+            });
+            localVoicePendingEnqueue.mockResolvedValueOnce(Response.json({ code: 'session_input_target_update_required' }, { status: 409 }));
+            await act(async () => { sendButton()?.props.onPress(); });
+            await vi.waitFor(() => expect(refusal().length).toBeGreaterThan(0));
+            expect(controller.getSnapshot()).toMatchObject({ canStop: false, errorRecoveryAction: 'retry' });
+
+            await act(async () => {
+                storage.__setState({ machines: { ...storage.getState().machines, 'machine-1': online } });
+                await controller.retry(target.sessionId);
+            });
+            expect(controller.getSnapshot()).toMatchObject({ status: 'connected' });
+            expect(field()?.props.textSource.getPrompt()).toBe(words);
+            if (outcome === 'clears the stale refusal') {
+                expect(refusal()).toHaveLength(0);
+            } else {
+                expect(controller.getSnapshot().micMuted).toBe(true);
+                expect(speechRecStart).toHaveBeenCalledTimes(1);
+                await act(async () => { await controller.stop(target.sessionId); await controller.toggle(target); });
+                expect(speechRecStart).toHaveBeenCalledTimes(2);
+            }
+        } finally {
+            await view.unmount();
+        }
+    });
+
+    it('shows the Session delivery refusal for a question typed while muted', async () => {
+        const { view, target, field, sendButton, controller } = await renderDirectVoice('automatic');
+        const storage = await getStorage();
+        const words = 'What changed?';
+        const blockedReason = 'provider_unavailable_before_acceptance';
+        const message = t('session.pendingMessages.deliveryBlockedReasons.providerUnavailableBeforeAcceptance');
+        try {
+            await act(async () => { changeTextTestInstance(field(), words); });
+            await act(async () => { sendButton()?.props.onPress(); });
+            await vi.waitFor(() => expect(field()?.props.textSource.getPrompt()).toBe(''));
+            expect(controller.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
+            const body = localVoicePendingEnqueue.mock.calls[0]![0].body;
+            expect(body.content).toMatchObject({ t: 'plain', v: { content: { text: words } } });
+            const nextDraft = 'What should I check next?';
+            await act(async () => { changeTextTestInstance(field(), nextDraft); });
+            setLocalVoiceHttpResponder(({ path, method }) => method === 'GET' && path === '/v2/sessions/s1/pending'
+                ? Response.json({ pendingVersion: 1, discarded: [], pending: [{
+                    localId: body.localId, content: body.content, requestedAction: body.requestedAction,
+                    status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: blockedReason,
+                    position: 0, createdAt: 1, updatedAt: 2, discardedAt: null, discardedReason: null,
+                }] }) : undefined);
+            await act(async () => { await sync.fetchPendingMessages(target.sessionId); });
+            expect(storage.getState().sessionPending[target.sessionId]?.messages).toEqual(expect.arrayContaining([
+                expect.objectContaining({ localId: body.localId, pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: blockedReason }),
+            ]));
+            expect(view.findAll(node => node.props?.text === message && node.props?.testID?.endsWith('-composer-refusal')).length)
+                .toBeGreaterThan(0);
+            expect(field()?.props.textSource.getPrompt()).toBe(nextDraft);
+            expect(controller.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
+        } finally {
+            setLocalVoiceHttpResponder(null);
+            await view.unmount();
+        }
+    });
+
     it.each(['automatic', 'always'] as const)('sends one ordinary Session turn with Spoken replies %s', async spokenReplies => {
         const { view, target, field, sendButton, controller } = await renderDirectVoice(spokenReplies);
         const duringCall = spokenReplies === 'always';

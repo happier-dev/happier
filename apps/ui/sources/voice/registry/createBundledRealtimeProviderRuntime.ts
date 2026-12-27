@@ -669,10 +669,9 @@ export function createBundledRealtimeProviderRuntime(
       const usesHostWebRtcMic = attempt.microphoneMode === 'host_webrtc';
       const usesHostPcmCapture = attempt.microphoneMode === 'host_pcm';
       if (!existingAttempt?.preparePromise) {
-        // Mute belongs to the controller attempt. A fresh Start establishes an
-        // unmuted baseline once; reconnect/auth-refresh reuse the same resource
-        // attempt and therefore preserve an intentional user mute.
-        if (!usesProviderManagedMic) mic.setMuted(isPrivateEntryOpen());
+        // Apply the admitted mute before the first track is acquired. Reconnect and
+        // auth refresh reuse the resource attempt and its current mute.
+        if (!usesProviderManagedMic) mic.setMuted(isPrivateEntryOpen() || attempt.inputMuted);
       }
       // Mic ownership is claimed synchronously, before preparation's first
       // await. Release must be able to invalidate this attempt's acquisition
