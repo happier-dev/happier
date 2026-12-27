@@ -209,11 +209,11 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
 }>): NonNullable<ActionExecutorDeps['personalSavedSecretActionExecute']> {
     return async ({ actionId, input, context }) => withOwnedSavedSecretOperation(params, context.signal, async owner => {
         const { accountId, scopeKey, assertCurrent, read, findOwned, materializer } = owner;
-        const captureReferences = async (secretId: string, includeReferenceCensus = false) => {
+        const captureReferences = async (secretId: string) => {
             const { captureSavedSecretSourcePreparationForOperation } = await import('./hydrateSavedSecretCatalog');
             const [captured, profile, response] = await Promise.all([
                 captureSavedSecretSourcePreparationForOperation({ credentials: params.credentials,
-                    expectedScopeKey: scopeKey, operationContext: params.operationContext, signal: context.signal, includeReferenceCensus }),
+                    expectedScopeKey: scopeKey, operationContext: params.operationContext, signal: context.signal }),
                 fetchAccountProfile({ token: params.credentials.token, projection: 'connected-accounts', signal: context.signal }),
                 axios.get<unknown>(`${resolveServerHttpBaseUrl()}${CONNECTED_PRESENTATION_ROWS_ROUTE_V1}`, {
                     headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.credentials.token}` },
@@ -304,9 +304,12 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
         };
         const execute = createPersonalSavedSecretActionExecuteV1({
             usedBy: async secretId => {
-                const { captured, references } = await captureReferences(secretId, true);
+                const { references } = await captureReferences(secretId);
+                const resources = await readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey, refreshCatalog: true,
+                    operationContext: params.operationContext, signal: context.signal, includeReferenceCensus: true });
+                await assertCurrent();
                 const ref = formatSharedSavedSecretRefV1(secretId);
-                const deploymentReferenceState = captured.resources.savedSecretResources?.find(resource => resource.resourceId === secretId)?.deploymentReferenceState;
+                const deploymentReferenceState = resources.savedSecretResources?.find(resource => resource.resourceId === secretId)?.deploymentReferenceState;
                 // A received credential only authorizes its admitted Action. The installed Account cannot lend a Preset or Deployment read.
                 const received = Boolean(context.externalActionCredential
                     || context.externalActionExecutionAuthorization || context.rpcSessionAuthorization);

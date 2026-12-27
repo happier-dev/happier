@@ -328,14 +328,28 @@ describe('personal Saved Secret key rotation', () => {
         const resource: SavedSecretResourceMaterialV1 = { resourceId: 'one', encryptionMode: 'plain', recipientEnvelope: null,
             storedContent: { t: 'plain', v: { v: 1, name: 'Key', kind: 'apiKey', value: 'dummy-test-key' } },
             entry: SavedSecretCatalogEntryV1Schema.parse({ ref, source: 'shared_resource', relationship: 'owner', ownerAccountId: accountId,
-                name: 'Key', kind: 'apiKey', revision: 1, materialStatus: 'ready', deploymentReferenceState: 'unreferenced',
+                name: 'Key', kind: 'apiKey', revision: 1, materialStatus: 'ready',
+                deploymentReferenceState: target === 'source' ? 'referenced' : 'unreferenced',
                 capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }) };
         vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
             capabilities: { serverIdentity: { serverIdentityId: preset.homeId } } }))));
-        vi.mocked(axios.get).mockImplementation(async rawUrl => {
+        let deleting = false;
+        const deleteMaterialReads = { filtered: 0, unfiltered: 0 };
+        vi.mocked(axios.get).mockImplementation(async (rawUrl, config) => {
             const path = new URL(String(rawUrl)).pathname;
             if (path === '/v1/account/profile') return { status: 200, data: AccountProfileSchema.parse({ id: accountId }) };
-            if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: deleted ? [] : [resource] } };
+            if (path === '/v1/account/saved-secrets/resources/materials') {
+                if (deleting) {
+                    const query = config?.params;
+                    if (!query || typeof query !== 'object' || !('resourceIds' in query)) {
+                        deleteMaterialReads.unfiltered++;
+                        return { status: 503, data: {} };
+                    }
+                    expect(query.resourceIds).toEqual(['one']);
+                    deleteMaterialReads.filtered++;
+                }
+                return { status: 200, data: { resources: deleted ? [] : [resource] } };
+            }
             if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode, version: 1,
                 settingsVersion: 0, signingKeyFingerprint: null, contentKeyFingerprint: fingerprint, updatedAt: 1,
@@ -364,8 +378,11 @@ describe('personal Saved Secret key rotation', () => {
             { actionId: 'secrets.usedBy', input: { ref }, context: { surface: 'cli' } });
         // One the Account can't read, or a Home that doesn't answer, never proves the secret unused.
         expect(usedBy).toEqual({ references: target === 'source' ? [{ owner: 'machinePreset', path: 'machinePresets.preset',
-            referrer: { kind: 'machinePreset', id: 'preset', displayName: 'Saved computer' } }]
+            referrer: { kind: 'machinePreset', id: 'preset', displayName: 'Saved computer' } },
+            { owner: 'deploymentEnvironment', path: 'deploymentEnvironments.bindings' }]
             : target === 'unavailable' || target === 'unavailable-with-snapshot' ? null : [] });
+        expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/saved-secrets/resources/materials'),
+            expect.objectContaining({ params: { includeReferenceCensus: true } }));
         vi.mocked(axios.post).mockClear();
         // A received credential reads no presets here and gets no name, so its answer can't say "not used" either.
         await expect(createCliPersonalSavedSecretActionExecute({ credentials, operationContext, home: vi.fn() })(
@@ -376,12 +393,25 @@ describe('personal Saved Secret key rotation', () => {
             // Home HTTP is the boundary: its existing delete contract refuses supplied opaque references.
             home: async ({ input }) => {
                 const request = SharedSavedSecretDeleteInputV1Schema.parse(input);
+                expect(request).toMatchObject({ resourceId: 'one', expectedRevision: 1, expectedSettingsVersion: 0,
+                    referenceCensus: { accountMode: mode, profiles: { referenceGuardRevision: 1, rows: [] } } });
                 const opaque = request.referenceCensus.opaquePresetReferences;
+                expect(opaque).toBeDefined();
                 if (opaque?.presets.length || opaque?.snapshots.length) return { ok: false, errorCode: 'resource_in_use', error: 'resource_in_use' };
                 deleted = true;
                 return { resourceId: request.resourceId };
             } });
-        const result = await execute({ actionId: 'secrets.delete', input: { secretId: 'one', expectedUpdatedAt: 1 }, context: { surface: 'cli' } });
+        const deleteSecret = async (input: unknown) => {
+            const filtered = deleteMaterialReads.filtered;
+            deleting = true;
+            try {
+                return await execute({ actionId: 'secrets.delete', input, context: { surface: 'cli' } });
+            } finally {
+                deleting = false;
+                expect(deleteMaterialReads).toEqual({ filtered: filtered + 1, unfiltered: 0 });
+            }
+        };
+        const result = await deleteSecret({ secretId: 'one', expectedUpdatedAt: 1 });
         const unreadable = mode === 'e2ee' && (target === 'unavailable' || target === 'unavailable-with-snapshot');
         if (target === 'unrelated') expect(result).toEqual({ deleted: true });
         else expect(result).toMatchObject({ ok: false, errorCode: unreadable ? 'unreadable_references'
@@ -393,7 +423,7 @@ describe('personal Saved Secret key rotation', () => {
             const confirmedInput = await prepareSavedSecretsCliInput({ actionId: 'secrets.delete',
                 input: { secretId: 'one', confirmedUnreadableReferences: true },
                 execute: (actionId, input) => executor.execute(actionId, input, { surface: 'cli' }) });
-            const confirmed = await execute({ actionId: 'secrets.delete', input: confirmedInput, context: { surface: 'cli' } });
+            const confirmed = await deleteSecret(confirmedInput);
             expect(confirmed).toMatchObject(target === 'unavailable' ? { deleted: true }
                 : { ok: false, errorCode: 'resource_in_use' });
             expect(deleted).toBe(target === 'unavailable');

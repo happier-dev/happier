@@ -427,21 +427,14 @@ type SavedSecretPromotionPreparationV1 = Readonly<{
   opaquePresetReferences?: SavedSecretOpaquePresetReferencesV1;
 }>;
 
-export type SavedSecretSourcePreparationV1 = Omit<SavedSecretPromotionPreparationV1,
-  'displayName' | 'kind' | 'randomBytes' | 'personalSecretId' | 'opaquePresetRewrites' | 'opaquePresetReferences'> & Readonly<{
+type SavedSecretSourcePreparationV1 = Pick<SavedSecretPromotionPreparationV1, 'rawSettings' | 'expectedSettingsVersion' | 'referenceCensus'> & Readonly<{
   source: Awaited<ReturnType<ReturnType<typeof createCliProfileStore>['readSourceSnapshot']>>;
-  resources: ActiveAccountSettingsSnapshot;
   referenceCatalogs: SavedSecretReferenceCatalogsV1;
-  artifactsById: ReadonlyMap<string, ArtifactSharingResourceV1>;
-  savedSecretRevisions: NonNullable<SavedSecretPromotionPreparationV1['savedSecretRevisions']>;
 }>;
-
-/** The incumbent full-source preparation, without choosing or promoting a candidate. */
 export async function captureSavedSecretSourcePreparationForOperation(input: Readonly<{
   credentials: StoredCredentials;
   expectedScopeKey: string;
   operationContext?: SavedSecretOperationContextV1;
-  includeReferenceCensus?: boolean;
   signal?: AbortSignal;
 }>): Promise<SavedSecretSourcePreparationV1> {
   const context = input.operationContext;
@@ -497,9 +490,6 @@ export async function captureSavedSecretSourcePreparationForOperation(input: Rea
       ...profileCatalog.records.map(row => row.record), ...(Array.isArray(effectiveSource.profiles) ? effectiveSource.profiles : []),
     ], { read: (id, options) => artifactStore.read(id, options) }, input.signal);
     store.assertCurrent();
-    if (!await isCurrent()) throw new Error('saved_secret_account_lifetime_changed');
-    const resources = await readSavedSecretCatalogForOperation({ expectedScopeKey: input.expectedScopeKey,
-      refreshCatalog: true, signal: input.signal, operationContext: context, includeReferenceCensus: input.includeReferenceCensus });
     if (!await isCurrent() || !readSnapshot()) throw new Error('saved_secret_account_lifetime_changed');
     const artifacts = [...artifactsById.values()].map(artifact => {
       if (!artifact.revision || !artifact.access) throw new Error('saved_secret_artifact_census_unavailable');
@@ -508,16 +498,12 @@ export async function captureSavedSecretSourcePreparationForOperation(input: Rea
     const referenceCatalogs = { ...domains.catalogs, profileRecords: profileCatalog.records.map(row => row.record), artifactsById, profileControl: control };
     listSavedSecretReferenceCatalogRefsV1(referenceCatalogs);
     return {
-      credentials, accountId, accountMode: source.mode, rawSettings: source.raw, expectedSettingsVersion: source.version,
-      writePolicy: source.writePolicy, material: source.material,
-      source, resources, profileCatalog, artifactsById,
-      referenceCatalogs,
+      rawSettings: source.raw, expectedSettingsVersion: source.version, source, referenceCatalogs,
       referenceCensus: { accountMode: source.mode, profileTransferRevision: profileCatalog.controlRevision,
         catalogs: domains.census, remoteHosts: domains.remoteHosts, notificationChannels: domains.notificationChannels,
         profiles: { referenceGuardRevision: profileCatalog.referenceGuardRevision,
           rows: [...profileCatalog.records.map(row => ({ id: row.record.id, revision: row.revision })), ...(profileCatalog.tombstones ?? [])] },
         ...(artifacts.length ? { artifacts } : {}) },
-      savedSecretRevisions: (resources.savedSecretResources ?? []).map(resource => ({ resourceId: resource.resourceId, expectedRevision: resource.revision })),
     };
   });
 }
