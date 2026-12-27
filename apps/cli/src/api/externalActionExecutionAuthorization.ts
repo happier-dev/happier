@@ -1749,16 +1749,30 @@ async function prepareOriginalAccountAction(
   const opensAsPerson = kind === 'terminal' && input.actionId === SESSION_OPEN_ACTION_ID_V1 && !automationCeiling
     && (input.authority ?? input.invocation?.authority) === 'present_user' && pendingSessionResume?.personStopHeld !== false;
   let workflowPlacement: Awaited<ReturnType<typeof prepareOriginalAccountWorkflowPlacement>> = null;
-  let workflowMode: Awaited<ReturnType<typeof readAccountEncryptionModeOnce>> | undefined;
-  const readAccountMode = async () => {
-    const read = await readAccountEncryptionModeOnce({ credentials: input.credentials,
-      request: () => axios.get<unknown>(`${homeUrl}/v1/account/encryption`, {
-        headers, ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true,
-      }) });
-    // Home refused this sign-in: the person signs in again; their content is not missing.
-    if (read.kind === 'http_error' && read.status === 401) throw createAuthenticationHttpStatusError(401, 'Home refused this sign-in');
-    return read;
+  const unavailableAccountRead = (error: unknown): ActionExecuteFailure | undefined => {
+    const { kind } = classifyServerEndpointError(error, { allowMessageHeuristics: false });
+    if (kind === 'server_error' || kind === 'network' || kind === 'timeout') return fail('server_unreachable');
   };
+  const readAccountMode = async () => {
+    try {
+      const read = await readAccountEncryptionModeOnce({ credentials: input.credentials,
+        request: () => axios.get<unknown>(`${homeUrl}/v1/account/encryption`, {
+          headers, ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true,
+        }) });
+      if (read.kind === 'resolved') return read;
+      if (read.kind === 'http_error') {
+        if (read.status === 401) throw createAuthenticationHttpStatusError(401, 'Home refused this sign-in');
+        return unavailableAccountRead(read) ?? fail('content_unavailable');
+      }
+      return fail('content_unavailable');
+    } catch (error) {
+      input.signal?.throwIfAborted();
+      const unavailable = unavailableAccountRead(error);
+      if (unavailable) return unavailable;
+      throw error;
+    }
+  };
+  let workflowMode: Awaited<ReturnType<typeof readAccountMode>> | undefined;
   const readAccountStorage = () => resolveCliAccountContentStorageContext({
     credentials: input.credentials, serverBaseUrl: homeUrl,
     authorizationHeaders: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers },
@@ -1769,7 +1783,7 @@ async function prepareOriginalAccountAction(
     if (input.target.project.sessionPlacement?.kind !== 'preset'
       || input.target.project.sessionPlacement.homeId !== input.serverIdentityId) return fail('server_target_mismatch');
     workflowMode = await phase('account_mode', readAccountMode);
-    if (workflowMode.kind !== 'resolved') return fail('content_unavailable');
+    if ('ok' in workflowMode) return workflowMode;
     const project = input.target.project;
     const accountEncryptionMode = workflowMode.mode;
     const retainedMaterial = accountEncryptionMode === 'e2ee' ? resolveCliAccountScopedCryptoMaterial(input.credentials, 'read') : null;
@@ -1805,7 +1819,7 @@ async function prepareOriginalAccountAction(
       machineId: receiverMachineId, headers: installedPublicationHeaders, ...(input.signal ? { signal: input.signal } : {}) })) : undefined;
   const [modeRead, inventoryRead, installedRead] = await Promise.allSettled([
     workflowMode ?? (workflowBinding ? (workflowBinding.accountEncryptionMode
-      ? { kind: 'resolved' as const, mode: workflowBinding.accountEncryptionMode } : { kind: 'unavailable' as const })
+      ? { kind: 'resolved' as const, mode: workflowBinding.accountEncryptionMode } : fail('content_unavailable'))
       : phase('account_mode', readAccountMode)),
     receiverMachineId && needsInventory
       ? phase('machine_inventory', () => publicationRead
@@ -1823,7 +1837,7 @@ async function prepareOriginalAccountAction(
   // Preserve mode refusal/error precedence while settling all passive reads.
   if (modeRead.status === 'rejected') throw modeRead.reason;
   const mode = modeRead.value;
-  if (mode.kind !== 'resolved') return fail('content_unavailable');
+  if ('ok' in mode) return mode;
   if (workflowBinding && mode.mode !== workflowBinding.accountEncryptionMode) return fail('content_unavailable');
   // A Session already committed at Home can be recovered while the computer is still reconnecting.
   if (mode.mode === 'e2ee' && input.resumeActionRequest && sessionInput?.success && input.serverIdentityId && receiverMachineId) {
@@ -2032,7 +2046,10 @@ async function prepareOriginalAccountAction(
           material = transportMaterial ?? projectExternalActionAccountMaterialV2(account.material);
           actionCrypto = recipientTransport ?? { material, writePolicy: account.admittedWritePolicy };
         }
-      } catch (error) { return parseActionExecuteFailure(error) ?? fail('content_unavailable'); }
+      } catch (error) {
+        input.signal?.throwIfAborted();
+        return parseActionExecuteFailure(error) ?? unavailableAccountRead(error) ?? fail('content_unavailable');
+      }
     }
   }
   const readLocalProviderDescribe = savedProviderDescribe && !input.invocation?.requesterPolicy;

@@ -101,6 +101,7 @@ export function resolveActionFailureMessage(
   }
   if (failureCause && 'nativeErrorReason' in failureCause && failureCause.nativeErrorReason === 'disabled_by_settings'
     && (!message || message === errorCode)) return 'This is turned off under Settings → Actions, so nothing was done.';
+  if (errorCode === 'server_unreachable' && (!message || message === errorCode)) return 'Home could not be reached. Try again when Home is available.';
   if (errorCode === 'project_setup_step_failed' && (!message || message === errorCode)) return 'A project Setup step failed.';
   if (errorCode === 'home_mtls_mapping_review') return describeCertificateMappingReview(details) ?? message;
   if (errorCode === 'session_crew_unavailable') return 'Could not change this Session’s Crew.';
