@@ -235,7 +235,7 @@ function createReviewActionSpecs(): readonly [
         {
           path: 'reviewers',
           title: 'Reviewers',
-          description: 'Ordered reviewer selections. Each engine selection retains its own model, profile, credentials and options.',
+          description: 'Ordered reviewer selections. Use { kind: "engine", engineId } for each engine, with the engine id from the options. Each engine selection retains its own model, profile, credentials and options.',
           widget: 'json',
           required: true,
           requireExplicitSelection: true,
