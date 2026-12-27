@@ -170,6 +170,27 @@ describe('S0 exact installation secret custody', () => {
         ] })).rejects.toMatchObject({ data: { code: 'secret_missing' } });
     });
 
+    it('restores a recorded deployment fact after its variable grant is removed', async () => {
+        const commit = variable('DEPLOYED_COMMIT', 'runtime', { kind: 'deploymentFact', fact: 'commitSha' });
+        const telemetry = variable('COLLECTOR_ENDPOINT', 'runtime', { kind: 'deploymentFact', fact: 'telemetryEndpoint' });
+        const input = {
+            environmentId: 'staging', machineId: installation.machineId, installationId: installation.installationId,
+            installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
+            phase: 'runtime' as const, bindings: [commit], grants: [], assertCurrent,
+            resolveNonSecret: async () => 'recorded-commit',
+        };
+
+        await expect(prepareEnvironmentSecretBindingsForLaunch(input))
+            .rejects.toMatchObject({ data: { code: 'secret_missing' } });
+        await expect(prepareEnvironmentSecretBindingsForLaunch({ ...input, bindings: [telemetry], useRecordedRuntimeVariables: true }))
+            .rejects.toMatchObject({ data: { code: 'secret_missing' } });
+
+        const restored = await prepareEnvironmentSecretBindingsForLaunch({ ...input, useRecordedRuntimeVariables: true });
+        try {
+            expect(restored.env.DEPLOYED_COMMIT).toBe('recorded-commit');
+        } finally { restored.dispose(); }
+    });
+
     it('retains the installation seal when an admitted binding changes its variable name without Account material', async () => {
         const prepared = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer,
             environmentId: 'staging', bindings, previousBindings: [], runtimeInstallations: [installation],

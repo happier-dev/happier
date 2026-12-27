@@ -240,7 +240,8 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
         } else {
             if (binding.purpose !== 'variable') return missing();
             const definition = binding.source;
-            if (!input.useRecordedRuntimeVariables || input.phase !== 'runtime' || definition.kind === 'deploymentFact') {
+            if (!input.useRecordedRuntimeVariables || input.phase !== 'runtime'
+                || definition.kind === 'deploymentFact' && definition.fact === 'telemetryEndpoint') {
                 const subjectBase = { ...base, kind: 'environmentValues' as const };
                 const subject = binding.grantRef
                     ? { ...subjectBase, binding: { purpose: 'variable' as const, phase: binding.phase, grantRef: binding.grantRef } }
