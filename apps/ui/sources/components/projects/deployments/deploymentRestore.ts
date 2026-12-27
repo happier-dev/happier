@@ -210,6 +210,9 @@ export function deploymentCopyRestoreDatabases(source: Pick<DeploymentEnvironmen
   return content.template.data?.filter(row => row.engine === 'postgres' && row.logicalBackup?.adapter === 'postgres-v1') ?? [];
 }
 
+/** A drill can ask for the latest backups, or a single service's restore point. */
+export type DeploymentCopyBackupRequest = 'latest' | Readonly<{ service: string; snapshotId: string }>;
+
 /** Those the running Environment's backups copy as a dump, so a copy can open with the latest one chosen. */
 export function deploymentCopyLatestBackupServices(source: Pick<DeploymentEnvironmentReadDetailV1, 'content' | 'runtimeTargetLink'>): readonly string[] {
   const backup = source.content?.backup;

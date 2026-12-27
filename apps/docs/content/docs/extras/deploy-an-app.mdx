@@ -889,7 +889,9 @@ taking a safety backup. Reopen Restore and select the intended backup.
 
 If **Check backup** says your PostgreSQL database isn’t running, choose
 **Restore in a copy** when offered. Check the restore point selected in the
-copy before creating it. The original database and its storage stay in place.
+copy before creating it. If that point is unavailable, choose another backup
+or continue without attaching one. If the backup list fails, you can retry it.
+The original database and its storage stay in place.
 
 ### Restore PostgreSQL when duplicating an Environment
 

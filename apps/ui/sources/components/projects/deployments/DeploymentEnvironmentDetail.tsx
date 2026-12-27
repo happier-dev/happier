@@ -174,7 +174,7 @@ import { managedDataTargets } from './managedData';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import type { DeploymentRestoreChoice, DeploymentRestoreSheetInput } from './DeploymentRestoreSheet';
 import { deploymentDataTargetOperands, isDeploymentEnvironmentSettingsSectionV1 } from '@happier-dev/deployments';
-import { deploymentBackupCaptureChoices, deploymentCopyLatestBackupServices, deploymentLastBackupChoice, type DeploymentRestoreOpen, deploymentRestoreDatabaseUploadDestination, deploymentRestoreOperands, retainedBackupFromSummary } from './deploymentRestore';
+import { deploymentBackupCaptureChoices, deploymentCopyLatestBackupServices, deploymentLastBackupChoice, type DeploymentCopyBackupRequest, type DeploymentRestoreOpen, deploymentRestoreDatabaseUploadDestination, deploymentRestoreOperands, retainedBackupFromSummary } from './deploymentRestore';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { useDeploymentEnvironmentDeletion } from './useDeploymentEnvironmentDeletion';
 import {
@@ -317,7 +317,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       /** Duplicate opens the existing creation draft with this loaded source. */
       onDuplicate?: (source: DeploymentEnvironmentDetailV1) => void;
       /** The same draft with the latest backup chosen (the backup settings' restore drill). */
-      onCopyLatestBackup?: (source: DeploymentEnvironmentDetailV1, snapshotId?: string) => void;
+      onCopyLatestBackup?: (source: DeploymentEnvironmentDetailV1, backup?: DeploymentCopyBackupRequest) => void;
       /** The Action owner's platform inspect and Link; absent where the page cannot write. */
       platformLink?: DeploymentPlatformLinkActions | null;
     }>,
@@ -1266,7 +1266,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         onApproval: review.request,
         onRestoreInCopy: (service, snapshotId) => {
           const copy = props.onCopyLatestBackup;
-          return manage && copy && deploymentCopyLatestBackupServices(detail).includes(service) ? () => copy(detail, snapshotId) : null;
+          return manage && copy && deploymentCopyLatestBackupServices(detail).includes(service) ? () => copy(detail, { service, snapshotId }) : null;
         },
         onOpenServiceLogs: logsOffered ? openLogs : undefined,
         onOpenRecovery: (destination) => openTab('settings', destination === 'backupSetup' ? 'backups' : 'registry'),

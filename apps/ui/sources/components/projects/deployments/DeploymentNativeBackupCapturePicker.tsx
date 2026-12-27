@@ -21,11 +21,8 @@ export function DeploymentNativeBackupCapturePicker(props: Readonly<{
   service: string;
   selected: string | null;
   onSelect(capture: Capture): void;
-  /** Chooses the newest backup once the list answers; the person can still change it. */
-  preselect?: 'latest' | string;
-  /** The list answered or failed: whether a backup is chosen is now visible here. */
-  onSettled?: () => void;
-  renderSelected?: (capture: Capture) => React.ReactNode;
+  /** The requested restore point, or 'latest' to choose the newest backup. */
+  preselect?: string;
   testID: string;
 }>) {
   const { detail, lifetime, service } = props;
@@ -37,10 +34,10 @@ export function DeploymentNativeBackupCapturePicker(props: Readonly<{
   const [open, setOpen] = React.useState(false);
   const preselect = useEventCallback((captures: readonly Capture[]) => {
     // The latest is a backup somebody made; the copy a restore kept is only the way back from that restore.
-    const chosen = captures.find(entry => entry.snapshotId === props.preselect)
-      ?? captures.find(entry => entry.kind !== 'beforeRestore') ?? captures[0];
-    if (props.preselect && chosen) props.onSelect(chosen);
-    props.onSettled?.();
+    const chosen = props.preselect === 'latest'
+      ? captures.find(entry => entry.kind !== 'beforeRestore') ?? captures[0]
+      : captures.find(entry => entry.snapshotId === props.preselect);
+    if (chosen) props.onSelect(chosen);
   });
   React.useEffect(() => {
     const target = deploymentDataTargetOperands(detail);
@@ -62,7 +59,6 @@ export function DeploymentNativeBackupCapturePicker(props: Readonly<{
       const outcome = readDeploymentActionError(error);
       const code = outcome.kind === 'refused' ? outcome.code : 'deployment_unavailable';
       setState({ kind: 'failed', failure: (outcome.kind === 'refused' ? outcome.failure : undefined) ?? { ok: false, errorCode: code, error: code } });
-      preselect([]);
     });
     return () => controller.abort();
   }, [actions, preselect, detail, service, lifetime, attempt]);
@@ -75,9 +71,7 @@ export function DeploymentNativeBackupCapturePicker(props: Readonly<{
   if (!state.choices.length) return <SurfaceStateCard testID={`${id}.captures.empty`} size="line" kind="empty"
     title={t('projects.deployments.settingsSections.previewEditor.nativeCaptureEmpty')}
     reason={t('projects.deployments.settingsSections.previewEditor.nativeCaptureEmptyBody')} />;
-  const selected = state.choices.find(entry => entry.snapshotId === props.selected);
-  return <>
-    <DropdownMenu testID={`${id}.capture`} open={open} onOpenChange={setOpen}
+  return <DropdownMenu testID={`${id}.capture`} open={open} onOpenChange={setOpen}
       items={state.choices.map(entry => ({ id: entry.snapshotId, title: formatAsOfTime(entry.takenAtMs),
         ...(entry.kind === 'beforeRestore' ? { subtitle: t('projects.deployments.restorePointBeforeRestore') } : {}) }))} selectedId={props.selected}
       onSelect={next => {
@@ -85,6 +79,5 @@ export function DeploymentNativeBackupCapturePicker(props: Readonly<{
         const choice = state.choices.find(entry => entry.snapshotId === next);
         if (choice) props.onSelect(choice);
       }} itemTrigger={{ title: t('projects.deployments.settingsSections.previewEditor.nativeCapture'), showSelectedSubtitle: false }} />
-    {selected ? props.renderSelected?.(selected) : null}
-  </>;
+
 }

@@ -82,6 +82,7 @@ import {
   deploymentRestoreOperands,
   retainedBackupFromSummary,
   deploymentCopyLatestBackupServices,
+  type DeploymentCopyBackupRequest,
 } from './deploymentRestore';
 import {
   deploymentDataTargetOperands, deploymentManagedPostgresqlBackupTargetOperands,
@@ -138,7 +139,7 @@ export function DeploymentDatabasePage(
     onNavigate: (destination: DeploymentEnvironmentDestinationV1) => void;
     onOpenReceipt?: (deploymentId: string) => void;
     /** Opens Create copy with this Environment's latest backup chosen; absent where the page cannot create. */
-    onCopyLatestBackup?: (source: DeploymentEnvironmentDetailV1, snapshotId?: string) => void;
+    onCopyLatestBackup?: (source: DeploymentEnvironmentDetailV1, backup?: DeploymentCopyBackupRequest) => void;
   }>,
 ) {
   const databaseRead = useDeploymentDataServicePage(props.controller, props.demand, { environmentId: props.environmentId, database: props.database });
@@ -236,7 +237,7 @@ export function DeploymentDatabasePage(
   } : undefined;
   const copyLatestBackup = props.onCopyLatestBackup;
   const openRestoreDrill = copyLatestBackup && detail && database?.kind === 'selfHosted'
-    && deploymentCopyLatestBackupServices(detail).includes(database.data.service) ? (snapshotId?: string) => copyLatestBackup(detail, snapshotId) : null;
+    && deploymentCopyLatestBackupServices(detail).includes(database.data.service) ? (snapshotId = 'latest') => copyLatestBackup(detail, { service: database.data.service, snapshotId }) : null;
   // Use the section's existing outcome banner for target and navigation refusals.
   const consoleOpen = useDeploymentChangePress(props.review, noop);
   const deployPress = useDeploymentPress(props.review, props.onOpenReceipt ?? noop);

@@ -666,8 +666,12 @@ describe('Environment draft Machine Home', () => {
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
-  it.each(['the person picks', 'the newest is already chosen'] as const)('creates a copy with one verified PostgreSQL backup when %s', async choice => {
+  it.each(['the person picks', 'the newest is already chosen', 'the chosen backup has disappeared', 'listing the chosen backup fails once'] as const)('handles a verified PostgreSQL backup when %s', async choice => {
     const latest = choice === 'the newest is already chosen';
+    const missing = choice === 'the chosen backup has disappeared';
+    const retry = choice === 'listing the chosen backup fails once';
+    const exact = missing || retry;
+    const requestedSnapshot = 'b'.repeat(64);
     const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
     const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
     const { DeploymentBackupConfigurationV1Schema } = await import('@happier-dev/deployments/contracts/v1');
@@ -687,11 +691,13 @@ describe('Environment draft Machine Home', () => {
       content: { ...base.content, backup: DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
         destinationRef: { pluginId: 'happier.backup-local', localId: 'local' }, occurrenceId: 'local', config: { path: '/source' },
         sources: [{ kind: 'dump', sourceId: 'db', service: 'db', consistency: 'logical' },
+          ...(exact ? [{ kind: 'dump', sourceId: 'reporting', service: 'reporting', consistency: 'logical' }] : []),
           { kind: 'volume', sourceId: 'uploads', service: 'files', volume: 'uploads', consistency: 'stopDuringCopy' }], credentialBindings: [],
         ownership: { environmentId, prefix: 'source' }, retention: { kind: 'keepEverything' } }),
         template: { templateRef: { sourceId: 'apps', itemId: 'pg', version: '17', ref: { kind: 'version', version: '17' } },
-          definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` }, services: ['db'],
-          data: [{ engine: 'postgres', service: 'db', logicalBackup: { adapter: 'postgres-v1' } }] } } });
+          definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` }, services: exact ? ['db', 'reporting'] : ['db'],
+          data: [{ engine: 'postgres', service: 'db', logicalBackup: { adapter: 'postgres-v1' } },
+            ...(exact ? [{ engine: 'postgres' as const, service: 'reporting', logicalBackup: { adapter: 'postgres-v1' as const } }] : [])] } } });
     const snapshotId = 'c'.repeat(64);
     let authored: unknown;
     let inventoryReads = 0;
@@ -722,6 +728,13 @@ describe('Environment draft Machine Home', () => {
           expect(raw).toMatchObject({ environmentId, targetLinkId: link.id, deploymentId: 'source-deploy', configRevision: 1 });
           inventoryReads++;
           if (latest) await backupsListed;
+          if (retry && inventoryReads === 1) return null;
+          const reportingSnapshot = {
+            source: { sourceId: 'reporting', kind: 'dump' },
+            snapshot: { snapshotId: '9'.repeat(64), treeId: 'd'.repeat(64), hostname: 'source',
+              time: '2026-11-09T10:00:00Z', paths: ['dump'], tags: [] },
+            verification: { kind: 'verified', backupOperationId: 'reporting-new', configRevision: 1 },
+          };
           return DeploymentBackupInventoryResultV1Schema.parse({ kind: 'inventory', environmentId, configRevision: 1,
             repositoryId: 'a'.repeat(64), snapshots: [{ source: { sourceId: 'db', kind: 'dump' }, snapshot: { snapshotId: 'e'.repeat(64),
               treeId: 'd'.repeat(64), hostname: 'source', time: '2026-11-08T10:00:00Z', paths: ['dump'], tags: [] },
@@ -731,8 +744,11 @@ describe('Environment draft Machine Home', () => {
               // The copy a later restore kept is newer, but nobody made it as a backup.
               { source: { sourceId: 'db', kind: 'dump' }, snapshot: { snapshotId: 'f'.repeat(64),
               treeId: 'd'.repeat(64), hostname: 'source', time: '2026-11-10T10:00:00Z', paths: ['dump'], tags: [] },
-              verification: { kind: 'verified', backupOperationId: 'later-restore', configRevision: 1, fromRestore: true } }] });
-        } });
+              verification: { kind: 'verified', backupOperationId: 'later-restore', configRevision: 1, fromRestore: true } },
+              ...(exact ? [reportingSnapshot] : []),
+              ...(retry ? [{ ...reportingSnapshot, snapshot: { ...reportingSnapshot.snapshot, snapshotId: requestedSnapshot,
+                time: '2026-11-07T10:00:00Z' }, verification: { ...reportingSnapshot.verification, backupOperationId: 'reporting-old' } }] : [])] });
+        }, failure: result => result === null ? { error: 'deployment_unavailable', errorCode: 'deployment_unavailable' } : null });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.environments.create', tokenEpoch: 0, execute: input => {
           if (typeof input === 'object' && input !== null && 'mode' in input) {
@@ -772,10 +788,36 @@ describe('Environment draft Machine Home', () => {
             review: { actionArgs: result.review, preview: { summary: 'Start db' } }, reviewDigest: 'R'.repeat(43) } }
           : { error: 'deployment_conflict', errorCode: 'deployment_conflict' } });
       const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
-        phone={false} actions={createDeploymentActions(account.accountLifetime, 'source-app')} copyFrom={detail} copyLatestBackup={latest ? 'latest' : undefined}
+        phone={false} actions={createDeploymentActions(account.accountLifetime, 'source-app')} copyFrom={detail} copyLatestBackup={latest ? 'latest' : exact ? { service: 'reporting', snapshotId: requestedSnapshot } : undefined}
         onApprovalRequested={() => {}} onSaved={onSaved} onDiscard={() => {}} />);
       try {
-        const id = 'project-deployments.draft.copy.native:db';
+        const id = `project-deployments.draft.copy.native:${exact ? 'reporting' : 'db'}`;
+        const create = () => screen.findAllByType(PageHeader)[0]!.props.primaryAction;
+        const capture = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${id}.capture`);
+        if (exact) {
+          expect(create().disabled).toBe(true);
+          if (retry) {
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${id}.captures.failed`)).not.toBeNull());
+            expect(create().disabled).toBe(true);
+            const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+            const failed = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === `${id}.captures.failed`);
+            await act(async () => failed!.props.action.onPress());
+          }
+          await waitForHomeGovernance(() => expect(capture()?.props.selectedId).toBe(retry ? requestedSnapshot : null));
+          expect(screen.findByTestId('project-deployments.draft.copy.native:db.capture')).toBeNull();
+          if (missing) {
+            expect(create().disabled).toBe(true);
+            await screen.pressByTestIdAsync(`${id}.omit`);
+          }
+          expect(inventoryReads).toBe(retry ? 2 : 1);
+          await waitForHomeGovernance(() => expect(create().disabled).toBe(false));
+          await act(async () => create().onPress());
+          await waitForHomeGovernance(() => expect(authored).toMatchObject({ copyFrom: { choices: { data: retry
+            ? [{ kind: 'restoreBackup', service: 'reporting', deploymentId: 'source-deploy', targetLinkId: link.id,
+              snapshotId: requestedSnapshot, backupOperationId: 'reporting-old' }]
+            : [] } } }));
+          return;
+        }
         // A copy reviewed before the newest backup is known would start without its data.
         if (latest) {
           await waitForHomeGovernance(() => expect(inventoryReads).toBe(1));
@@ -787,7 +829,6 @@ describe('Environment draft Machine Home', () => {
           expect(screen.findByTestId(`${id}.choose`)).not.toBeNull();
           await screen.pressByTestIdAsync(`${id}.choose`);
         }
-        const capture = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${id}.capture`);
         await waitForHomeGovernance(() => expect(capture()).toBeDefined());
         expect(inventoryReads).toBe(1);
         expect(screen.getTextContent()).toContain('files starts empty.');

@@ -95,7 +95,7 @@ import { inlineAddDraftKey, INLINE_ADD_SUGGESTED_NAME, openInlineAddDraft } from
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { deploymentCopyLatestBackupServices, deploymentCopyRestoreDatabases } from './deploymentRestore';
+import { type DeploymentCopyBackupRequest, deploymentCopyLatestBackupServices, deploymentCopyRestoreDatabases } from './deploymentRestore';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readProjectAccountWorkspaceRefs, useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { useMachineListForServer } from '@/sync/store/hooks';
@@ -437,7 +437,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       actions: Pick<Actions, 'prepareCreate' | 'checkPlatformTarget' | 'inspectPlatformTarget' | 'link'> & Partial<Pick<Actions, 'deploy' | 'createHosted' | 'deleteEnvironment' | 'updateEnvironment'>> | null;
       copyFrom?: DeploymentEnvironmentDetailV1 | null;
       /** The backup pages open a copy with the newest backup already chosen. */
-      copyLatestBackup?: 'latest' | string;
+      copyLatestBackup?: DeploymentCopyBackupRequest;
       createProduction?: boolean;
       /** A door that names what it starts from (Store → Apps): a stored definition, in any Project. */
       definitionKind?: DeploymentNewDefinitionKind | null;
@@ -612,7 +612,6 @@ export const DeploymentEnvironmentDraft = React.memo(
       ? missingDeploymentTemplateVariable(catalogTemplate, templateChoices, domainChoices?.bindings) : null;
     const [copyChoices, setCopyChoices] = React.useState(() => props.copyFrom ? initialCopyChoices(props.copyFrom) : null);
     const [nativeRestores, setNativeRestores] = React.useState<Readonly<Record<string, NativeRestoreChoice | undefined>>>({});
-    const [latestSettled, setLatestSettled] = React.useState<readonly string[]>([]);
     const [choosingNative, setChoosingNative] = React.useState<string | null>(null);
     const [copyRestore, setCopyRestore] = React.useState<Readonly<{
       environmentId: string; projectSourceId: string;
@@ -866,9 +865,11 @@ export const DeploymentEnvironmentDraft = React.memo(
     const copyBackup = nativeCopySource?.content?.backup;
     const emptyFolders = !onPlatform && copyBackup && !('notNeeded' in copyBackup)
       ? [...new Set(copyBackup.sources.flatMap(source => source.kind === 'volume' ? [source.service] : []))] : [];
-    const latestBackupServices = props.copyLatestBackup && nativeCopySource ? deploymentCopyLatestBackupServices(nativeCopySource) : [];
-    // Review waits for the newest backup: a copy reviewed before it was chosen would start without its data.
-    const latestBackupPending = latestBackupServices.some(service => !(service in nativeRestores) && !latestSettled.includes(service));
+    const requestedBackup = props.copyLatestBackup;
+    const requestedBackupServices = requestedBackup === 'latest'
+      ? nativeCopySource ? deploymentCopyLatestBackupServices(nativeCopySource) : []
+      : requestedBackup ? [requestedBackup.service] : [];
+    const backupChoicePending = requestedBackupServices.some(service => !(service in nativeRestores));
     // The Home can also send a platform's deploys itself, with a token the person lets it read: offered on the active
     // Home for the requester's own repository Project (what the Home admits), for the platform's Git integration.
     const platformHomeDeployEligible = onPlatform && !props.copyFrom
@@ -961,7 +962,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     };
     const reusableBindings = copyChoices?.secrets.filter(choice => choice.kind !== 'omit' && choice.binding.purpose === 'variable')
       .map(choice => choice.binding) ?? [];
-    const valid = !latestBackupPending &&
+    const valid = !backupChoicePending &&
       configure.name.status === 'valid' && (!props.projectChoice || projectSelection != null) &&
       !domainChoices?.missingRequired && !domainChoices?.invalidKeys.size && missingVariable === null &&
       (copyChoices?.data.every(choice => choice.kind === 'createEmpty' ? provisionDrafts[choice.targetLinkId] != null
@@ -1588,7 +1589,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       ?? definitionWaitingFor
       ?? (!props.copyFrom && props.catalogApp == null && storedDefinition && definitionKind !== 'image' && definitionKind !== 'folder'
         && composeDocument.trim().length === 0 ? t('newApp.deploy.configureNeeds.compose') : null)
-      ?? platformWaiting ?? (latestBackupPending ? t('common.loading') : null);
+      ?? platformWaiting ?? (backupChoicePending ? t('projects.deployments.settingsSections.previewEditor.nativeCapture') : null);
     const saveWithReason = saveDisabledReason ? { ...saveAction, disabledReason: saveDisabledReason } : saveAction;
     const openHandoffEnvironment = useEventCallback(() => {
       if (handoff) openSavedEnvironment(handoff.environmentId, handoff.projectSourceId);
@@ -2679,20 +2680,24 @@ export const DeploymentEnvironmentDraft = React.memo(
               {nativeCopySource && props.lifetime ? nativeData.map(({ service }) => {
                 const id = `project-deployments.draft.copy.native:${service}`;
                 const selected = nativeRestores[service];
-                const selectLatest = latestBackupServices.includes(service) && !(service in nativeRestores);
+                const waitingForChoice = requestedBackupServices.includes(service) && !(service in nativeRestores);
+                const preselect = waitingForChoice
+                  ? requestedBackup === 'latest' ? 'latest' : requestedBackup?.snapshotId : undefined;
                 return <React.Fragment key={id}>
                   <Item title={service} showChevron={false} rightElement={<SectionActionButton testID={`${id}.choose`}
                     disabled={saving} title={t('projects.deployments.restoreTitle')}
                     onPress={() => setChoosingNative(current => current === service ? null : service)} />} />
-                  {choosingNative === service || selected || selectLatest ? <DeploymentNativeBackupCapturePicker detail={nativeCopySource} preselect={selectLatest ? props.copyLatestBackup : undefined}
-                    lifetime={props.lifetime!} service={service} selected={selected?.snapshotId ?? null} testID={id}
-                    onSettled={() => setLatestSettled(current => current.includes(service) ? current : [...current, service])}
+                  {choosingNative === service || selected || waitingForChoice ? <DeploymentNativeBackupCapturePicker detail={nativeCopySource}
+                    preselect={preselect} lifetime={props.lifetime!} service={service} selected={selected?.snapshotId ?? null} testID={id}
                     onSelect={({ copyFrom: { targetLinkId, deploymentId, snapshotId, backupOperationId } }) =>
                       setNativeRestores(current => ({ ...current, [service]: {
                         kind: 'restoreBackup', service, targetLinkId, deploymentId, snapshotId, backupOperationId,
-                      } }))}
-                    renderSelected={() => <SectionActionButton testID={`${id}.omit`} title={t('projects.deployments.copy.dataOmit')}
-                      onPress={() => { setNativeRestores(current => ({ ...current, [service]: undefined })); setChoosingNative(null); }} />} /> : null}
+                      } }))} /> : null}
+                  {selected || waitingForChoice ? <SectionActionButton testID={`${id}.omit`} title={t('projects.deployments.copy.dataOmit')}
+                    disabled={saving} onPress={() => {
+                      setNativeRestores(current => ({ ...current, [service]: undefined }));
+                      setChoosingNative(current => current === service ? null : current);
+                    }} /> : null}
                 </React.Fragment>;
               }) : null}
               {emptyFolders.map(service => <SurfaceStateCard key={`folder:${service}`} size="line" kind="warning"
