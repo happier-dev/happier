@@ -1,4 +1,5 @@
 import type { PendingSessionRowChangeHintV1 } from '@happier-dev/protocol/sessions/board/changeHint';
+import { reportSessionPublicationFailure } from '@/app/session/publishSessionAfterCommit';
 import { buildPendingChangedUpdate, eventRouter } from '@/app/events/eventRouter';
 import {
     SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
@@ -99,7 +100,7 @@ export function subscribeToCommittedPendingChanges(listener: (sessionId: string)
 
 export type PendingResetStartWakeTarget = Readonly<{ machineId: string; custodianAccountId: string }>;
 
-export async function emitPendingChanged(params: {
+type PendingChangedPublication = {
     sessionId: string;
     changedByAccountId: string;
     pendingCount: number;
@@ -110,7 +111,15 @@ export async function emitPendingChanged(params: {
     recipientCursors: Array<{ accountId: string; cursor: number }>;
     activationTarget?: PendingActivationTarget;
     resetStartWakeTarget?: PendingResetStartWakeTarget;
-}): Promise<void> {
+};
+
+/** Publishes a committed Pending mutation without changing the writer's result. */
+export function emitPendingChanged(params: PendingChangedPublication): Promise<void> {
+    return publishPendingChanged(params).catch((error: unknown) =>
+        reportSessionPublicationFailure(params.sessionId, 'Pending changed', error));
+}
+
+async function publishPendingChanged(params: PendingChangedPublication): Promise<void> {
     if (typeof params.sessionId !== 'string' || !params.sessionId) return;
     // Held reply waits re-read their input's committed Pending delivery, e.g. a block.
     eventRouter.announceSessionInputReplyChange({ sessionId: params.sessionId });
