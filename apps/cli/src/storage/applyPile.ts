@@ -39,6 +39,11 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
             if (!reviewedFacts.classification.collectable) throw new PileFactError('facts_unavailable',
                 reviewedFacts.classification.verdict === 'check' ? reviewedFacts.classification.reason : undefined);
             if (reviewedFacts.expect !== checked.expect) throw new PileFactError('changed_since_review');
+            const assertTrashAvailable = (facts: typeof reviewedFacts) => {
+                if (input.mode === 'trash' && !facts.trashAvailable) throw new PileFactError('storage_forbidden',
+                    { code: 'unsupported', detail: { cause: 'restore_unsupported' } });
+            };
+            assertTrashAvailable(reviewedFacts);
             const recheck = async () => {
                 await input.assertCurrent?.();
                 const facts = await readPileFacts(checked.ref, deps);
@@ -48,12 +53,10 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
                 if (facts.children.some(child => completedChildren.has(child.ref.itemId))) throw new PileFactError('changed_since_review');
                 if (pileFactsExpect(facts, completedChildren, reviewedFacts) !== pileFactsExpect(reviewedFacts, completedChildren))
                     throw new PileFactError('changed_since_review');
+                assertTrashAvailable(facts);
                 return facts;
             };
-            // SCM renames main/common authorities whole; contained facts are still in expect,
-            // but their bytes and original back-references must remain inside that one payload.
-            const separateChildren = reviewedFacts.item.retirementKind === 'main' || reviewedFacts.item.retirementKind === 'common'
-                ? [] : reviewedFacts.children;
+            const { separateChildren } = reviewedFacts;
             let childAttempted = false;
             for (const child of [...separateChildren].sort((left, right) => right.ref.path.length - left.ref.path.length)) {
                 if (completedChildren.has(child.ref.itemId)) continue;

@@ -348,6 +348,7 @@ export const StorageItemCheckV1Schema = lazyZodSchema(() => z.object({
   ref: PileItemRefV1Schema, title: z.optional(z.string()), expect: z.string().check(z.minLength(1)), verdict: StorageItemV1Schema.shape.verdict,
   reason: StorageReasonV1Schema, size: StorageSizeV1Schema, absorbs: z.array(z.string().check(z.minLength(1))),
   loses: z.optional(z.array(StorageReasonV1Schema)),
+  trashAvailable: z.optional(z.literal(false)),
 }));
 export type StorageItemCheckV1 = z.infer<typeof StorageItemCheckV1Schema>;
 export const PileReviewV1Schema = lazyZodSchema(() => z.object({

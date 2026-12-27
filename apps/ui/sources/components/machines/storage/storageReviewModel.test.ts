@@ -92,6 +92,19 @@ describe('the review sheet model (plan 40 STO-12, lab rs R)', () => {
       .toEqual([removable.ref.itemId]);
   });
 
+  it('leaves delete-only items out of Trash on a disk with Trash', () => {
+    const value = review();
+    const cache = value.items[0]!;
+    const recording = { ...check('recording', '/Users/l/recording', 400), trashAvailable: false } as const;
+    const model = buildStorageReview({ ...value, items: [cache, recording] }, volumes);
+    const ticked = new Set([cache.ref.itemId, recording.ref.itemId]);
+    const trash = selectStorageReviewApply(model, ticked, 'trash');
+    expect(trash.items.map(item => item.ref.itemId)).toEqual([cache.ref.itemId]);
+    expect(trash.withoutTrash).toEqual([]);
+    expect(selectStorageReviewApply(model, ticked, 'delete').items.map(item => item.ref.itemId))
+      .toEqual([cache.ref.itemId, recording.ref.itemId]);
+  });
+
   it('uses canonical daemon titles for going and staying rows and opens titleless older reviews', () => {
     const value = review();
     const titled = { ...value.items[0]!, title: 'pnpm store', ref: { ...value.items[0]!.ref, title: 'pnpm store' } };

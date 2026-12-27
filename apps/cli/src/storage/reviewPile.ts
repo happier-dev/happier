@@ -139,7 +139,11 @@ export async function readPileFacts(ref: PileItemRefV1, deps: PileReviewDeps) {
             const limitation = await current.cleanupLimitation?.(path, [resolved.item, ...children.map(child => child.item)]);
             if (limitation) throw new PileFactError('facts_unavailable', limitation);
         }
-        const facts = { ref: freshRef, item: resolved.item, identity, classification, ownVerdict, ownClassification, ownFingerprint, children };
+        // SCM renames main/common authorities whole, with descendants in that same payload.
+        const separateChildren = resolved.item.retirementKind === 'main' || resolved.item.retirementKind === 'common' ? [] : children;
+        const trashAvailable = resolved.item.trashAvailable !== false && separateChildren.every(child => child.item.trashAvailable !== false);
+        const facts = { ref: freshRef, item: resolved.item, identity, classification, ownVerdict, ownClassification, ownFingerprint,
+            children, separateChildren, trashAvailable };
         return { ...facts, expect: pileFactsExpect(facts) };
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new PileFactError('missing');
@@ -179,7 +183,8 @@ export async function reviewPile(refs: readonly PileItemRefV1[], deps: PileRevie
         const absorbs = [...new Set([...facts.filter(other => other !== fact && pilePathContains(fact.ref.path, other.ref.path)).map(other => other.ref.itemId),
             ...fact.children.map(child => child.ref.itemId)])];
         review.items.push({ ref: fact.ref, title: fact.item.title, expect: fact.expect, verdict: fact.classification.verdict, reason: fact.classification.reason,
-            ...(fact.classification.loses ? { loses: [...fact.classification.loses] } : {}), size, absorbs });
+            ...(fact.classification.loses ? { loses: [...fact.classification.loses] } : {}),
+            ...(!fact.trashAvailable ? { trashAvailable: fact.trashAvailable } : {}), size, absorbs });
         if (fact.classification.verdict === 'forbidden') review.staying.push({ item: { itemId: fact.ref.itemId, path: fact.ref.path, title: fact.item.title }, reason: fact.classification.reason });
         if (deps.trashAvailability) {
             const availability = await deps.trashAvailability(fact.ref.path);

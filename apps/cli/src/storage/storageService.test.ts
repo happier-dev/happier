@@ -1279,6 +1279,11 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         const home = join(scratch, 'acp-installs-home'); const server = join(home, 'servers', 'fixture');
         const root = join(home, 'tools', `dep.${managedAcpInstallId({ accountId: 'owner', definitionId: 'removed', version: '1.0' })}`); const current = join(root, 'current');
         const bytes = join(current, 'agent');
+        const cache = join(home, 'cache', 'ordinary-cache');
+        const recording = join(home, 'recording.mp4');
+        await mkdir(cache, { recursive: true });
+        await writeFile(join(cache, 'data'), 'cache fixture');
+        await writeFile(recording, 'finished unattached recording');
         await mkdir(current, { recursive: true }); await mkdir(server, { recursive: true });
         await writeFile(bytes, 'fixture executable');
         await writeFile(join(current, '.happier-managed-version'), JSON.stringify({ definitionId: 'removed', title: 'Fixture agent', kind: 'archive', version: '1.0' }));
@@ -1317,10 +1322,33 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             const live = await service.deleteNow({ machineId: 'machine', items: reviewed.items.map(value => ({ ref: value.ref, expect: value.expect, claimedVerdict: value.verdict })) }, { actor });
             expect(live.outcomes[0]?.status).toBe('failed');
             await expect(lstat(bytes)).resolves.toBeDefined();
-            running = false; reviewed = await service.itemsCheck(collected.items, { actor });
+            running = false;
+            const cacheItem = (await service.categoryList('caches', { actor })).items.find(item => item.path === cache);
+            const recordingItem = (await service.categoryList('recordings', { actor })).items.find(item => item.path === recording);
+            if (!cacheItem || !recordingItem) throw new Error('Expected the cache and the requester’s recording to be listed');
+            const mixed = await service.itemsCheck([...collected.items, cacheItem, recordingItem], { actor });
+            for (const path of [recording, root]) {
+                expect(mixed.items.find(value => value.ref.path === path)).toHaveProperty('trashAvailable', false);
+            }
+            expect(mixed.items.find(value => value.ref.path === cache)).toBeDefined();
+            const moved = await service.trashMove({ machineId: 'machine', items: mixed.items.map(value => ({
+                ref: value.ref, expect: value.expect, claimedVerdict: value.verdict,
+            })) }, { actor });
+            expect(moved.outcomes).toEqual(expect.arrayContaining([
+                expect.objectContaining({ itemId: item.itemId, status: 'refused', reason: { code: 'unsupported', detail: { cause: 'restore_unsupported' } } }),
+                expect.objectContaining({ itemId: recordingItem.itemId, status: 'refused' }),
+                expect.objectContaining({ itemId: cacheItem.itemId, status: 'moved' }),
+            ]));
+            await expect(readFile(bytes, 'utf8')).resolves.toBe('fixture executable');
+            await expect(readFile(recording, 'utf8')).resolves.toBe('finished unattached recording');
+            reviewed = await service.itemsCheck([...collected.items, recordingItem], { actor });
             const removed = await service.deleteNow({ machineId: 'machine', items: reviewed.items.map(value => ({ ref: value.ref, expect: value.expect, claimedVerdict: value.verdict })) }, { actor });
-            expect(removed.outcomes[0]?.status).toBe('deleted');
+            expect(removed.outcomes).toEqual(expect.arrayContaining([
+                expect.objectContaining({ itemId: item.itemId, status: 'deleted' }),
+                expect.objectContaining({ itemId: recordingItem.itemId, status: 'deleted' }),
+            ]));
             await expect(lstat(root)).rejects.toMatchObject({ code: 'ENOENT' });
+            await expect(lstat(recording)).rejects.toMatchObject({ code: 'ENOENT' });
         } finally { service.dispose(); resourceSummary.stop(); await sampler.stop(); }
     });
 
@@ -1952,6 +1980,40 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect(remaining).toHaveLength(4);
             expect(await readFile(join(paths.dirty, 'tracked.txt'), 'utf8')).toBe('Unsaved changes\n');
             expect((await git(repo, 'rev-parse', 'refs/heads/clean')).stdout.trim()).toBe(branchTip);
+
+            const retainable = checkoutPath('retainable');
+            const hasSubmodules = checkoutPath('has-submodules');
+            await git(repo, 'worktree', 'add', '-b', 'retainable', retainable);
+            await git(repo, 'worktree', 'add', '-b', 'has-submodules', hasSubmodules);
+            await git(hasSubmodules, 'update-index', '--add', '--cacheinfo', `160000,${branchTip},submodule`);
+            await git(hasSubmodules, 'commit', '-m', 'Register a submodule');
+            await git(hasSubmodules, 'push', '-u', 'origin', 'has-submodules');
+            await mkdir(join(hasSubmodules, 'submodule'));
+            checkoutPaths.push(retainable, hasSubmodules);
+            await service.refresh();
+            const checkPair = async () => {
+                const list = await service.worktreesList({ machineId: 'machine' }, { actor });
+                const selected = list.items.filter(item => item.path === retainable || item.path === hasSubmodules);
+                return (await service.itemsCheck(selected, { actor })).items.map(item => ({
+                    ...item, claimedVerdict: item.verdict,
+                }));
+            };
+            const pair = await checkPair();
+            expect(pair.find(item => item.ref.path === hasSubmodules)).toHaveProperty('trashAvailable', false);
+            expect(pair.find(item => item.ref.path === retainable)).not.toHaveProperty('trashAvailable');
+            const trashed = await service.trashMove({ machineId: 'machine', items: pair }, { actor });
+            const id = (path: string) => pair.find(item => item.ref.path === path)?.ref.itemId;
+            expect(trashed.outcomes).toEqual(expect.arrayContaining([
+                expect.objectContaining({ itemId: id(retainable), status: 'moved' }),
+                expect.objectContaining({ itemId: id(hasSubmodules), status: 'refused' }),
+            ]));
+            await service.trashRestore({ machineId: 'machine', entryIds: trashed.trashEntryIds }, { actor });
+            await expect(lstat(retainable)).resolves.toBeDefined();
+            const permanent = await service.deleteNow({ machineId: 'machine', items: await checkPair() }, { actor });
+            expect(permanent.outcomes).toEqual(expect.arrayContaining([
+                expect.objectContaining({ itemId: id(retainable), status: 'deleted' }),
+                expect.objectContaining({ itemId: id(hasSubmodules), status: 'deleted' }),
+            ]));
         } finally { service.dispose(); }
     });
 

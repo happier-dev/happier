@@ -34,6 +34,8 @@ export type StorageCleanupItem = Omit<StorageItemV1, 'size'> & Readonly<{
     /** Intrinsic facts before descendant presentation is folded into a container. */
     ownVerdict?: Readonly<Pick<StorageItemV1, 'verdict' | 'reason' | 'collectable' | 'loses'>>;
     fingerprintRequired?: boolean;
+    /** The category owner can permanently delete this item but cannot restore it. */
+    trashAvailable?: false;
     nestedWorktreePaths?: readonly string[];
     /** A main checkout/common directory is moved whole, retaining its contained SCM bytes. */
     retirementKind?: 'main' | 'common' | 'orphan';

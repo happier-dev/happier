@@ -558,7 +558,7 @@ const ReviewRow = React.memo(function ReviewRow(
       title={name}
       subtitle={
         blocked
-          ? t('machineStorage.review.noTrashHere')
+          ? t(row.check.trashAvailable === false ? 'machineStorage.review.deleteNow' : 'machineStorage.review.noTrashHere')
           : (lost ??
             `${storageReasonLabel(row.reason)} · ${formatPathRelativeToHome(row.path, props.homeDir)}`)
       }

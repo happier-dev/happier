@@ -127,7 +127,7 @@ export function buildStorageReview(
         volumeId,
         // A disk the review does not name keeps its Trash (the daemon names every disk without one).
         trashAvailable:
-          volumeId === null ? true : (trash.get(volumeId) ?? true),
+          check.trashAvailable !== false && (volumeId === null || (trash.get(volumeId) ?? true)),
       };
     })
     .sort((a, b) => b.freesBytes - a.freesBytes);
@@ -194,7 +194,7 @@ export function selectStorageReviewApply(
     items,
     withoutTrash:
       mode === 'trash'
-        ? ticked.filter((row) => !row.trashAvailable).map((row) => row.itemId)
+        ? ticked.filter((row) => !row.trashAvailable && row.check.trashAvailable !== false).map((row) => row.itemId)
         : [],
     count: items.length,
     ...sumOf(acting),

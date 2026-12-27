@@ -136,6 +136,7 @@ export async function readStorageWorktreeItems(context: WorktreeContext): Promis
                 scm: worktree.facts, draft, pullRequest: worktree.pullRequestState === 'open' ? 'open'
                     : worktree.pullRequestState === undefined ? 'unknown' : 'none' });
             const retirementKind = worktree.retentionKind ?? (worktree.isMain ? 'main' as const : undefined);
+            const trashAvailable = worktree.retentionSupported === true && (retirementKind !== undefined || worktree.facts?.hasSubmodules === false);
             const loses = worktree.isMain ? mainLosses(worktree) : undefined;
             let references: Awaited<ReturnType<NonNullable<StorageCategoryCatalogDeps['checkoutReferences']>['prepare']>> | undefined;
             let limitation: StorageReasonV1 | undefined = worktree.isMain && !context.deps.checkoutReferences
@@ -157,6 +158,7 @@ export async function readStorageWorktreeItems(context: WorktreeContext): Promis
                 ...(worktree.facts?.lastActivityAt !== undefined ? { lastUsedAt: worktree.facts.lastActivityAt } : {}),
                 evidence: [retirementKind === 'orphan' ? 'scm_orphan_back_reference' : 'scm_registered_worktree'] }),
                 ...(loses ? { loses } : {}), projectIds, repositoryRoot: worktree.repositoryRoot, fingerprintRequired: true,
+                ...(!trashAvailable ? { trashAvailable } : {}),
                 ...(limitation ? { reason: limitation } : {}),
                 ...(retirementKind ? { retirementKind } : {}), ...(references ? { referenceOwnerData: references.ownerData } : {}),
                 ...(fingerprint ? { fingerprint, ownFingerprint: fingerprint } : {}) };
@@ -172,7 +174,7 @@ export const worktrees: StorageCategoryDefinition = {
         return adapter({ v: 1, repositoryRoot: worktree.repositoryRoot, worktreePath: worktree.path,
             ...(value.retirementKind ? { retentionKind: value.retirementKind } : {}),
             ...(value.referenceOwnerData !== undefined ? { referenceOwnerData: value.referenceOwnerData } : {}),
-            retentionSupported: worktree.retentionSupported === true && (value.retirementKind !== undefined || worktree.facts?.hasSubmodules === false) }, context.deps);
+            retentionSupported: value.trashAvailable !== false }, context.deps);
     },
     async adapterForEntry(data, deps) { return adapter(data, deps); },
 };
