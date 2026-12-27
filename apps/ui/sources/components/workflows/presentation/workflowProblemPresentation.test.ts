@@ -8,7 +8,7 @@ import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/ex
 import { createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { AutomationApiError } from '@/sync/api/automations/apiAutomationHttp';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 // This presentation suite does not start a native worklet runtime.
 vi.mock('react-native-worklets', () => ({
@@ -58,8 +58,8 @@ describe('workflowProblemPresentation', () => {
         ['saved_secret_unavailable', undefined, 'workflows.problem.preExecution.savedSecretUnavailable'],
         ['role_target_unavailable', undefined, 'workflows.problem.roleTargetUnavailable'],
     ] as const)('uses the recorded %s / %s cause when it is available', (errorCode, reason, message) => {
-        const cause = reason === undefined ? undefined : {
-            phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable' as const,
+        const cause: ActionFailureCauseV1 | undefined = reason === undefined ? undefined : {
+            phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode,
             httpStatus: null, diagnostic: { reason },
         };
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode }, cause)?.message).toBe(message);
