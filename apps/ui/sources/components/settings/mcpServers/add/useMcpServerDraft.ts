@@ -36,6 +36,7 @@ export type McpServerDraft = Readonly<{
     writable: boolean;
     reach: Readonly<{ rules: ReachRulesV1; where: ReachRulesChangeV1 | undefined; onChange: WhereItsOnControlProps['onChange'] }>;
     changeServer: (update: (server: McpServerCatalogEntryV1) => McpServerCatalogEntryV1) => void;
+    canSave: () => boolean;
     create: () => Promise<string | null>;
     reset: () => void;
 }>;
@@ -129,17 +130,23 @@ export function useMcpServerDraft(catalog: Catalog, binding: McpAddBinding): Mcp
         });
         return result;
     }, [initial, initialReach, isCurrent, store]);
+    const readSavableServer = React.useCallback(() => {
+        if (!isCurrent() || !liveCatalog.current.writable) return null;
+        const parsed = McpServerCatalogEntryV1Schema.safeParse(store.getState().server);
+        return parsed.success ? parsed.data : null;
+    }, [isCurrent, store]);
+    const canSave = React.useCallback(() => !inFlight.current && readSavableServer() !== null, [readSavableServer]);
     const create = React.useCallback((): Promise<string | null> => {
         if (store.getState().addedId) return Promise.resolve(isCurrent() ? store.getState().addedId : null);
         if (inFlight.current) return inFlight.current;
         const current = liveCatalog.current;
-        const parsed = McpServerCatalogEntryV1Schema.safeParse(store.getState().server);
-        if (!isCurrent() || !current.writable || !parsed.success) return Promise.resolve(null);
+        const entry = readSavableServer();
+        if (!entry) return Promise.resolve(null);
         store.setState({ busy: true, error: null });
         const operation = (async () => {
             try {
                 const receipt = await current.mutate('mcp.servers.create', {
-                    entry: parsed.data,
+                    entry,
                     expectedRevision: current.snapshot.revision,
                     ...(liveReach.current.where ? { where: ReachRulesChangeV1Schema.parse(liveReach.current.where) } : {}),
                 });
@@ -158,7 +165,7 @@ export function useMcpServerDraft(catalog: Catalog, binding: McpAddBinding): Mcp
         })();
         inFlight.current = operation;
         return operation;
-    }, [isCurrent, store]);
+    }, [isCurrent, readSavableServer, store]);
     const reset = React.useCallback(() => {
         if (store.getState().busy || store.getState().addedId) return;
         void liveReach.current.onChange({ kind: 'replace', rules: initialReach });
@@ -169,8 +176,8 @@ export function useMcpServerDraft(catalog: Catalog, binding: McpAddBinding): Mcp
     const { rules, where } = reach;
     return React.useMemo(() => ({
         store, initialName: initial.name, scope, current, displayed, resolving, writable,
-        reach: { rules, where, onChange: changeReach }, changeServer, create, reset,
-    }), [store, initial.name, scope, current, displayed, resolving, writable, rules, where, changeReach, changeServer, create, reset]);
+        reach: { rules, where, onChange: changeReach }, changeServer, canSave, create, reset,
+    }), [store, initial.name, scope, current, displayed, resolving, writable, rules, where, changeReach, changeServer, canSave, create, reset]);
 }
 
 

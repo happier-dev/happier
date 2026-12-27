@@ -79,6 +79,7 @@ const initialDraft = (text: string): McpPasteDraftState => ({
 /** The modal retains only the draft and mutation; hidden Paste has no readers or preview timer. */
 export type McpPasteDraft = Readonly<{
   store: McpPasteDraftStore;
+  canSave: () => boolean;
   create: () => Promise<readonly string[] | null>;
   retryPreview: () => void;
   reset: () => void;
@@ -94,12 +95,18 @@ export function useMcpPasteDraft(options: DraftOptions): McpPasteDraft {
   if (!capturedScope.current && options.scope) capturedScope.current = options.scope;
   const isCurrent = React.useCallback(() => capturedScope.current !== null
     && areAccountSettingsScopesEqual(capturedScope.current, latest.current.scope), []);
+  const readSavablePreview = React.useCallback((state: McpPasteDraftState) => {
+    if (!isCurrent() || !latest.current.writable || state.busy || state.added
+      || !state.preview || state.previewText !== state.text) return null;
+    const model = buildMcpPastePreviewModel(state.preview);
+    return model.servers.length > 0 && countOpenMcpPasteValues(model, state.answers) === 0 ? model : null;
+  }, [isCurrent]);
+  const canSave = React.useCallback(() => readSavablePreview(store.getSnapshot()) !== null, [readSavablePreview, store]);
   const create = React.useCallback(async (): Promise<readonly string[] | null> => {
     const current = store.getSnapshot();
     const props = latest.current;
-    const model = current.preview ? buildMcpPastePreviewModel(current.preview) : null;
-    if (!isCurrent() || !props.writable || current.busy || current.added || !model || model.servers.length === 0
-      || current.previewText !== current.text || countOpenMcpPasteValues(model, current.answers) > 0) return null;
+    const model = readSavablePreview(current);
+    if (!model) return null;
     const updateDocument = (change: (state: McpPasteDraftState) => McpPasteDraftState) =>
       store.update(state => state.text === current.text ? change(state) : state);
     store.update(state => ({ ...state, busy: true, error: null }));
@@ -156,7 +163,7 @@ export function useMcpPasteDraft(options: DraftOptions): McpPasteDraft {
     } finally {
       store.update(state => ({ ...state, busy: false }));
     }
-  }, [store, isCurrent]);
+  }, [store, isCurrent, readSavablePreview]);
   const reset = React.useCallback(() => store.update(() => initialDraft('')), [store]);
   const retryPreview = React.useCallback(() => {
     if (!isCurrent()) return;
@@ -167,7 +174,7 @@ export function useMcpPasteDraft(options: DraftOptions): McpPasteDraft {
     const state = store.getSnapshot();
     return !state.added && state.text.trim().length > 0;
   }, [store]);
-  return React.useMemo(() => ({ store, create, reset, retryPreview, isDirty, current: isCurrent() }), [store, create, reset, retryPreview, isDirty, options.scope, isCurrent]);
+  return React.useMemo(() => ({ store, canSave, create, reset, retryPreview, isDirty, current: isCurrent() }), [store, canSave, create, reset, retryPreview, isDirty, options.scope, isCurrent]);
 }
 
 export function useMcpPasteDirty(draft: McpPasteDraft): boolean {

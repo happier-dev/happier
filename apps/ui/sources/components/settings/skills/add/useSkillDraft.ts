@@ -35,6 +35,7 @@ export type SkillDraft = Readonly<{
   setOwner: (owner: ArtifactTeamOwner | undefined) => void;
   reach: ReturnType<typeof useDraftReachRules>;
   changeText: (text: string) => void;
+  canSave: () => boolean;
   create: () => Promise<string | null>;
   reset: () => void;
 }>;
@@ -79,17 +80,19 @@ export function useSkillDraft(fromTeam?: TeamAddress | null): SkillDraft {
     if (!isCurrent()) return;
     store.setState(state => state.busy || state.receipt ? state : { ...state, owner });
   }, [isCurrent, store]);
+  const canCreate = React.useCallback((state: SkillDraftState) =>
+    isCurrent() && !state.busy && (state.receipt !== null || lintSkillMarkdown(state.text).ok), [isCurrent]);
+  const canSave = React.useCallback(() => canCreate(store.getState()), [canCreate, store]);
   const create = React.useCallback(async (): Promise<string | null> => {
     const state = store.getState();
-    if (!isCurrent() || state.busy) return null;
-    const frontmatter = readSkillFrontmatterV1(state.text);
-    if (!state.receipt && (!lintSkillMarkdown(state.text).ok || !frontmatter.name)) return null;
+    if (!canCreate(state)) return null;
     store.setState({ busy: true, error: null });
     try {
       let receipt = state.receipt;
       if (receipt) {
         if (receipt.incomplete.length > 0) receipt = await retrySkillInstallRules(execution.execute, receipt, state.where);
       } else {
+        const frontmatter = readSkillFrontmatterV1(state.text);
         receipt = await createSkill(execution.execute, {
           name: frontmatter.name!, ...(frontmatter.description ? { description: frontmatter.description } : {}),
           files: [skillTextFile('SKILL.md', state.text)], ...(state.where ? { where: state.where } : {}),
@@ -106,13 +109,13 @@ export function useSkillDraft(fromTeam?: TeamAddress | null): SkillDraft {
       if (isCurrent()) store.setState({ error: describeSkillActionFailure(error) });
       return null;
     } finally { store.setState({ busy: false }); }
-  }, [execution.execute, isCurrent, store]);
+  }, [canCreate, execution.execute, isCurrent, store]);
   const reset = React.useCallback(() => {
     if (store.getState().busy || store.getState().receipt) return;
     void liveReach.current.onChange({ kind: 'replace', rules: initialRules });
     store.setState({ text: SKILL_DRAFT_TEMPLATE, dirty: false, error: null, where: undefined, owner: initialOwner });
   }, [initialOwner, initialRules, store]);
   return { store, current, isCurrent, serverId: shown?.scope.serverId ?? null, setOwner, displayed: shown !== null, resolving: shown === null && resolution.kind === 'resolving',
-    reach: { ...reach, onChange: changeReach }, changeText, create, reset };
+    reach: { ...reach, onChange: changeReach }, changeText, canSave, create, reset };
 }
 

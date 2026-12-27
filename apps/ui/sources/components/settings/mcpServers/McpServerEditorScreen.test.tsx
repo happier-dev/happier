@@ -94,6 +94,7 @@ import {
 const setMcpSettingsSpy = vi.fn();
 const settingsHttpWriteSpy = vi.fn();
 const modalAlertSpy = vi.fn();
+const exitChoicesSpy = vi.fn<(choices: readonly string[]) => void>();
 const modalConfirmSpy = vi.fn(async (..._args: any[]) => true);
 const routerBackSpy = vi.fn();
 const routerPushSpy = vi.fn();
@@ -201,6 +202,7 @@ function resetLiveSettings() {
   standaloneResourceMutationRequests = [];
   approvalArtifacts = null;
   modalAlertSpy.mockReset();
+  exitChoicesSpy.mockReset();
   modalConfirmSpy.mockReset();
   navigationDispatchSpy.mockReset();
   navigationSetOptionsSpy.mockReset();
@@ -246,6 +248,7 @@ const mcpServersCommonModuleMockOptions = {
         alert: (title, message, buttons) => {
           modalAlertSpy(title, message);
           if (title !== 'common.discardChanges') return;
+          exitChoicesSpy(buttons?.map((button) => button.text) ?? []);
           const buttonText =
             unsavedChangesDecision === 'save'
               ? 'common.save'
@@ -1387,8 +1390,19 @@ describe('McpServerEditorScreen', () => {
     expect(text).toContain('capabilities.mcpAdd.detail.signInTitle(name=Cloud Docs)');
     expect(text).not.toContain('capabilities.mcpAdd.detail.nothingNeeded');
   });
-  it('lands on one catalog result and adds its reviewed pin through the real MCP Add entry', async () => {
-    const registry = createMcpAddRegistryFixture();
+  it('adds the reviewed MCP pin and opens Sign in after discarding a Paste draft', async () => {
+    const catalog = createMcpAddRegistryFixture();
+    const [first, ...others] = catalog.servers;
+    const registry = {
+      ...catalog,
+      servers: [{
+        server: {
+          ...first!.server,
+          packages: undefined,
+          remotes: [{ type: 'streamable-http' as const, url: 'https://docs.example.test/mcp' }],
+        },
+      }, ...others],
+    };
     const dismissGuard = { current: null as CustomModalDismissGuard | null };
     const screen = await renderEditorScreen({
       addModal: true,
@@ -1506,6 +1520,7 @@ describe('McpServerEditorScreen', () => {
         screen.findAllByTestId('mcp.add:open-added').length,
       ).toBeGreaterThan(0),
     );
+    expect(screen.getTextContent()).toContain('capabilities.status.fix.signIn');
     expect(routerReplaceSpy).not.toHaveBeenCalled();
     await act(async () => {
       screen.pressByTestId('mcp.add:open-added');
@@ -2347,6 +2362,25 @@ describe('McpServerEditorScreen', () => {
     expect(configField(screen, 'mcp.server.editor.name').props.value).toBe(
       'chosen-name',
     );
+    expect(rowMutationRequests).toHaveLength(0);
+  });
+
+  it.each([
+    { mode: 'custom', field: 'mcp.server.editor.name', text: 'server-without-command' },
+    { mode: 'paste', field: 'mcp.add.paste.input', text: 'unfinished-paste-draft' },
+  ] as const)('omits Save for incomplete MCP $mode drafts', async ({ mode, field, text }) => {
+    const dismissGuard = { current: null as CustomModalDismissGuard | null };
+    const screen = await renderEditorScreen({ addModal: true, addMode: mode, dismissGuard });
+    await typeConfig(screen, field, text);
+    unsavedChangesDecision = 'keepEditing';
+    await act(async () => {
+      expect(await dismissGuard.current?.('action')).toBe(false);
+    });
+    expect(exitChoicesSpy).toHaveBeenCalledExactlyOnceWith(
+      expect.arrayContaining(['common.keepEditing', 'common.discard']),
+    );
+    expect(exitChoicesSpy.mock.calls[0]![0]).toHaveLength(2);
+    expect(configField(screen, field).props.value).toBe(text);
     expect(rowMutationRequests).toHaveLength(0);
   });
 

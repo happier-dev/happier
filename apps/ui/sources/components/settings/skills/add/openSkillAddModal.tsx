@@ -191,8 +191,10 @@ function SkillAddModalContent(props: SkillAddControllerProps & Readonly<{
   }, [execute, linkDraft, linkSettled, uploadDraft, uploadSettled, writeDraft.create, writeDraft.isCurrent, writeDraft.store]);
   const canSaveInputs = (!linkPresent || linkMatchesPreview && (linkSettled || linkSaveable))
     && (uploadFound === EMPTY_FOUND_DRAFT || uploadSettled || uploadSaveable);
+  const canSaveWrite = React.useCallback(() => writeDraft.isCurrent()
+    && (!writeDraft.store.getState().dirty || writeDraft.canSave()), [writeDraft.canSave, writeDraft.isCurrent, writeDraft.store]);
   const exit = useAuthoringDraftExitGuard({ isDirty, isDirtyRef: dirtyRef, onDiscard: discard,
-    onSave: canSaveInputs ? save : undefined, onContinue: props.onClose });
+    onSave: canSaveInputs ? save : undefined, canSave: canSaveWrite, onContinue: props.onClose });
   const depart = React.useCallback(async (leave: () => void) => {
     const link = linkDraft.getState();
     const upload = uploadDraft.getState();

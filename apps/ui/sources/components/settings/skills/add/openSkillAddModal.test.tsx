@@ -198,7 +198,7 @@ describe('Skills Add modal through the real Account and registry owners', () => 
         expect(home.boundary.list()).toHaveLength(1);
     });
 
-    it('guards a dirty Write close with Keep editing and Discard through the shared decision', async () => {
+    it('offers Keep editing and Discard for an incomplete Write draft', async () => {
         await createRegistrySourcesUiHome('write-dirty-close');
         const { Modal } = await import('@/modal');
         vi.mocked(Modal.alert).mockClear();
@@ -206,17 +206,37 @@ describe('Skills Add modal through the real Account and registry owners', () => 
         const screen = await renderScreen(<SkillAddModal onClose={onClose} params={{ modeKey: 'write' }} />);
         const { SkillInstructionsSection } = await import('../detail/SkillInstructionsSection');
         await waitForHomeGovernance(() => expect(screen.findByTestId('skill.draft.header')).not.toBeNull());
-        const text = '---\nname: release-notes\ndescription: Explain changes.\n---\nRead the diff.';
+        const text = 'Frontmatter still to write';
         await React.act(async () => screen.findByType(SkillInstructionsSection).props.draft.onChange(text));
         await React.act(async () => { screen.pressByTestId('skills.add:close'); });
         expect(onClose).not.toHaveBeenCalled();
         expect(Modal.alert).toHaveBeenCalled();
         const buttons = vi.mocked(Modal.alert).mock.calls.at(-1)![2]!;
+        expect(buttons.map(button => button.style)).toEqual(expect.arrayContaining(['cancel', 'destructive']));
+        expect(buttons).toHaveLength(2);
         await React.act(async () => buttons.find(button => button.style === 'cancel')!.onPress!());
         expect(screen.findByType(SkillInstructionsSection).props.draft.text).toBe(text);
         await React.act(async () => { screen.pressByTestId('skills.add:close'); });
         await React.act(async () => vi.mocked(Modal.alert).mock.calls.at(-1)![2]!.find(button => button.style === 'destructive')!.onPress!());
         await waitForHomeGovernance(() => expect(onClose).toHaveBeenCalledOnce());
+    });
+
+    it('saves a ready Write draft and closes through the shared exit decision', async () => {
+        const { home } = await createRegistrySourcesUiHome('write-save-close');
+        const { Modal } = await import('@/modal');
+        const { SkillInstructionsSection } = await import('../detail/SkillInstructionsSection');
+        const onClose = vi.fn();
+        const screen = await renderScreen(<SkillAddModal onClose={onClose} params={{ modeKey: 'write' }} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('skill.draft.header')).not.toBeNull());
+        const text = '---\nname: release-notes\ndescription: Explain changes.\n---\nRead the diff.';
+        await React.act(async () => screen.findByType(SkillInstructionsSection).props.draft.onChange(text));
+        vi.mocked(Modal.alert).mockClear();
+        await React.act(async () => { screen.pressByTestId('skills.add:close'); });
+        const save = vi.mocked(Modal.alert).mock.calls.at(-1)![2]!.find(button => button.style !== 'cancel' && button.style !== 'destructive');
+        expect(save).toBeDefined();
+        await React.act(async () => save!.onPress!());
+        await waitForHomeGovernance(() => expect(onClose).toHaveBeenCalledOnce());
+        expect(home.boundary.list()).toHaveLength(1);
     });
 
     it('retains an Upload preview and binary files across mode visits before explicit Add', async () => {

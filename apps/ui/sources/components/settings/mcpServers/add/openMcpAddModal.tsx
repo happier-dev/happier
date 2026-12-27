@@ -236,9 +236,15 @@ function McpAddInputsOwner(props: McpAddContentProps & Readonly<{ binding: McpAd
     const paste = pasteDraftRef.current;
     return !paste || !paste.isDirty() || (await paste.create()) !== null;
   }, []);
+  const canSaveInputs = React.useCallback(() => {
+    const custom = customDraftRef.current;
+    const paste = pasteDraftRef.current;
+    return (!custom?.store.getState().dirty || custom.canSave())
+      && (!paste?.isDirty() || paste.canSave());
+  }, []);
   const continueNavigation = React.useCallback(() => props.onClose(), [props.onClose]);
   const exit = useAuthoringDraftExitGuard({ isDirty, isDirtyRef: dirtyRef,
-    onDiscard: discardDrafts, onSave: saveDrafts, onContinue: continueNavigation });
+    onDiscard: discardDrafts, onSave: saveDrafts, canSave: canSaveInputs, onContinue: continueNavigation });
   const requestDeparture = React.useCallback(async (leave: () => void) => {
     if (!execution.isCurrent()) return;
     // An acknowledged Action may settle before React publishes its dirty subscription.
