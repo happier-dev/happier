@@ -171,15 +171,23 @@ describe('Environment installation grants and complete resource captures', () =>
             environmentId: environment.environmentId, expectedRevision: environment.revision, requestKey: crypto.randomUUID(),
             targetId: 'own-server', role: 'runtime', machines: [a], ...linkContent }));
         if (!linked.ok) throw new Error(linked.error);
-        const reference = await artifact('deployment-environment.v1', { ...content, bindings: [binding,
-            { ...binding, phase: 'build', name: 'BUILD_TOKEN', grantRef: crypto.randomUUID() }] });
+        const boundContent = { ...content, bindings: [binding,
+            { ...binding, phase: 'build', name: 'BUILD_TOKEN', grantRef: crypto.randomUUID() }] };
+        const reference = await artifact('deployment-environment.v1', boundContent);
         const grant: MachineSecretGrantV1 = { v: 1, kind: 'secret', environmentId: environment.environmentId,
             ...a, resourceId, resourceRevision: 1, sealedContent: encodeSeal(owner.id, 'same-original-A-seal') };
         const bindings = { serverId, environmentId: environment.environmentId, expectedRevision: linked.revision,
             ...reference, grants: [grant], referencedSavedSecretRevisions: [{ resourceId, revision: 1,
                 requiredBindings: [{ purpose: 'variable' as const, phase: 'runtime' as const },
                     { purpose: 'variable' as const, phase: 'build' as const }] }] };
-        const bound = await withAdmissionCount(tx => setDeploymentEnvironmentBindingsInTx(tx, owner.id, bindings));
+        const firstBinding = await withAdmissionCount(tx => setDeploymentEnvironmentBindingsInTx(tx, owner.id, bindings));
+        if (!firstBinding.ok) throw new Error(firstBinding.error);
+        const oldGrant = await db.machineSecretGrant.findFirstOrThrow({ where: { environmentId: environment.environmentId } });
+        const refreshedGrant = { ...grant, sealedContent: encodeSeal(owner.id, 'same-revision-refreshed-A-seal') };
+        const refreshedArtifact = await artifact('deployment-environment.v1', boundContent);
+        const bound = await withAdmissionCount(tx => setDeploymentEnvironmentBindingsInTx(tx, owner.id, {
+            ...bindings, ...refreshedArtifact, expectedRevision: firstBinding.revision, grants: [refreshedGrant],
+        }));
         if (!bound.ok) throw new Error(bound.error);
         const readScope = () => inTx(tx => readDeploymentEnvironmentInTx(tx, owner.id,
             { serverId, environmentId: environment.environmentId }));
@@ -187,6 +195,8 @@ describe('Environment installation grants and complete resource captures', () =>
             status: 'ready', reason: 'secret_scope_current', requiredGrantCount: 1, missingGrantCount: 0,
         } });
         const stored = await db.machineSecretGrant.findFirstOrThrow({ where: { environmentId: environment.environmentId } });
+        expect(stored).toMatchObject({ subjectKey: oldGrant.subjectKey, resourceRevision: 1, contentEnvelope: refreshedGrant.sealedContent });
+        expect(await db.machineSecretGrant.count({ where: { environmentId: environment.environmentId } })).toBe(1);
         await db.machineSecretGrant.delete({ where: { subjectKey: stored.subjectKey } });
         const missingScope = await readScope();
         expect(missingScope).toMatchObject({ ok: true, secretScope: {
@@ -208,7 +218,7 @@ describe('Environment installation grants and complete resource captures', () =>
         const before = await snapshot();
         const futureGrant: MachineSecretGrantV1 = { ...grant, ...b, sealedContent: encodeSeal(owner.id, 'new-B-seal') };
         const placement = { serverId, environmentId: environment.environmentId, expectedRevision: bound.revision,
-            ...reference, patch: { buildMachineId: b.machineId }, preparedBindings: {
+            ...refreshedArtifact, patch: { buildMachineId: b.machineId }, preparedBindings: {
                 grants: [futureGrant, { ...grant, sealedContent: encodeSeal(owner.id, 'must-not-overwrite-A') }],
                 referencedSavedSecretRevisions: bindings.referencedSavedSecretRevisions,
             } };
@@ -216,12 +226,12 @@ describe('Environment installation grants and complete resource captures', () =>
             .toEqual({ ok: false, error: 'deployment_conflict' });
         expect(await snapshot(), 'conflict cannot partially create B, rewrite A, move placement or publish').toEqual(before);
         const accepted = await withAdmissionCount(tx => updateDeploymentEnvironmentInTx(tx, owner.id, { ...placement,
-            preparedBindings: { ...placement.preparedBindings, grants: [futureGrant, grant] } }));
+            preparedBindings: { ...placement.preparedBindings, grants: [futureGrant, refreshedGrant] } }));
         expect(accepted).toMatchObject({ ok: true, revision: bound.revision + 1 });
         const committed = await snapshot();
         expect(committed.grants).toContainEqual(before.grants[0]);
-        expect(await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, owner.id, { ...bindings,
-            expectedRevision: bound.revision + 1, grants: [grant, futureGrant] })))
+        expect(await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, owner.id, { ...bindings, ...refreshedArtifact,
+            expectedRevision: bound.revision + 1, grants: [refreshedGrant, futureGrant] })))
             .toMatchObject({ ok: true, revision: bound.revision + 1 });
         expect(await snapshot()).toEqual(committed);
     });

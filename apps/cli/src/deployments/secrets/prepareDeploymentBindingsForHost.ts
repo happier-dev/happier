@@ -34,6 +34,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import type { StoredCredentials } from '@/persistence';
 import { readSavedSecretMaterializerForOperation } from '@/settings/secrets/savedSecretCatalogRead';
+import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { materializeSavedSecretReferenceBinding } from '@/settings/secrets/secretReferenceOverlay';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -45,6 +46,7 @@ import { createDeploymentArtifactForHost } from '../createArtifactForHost';
 import { environmentSecretMarkV1 } from '@happier-dev/protocol/deployments/environmentSecretAnchorV1';
 import type { ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createEnvironmentSecretAnchorForHost, requireTargetLinkSavedForEnvironment, runningDeploymentDigestForEnvironment } from './environmentSecretAnchor';
+import type { EnvironmentSecretMaterialRequestV1 } from '@happier-dev/deployments';
 import { prepareEnvironmentSecretBindings, type EnvironmentSecretInstallation } from './environmentSecretBindingService';
 import { createSecretRecipientProof } from './proveSecretRecipient';
 import { assertDeploymentSecretInvocationCurrent, readEnvironmentSecretBindingPreparationForHost } from './readEnvironmentSecretLaunchAdmissionForHost';
@@ -473,14 +475,29 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 ? bindings.filter(binding => isEnvironmentSecretBindingManagedByBindingsWriterV1(binding, writer)) : bindings;
             const preparedBindings = scopedBindings(candidate.content.bindings);
             const previousBindings = scopedBindings(current.content.bindings);
-            const materializer = operation ? async () => {
+            const variableSave = operation && 'set' in input && !child && !request.bindingContent
+                && !request.buildMachineId && !request.environmentUpdate
+                && runtimeLink?.source.kind === 'host' && runtimeLink.targetKind === 'ownServer';
+            const writtenVariables = variableSave
+                ? input.set.flatMap(binding => binding.purpose === 'variable' && 'phase' in binding && binding.source.kind === 'secret' ? [binding] : [])
+                : undefined;
+            const materializer = operation ? async (requests: readonly EnvironmentSecretMaterialRequestV1[]) => {
                 if (!await operation.isCurrent(context.signal)) return refuse('action_forbidden');
                 const snapshot = operation.readSnapshot();
                 if (!snapshot?.scopeKey) return refuse('client_required');
+                const cached = variableSave ? createSavedSecretMaterializerFromSnapshotV1(snapshot, { operationContext: operation }) : null;
+                const references = cached ? requests.flatMap(({ source, missingGrant }) => {
+                    // Authenticated non-vault content at this revision can already use its retained grant.
+                    if (!missingGrant && cached.matchesSharedResourceRevision(source.ref, source.resourceRevision)) {
+                        const material = cached.resolveContent(source.ref);
+                        if (material.status === 'ready' && !(material.content.v === 2 && material.content.source.kind === 'external')) return [];
+                    }
+                    return [{ ref: source.ref, revision: source.resourceRevision }];
+                }) : (managedPlatformBindings ? preparedBindings : candidate.content.bindings).flatMap(binding =>
+                    binding.source.kind === 'secret' ? [{ ref: binding.source.ref, revision: binding.source.resourceRevision }] : []);
+                if (cached && references.length === 0) return cached;
                 const admitted = await readSavedSecretMaterializerForOperation({ expectedScopeKey: snapshot.scopeKey,
-                    operationContext: operation, signal: context.signal,
-                    references: (managedPlatformBindings ? preparedBindings : candidate.content.bindings).flatMap(binding =>
-                        binding.source.kind === 'secret' ? [{ ref: binding.source.ref, revision: binding.source.resourceRevision }] : []) });
+                    operationContext: operation, signal: context.signal, references });
                 return admitted.materializer;
             } : patArtifacts ? async () => refuse('client_required') : undefined;
             const decodeInstallation = (installation: typeof retainedAdmission.bindingPreparation.runtimeInstallations[number]) => ({
@@ -528,7 +545,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                     ...(retainedAdmission.bindingPreparation.buildInstallation
                         ? { buildInstallation: decodeInstallation(retainedAdmission.bindingPreparation.buildInstallation) } : {}),
                 } } : {}),
-                existingGrants: retainedAdmission.grants, materializer, assertCurrent });
+                existingGrants: retainedAdmission.grants, writtenVariables, materializer, assertCurrent });
             if (!matchesDeploymentBindingSavedSecretCapturesV1(writer
                 ? captureDeploymentBindingSavedSecretRevisionsV1(preparedBindings) : selectedCaptures,
                 prepared.referencedSavedSecretRevisions)) return refuse('deployment_invalid');

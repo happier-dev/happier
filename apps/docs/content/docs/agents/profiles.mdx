@@ -235,7 +235,7 @@ In unreleased 0.3 development source, a personal Saved Secret can reference a 1P
 1. Open **Settings → Secrets** and add a personal secret.
 2. Under **Stored in**, choose **1Password**, enter its **Account** and pick the fields to link. Where a form asks for a single secret you pick one field; if the vault can't be listed, type the **Field reference** (`op://Vault/Item/field`) instead.
 
-Opening the secret list or creating the link does not read the value; the executing Machine reads the field on each operation so rotated values are picked up automatically.
+The field stays unread when you open the secret list or create the link. The executing Machine reads the current value when you start a Session that uses it. When you [deploy an app on your own server](/extras/deploy-an-app#2-create-and-deploy-an-environment), Happier reads the field when you save the linked variable, so after changing the value in your vault, save the variable again and deploy.
 
 Linked references can also be shared through Saved Secret sharing (sharing exposes the vault account, field reference, and vault/item/field names). Each recipient needs their own 1Password access on the executing Machine; Happier never falls back to the sharer's or Machine owner's vault identity. Reading on a shared Machine requires **Manage** access and your own service-account token in the plugin's settings, because the 1Password session on that Machine belongs to somebody else. For your own unattended use, link an inline Saved Secret containing the service-account token to the 1Password plugin's **Service account token** setting.
 

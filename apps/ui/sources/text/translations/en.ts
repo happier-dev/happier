@@ -24608,7 +24608,7 @@ const enProjects = {
       addSaved: "Use a saved secret…",
       addSavedHint: "Bind one you already saved",
       addSavedTitle: "Use a saved secret",
-      addSavedBound: ({ name }: { name: string }) => `Binds “${name}” from Settings → Secrets`,
+      addSavedBound: ({ name }: { name: string }) => `“${name}” · On your own server, save the linked variable again to read a changed vault value, then deploy.`,
       variablesEmptyBody: "Add a secret or a plain value, or paste a .env file.",
       linkMachine: "Link a machine",
       linkTitle: ({ name }: { name: string }) => `Choose where ${name} runs`,

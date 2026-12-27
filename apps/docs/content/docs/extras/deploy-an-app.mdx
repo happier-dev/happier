@@ -376,6 +376,10 @@ health; use **Logs** to inspect build or runtime output. **Variables** holds
 values, Saved Secret bindings, and references used by the Environment. Changes
 to variables apply on the next deployment.
 
+On your own server, after changing a value in 1Password, HashiCorp Vault, or
+Infisical, choose **Save** from the linked variable’s row menu in **Variables**
+to read the new value, then choose **Deploy**.
+
 In 0.3 development, select services in **What runs** and choose **Restart** to
 confirm the selected count. Each service shows its own result, so a refusal
 does not hide a restart accepted for another service. In **Variables**, select

@@ -21817,7 +21817,7 @@ settingsSession: {
         addSaved: "使用已保存的密钥…",
         addSavedHint: "绑定你已保存的密钥",
         addSavedTitle: "使用已保存的密钥",
-        addSavedBound: ({ name }: { name: string }) => `绑定 设置 → 密钥 中的“${name}”`,
+        addSavedBound: ({ name }: { name: string }) => `“${name}” · 在自己的服务器上，修改保险库中的值后，重新保存关联的变量以读取新值，再部署。`,
         variablesEmptyBody: "添加密钥或普通值，或粘贴 .env 文件。",
         linkMachine: "关联机器",
         linkTitle: ({ name }: { name: string }) => `选择 ${name} 的运行位置`,

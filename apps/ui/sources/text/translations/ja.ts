@@ -22106,7 +22106,7 @@ settingsSession: {
         addSaved: "保存済みシークレットを使う…",
         addSavedHint: "保存済みのものを紐付け",
         addSavedTitle: "保存済みシークレットを使う",
-        addSavedBound: ({ name }: { name: string }) => `設定 → シークレット の「${name}」を紐付けます`,
+        addSavedBound: ({ name }: { name: string }) => `「${name}」 · 自分のサーバーでは、保管庫の値を変更したら、紐付けた変数を再保存して新しい値を読み込み、デプロイしてください。`,
         variablesEmptyBody: "シークレットか通常の値を追加するか、.env ファイルを貼り付けます。",
         linkMachine: "マシンを紐付け",
         linkTitle: ({ name }: { name: string }) => `${name} を実行する場所を選択`,

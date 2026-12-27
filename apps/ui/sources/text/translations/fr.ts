@@ -22069,7 +22069,7 @@ settingsSession: {
         addSaved: "Utiliser un secret enregistré…",
         addSavedHint: "Lier un secret déjà enregistré",
         addSavedTitle: "Utiliser un secret enregistré",
-        addSavedBound: ({ name }: { name: string }) => `Lie « ${name} » depuis Réglages → Secrets`,
+        addSavedBound: ({ name }: { name: string }) => `« ${name} » · Sur votre propre serveur, réenregistrez la variable liée pour lire la nouvelle valeur du coffre, puis déployez.`,
         variablesEmptyBody: "Ajoutez un secret ou une valeur simple, ou collez un fichier .env.",
         linkMachine: "Lier une machine",
         linkTitle: ({ name }: { name: string }) => `Choisir où ${name} s’exécute`,

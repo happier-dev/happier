@@ -22192,7 +22192,7 @@ settingsSession: {
         addSaved: "Usa un segreto salvato…",
         addSavedHint: "Collega uno che hai già salvato",
         addSavedTitle: "Usa un segreto salvato",
-        addSavedBound: ({ name }: { name: string }) => `Collega «${name}» da Impostazioni → Segreti`,
+        addSavedBound: ({ name }: { name: string }) => `«${name}» · Sul tuo server, salva di nuovo la variabile collegata per leggere il nuovo valore dal vault, poi esegui il deploy.`,
         variablesEmptyBody: "Aggiungi un segreto o un valore semplice, o incolla un file .env.",
         linkMachine: "Collega una macchina",
         linkTitle: ({ name }: { name: string }) => `Scegli dove viene eseguito ${name}`,

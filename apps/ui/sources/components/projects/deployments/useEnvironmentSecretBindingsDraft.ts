@@ -77,8 +77,11 @@ export function useEnvironmentSecretBindingsDraft(options: EnvironmentSecretBind
     const canEdit = !options.readOnly && isCurrent && options.snapshot.status === 'ready' && (options.bindingTarget === 'previewTemplate'
         ? detail?.environment.capabilities.role === 'manager' && detail.content?.previewTemplate !== undefined
         : detail?.environment.capabilities.manageBindings === true && detail.content !== null);
-    const current = React.useRef({ options, scope, base, bindings, providerChoices, dirty, conflict, canEdit });
-    current.current = { options, scope, base, bindings, providerChoices, dirty, conflict, canEdit };
+    const canResave = canEdit && options.setBindings !== null && !options.bindingTarget && !dirty && !saving
+        && detail?.targetLinks.some(({ targetLink }) => targetLink.id === detail.environment.runtimeTargetLinkId
+            && targetLink.source.kind === 'host' && targetLink.targetKind === 'ownServer') === true;
+    const current = React.useRef({ options, scope, base, bindings, providerChoices, dirty, conflict, canEdit, canResave });
+    current.current = { options, scope, base, bindings, providerChoices, dirty, conflict, canEdit, canResave };
     const editor = useEnvironmentSecretBindingsEditor({ bindings, scopeKey: scope, readOnly: !canEdit || saving, railpack,
         environmentOwner: detail?.environment.owner ?? base?.environment.owner,
         isCurrent: () => readCurrent() && flight.current?.scope !== scope,
@@ -112,11 +115,11 @@ export function useEnvironmentSecretBindingsDraft(options: EnvironmentSecretBind
         setDraft(null);
         editor.cancelBulk();
     }
-    function save(): Promise<Awaited<ReturnType<EnvironmentBindingsCommit>> | null> {
+    function save(explicit?: readonly string[]): Promise<Awaited<ReturnType<EnvironmentBindingsCommit>> | null> {
         const now = current.current;
         const rejected = (code: string) => Promise.reject(new HappyError(code, false, { code }));
         // A bulk edit whose changes are not applied yet is unsaved too: it is refused below, never passed over.
-        if (now.scope === scope && !now.dirty && !bulkChanged.current) return Promise.resolve(null);
+        if (!explicit && now.scope === scope && !now.dirty && !bulkChanged.current) return Promise.resolve(null);
         if (now.scope !== scope || !lifetime?.isCurrent()) return rejected('action_account_scope_changed');
         if (now.conflict) return rejected('deployment_conflict');
         if (now.options.snapshot.status !== 'ready' || !now.base) return rejected(now.options.snapshot.failure?.code ?? 'deployment_unavailable');
@@ -125,6 +128,7 @@ export function useEnvironmentSecretBindingsDraft(options: EnvironmentSecretBind
         if (!now.options.setBindings) return rejected('client_required');
         const existing = flight.current;
         if (existing?.scope === scope) return existing.promise;
+        if (explicit && !now.canResave) return rejected('deployment_conflict');
         const controller = new AbortController();
         const original = now.base;
         const { content } = original;
@@ -132,7 +136,10 @@ export function useEnvironmentSecretBindingsDraft(options: EnvironmentSecretBind
         const originalBindings = bindingsOf(original, now.options.bindingTarget);
         const previous = new Map(originalBindings.map(binding => [environmentSecretBindingIdentityV1(binding), binding]));
         const next = new Set(now.bindings.map(environmentSecretBindingIdentityV1));
-        const set = now.bindings.filter(binding => !sameStrictJsonValue(previous.get(environmentSecretBindingIdentityV1(binding)), binding));
+        const set = now.bindings.filter(binding => {
+            const id = environmentSecretBindingIdentityV1(binding);
+            return explicit?.includes(id) || !sameStrictJsonValue(previous.get(id), binding);
+        });
         const remove = originalBindings.filter(binding => !next.has(environmentSecretBindingIdentityV1(binding)))
             .map(projectEnvironmentSecretBindingIdentityV1);
         const choiceEntries = [...now.providerChoices];
@@ -180,6 +187,7 @@ export function useEnvironmentSecretBindingsDraft(options: EnvironmentSecretBind
     }
     return { editor, savedBindings: bindingsOf(base, options.bindingTarget), dirty, conflict, saving, canEdit, railpack,
         canSave: canEdit && options.setBindings !== null && dirty && !conflict && !saving && editor.bulk === null,
+        canResave: canResave && editor.bulk === null,
         providerChoices, chooseProviderVariable,
         status: isCurrent ? options.snapshot.status : 'idle' as const,
         failure: isCurrent ? options.snapshot.failure : null, cancel, save };

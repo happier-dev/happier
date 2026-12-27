@@ -62,7 +62,8 @@ async function mount(phone = true, referenceTargets?: readonly unknown[],
     additionalBindings?: readonly EnvironmentSecretBindingV1[] }>, referenceEnvironments?: VariableReferenceEnvironments,
   reference?: Readonly<{ readEnvironment: DeploymentReadTransportV1['readEnvironment']; setBindings: EnvironmentBindingsCommit }>,
   admission?: Readonly<{ scope?: NonNullable<ReturnType<typeof createDeploymentEnvironmentDetailV1>['secretScope']>;
-    teamMember?: boolean; emptyVariables?: boolean; composeDocument?: string; sealedOn?: string; refuseSecrets?: boolean }>) {
+    teamMember?: boolean; emptyVariables?: boolean; composeDocument?: string; sealedOn?: string; refuseSecrets?: boolean; linked?: boolean }>) {
+  let linkedEntry: unknown;
   home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }),
     ...(admission?.teamMember ? { accountId: 'team-member', mode: 'e2ee' } : {}),
     handleRequest: async (path, init) => {
@@ -70,10 +71,14 @@ async function mount(phone = true, referenceTargets?: readonly unknown[],
         && init?.method && init.method !== 'GET') return Response.json({ error: 'forbidden' }, { status: 403 });
       if (admission?.teamMember && path.split('?')[0] === '/v1/account/saved-secrets/resources'
         && (!init?.method || init.method === 'GET')) return Response.json({ resources: [] });
+      if (linkedEntry && path.split('?')[0] === '/v1/account/saved-secrets/resources'
+        && (!init?.method || init.method === 'GET')) return Response.json({ resources: [linkedEntry] });
       if (path === '/v1/account/saved-secrets/resources/activity') return Response.json({ historyEntryId: 'disclosure-entry' });
       return null;
     } });
   const { entry } = await home.addOwnerResource();
+  if (admission?.linked) linkedEntry = { ...entry,
+    storage: { kind: 'external', provider: { pluginId: 'happier.secret-source.onepassword', localId: 'onepassword' } } };
   const binding = createDeploymentSecretVariableBindingV1({ name: 'API_KEY', phase: 'runtime', resourceId: 'resource-a',
     resourceRevision: rotation?.bindingRevision ?? 3 });
   const base = createDeploymentEnvironmentDetailV1();
@@ -205,6 +210,23 @@ async function rowMenu(screen: Awaited<ReturnType<typeof mount>>['screen'], id: 
 function materialReads() {
   return home!.request.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v1/account/saved-secrets/resources/materials').length;
 }
+
+it('saves an unchanged linked variable through its row menu', async () => {
+  const setBindings = vi.fn<EnvironmentBindingsCommit>(async input => ({
+    ok: true, environmentId: input.environmentId, revision: input.expectedRevision + 1,
+  }));
+  const { screen, entry } = await mount(true, undefined, undefined, undefined, {
+    readEnvironment: vi.fn(), setBindings,
+  }, { linked: true });
+  const menu = await rowMenu(screen, 'save');
+  await act(async () => menu.onSecondaryAction('save'));
+  expect(setBindings).toHaveBeenCalledOnce();
+  expect(setBindings.mock.calls[0]?.[0]).toMatchObject({
+    set: [{ purpose: 'variable', name: 'API_KEY', phase: 'runtime',
+      source: { kind: 'secret', ref: entry.ref, resourceRevision: 3 } }], remove: [],
+  });
+  expect(materialReads()).toBe(0);
+});
 
 it.each([true, false])('opens disclosure without reading material, then reveals at the press through the real Action (phone=%s)', async phone => {
   const { screen } = await mount(phone);

@@ -329,6 +329,38 @@ export const DeploymentVariablesPanel = React.memo(
       [editor],
     );
 
+    const save = React.useCallback(async (explicit?: readonly string[]): Promise<boolean> => {
+      setOutcome(null);
+      setProviderSave(null);
+      try {
+        const result = await draft.save(explicit);
+        if (result?.ok && result.secretRecipients) setOutcome({ kind: 'saved', secretRecipients: result.secretRecipients });
+        if (result) {
+          if (result.ok && result.providerVariables) {
+            setProviderSave({ lifetime: props.lifetime, environmentId: props.environmentId, result: result.providerVariables });
+            if (result.providerVariables.failures.length === 0) {
+              provider.accept({ v: 1, variables: result.providerVariables.variables });
+            } else {
+              void provider.refresh();
+            }
+          } else if (result.ok || ('effectAttempted' in result ? result.effectAttempted !== false : true)) {
+            void provider.refresh();
+          }
+        }
+        if (result && !result.ok) {
+          setOutcome(readDeploymentActionResult(result));
+          return false;
+        }
+        return true;
+      } catch (error) {
+        const next = readDeploymentActionError(error);
+        if (next.kind === 'approval') props.review.request(next.artifactId);
+        setOutcome(next);
+        if (props.providerTargetLinkId && (next.kind !== 'refused' || next.failure?.effectAttempted !== false)) void provider.refresh();
+        return false;
+      }
+    }, [draft, props.environmentId, props.lifetime, props.providerTargetLinkId, props.review, provider]);
+
     const rowMenuFor = React.useCallback((row: VariableRow): CollectionRowActions => {
       const source = row.binding.source;
       const entry = source.kind === 'secret' ? catalog.find(candidate => candidate.ref === source.ref) : undefined;
@@ -337,17 +369,19 @@ export const DeploymentVariablesPanel = React.memo(
         // The resting list (a phone, a narrow pane) has no phase column, so the menu holds "Used at" too.
         ...phases.map(phase => ({ id: phase.id, label: `${t('projects.deployments.columnUsedAt')}: ${phase.title}` })),
         ...(entry && props.scope ? [{ id: 'reveal', label: t('secretsSettings.revealValue') }] : []),
+        ...(draft.canResave && entry?.storage?.kind === 'external' ? [{ id: 'save', label: t('common.save') }] : []),
         ...(source.kind === 'secret' && entry?.capabilities.rotate ? [{ id: 'rotate', label: t('secrets.actions.replaceValue') }] : []),
         ...(editable ? [{ id: 'remove', label: t('projects.deployments.removeVariable'), destructive: true }] : []),
       ];
       if (secondaryActions.length === 0) return NO_VARIABLE_ROW_ACTIONS;
       return { secondaryActions, onSecondaryAction: (id: string) => {
-        if (id === 'remove') remove([row]);
+        if (id === 'save') void save(row.identities);
+        else if (id === 'remove') remove([row]);
         else if (id === 'reveal') setDisclosedKey(JSON.stringify([props.environmentId, row.key]));
         else if (id === 'rotate') { if (source.kind === 'secret') manageSecret(source.ref); }
         else if (PHASES.includes(id as Phase)) setPhase(row, id as Phase);
       } };
-    }, [catalog, editable, manageSecret, props.environmentId, props.scope, railpack, remove, setPhase]);
+    }, [catalog, draft.canResave, editable, manageSecret, props.environmentId, props.scope, railpack, remove, save, setPhase]);
 
     const anatomy = React.useMemo<CollectionAnatomy<VariableRow>>(() => {
       const phaseControl = (row: VariableRow) => (
@@ -457,37 +491,6 @@ export const DeploymentVariablesPanel = React.memo(
       columnTitles: anatomy.columnTitles,
     }), [anatomy.columnTitles]);
 
-    const save = async (): Promise<boolean> => {
-      setOutcome(null);
-      setProviderSave(null);
-      try {
-        const result = await draft.save();
-        if (result?.ok && result.secretRecipients) setOutcome({ kind: 'saved', secretRecipients: result.secretRecipients });
-        if (result) {
-          if (result.ok && result.providerVariables) {
-            setProviderSave({ lifetime: props.lifetime, environmentId: props.environmentId, result: result.providerVariables });
-            if (result.providerVariables.failures.length === 0) {
-              provider.accept({ v: 1, variables: result.providerVariables.variables });
-            } else {
-              void provider.refresh();
-            }
-          } else if (result.ok || ('effectAttempted' in result ? result.effectAttempted !== false : true)) {
-            void provider.refresh();
-          }
-        }
-        if (result && !result.ok) {
-          setOutcome(readDeploymentActionResult(result));
-          return false;
-        }
-        return true;
-      } catch (error) {
-        const next = readDeploymentActionError(error);
-        if (next.kind === 'approval') props.review.request(next.artifactId);
-        setOutcome(next);
-        if (props.providerTargetLinkId && (next.kind !== 'refused' || next.failure?.effectAttempted !== false)) void provider.refresh();
-        return false;
-      }
-    };
     // Bulk edit's one "Save N changes": its diff lands in the draft first, then this one write follows.
     const [saveQueued, setSaveQueued] = React.useState(false);
     React.useEffect(() => {

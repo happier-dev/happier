@@ -22287,7 +22287,7 @@ settingsSession: {
         addSaved: "Usar um segredo guardado…",
         addSavedHint: "Vincular um que já guardou",
         addSavedTitle: "Usar um segredo guardado",
-        addSavedBound: ({ name }: { name: string }) => `Vincula “${name}” de Configurações → Segredos`,
+        addSavedBound: ({ name }: { name: string }) => `“${name}” · No teu próprio servidor, volta a guardar a variável vinculada para ler o novo valor do cofre e depois faz a implantação.`,
         variablesEmptyBody: "Adicione um segredo ou um valor simples, ou cole um ficheiro .env.",
         linkMachine: "Vincular uma máquina",
         linkTitle: ({ name }: { name: string }) => `Escolha onde ${name} é executado`,

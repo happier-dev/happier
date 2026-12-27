@@ -22297,7 +22297,7 @@ settingsSession: {
             addSaved: "Gespeichertes Secret verwenden…",
             addSavedHint: "Eines binden, das du schon gespeichert hast",
             addSavedTitle: "Gespeichertes Secret verwenden",
-            addSavedBound: ({ name }: { name: string }) => `Bindet „${name}“ aus Einstellungen → Secrets`,
+            addSavedBound: ({ name }: { name: string }) => `„${name}“ · Speichere auf deinem Server die verknüpfte Variable erneut, um den geänderten Tresorwert zu lesen, und stelle dann die App bereit.`,
             variablesEmptyBody: "Füge ein Secret oder einen einfachen Wert hinzu oder füge eine .env-Datei ein.",
             linkMachine: "Rechner verknüpfen",
             linkTitle: ({ name }: { name: string }) => `Wählen, wo ${name} läuft`,

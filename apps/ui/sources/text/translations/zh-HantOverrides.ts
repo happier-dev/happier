@@ -16523,6 +16523,7 @@ settingsSession: {
   projects: {
       title: "專案",
         deployments: {
+            addSavedBound: ({ name }: { name: string }) => `「${name}」 · 在自己的伺服器上，變更保管庫中的值後，重新儲存連結的變數以讀取新值，再部署。`,
             adoptedBeforeDeploy: "Happier 尚未部署這個應用程式。你可以將它中斷連結並讓它繼續執行，也可以用自己的 Compose 指令停止它。",
             serviceRestartAccepted: ({ service }: { service: string }) => `已請求重新啟動 ${service}。`,
             serviceRestartObserved: ({ service }: { service: string }) => `${service} 已重新啟動。`,

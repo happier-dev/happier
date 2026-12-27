@@ -22187,7 +22187,7 @@ settingsSession: {
         addSaved: "Usar un secreto guardado…",
         addSavedHint: "Vincular uno que ya guardaste",
         addSavedTitle: "Usar un secreto guardado",
-        addSavedBound: ({ name }: { name: string }) => `Vincula «${name}» desde Ajustes → Secretos`,
+        addSavedBound: ({ name }: { name: string }) => `«${name}» · En tu propio servidor, vuelve a guardar la variable vinculada para leer el nuevo valor de la bóveda y luego despliega.`,
         variablesEmptyBody: "Añade un secreto o un valor simple, o pega un archivo .env.",
         linkMachine: "Vincular una máquina",
         linkTitle: ({ name }: { name: string }) => `Elige dónde se ejecuta ${name}`,

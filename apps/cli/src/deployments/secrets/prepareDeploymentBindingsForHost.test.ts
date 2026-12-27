@@ -28,6 +28,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { prepareEnvironmentSecretBindingsForLaunch } from './prepareEnvironmentSecretBindingsForLaunch';
+import { readEnvironmentSecretLaunchAdmissionForHost } from './readEnvironmentSecretLaunchAdmissionForHost';
 import { createPrepareDeploymentBindingsForHost } from './prepareDeploymentBindingsForHost';
 import { createDaemonDeploymentActionDeps } from '../createDaemonDeploymentActionDeps';
 import { createOwnServerDeploymentRuntimeForHost } from '../targets/ownServer/ownServerDeploymentHostRuntime';
@@ -108,7 +109,9 @@ it.each([
     { placementChange: false, mode: 'e2ee' as const, external: false, atomicMove: true, name: 'saves the reviewed database connection and ordinary secret bindings atomically for E2EE' },
     { placementChange: true, mode: 'plain' as const, external: false, name: 'refreshes exact shared-resource uses after the current placement writer moves builder C to runtime A' },
     { placementChange: true, mode: 'plain' as const, external: true, name: 'acquires one selected vault field for build and runtime through real deployment preparation' },
+    { placementChange: false, mode: 'plain' as const, external: true, name: 'refreshes a linked vault value only on an explicit same-revision variable save' },
 ])('$name', async ({ placementChange, mode, external, replay, atomicMove, preTarget, preTargetWithBuilder, configureChild, templateChild, missingCustody, managedDataRole, replaceManagedDataRole, readAccessChild, ownDataRole, removeOwnDataRole, unregisteredCli, uncodedReadFailure, providerRuntime, metadataRollback }) => {
+    const linkedDeploy = external && !placementChange;
     const detail = createDeploymentEnvironmentDetailV1();
     if (ownDataRole) delete detail.targetLinks[0]!.targetLink.activeDeploymentId;
     if (atomicMove) detail.content.definition = await normalizeStoredComposeDefinitionInput({ from: 'compose',
@@ -133,13 +136,15 @@ it.each([
         : encodeBase64(encryptWithDataKey(value, resource.dataKey));
     const serverHttpBaseUrl = 'https://home.test';
     let nativeVaultReads = 0;
+    let vaultValue = linkedDeploy ? 'one' : 'private-runtime-value';
+    let vaultUnavailable = false;
     const sourcePlugin = definePlugin({ id: 'acme.deploy-vault', version: '1.0.0', displayName: 'Deployment vault',
         entrypoints: { daemon: './daemon.mjs' }, secretSources: { field: {
             declaration: { title: 'Deployment vault field' }, runtime: { async acquire(input) {
                 const response = await axios.get<{ value: string }>('https://vault.test/field', {
                     params: { account: input.account, reference: input.reference },
                 });
-                return { ok: true, value: response.data.value };
+                return response.status === 503 ? { ok: false, code: 'source_unavailable' } : { ok: true, value: response.data.value };
             } },
         } } });
     const sourceFixture = external ? await createAuthoredAdmittedPluginRuntimeFixture({
@@ -230,6 +235,15 @@ it.each([
     }
     if (placementChange) bindings.push({ purpose: 'variable', phase: 'build', name: 'BUILD_SECRET',
         grantRef: bindingGrantRef(3), source: { kind: 'secret', ref, resourceRevision: 1 } });
+    const otherRef = formatSharedSavedSecretRefV1('other-credential');
+    const otherGrant = linkedDeploy ? await sealMachineSecretGrant({ issuer: { ...machineSecretGrantTestIssuer, homeId: serverId },
+        subject: { v: 1, kind: 'secret', environmentId: environment.id, machineId: installation.machineId,
+            installationId: installation.installationId, resourceId: 'other-credential', resourceRevision: 1 },
+        installationXWingPublicKey: Buffer.from(installation.xWingPublicKey, 'base64url'),
+        content: { kind: 'secret', value: 'other-prepared-value' },
+    }) : undefined;
+    if (otherGrant) detail.content.bindings.push({ purpose: 'variable', phase: 'runtime', name: 'OTHER_SECRET',
+        grantRef: bindingGrantRef(4), source: { kind: 'secret', ref: otherRef, resourceRevision: 1 } });
     const content = { ...detail.content, bindings };
     const incumbentOperationalGrants = atomicMove || preTargetWithBuilder ? await Promise.all((preTargetWithBuilder ? [installation] : [installation, builder]).map(async recipient => sealMachineSecretGrant({ issuer: { ...machineSecretGrantTestIssuer, homeId: serverId },
         subject: { v: 1, kind: 'secret', environmentId: environment.id, machineId: recipient.machineId,
@@ -237,7 +251,7 @@ it.each([
         installationXWingPublicKey: Buffer.from(recipient.xWingPublicKey, 'base64url'),
         content: { kind: 'secret', value: 'private-runtime-value' },
     }))) : [];
-    let grants: readonly MachineSecretGrantV1[] = incumbentOperationalGrants;
+    let grants: readonly MachineSecretGrantV1[] = otherGrant ? [...incumbentOperationalGrants, otherGrant] : incumbentOperationalGrants;
     const documents = new Map<string, unknown>();
     const put = (id: string, value: unknown) => documents.set(id, { id, ownerAccountId: 'owner', access: 'owner',
         publicAudience: 'none', encryptionMode: mode, dataEncryptionKey: resource.mode === 'plain'
@@ -276,19 +290,26 @@ it.each([
         if (url === 'https://vault.test/field') {
             nativeVaultReads++;
             expect(options?.params).toEqual({ account: 'vault-owner', reference: 'op://selected/field' });
-            return { status: 200, data: { value: 'private-runtime-value' } };
+            return vaultUnavailable ? { status: 503, data: {} } : { status: 200, data: { value: vaultValue } };
         }
         if (new URL(url, serverHttpBaseUrl).pathname === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
         if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 0 } };
         if (url.endsWith('/v1/account/saved-secrets/resources/materials')) {
             materialReads++;
-            return { status: 200, data: { resources: [{ resourceId: 'credential', encryptionMode: mode,
+            const selected = { resourceId: 'credential', encryptionMode: mode,
                 recipientEnvelope: resource.mode === 'plain' ? null : { encryptedDataKey: resource.dataEncryptionKey,
                     recipientContentPublicKeyFingerprint: 'owner-content-key' },
                 entry: { ref, source: 'shared_resource', relationship: 'owner', name: 'Credential', kind: 'token',
                     ownerAccountId: 'owner', revision: 1, materialStatus: 'ready',
                     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
-                storedContent: storedSecret }] } };
+                storedContent: storedSecret };
+            const unselected = linkedDeploy && secretContent.v === 2 ? [{ ...selected, resourceId: 'other-credential',
+                entry: { ...selected.entry, ref: otherRef },
+                storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'other-credential', mode: 'plain',
+                    content: { ...secretContent, source: { ...secretContent.source, reference: 'op://unselected/field' } } }) }] : [];
+            const resourceIds: readonly string[] | undefined = options?.params?.resourceIds;
+            return { status: 200, data: { resources: [selected, ...unselected]
+                .filter(row => !resourceIds || resourceIds.includes(row.resourceId)) } };
         }
         if (url.includes('/v1/artifacts/')) {
             const document = documents.get(decodeURIComponent(new URL(url).pathname.split('/').at(-1)!));
@@ -311,7 +332,13 @@ it.each([
     });
     vi.spyOn(axios, 'request').mockImplementation(async config => {
         if (config.method === 'POST' && config.url?.endsWith('/bindings')) {
-            writes.push(DeploymentBindingsSetStorageInputV1Schema.parse(config.data));
+            const written = DeploymentBindingsSetStorageInputV1Schema.parse(config.data);
+            writes.push(written);
+            if (linkedDeploy) {
+                const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = written;
+                environment = { ...environment, contentArtifactId, contentHeaderVersion, contentBodyVersion, revision: environment.revision + 1 };
+                grants = written.grants;
+            }
             return { status: 200, data: { ok: true, environmentId: environment.id, revision: environment.revision } };
         }
         if (config.method === 'PATCH') {
@@ -334,6 +361,10 @@ it.each([
             return { status: 404, data: EnvironmentSecretLaunchAdmissionResultV1Schema.parse({ ok: false, error: 'secret_missing' }) };
         if (config.url?.endsWith('/secret-launch-admission')) {
             const admission = EnvironmentSecretAdmissionRequestV1Schema.parse(config.data);
+            if (!('kind' in admission) && admission.materialization.kind === 'deployment') {
+                return { status: 200, data: { ok: true, grants: grants.filter(grant =>
+                    grant.machineId === admission.machineId && grant.installationId === admission.installationId) } };
+            }
             if (atomicMove && !('kind' in admission) && admission.materialization.kind === 'bindings'
                 && admission.materialization.domainIds?.length)
                 return { status: 403, data: { ok: false, error: 'deployment_access_denied' } };
@@ -628,6 +659,57 @@ it.each([
             referencedSavedSecretRevisions: [{ resourceId: 'credential', revision: 1 }] };
         const authored = { serverId: input.serverId, environmentId: input.environmentId,
             expectedRevision: input.expectedRevision, set: bindings, remove: [] };
+        if (linkedDeploy) {
+            const save = async () => {
+                expect(await prepare({ input: { ...authored, expectedRevision: environment.revision }, context: {} }))
+                    .not.toHaveProperty('errorCode');
+            };
+            const deploy = async (deploymentId: string) => {
+                const artifact = await createCredentialedAccountArtifactStore(credentials)
+                    .read(environment.contentArtifactId, { prepareRecipients: false, includeSharedAudience: false });
+                const opened = readDeploymentEnvironmentArtifactV1(environment, artifact);
+                if (!opened.ok) throw new Error(opened.error);
+                const targetLinkId = environment.runtimeTargetLinkId;
+                if (!targetLinkId) throw new Error('Expected an own-server target');
+                const signal = new AbortController().signal;
+                const installationXWingSeed = (await machineSecretGrantTestKeys(seed)).xWingSeed;
+                const admitted = await readEnvironmentSecretLaunchAdmissionForHost({ credentials, serverId, serverHttpBaseUrl,
+                    machineId: installation.machineId, installationId: installation.installationId,
+                    environmentId: environment.id, environment: { id: environment.id, content: opened.content },
+                    materialization: { kind: 'deployment', deploymentId }, actionOperationId: `operation-${deploymentId}`,
+                    targetLinkId, context: {}, signal });
+                try {
+                    const launch = await prepareEnvironmentSecretBindingsForLaunch({ ...admitted,
+                        environmentId: environment.id, machineId: installation.machineId, installationId: installation.installationId,
+                        installationXWingSeed, phase: 'runtime', bindings: opened.content.bindings });
+                    try {
+                        expect(launch.env.OTHER_SECRET).toBe('other-prepared-value');
+                        return launch.env.SECRET;
+                    } finally { launch.dispose(); }
+                } finally { await admitted.release?.(); }
+            };
+            await save();
+            expect(await deploy('first')).toBe('one');
+            vaultValue = 'two';
+            expect(await deploy('second')).toBe('one');
+            expect(await prepare({ input: { ...authored, expectedRevision: environment.revision,
+                set: [{ purpose: 'variable', name: 'OTHER', phase: 'runtime', source: { kind: 'value', value: 'other' } }] }, context: {} }))
+                .not.toHaveProperty('errorCode');
+            expect(nativeVaultReads).toBe(1);
+            await save();
+            expect(await deploy('after-resave'), 'saving the same linked Saved Secret reads the changed vault value').toBe('two');
+            expect(nativeVaultReads).toBe(2);
+            expect(grants).toContainEqual(otherGrant);
+            vaultUnavailable = true;
+            const beforeFailure = { grants, writes: writes.length, artifacts: artifactWrites.length };
+            expect(await prepare({ input: { ...authored, expectedRevision: environment.revision }, context: {} })).toMatchObject({
+                ok: false, errorCode: 'secret_missing', failureCause: { phase: 'secrets.vault_read', errorCode: 'source_unavailable' },
+            });
+            expect({ grants, writes: writes.length, artifacts: artifactWrites.length }).toEqual(beforeFailure);
+            expect(await deploy('after-refused-save')).toBe('two');
+            expect(nativeVaultReads).toBe(3);
+            return;
+        }
         if (readAccessChild && managedDataLink) {
             const parent = readSetupParent!;
             const child = { action: 'deployments.bindings.set' as const, role: 'database.readAccess.bindings', input: authored };

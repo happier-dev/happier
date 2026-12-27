@@ -22005,7 +22005,7 @@ settingsSession: {
         addSaved: "Użyj zapisanego sekretu…",
         addSavedHint: "Powiąż już zapisany",
         addSavedTitle: "Użyj zapisanego sekretu",
-        addSavedBound: ({ name }: { name: string }) => `Wiąże „${name}” z Ustawienia → Sekrety`,
+        addSavedBound: ({ name }: { name: string }) => `„${name}” · Na własnym serwerze zapisz ponownie powiązaną zmienną, aby odczytać nową wartość z sejfu, a potem wdróż aplikację.`,
         variablesEmptyBody: "Dodaj sekret lub zwykłą wartość albo wklej plik .env.",
         linkMachine: "Powiąż maszynę",
         linkTitle: ({ name }: { name: string }) => `Wybierz, gdzie działa ${name}`,
