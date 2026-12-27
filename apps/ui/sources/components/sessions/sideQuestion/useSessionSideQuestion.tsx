@@ -102,6 +102,7 @@ export type SessionSideQuestionAdmissionRefusal = SideQuestionPresentation & Rea
 /** Bare `/btw` with nothing to reopen: the surface asks for the question itself (the main draft is untouched). */
 export type SessionSideQuestionAsk = SideQuestionPresentationBase & Readonly<{
   kind: 'ask';
+  noteEdit?: () => void;
   ask: (question: string) => Promise<void>;
 }>;
 
@@ -131,9 +132,10 @@ export function useSessionSideQuestion(
     accountLifetime: ServerAccountScopeLifetime | null;
     actionExecutor: SessionComposerActionExecutor;
     machineOffline?: boolean;
+    editedAsk?: { current: StoredPresentation | null };
   }>,
 ): SessionSideQuestion | null {
-  const { sessionId, accountLifetime, actionExecutor } = params;
+  const { sessionId, accountLifetime, actionExecutor, editedAsk } = params;
   const scope = accountLifetime?.isCurrent() ? accountLifetime.scope : null;
   const state = useSessionSideQuestionState(sessionId, scope);
   const refusal = state.presentation === 'dismissed' ? undefined : state.refusal;
@@ -187,6 +189,10 @@ export function useSessionSideQuestion(
     const current = latest.current.scope;
     return current ? { scope: current, sessionId } : null;
   }, [sessionId]);
+  const noteEdit = React.useCallback(() => {
+    const current = target();
+    if (current && editedAsk) editedAsk.current = readSessionSideQuestionState(current);
+  }, [editedAsk, target]);
 
   // A new answer that lands while the chip is collapsed stays marked until it is opened.
   const phase = status.phase;
@@ -427,7 +433,7 @@ export function useSessionSideQuestion(
             promote,
           }
         : asking
-        ? { kind: 'ask', open, openOrigin: 'field', setOpen, dismiss, registerCollapseMotion, ask }
+        ? { kind: 'ask', open, openOrigin: 'field', setOpen, dismiss, registerCollapseMotion, ask, noteEdit }
         : null,
     [
       addToMessage,
@@ -435,6 +441,7 @@ export function useSessionSideQuestion(
       askAgain,
       asking,
       dismiss,
+      noteEdit,
       open,
       promote,
       registerCollapseMotion,

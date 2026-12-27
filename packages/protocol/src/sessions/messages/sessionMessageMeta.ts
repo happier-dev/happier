@@ -21,6 +21,7 @@ import {
 import { VendorPluginMentionV1Schema } from '../../runtime/input/vendorPluginMentionV1.js';
 import { SkillMentionV1Schema } from '../../runtime/input/skillMentionV1.js';
 import { ExecutionRunInputTurnV1Schema, ExecutionRunRefusedToolSchema } from '../../execution/runs/responseSchemas.js';
+import { SIDE_QUESTION_TRANSCRIPT_META_KEY, SideQuestionTranscriptRefV1Schema } from '../../execution/runs/runPrimitives.js';
 import { SessionFollowRuleSourceEvidenceV1Schema } from '../follow/sessionFollowRuleOccurrenceV1.js';
 import { SessionForkVisualOriginV1Schema } from '../board/forkVisualCopies.js';
 import { SESSION_REACTION_WAKE_META_KEY_V1, SessionReactionWakeMetaV1Schema } from './sessionReactionWakeV1.js';
@@ -169,6 +170,7 @@ export function createSessionMessageMetaSchema(zod: typeof z) {
       // The sender's own name for commits in somebody else's Session, sealed to the computer that runs it.
       sealedGitIdentityV1: z.catch(z.optional(z.string()), undefined),
       [SESSION_REACTION_WAKE_META_KEY_V1]: zod.catch(zod.optional(SessionReactionWakeMetaV1Schema), undefined),
+      [SIDE_QUESTION_TRANSCRIPT_META_KEY]: zod.catch(zod.optional(SideQuestionTranscriptRefV1Schema), undefined),
       forkVisualOriginV1: z.catch(z.optional(SessionForkVisualOriginV1Schema), undefined),
       [SESSION_MESSAGE_PROVENANCE_META_KEY]: z.optional(SessionMessageProvenanceSchema),
       [SESSION_INPUT_REQUEST_META_KEY]: z.optional(SessionInputRequestSchema),

@@ -4,6 +4,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { SIDE_QUESTION_START_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 
 import { openSessionSideQuestionFromComposer, startSessionSideQuestion } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions';
+import type { SessionSideQuestionPresentation } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionUiState';
 
 import type { SessionComposerSendResolution } from './resolveSessionComposerSend';
 import type { ExecutionRunLauncherDraftSeed } from '@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft';
@@ -102,6 +103,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
   actionExecutor: SessionComposerActionExecutor;
   previousMessage?: string | null;
   isSideQuestionRunning?: (runId: string) => boolean;
+  sideQuestionAskEdit?: Readonly<{ current: SessionSideQuestionPresentation | null }>;
 
   setMessage: (text: string) => void;
   clearDraft: () => void;
@@ -229,7 +231,9 @@ export async function executeSessionComposerResolution(args: Readonly<{
     const question = rest.trim();
     if (!question) {
       clearAcceptedComposer(args);
-      openSessionSideQuestionFromComposer(target);
+      openSessionSideQuestionFromComposer(target, args.sideQuestionAskEdit
+        ? { isCurrent: isAccountCurrent, editedAsk: args.sideQuestionAskEdit }
+        : undefined);
       return true;
     }
 

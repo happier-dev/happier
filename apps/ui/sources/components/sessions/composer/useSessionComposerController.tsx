@@ -458,6 +458,7 @@ import { useNewSessionDockBlocksComposerFocus } from '@/components/sessions/new/
 import type { SessionComposerModel } from "./sessionComposerModel";
 import { buildSideQuestionEntryBadge, buildSideQuestionStatusBadge, SIDE_QUESTION_STATUS_BADGE_KEY, useSessionSideQuestion } from "@/components/sessions/sideQuestion/useSessionSideQuestion";
 import { openSessionSideQuestionFromComposer } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions';
+import type { SessionSideQuestionPresentation } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionUiState';
 
 // The open side question mounts the Run's transcript list; a composer without one never loads it.
 const SideQuestionSurface = React.lazy(() => import("@/components/sessions/sideQuestion/SideQuestionSurface")
@@ -1426,8 +1427,9 @@ export function useSessionComposerController({
     // This device's side question (`/btw`): its chip stands beside the Session's status and opens its surface.
     // Another person's Session is answered on a computer of the asker, so its own computer says nothing here.
     const answersOnSessionMachine = isSessionAccessOwner(session.access, session.accessLevel);
+    const editedSideQuestionAsk = React.useRef<SessionSideQuestionPresentation | null>(null);
     const sideQuestion = useSessionSideQuestion({
-        sessionId, accountLifetime: sessionAccountLifetime, actionExecutor,
+        sessionId, accountLifetime: sessionAccountLifetime, actionExecutor, editedAsk: editedSideQuestionAsk,
         machineOffline: answersOnSessionMachine && machineReachability === 'unreachable',
     });
     const sideQuestionRefusalMachineId = sideQuestion?.kind === 'refused' && answersOnSessionMachine
@@ -9779,6 +9781,7 @@ export function useSessionComposerController({
                             permissionMode,
                             actionExecutor,
                             previousMessage,
+                            sideQuestionAskEdit: externalTranscriptAuthority.kind === 'live_agent' ? undefined : editedSideQuestionAsk,
                             isSideQuestionRunning: (runId) => {
                                 const current = sideQuestionRef.current;
                                 return current?.kind !== 'run' || current.run.runId !== runId || current.status.dismissStops;

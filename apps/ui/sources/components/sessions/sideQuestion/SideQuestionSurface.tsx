@@ -245,7 +245,10 @@ function SideQuestionAskBody({ sideQuestion, frame }: Readonly<{
           <FieldTextInput
             testID="session-side-question-ask-input"
             value={question}
-            onChangeText={setQuestion}
+            onChangeText={(text) => {
+              sideQuestion.noteEdit?.();
+              setQuestion(text);
+            }}
             accessibilityLabel={t('sideQuestion.accessibilityName')}
             placeholder={t('sideQuestion.askPlaceholder')}
             autoFocus
