@@ -19,6 +19,7 @@ import { createPrivateLabelActionOpener, createPrivateLabelActionPreparer } from
 import { openTeamCredentialShareRecord } from '@/sync/ops/teams/teamCredentialShareRecord';
 import { openItemShareRecord } from '@/sync/ops/teams/shareRecordTransport';
 import { openMachinePoolActionOutputV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
+import type { MachinePoolCreateInputV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { MACHINE_REACHABILITY_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
 import { createMachinePoolPrivateLabelClientForAccount, openMachinePoolPrivateViewV1 } from '@/sync/ops/machinePoolPrivateLabelProjection';
@@ -409,7 +410,7 @@ import { executeSessionMessagePinsAction } from './sessionMessagePinsAction';
 import { invokeNextPendingRequest } from '@/activity/source/pendingNavigationRuntime';
 import { executeApiTokenAction, type ApiTokenActionTransport } from './apiTokenActionTransport';
 import { createMachinePoolActionClient, MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
-import { MACHINE_POOL_RESOLVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
+import { MACHINE_POOL_CREATE_ACTION_ID_V1, MACHINE_POOL_RESOLVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
 import { readMachinePoolBusyMachineIds } from '@/sync/domains/machines/resources/readMachinePoolBusyMachineIds';
 import { createMachinePresetActionClient, MachinePresetActionError } from '@/sync/api/machines/managedMachinePresets';
 import { MANAGED_GET_ACTION_ID_V1, MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -969,6 +970,7 @@ function deferActionPort<T>(create: () => T): () => T {
   /** A sent message whose answer this call now waits for. */
   onSessionReplyAwaited?: (signal?: AbortSignal) => void;
   trackSessionMessageSend?: (address: SessionAddress, account: LazyActionAccountContext['accountOnlyLifetime']) => (result: unknown) => void;
+  onMachinePoolCreatePrepared?: (input: MachinePoolCreateInputV1, lifetime: LazyActionAccountContext['accountOnlyLifetime']) => void;
   /** Exact mounted invocation whose intent must remain live through shared approval. */
   hostActionApprovalLifetime?: Extract<NonNullable<ActionExecutorDeps['hostActionApprovalLifetime']>, { actionId: ActionId }>;
   /** Exact mounted view command target; policy and raw terminal remain canonical. */
@@ -5483,6 +5485,9 @@ function deferActionPort<T>(create: () => T): () => T {
             && snapshot.status === 'ready' && snapshot.features.capabilities.machines.poolSessionPlacement?.protocolVersions.includes(1)) {
           const busyMachineIds = readMachinePoolBusyMachineIds(accountContext.serverId, accountContext.accountId, input.poolId);
           if (busyMachineIds.length > 0) input = { ...input, busyMachineIds };
+        }
+        if (args.actionId === MACHINE_POOL_CREATE_ACTION_ID_V1) {
+          opts?.onMachinePoolCreatePrepared?.(input as MachinePoolCreateInputV1, accountContext.accountOnlyLifetime);
         }
         const wire = await createMachinePoolActionClient({ request: accountContext.request }).execute(args.actionId, input, {
           serverId: accountContext.serverId, ...(args.signal ? { signal: args.signal } : {}),

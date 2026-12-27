@@ -30,7 +30,7 @@ import { useServerCredentialAccountScopeBinding, useServerCredentialAccountScope
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { resolveMachinePickerPresence } from '@/sync/domains/machines/identity/resolveMachinePickerPresence';
-import { createMachinePool, deleteMachinePool, getMachinePoolMemberEligibility, MachinePoolActionApprovalPendingError, updateMachinePool } from '@/sync/ops/machinePools';
+import { createMachinePool, deleteMachinePool, getMachinePoolMemberEligibility, MachinePoolActionApprovalPendingError, updateMachinePool, type MachinePoolCreateOperation } from '@/sync/ops/machinePools';
 import { useMachinePoolProjections, type MachinePoolProjection } from '@/sync/engine/machines/useMachinePoolProjections';
 import { MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
 import { randomUUID } from '@/platform/randomUUID';
@@ -175,7 +175,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                 ? (poolProjection.ready || poolProjection.pools.length > 0 ? poolProjection.pools : null)
                 : (poolProjection.pools.length > 0 ? poolProjection.pools : null);
     const existing = pools?.find((item) => item.pool.id === props.poolId) ?? null;
-    const createIdRef = React.useRef(isNew ? randomUUID() : '');
+    const createOperation = React.useRef<MachinePoolCreateOperation>({ poolId: isNew ? randomUUID() : '' });
     const [draft, setDraft] = React.useState<Draft>(() => draftFromView(existing));
     // The saved values the draft is compared with: Save waits for a change, Create for a name.
     const [baseline, setBaseline] = React.useState<Draft>(() => draftFromView(existing));
@@ -576,11 +576,11 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
         pendingDeleteFocusTargetRef.current = null;
         setSaving(true); setError(null); setApprovalId(null); setInvalidMemberIds(new Set()); setConflict(undefined);
         try {
-            if (isNew) await createMachinePool(props.serverId, { poolId: createIdRef.current, name: draft.name, description: draft.description || null, audience: draft.audience, routing: draft.routing, members });
+            if (isNew) await createMachinePool(props.serverId, { name: draft.name, description: draft.description || null, audience: draft.audience, routing: draft.routing, members }, createOperation.current);
             else await updateMachinePool(props.serverId, { poolId: props.poolId!, expectedRevision: loadedRevisionRef.current ?? existing?.pool.revision ?? 0, name: draft.name, description: draft.description || null, audience: draft.audience, routing: draft.routing, members });
             if (starts.length > 0 && binding?.isCurrent()) {
                 // The Pool is saved: the page doesn't wait, and only a refused start speaks up. Each computer shows its own progress.
-                void startKeepReadyComputers(props.poolId ?? createIdRef.current, starts, binding).catch(() => 'action_failed').then(code => {
+                void startKeepReadyComputers(props.poolId ?? createOperation.current.poolId, starts, binding).catch(() => 'action_failed').then(code => {
                     if (code) Modal.alert(t('machinePools.keepReadyStartFailed'), describeManagedCreationFailureCode({ code }));
                 });
             }

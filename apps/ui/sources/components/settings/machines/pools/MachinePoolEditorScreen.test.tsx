@@ -825,7 +825,42 @@ describe('MachinePoolEditorScreen', () => {
         expect(boundaries.back).not.toHaveBeenCalled();
     });
 
-    it('reuses the author-minted pool ID when a create response is lost and the user retries', async () => {
+    it('prepares a changed draft after a lost create response', async () => {
+        const { MachinePoolActionError } = await import('@/sync/api/machines/machinePoolActions');
+        let committed: Record<string, unknown> | undefined;
+        boundaries.create.mockImplementation(async (_serverId, input) => {
+            if (!committed) {
+                committed = input;
+                throw new Error('response_lost');
+            }
+            if (JSON.stringify(input) !== JSON.stringify(committed)) {
+                throw new MachinePoolActionError(409, { code: 'pool_changed' });
+            }
+            return poolView(0);
+        });
+        const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+        const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} />);
+        await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Development'));
+
+        await screen.pressByTestIdAsync('settings.machinePools.editor.save');
+        await vi.waitFor(() => expect(boundaries.create).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(screen.findByTestId('settings.machinePools.editor.save')?.props.disabled).toBe(false));
+        expect(boundaries.back).not.toHaveBeenCalled();
+
+        const censusRequests = () => boundaries.request.mock.calls.filter(([url]) =>
+            new URL(url).pathname === '/v1/account/private-labels/recipient-census');
+        expect(censusRequests()).toHaveLength(1);
+        await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Changed'));
+        await screen.pressByTestIdAsync('settings.machinePools.editor.save');
+        await vi.waitFor(() => expect(boundaries.create).toHaveBeenCalledTimes(2));
+        expect(censusRequests()).toHaveLength(2);
+        expect(boundaries.create.mock.calls[1]?.[1]).toMatchObject({
+            poolId: committed?.poolId,
+            name: { content: { t: 'plain', v: 'Changed' } },
+        });
+    });
+
+    it('uses the same prepared definition on an unchanged retry after the create response is lost', async () => {
         boundaries.create.mockRejectedValueOnce(new Error('response_lost')).mockResolvedValueOnce(poolView(0));
         const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
         const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} />);
@@ -833,12 +868,15 @@ describe('MachinePoolEditorScreen', () => {
 
         await screen.pressByTestIdAsync('settings.machinePools.editor.save');
         await vi.waitFor(() => expect(boundaries.create).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(screen.findByTestId('settings.machinePools.editor.save')?.props.disabled).toBe(false));
         expect(boundaries.back).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync('settings.machinePools.editor.save');
         await vi.waitFor(() => expect(boundaries.create).toHaveBeenCalledTimes(2));
 
-        expect(boundaries.create.mock.calls[0]?.[1].poolId).toBe('00000000-0000-4000-8000-000000000001');
-        expect(boundaries.create.mock.calls[1]?.[1].poolId).toBe(boundaries.create.mock.calls[0]?.[1].poolId);
+        expect(boundaries.create.mock.calls[1]?.[1]).toEqual(boundaries.create.mock.calls[0]?.[1]);
+        expect(boundaries.request.mock.calls.filter(([url]) =>
+            new URL(url).pathname === '/v1/account/private-labels/recipient-census')).toHaveLength(1);
+        await vi.waitFor(() => expect(boundaries.back.mock.calls.length + boundaries.replace.mock.calls.length).toBeGreaterThan(0));
     });
 
     it('keeps the loaded CAS revision and serializes tiers contiguously after a fresher store projection arrives', async () => {
