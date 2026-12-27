@@ -1,5 +1,6 @@
 import { DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { DeploymentReceiptGetResultV1Schema } from '../../deployments/deploymentActionsV1.js';
+import { ScmLogListResponseSchema } from '../../scm/index.js';
 import { ScmPullRequestGetResponseSchema } from '../../scm/pullRequests.js';
 import type { TodoLinkedEvidenceReaderV1 } from '../../todos/todoLinkedTaskV1.js';
 import type { ActionId } from '../actionIds.js';
@@ -18,7 +19,7 @@ function unwrap(result: ActionExecuteResult): unknown {
 }
 
 export function createTodoLinkedEvidenceReaderV1(
-  execute: (actionId: ActionId, input: unknown) => Promise<ActionExecuteResult>,
+  execute: (actionId: ActionId, input: unknown, sessionId?: string) => Promise<ActionExecuteResult>,
 ): TodoLinkedEvidenceReaderV1 {
   return {
     async readPullRequest({ sessionId, prRef }) {
@@ -40,6 +41,16 @@ export function createTodoLinkedEvidenceReaderV1(
       if (operation !== 'deploy' || (state !== 'succeeded' && state !== 'failed')
         || source?.kind !== 'repository' || sourceLabel?.kind !== 'repository') return null;
       return { deploymentId: id, environmentId, projectSourceId: source.projectSourceId, state, sha: sourceLabel.sha };
+    },
+    async readCommitRange({ sessionId, baseOid, headOid }) {
+      const output = await execute('scm.log.list', {
+        revisionRange: { kind: 'revisionRange', baseOid, headOid }, limit: 1,
+      }, sessionId);
+      if (!output.ok) return undefined;
+      const parsed = ScmLogListResponseSchema.safeParse(output.result);
+      const range = parsed.success && parsed.data.success ? parsed.data.revisionRange : undefined;
+      if (!range?.historyComplete || range.baseOid !== baseOid || range.headOid !== headOid) return undefined;
+      return range.graphRelation === 'equal' ? undefined : range.graphRelation;
     },
   };
 }

@@ -94,6 +94,9 @@ export const settleIncidentsResultSchema = defineProtocolObject({
     incidents: defineProtocolArray(defineProtocolObject({ taskId: text, sentryIssueId: text,
         prRef: defineProtocolObject({ url: text }, { policy: 'closed' }),
     }, { policy: 'closed' })),
+    unsettled: defineProtocolArray(defineProtocolObject({
+        taskId: text, reason: defineProtocolLiteral('task_deployment_mismatch'),
+    }, { policy: 'closed' })).optional(),
 }, { policy: 'closed' });
 
 export const publishComparisonInputSchema = defineProtocolObject({ serverId: text, environmentId: text,

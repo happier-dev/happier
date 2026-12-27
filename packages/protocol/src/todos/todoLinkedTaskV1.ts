@@ -7,6 +7,7 @@ export type TodoLinkedEvidenceReaderV1 = Readonly<{
     Pick<ScmPullRequestSummary, 'url' | 'state' | 'headBranch' | 'mergeCommitSha'> | null>;
   readDeployment(input: Readonly<{ serverId: string; environmentId: string; deploymentId: string }>): Promise<
     Readonly<{ deploymentId: string; environmentId: string; projectSourceId: string; state: 'succeeded' | 'failed'; sha: string }> | null>;
+  readCommitRange(input: Readonly<{ sessionId: string; baseOid: string; headOid: string }>): Promise<'forward' | 'diverged' | undefined>;
 }>;
 type LinkedMutation = Extract<TodoClaimMutationV1, { kind: 'merge' | 'deployment' }>;
 
@@ -60,7 +61,12 @@ export async function settleTodoLinkedWorkV1(input: Readonly<{
   if (!deployment) return { ok: false as const, reason: 'task_deployment_unavailable' };
   const outcome = deployment.state === 'succeeded' && claim.comparison !== 'regression' ? 'completed' : 'unstarted';
   if (deployment.deploymentId !== claim.deploymentId || deployment.environmentId !== handoff.deployTo.environmentId
-    || deployment.projectSourceId !== handoff.deployTo.projectSourceId || deployment.sha !== mergeCommitSha || state !== outcome) {
+    || deployment.projectSourceId !== handoff.deployTo.projectSourceId || state !== outcome) {
+    return { ok: false as const, reason: 'task_deployment_mismatch' };
+  }
+  if (deployment.sha !== mergeCommitSha && await evidence?.readCommitRange({
+    sessionId: handoff.attempt.sessionId, baseOid: mergeCommitSha, headOid: deployment.sha,
+  }) !== 'forward') {
     return { ok: false as const, reason: 'task_deployment_mismatch' };
   }
   return { ok: true as const, todo: { ...transitionTodoItemV1(todo, outcome, now), handoff: {

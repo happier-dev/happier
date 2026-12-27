@@ -96,16 +96,20 @@ export const telemetryRegressionActions = {
             });
             // Wait for the whole admitted wave before returning a refusal and retiring its Action context.
             const settled = await Promise.allSettled(transitions.map(transition => transition.result));
+            const unsettled: { taskId: string; reason: 'task_deployment_mismatch' }[] = [];
             const incidents = settled.flatMap((outcome, index) => {
                 if (outcome.status === 'rejected') throw outcome.reason;
                 const result = outcome.value;
                 if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
                 if (result.status === 'applied') return [transitions[index]!.incident];
-                if (result.status === 'refused'
-                    && (result.reason === 'task_pr_not_merged' || result.reason === 'task_deployment_mismatch')) return [];
+                if (result.status === 'refused' && result.reason === 'task_pr_not_merged') return [];
+                if (result.status === 'refused' && result.reason === 'task_deployment_mismatch') {
+                    unsettled.push({ taskId: transitions[index]!.incident.taskId, reason: result.reason });
+                    return [];
+                }
                 throw new PluginError({ code: 'reason' in result ? result.reason : 'task_storage_unavailable' });
             });
-            return { incidents };
+            return { incidents, ...(unsettled.length ? { unsettled } : {}) };
         },
     },
     [databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1)]: {

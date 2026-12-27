@@ -100,7 +100,8 @@ describe('retained regression Actions', () => {
                 await expect(result).rejects.toMatchObject({ code: 'task_version_conflict' });
             } else {
                 await expect(result).resolves.toEqual({ incidents: outcome === 'matched'
-                    ? [{ taskId: 'incident', sentryIssueId: 'sentry-53', prRef }] : [] });
+                    ? [{ taskId: 'incident', sentryIssueId: 'sentry-53', prRef }] : [],
+                    ...(outcome === 'other deployment' ? { unsettled: [{ taskId: 'incident', reason: 'task_deployment_mismatch' }] } : {}) });
             }
         } finally { await host.dispose(); }
     });

@@ -9336,8 +9336,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             openRecord: itemKind => openItemShareRecord(actionId, itemKind, ctx),
             callHome: shares => internalTaskAction({ actionId, input: parsed.data, context: ctx, ...(shares ? { shares } : {}),
               ...(sessionId ? { claimant: { sessionId, ...(runId === undefined ? {} : { runId }) } } : {}),
-              linkedEvidence: createTodoLinkedEvidenceReaderV1((childId, childInput) =>
-                executeHostChild(childId, childInput, ordinaryChildContext(ctx))),
+              linkedEvidence: createTodoLinkedEvidenceReaderV1((childId, childInput, sourceSessionId) => {
+                const childContext = ordinaryChildContext(ctx);
+                return executeHostChild(childId, childInput, sourceSessionId ? {
+                  ...childContext, defaultSessionId: sourceSessionId, defaultSessionMachineId: undefined,
+                  externalActionTarget: { kind: 'session', sessionId: sourceSessionId },
+                } : childContext);
+              }),
               ...(ctx.signal ? { signal: ctx.signal } : {}) }) });
           if ('ok' in result) return result;
           if (result.status === 'refused' && (result.reason === 'task_version_conflict'

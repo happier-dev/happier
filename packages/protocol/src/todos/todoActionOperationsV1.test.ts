@@ -320,6 +320,24 @@ describe('Internal Task Action revisions', () => {
     },
   );
 
+  it('settles the earlier merge when the only deployment contains both merges', async () => {
+    const handoff = linkedTaskFixture();
+    const deployTo = { environmentId: 'production', projectSourceId: 'service-source' };
+    const deploymentSha = 'b'.repeat(40);
+    await expect(handoff.transition(1, 'ready_for_review', { kind: 'result', finish: {
+      kind: 'leave_in_review', prRef: handoff.prRef, sentryIssueId: '123', deployTo,
+    } })).resolves.toMatchObject({ status: 'applied' });
+    handoff.pr = { ...handoff.pr, state: 'merged', mergeCommitSha: handoff.sha };
+    handoff.deployment = { ...deployTo, deploymentId: 'deploy-b', state: 'succeeded', sha: deploymentSha };
+    handoff.readCommitRange = async ({ sessionId, baseOid, headOid }) =>
+      sessionId === handoff.attempt.sessionId && baseOid === handoff.sha && headOid === deploymentSha ? 'forward' : undefined;
+
+    await expect(handoff.transition(2, 'completed', { kind: 'deployment', deploymentId: 'deploy-b', comparison: 'clean' }))
+      .resolves.toMatchObject({ status: 'applied', todo: { state: 'completed', handoff: {
+        mergeCommitSha: handoff.sha, deploymentId: 'deploy-b',
+      } } });
+  });
+
   it('reopens the linked incident when a successful deployment regresses and preserves the Task CAS', async () => {
     const handoff = linkedTaskFixture();
     const deployTo = { environmentId: 'production', projectSourceId: 'service-source' };
@@ -389,13 +407,15 @@ function linkedTaskFixture() {
   const evidence = {
     pr: { ...prRef, state: 'open', headBranch: 'worker/fix' } as { url: string; state: 'open' | 'merged'; headBranch: string; mergeCommitSha?: string },
     prAvailable: true,
+    readCommitRange: async (_input: { sessionId: string; baseOid: string; headOid: string }):
+      Promise<'forward' | 'diverged' | undefined> => undefined,
     deployment: null as null | { deploymentId: string; environmentId: string; projectSourceId: string; state: 'succeeded' | 'failed'; sha: string },
   };
   return Object.assign(evidence, {
     attempt, prRef, sha: '9'.repeat(40), current: () => ({ version, todo }),
     transition(expectedVersion: number, state: string, claim: unknown, claimant = attempt) {
       const linkedEvidence = { readPullRequest: async ({ sessionId }: { sessionId: string }) => evidence.prAvailable && sessionId === attempt.sessionId ? evidence.pr : null,
-        readDeployment: async () => evidence.deployment };
+        readDeployment: async () => evidence.deployment, readCommitRange: evidence.readCommitRange };
       const invocation = { scope: { serverId: 'home', accountId: 'account' }, port,
         requireCurrent() {}, createId: () => 'task', claimant, linkedEvidence };
       return executeInternalTaskAction({ ...invocation, actionId: 'tasks.internal.transition', input: { taskId: 'task', expectedVersion, state, claim } });
