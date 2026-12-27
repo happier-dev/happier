@@ -12,7 +12,7 @@ import { withWebLatencyProducerTrace } from "@/utils/webLatencyTrace";
 import { armDeadlineTimer } from "@happier-dev/protocol/common/deadlineTimer";
 
 import { rejoinAutomationOccurrenceInsertRace } from "./automationOccurrencePersistence";
-import { admitDueAutomationScheduleTriggersTx } from "./automationRunQueueService";
+import { admitDueAutomationScheduleTriggersTx, holdsScheduleCursorForOpenOccurrence } from "./automationRunQueueService";
 import { AUTOMATION_RUN_RELEASED_STATES } from "./automationTypes";
 import { subscribeAutomationScheduleWake } from "./automationScheduleWake";
 import { resolveAutomationPresetPoolSelections } from './automationPresetPoolSelection';
@@ -123,7 +123,7 @@ async function findEligibleScheduleTriggerPage(params: Readonly<{
             const policy = decodeScheduleTriggerPolicyEnvelopeV1(candidate.schedulePolicyEnvelope);
             // Authored check policies must reach canonical admission so
             // overlapping due ticks record terminal skipped history and advance nextRunAt.
-            return policy.overlapPolicy !== undefined;
+            return !holdsScheduleCursorForOpenOccurrence(null, policy.overlapPolicy);
         }),
         continuationCursor: candidates.length === take
             && last?.nextRunAt

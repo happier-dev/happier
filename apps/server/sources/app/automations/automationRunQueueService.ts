@@ -41,6 +41,13 @@ function hasOneOpenScheduleOccurrence(scopeSessionId: string | null): boolean {
     return scopeSessionId === null;
 }
 
+export function holdsScheduleCursorForOpenOccurrence(
+    scopeSessionId: string | null,
+    overlapPolicy: ReturnType<typeof decodeScheduleTriggerPolicyEnvelopeV1>["overlapPolicy"],
+): boolean {
+    return hasOneOpenScheduleOccurrence(scopeSessionId) && overlapPolicy === undefined;
+}
+
 const isEnabledSchedule = (trigger: AutomationListItem["triggers"][number]) =>
     trigger.kind === "schedule" && trigger.enabled && trigger.deletedAt === null;
 
@@ -113,10 +120,12 @@ export async function loadAutomationScheduleHolds(
     }
     const candidates = new Map<string, string>();
     for (const automation of automations) {
-        if (byAutomation.has(automation.id) || !automation.enabled || !hasOneOpenScheduleOccurrence(automation.scopeSessionId)) continue;
+        if (byAutomation.has(automation.id) || !automation.enabled) continue;
         for (const trigger of automation.triggers) {
-            if (trigger.kind === "schedule" && trigger.enabled && trigger.deletedAt === null
-                && (trigger.scheduleKind === "cron" || trigger.scheduleKind === "interval") && trigger.nextRunAt !== null) {
+            if (isEnabledSchedule(trigger) && (trigger.scheduleKind === "cron" || trigger.scheduleKind === "interval")
+                && trigger.nextRunAt !== null
+                && holdsScheduleCursorForOpenOccurrence(automation.scopeSessionId,
+                    decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope).overlapPolicy)) {
                 candidates.set(trigger.id, automation.id);
             }
         }
@@ -433,8 +442,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                     queueTriggerCursorAdvance(item.trigger, result.run);
                 } else if (
                     item.trigger.scheduleKind === "once"
-                    || !item.oneOpen
-                    || item.overlapPolicy !== undefined
+                    || !holdsScheduleCursorForOpenOccurrence(item.trigger.automation.scopeSessionId, item.overlapPolicy)
                     || isReleasedAutomationRunState(result.run.state)
                 ) {
                     if (

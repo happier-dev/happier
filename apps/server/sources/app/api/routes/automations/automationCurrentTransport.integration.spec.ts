@@ -415,12 +415,16 @@ describe("Automation current transport and retained 0.2 data", () => {
             accountId: account.id, name: "Scheduled Workflow", enabled: true,
             templateVersion: 1, templateCiphertext: workflowRecipe("detached_run"),
             assignments: { create: { machineId: machine.id, enabled: true } },
-            triggers: { create: [schedule, schedule, schedule] },
+            triggers: { create: [schedule, schedule, schedule, {
+                ...schedule, nextRunAt: new Date(dueAt.getTime() - 60_000),
+                schedulePolicyEnvelope: JSON.stringify({ v: 1, overlapPolicy: "allow_concurrent" }),
+            }] },
         }, include: { triggers: true } });
-        const [trigger, privateTrigger, unheldTrigger] = automation.triggers;
+        const [trigger, privateTrigger, unheldTrigger, concurrentTrigger] = automation.triggers;
         const admit = async (candidate: typeof trigger) => {
             const result = await inTx(tx => admitDueAutomationScheduleTriggerTx({
-                tx, triggerId: candidate.id, expectedRevision: candidate.revision, expectedNextRunAt: dueAt, now: dueAt,
+                tx, triggerId: candidate.id, expectedRevision: candidate.revision,
+                expectedNextRunAt: candidate.nextRunAt!, now: candidate.nextRunAt!,
             }));
             if (result?.kind !== "admitted") throw new Error("Fixture schedule did not admit");
             return result.run.id;
@@ -458,6 +462,9 @@ describe("Automation current transport and retained 0.2 data", () => {
             expect(await readSet()).not.toHaveProperty("scheduleHolds");
             const runId = await admit(trigger);
             const privateRunId = await admit(privateTrigger);
+            await admit(concurrentTrigger);
+            // Set the second tick overdue while the previous occurrence remains open.
+            await db.automationTrigger.update({ where: { id: concurrentTrigger.id }, data: { nextRunAt: dueAt } });
             const occurrenceChanges = await db.accountChange.findMany({
                 where: { accountId: account.id, kind: "automation", entityId: { in: [runId, privateRunId].map(id =>
                     buildAutomationRunSummaryChangeEntityIdV1(automation.id, id)) } },
@@ -484,11 +491,19 @@ describe("Automation current transport and retained 0.2 data", () => {
                 ]));
                 expect(set.scheduleHolds).toHaveLength(2);
                 expect(JSON.stringify(set)).not.toContain(privateRunId);
-                expect(set.missedSchedules?.map(item => item.triggerId)).toEqual([unheldTrigger.id]);
+                expect(set.missedSchedules?.map(item => item.triggerId).sort())
+                    .toEqual([unheldTrigger.id, concurrentTrigger.id].sort());
                 expect(holderReads).toBe(1);
+                const detail = await app.inject({ method: "GET", url: `/v3/automations/${automation.id}`, headers });
+                expect(detail.statusCode).toBe(200);
+                expect(AutomationDefinitionDetailSchema.parse(detail.json()).scheduleHolds?.map(item => item.triggerId).sort())
+                    .toEqual([trigger.id, privateTrigger.id].sort());
             } finally {
                 stopObserving();
             }
+            const next = await db.automationTrigger.findUniqueOrThrow({ where: { id: concurrentTrigger.id } });
+            await admit(next);
+            expect(await db.automationRun.count({ where: { triggerId: concurrentTrigger.id, state: "queued" } })).toBe(2);
             const running = await db.automationRun.update({ where: { id: runId },
                 data: { claimedByMachineId: machine.id, leaseExpiresAt: dueAt } });
             const readOccurrences = async () => {
