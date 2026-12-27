@@ -862,7 +862,8 @@ function DiscussionAgentMenu(
     serverId: props.sessionId ? props.serverId : null,
     sessionId: props.sessionId ?? '',
   });
-  const { muted } = props;
+  // Not read yet shows Mute: muting twice changes nothing.
+  const muted = props.muted ?? false;
   const changeMute = React.useCallback(function change(next: boolean) {
     const sessionId = props.sessionId;
     if (!sessionId) return;
@@ -906,7 +907,7 @@ function DiscussionAgentMenu(
             category,
           }]
         : []),
-      ...(props.sessionId && muted !== null
+      ...(props.sessionId
         ? [{
             id: MUTE_ID,
             testID: `${props.testID}:mute`,
@@ -983,7 +984,7 @@ function DiscussionAgentMenu(
           return;
         }
         if (id === MUTE_ID) {
-          if (muted !== null) changeMute(!muted);
+          changeMute(!muted);
           return;
         }
         if (!management) return;
