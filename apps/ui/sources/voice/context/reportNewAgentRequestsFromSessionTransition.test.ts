@@ -1,10 +1,13 @@
-import { afterEach, expect, it } from 'vitest';
+import 'fake-indexeddb/auto';
+import { DELIVERY_MUTE_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
+import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { installDisconnectedServerSocketBoundary, settleInitialHomeReadsForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { afterEach, expect, it, vi } from 'vitest';
 import { readVoiceHostText } from '@/voice/session/types';
 import { SessionViewerProjectionV1Schema } from '@happier-dev/protocol/sessions/personal/viewer';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storage';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { commitExternalVoiceProviderRegistration, removeExternalVoiceProviderRegistration } from '@/voice/registry/externalVoiceProviderRegistrations';
@@ -12,17 +15,32 @@ import { getVoiceSessionAttemptStartedAt, setVoiceSessionSnapshot } from '@/voic
 import { voiceHooks } from './voiceHooks';
 import { reportNewAgentRequestsFromSessionTransition } from './reportNewAgentRequestsFromSessionTransition';
 
+vi.mock('socket.io-client', async (importOriginal) =>
+  (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal),
+);
+installDisconnectedServerSocketBoundary();
+
+let homes: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 const token = {};
-afterEach(() => {
+afterEach(async () => {
+  await homes?.dispose();
   removeExternalVoiceProviderRegistration(token);
   voiceHooks.onVoiceStopped();
   useVoiceTargetStore.getState().setVoiceLiveContextSessionAddresses([]);
   setVoiceSessionSnapshot({ adapterId: null, sessionId: null, status: 'disconnected', mode: 'idle', canStop: false });
 });
 
-it('discloses a request only for its qualified Home without the active duplicate context', () => {
-  const active = { serverId: getActiveServerSnapshot().serverId, sessionId: 'collision' };
-  const remote = { serverId: 'remote-home', sessionId: 'collision' };
+it('discloses a request only for its qualified Home without the active duplicate context', async () => {
+  homes = await serveAccountHomes({
+    homes: [
+      { key: 'remote', accountId: 'remote-account', serverUrl: 'https://voice-remote.example.test' },
+      { key: 'active', accountId: 'active-account', serverUrl: 'https://voice-active.example.test' },
+    ],
+    route: ({ path }) => path === DELIVERY_MUTE_HTTP_PATHS_V1.account ? Response.json({ scopes: [] }) : undefined,
+  });
+  await settleInitialHomeReadsForTest();
+  const active = { serverId: homes.homes.active!.id, sessionId: 'collision' };
+  const remote = { serverId: homes.homes.remote!.id, sessionId: 'collision' };
   const received: string[] = [];
   const providerId = 'test.external/voice';
   const snapshot = { adapterId: providerId, sessionId: 'voice-runtime', status: 'connected' as const, mode: 'idle' as const, canStop: true };
@@ -77,7 +95,7 @@ it('discloses a request only for its qualified Home without the active duplicate
   } } });
   expect(received).toEqual([]);
   reportNewAgentRequestsFromSessionTransition({ ...remoteSession, agentState: null }, remoteSession);
-  expect(received.join('\n')).toContain('REMOTE REQUEST SECRET');
+  await vi.waitFor(() => expect(received.join('\n')).toContain('REMOTE REQUEST SECRET'));
   expect(received.join('\n')).toContain('REMOTE TITLE');
   expect(received.join('\n')).not.toContain('ACTIVE PRIVATE TITLE');
   expect(received.join('\n')).not.toContain('ACTIVE PRIVATE MESSAGE');

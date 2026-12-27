@@ -1,21 +1,22 @@
+import 'fake-indexeddb/auto';
+import { DELIVERY_MUTE_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
+import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readVoiceHostText } from '@/voice/session/types';
 
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { settingsParse } from '@/sync/domains/settings/settings';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installDisconnectedServerSocketBoundary, settleInitialHomeReadsForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
-installDisconnectedServerSocketBoundary();
 vi.stubEnv('PUBLIC_EXPO_DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING', '1');
 
 const { storage } = await import('@/sync/domains/state/storage');
-const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { useVoiceTargetStore } = await import('@/voice/runtime/voiceTargetStore');
 const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
 const { setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
 const { voiceHooks } = await import('./voiceHooks');
 
-const address = { serverId: getActiveServerSnapshot().serverId, sessionId: 's1' };
+const address = { serverId: '', sessionId: 's1' };
 const delivered: string[] = [];
 afterAll(() => vi.unstubAllEnvs());
 
@@ -26,8 +27,21 @@ function collectConsoleOutput(calls: unknown[][]): string {
   })).join('\n');
 }
 
+vi.mock('socket.io-client', async (importOriginal) =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal),
+);
+installDisconnectedServerSocketBoundary();
+
+let homes: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
+
 describe('voiceHooks debug diagnostics', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    homes = await serveAccountHomes({
+      homes: [{ key: 'voice', accountId: 'voice-account', serverUrl: 'https://voice-diagnostics.example.test' }],
+      route: ({ path }) => path === DELIVERY_MUTE_HTTP_PATHS_V1.account ? Response.json({ scopes: [] }) : undefined,
+    });
+    address.serverId = homes.homes.voice!.id;
+    await settleInitialHomeReadsForTest();
     voiceHooks.onVoiceStopped();
     delivered.length = 0;
     const snapshot = { adapterId: 'test.diagnostics', sessionId: 'voice-control', status: 'connected' as const, mode: 'idle' as const, canStop: true };
@@ -54,17 +68,18 @@ describe('voiceHooks debug diagnostics', () => {
     useVoiceTargetStore.getState().setVoiceLiveContextSessionAddresses([address]);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await homes?.dispose();
     voiceHooks.onVoiceStopped();
     resetVoiceAdapterRegistryForTests();
     setVoiceSessionSnapshot({ adapterId: null, sessionId: null, status: 'disconnected', mode: 'idle', canStop: false });
     vi.restoreAllMocks();
   });
 
-  it('emits safe diagnostics without logging raw voice context payloads', () => {
+  it('emits safe diagnostics without logging raw voice context payloads', async () => {
     const consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const consoleDebugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
-    voiceHooks.onReady(address);
+    await voiceHooks.onReady(address);
     const output = collectConsoleOutput([...consoleLogSpy.mock.calls, ...consoleDebugSpy.mock.calls]);
     expect(delivered.join('\n')).toContain('TOP_SECRET_CONTEXT');
     expect(output).toContain('voice_contextual_update');

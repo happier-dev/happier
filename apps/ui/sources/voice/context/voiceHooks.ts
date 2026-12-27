@@ -4,6 +4,7 @@ import {
   formatUserActionRequest,
   formatPermissionRequest,
   formatReadyEvent,
+  formatReadyAnswer,
   formatWatchReport,
   formatSessionFull,
   summarizeMessagesForVoiceHuman,
@@ -11,6 +12,15 @@ import {
   summarizeAgentRequestForVoiceHuman,
 } from './contextFormatters';
 import type { Message } from "@happier-dev/session-core/messages";
+import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SessionInputEnqueueResultV1Schema, SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readAccountDeliveryMutedScopes } from '@/activity/source/accountDeliveryMutes';
+import { captureServerCredentialAccountScopeLifetime, readCurrentServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readSessionInputResultForAction } from '@/sync/api/session/sessionInputResultActions';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 import { readExecutionRunIdFromToolPayload } from '@/sync/domains/session/participants/deriveExecutionRunPollingRefreshKey';
 import { isAgentThreadTextConversationTurnMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 import { readStoredSessionMessagesForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
@@ -32,7 +42,8 @@ import { resolveVoiceInitialContext } from '@/voice/context/buildVoiceInitialCon
 import { areSessionAddressesEqual, normalizeSessionAddress, sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { buildVoiceBrief, type VoiceBriefSource } from './buildVoiceBrief';
 import { getVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleControllerStore';
-import { getVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
+import { getVoiceSessionAttemptId, getVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
 import { t } from '@/text';
 import { registerVoiceAgentRequestHook } from './voiceHooksRegistry';
@@ -58,8 +69,9 @@ const voiceAttemptAnnouncedPermissionRequests = new Set<string>();
  * inform Voice. `told` lasts until the Session gets new input: its last answer and Ready often arrive after the end.
  */
 type VoiceSessionWatch = 'watching' | 'told' | Readonly<{ runId: string }>;
-/** An answer delivered by a tool covers just the next Ready. A watch takes precedence. */
-const voiceAttemptSessionWatches = new Map<string, VoiceSessionWatch | 'answered'>();
+type OwedSessionAnswer = Readonly<{ localId: string; account: ServerAccountScopeLifetime }>;
+/** An explicit watch takes precedence over an answer owed or already delivered by a tool. */
+const voiceAttemptSessionWatches = new Map<string, VoiceSessionWatch | OwedSessionAnswer | 'answered'>();
 
 type VoiceDebugEvent =
   | 'voice_contextual_update'
@@ -94,18 +106,40 @@ function normalizeLifecycleAddress(address: SessionAddress): SessionAddress | nu
   return normalizeSessionAddress(address?.serverId, address?.sessionId);
 }
 
-function resolvePolicy(address: SessionAddress): VoiceSessionUpdatePolicy {
-  // NOTE: we deliberately avoid a session-scoped API here; global voice uses explicit target.
+async function admitSessionUpdate(address: SessionAddress): Promise<Readonly<{
+  sink: VoiceContextSink;
+  policy: VoiceSessionUpdatePolicy;
+}> | null> {
+  const sink = getVoiceContextSinkForSession(address.sessionId);
+  if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return null;
+
+  // Session settings and the Account's mute both apply to automatic delivery.
   const targetState = resolveEffectiveVoiceTargetState(address);
   const state = storage.getState();
-
-  return resolveVoiceSessionUpdatePolicy({
+  const policy = resolveVoiceSessionUpdatePolicy({
     sessionId: address.sessionId,
     sessionAddress: address,
     settings: state.settings,
     includeInVoice: readSessionIncludedInVoiceFromState(state, address),
     isCurrentAttemptTarget: areSessionAddressesEqual(targetState.primaryActionSessionAddress, address),
   });
+  if (policy.level === 'none') return null;
+
+  const attemptId = getVoiceSessionAttemptId();
+  let lifetime = readCurrentServerCredentialAccountScopeLifetime(address.serverId);
+  if (!lifetime) {
+    const resolution = await resolveServerCredentialAccountScope(address.serverId);
+    if (resolution.kind !== 'bound') return null;
+    lifetime = captureServerCredentialAccountScopeLifetime(resolution);
+  }
+  const scopes = await readAccountDeliveryMutedScopes(lifetime.scope);
+  if (!lifetime.isCurrent() || getVoiceSessionAttemptId() !== attemptId || scopes === null
+    || isFollowDeliveryMutedV1(scopes, {
+      senderSessionId: address.sessionId,
+      source: { kind: 'session', sessionId: address.sessionId },
+    })) return null;
+
+  return { sink, policy };
 }
 
 /**
@@ -227,10 +261,9 @@ function announceAssistantText(sink: VoiceContextSink, sessionId: string, update
   sink.announceAssistantText?.(sessionId, update);
 }
 
-function reportSession(sink: VoiceContextSink, address: SessionAddress) {
+function reportSession(sink: VoiceContextSink, address: SessionAddress, level: VoiceSessionUpdatePolicy['level']) {
   const key = sessionAddressKey(address);
   if (voiceAttemptShownSessionAddresses.has(key)) return;
-  const level = resolvePolicy(address).level;
   if (level !== 'summaries' && level !== 'snippets') return;
   const session = resolveVoiceContextSessionFromState(address, storage.getState());
   if (!session) return;
@@ -284,23 +317,49 @@ function tellsRunEnded(message: Message, runId: string): boolean {
 
 /** Whether a watch speaks for the Session's current work, after these new messages. */
 function isToldByWatch(address: SessionAddress, messages: readonly Message[], alreadyThere = false): boolean {
-  const key = sessionAddressKey(address);
+  const key = voiceSessionWatchKey(address);
   const watch = voiceAttemptSessionWatches.get(key);
   if ((watch === 'told' || (watch === 'answered' && !alreadyThere)) && messages.some(message => message.kind === 'user-text')) {
     voiceAttemptSessionWatches.delete(key);
     return false;
   }
   // The Session answers the end of its Run next, and the watch has that covered.
-  if (typeof watch === 'object' && messages.some(message => tellsRunEnded(message, watch.runId))) {
+  if (typeof watch === 'object' && 'runId' in watch && messages.some(message => tellsRunEnded(message, watch.runId))) {
     voiceAttemptSessionWatches.set(key, 'told');
     return true;
   }
   return watch === 'watching' || watch === 'told';
 }
 
+function voiceSessionWatchKey(address: SessionAddress): string {
+  return sessionAddressKey({ ...address, serverId: resolveServerProfileScopeIdForIdentifier(address.serverId) });
+}
+
 function consumeDeliveredSessionAnswer(key: string): boolean {
   if (voiceAttemptSessionWatches.get(key) !== 'answered') return false;
   voiceAttemptSessionWatches.delete(key);
+  return true;
+}
+
+async function reportOwedSessionAnswer(address: SessionAddress, key: string, owed: OwedSessionAnswer): Promise<boolean> {
+  if (VOICE_CONFIG.DISABLE_READY_EVENTS || !owed.account.isCurrent()
+    || !readVoicePrivacySettings(storage.getState().settings).shareRecentMessages) return false;
+  const result = await readSessionInputResultForAction({ sessionId: address.sessionId, localId: owed.localId }, owed.account.scope);
+  if (voiceAttemptSessionWatches.get(key) !== owed || !owed.account.isCurrent()) return true;
+  if (!result.ok || !('result' in result) || result.result.kind === 'pending') return false;
+  if (result.result.kind !== 'final_text') {
+    voiceAttemptSessionWatches.delete(key);
+    return false;
+  }
+
+  const sink = getVoiceContextSinkForSession(address.sessionId);
+  if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')
+    || !readVoicePrivacySettings(storage.getState().settings).shareRecentMessages) return false;
+  const prefs = getVoiceContextPrefs(address);
+  const answer = prefs.voiceShareFilePaths ? result.result.text : redactVoicePathLikeString(result.result.text);
+  voiceAttemptSessionWatches.delete(key);
+  if (sink.announceAssistantText) announceAssistantText(sink, address.sessionId, answer);
+  else reportAnnouncedSessionUpdate(sink, address.sessionId, formatReadyAnswer(address, answer, prefs));
   return true;
 }
 
@@ -316,20 +375,19 @@ function canInterruptForAssistantReply(
 }
 
 /** Where the end of a turn is said by itself; null when a watch covers it or the person's settings keep it back. */
-function admitTurnEnd(address: SessionAddress, messages?: readonly Message[]) {
+async function admitTurnEnd(address: SessionAddress, messages?: readonly Message[], isOwed?: () => boolean) {
   const toldByWatch = isToldByWatch(address, []);
+  const key = voiceSessionWatchKey(address);
   // Without an open transcript nobody sees the next input that ends `told`, so it covers this one turn.
-  if (toldByWatch && !messages?.length && voiceAttemptSessionWatches.get(sessionAddressKey(address)) === 'told') {
-    voiceAttemptSessionWatches.delete(sessionAddressKey(address));
+  if (toldByWatch && !messages?.length && voiceAttemptSessionWatches.get(key) === 'told') {
+    voiceAttemptSessionWatches.delete(key);
   }
   if (VOICE_CONFIG.DISABLE_READY_EVENTS || toldByWatch) return null;
-  const sink = getVoiceContextSinkForSession(address.sessionId);
-  if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return null;
+  const admitted = await admitSessionUpdate(address);
+  if (!admitted || isOwed?.() === false) return null;
+  const { sink, policy } = admitted;
 
-  const policy = resolvePolicy(address);
-  if (policy.level === 'none') return null;
-
-  reportSession(sink, address);
+  reportSession(sink, address, policy.level);
   const speaksReply = canInterruptForAssistantReply(address, policy, readVoicePrivacySettings(storage.getState().settings).shareRecentMessages);
   return sink.announceAssistantText && !speaksReply ? null : { sink, speaksReply };
 }
@@ -365,16 +423,16 @@ export const voiceHooks = {
     // or machine identity to a provider.
   },
 
-  onAgentRequest(addressInput: SessionAddress, requestId: string, requestKind: AgentRequestKind, toolName: string, toolArgs: any) {
+  async onAgentRequest(addressInput: SessionAddress, requestId: string, requestKind: AgentRequestKind, toolName: string, toolArgs: any) {
     const address = normalizeLifecycleAddress(addressInput);
     if (!address) return;
     if (VOICE_CONFIG.DISABLE_PERMISSION_REQUESTS) return;
     const sessionId = address.sessionId;
-    const sink = getVoiceContextSinkForSession(sessionId);
-    if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
+    const admitted = await admitSessionUpdate(address);
+    if (!admitted) return;
+    const { sink } = admitted;
     if (!readVoicePrivacySettings(storage.getState().settings).sharePermissionRequests) return;
 
-    if (resolvePolicy(address).level === 'none') return;
     if (requestKind === 'permission') {
       const announcementKey = JSON.stringify([sessionAddressKey(address), requestId]);
       if (voiceAttemptAnnouncedPermissionRequests.has(announcementKey)) return;
@@ -423,13 +481,32 @@ export const voiceHooks = {
 
   /** `null` leaves the Session to the general notices again. */
   onSessionWatch(address: SessionAddress, watch: VoiceSessionWatch | null): void {
-    if (watch) voiceAttemptSessionWatches.set(sessionAddressKey(address), watch);
-    else voiceAttemptSessionWatches.delete(sessionAddressKey(address));
+    const key = voiceSessionWatchKey(address);
+    if (watch) voiceAttemptSessionWatches.set(key, watch);
+    else voiceAttemptSessionWatches.delete(key);
+  },
+
+  trackSessionMessageSend(address: SessionAddress, account: ServerAccountScopeLifetime) {
+    const attemptId = getVoiceSessionAttemptId();
+    return (result: unknown) => {
+      if (!attemptId || attemptId !== getVoiceSessionAttemptId() || !account.isCurrent()) return;
+      const failure = ActionExecuteFailureSchema.safeParse(result).data;
+      const admission = failure?.errorCode === 'session_reply_timeout'
+        ? SessionInputEnqueueResultV1Schema.safeParse(failure.details?.admission).data
+        : SessionMessageSendResultV1Schema.safeParse(result).data;
+      if (admission?.status !== 'accepted') return;
+      const key = voiceSessionWatchKey(address);
+      const watch = voiceAttemptSessionWatches.get(key);
+      if (!watch || watch === 'answered' || (typeof watch === 'object' && 'localId' in watch)) {
+        voiceAttemptSessionWatches.set(key, { localId: admission.localId, account });
+      }
+    };
   },
 
   onSessionAnswerDelivered(address: SessionAddress): void {
-    const key = sessionAddressKey(address);
-    if (!voiceAttemptSessionWatches.has(key)) voiceAttemptSessionWatches.set(key, 'answered');
+    const key = voiceSessionWatchKey(address);
+    const watch = voiceAttemptSessionWatches.get(key);
+    if (!watch || (typeof watch === 'object' && 'localId' in watch)) voiceAttemptSessionWatches.set(key, 'answered');
   },
 
   /** Whether the Session is in the middle of a turn, as its Home last said. */
@@ -459,7 +536,7 @@ export const voiceHooks = {
   },
 
   /** `alreadyThere`: what a Session held when it opened. Voice gets it as context and announces none of it. */
-  onMessages(addressInput: SessionAddress, messages: Message[], { alreadyThere = false }: Readonly<{ alreadyThere?: boolean }> = {}) {
+  async onMessages(addressInput: SessionAddress, messages: Message[], { alreadyThere = false }: Readonly<{ alreadyThere?: boolean }> = {}) {
     const address = normalizeLifecycleAddress(addressInput);
     if (!address) return;
     // This is the incumbent newly-applied sync channel, not a transcript scan.
@@ -472,11 +549,10 @@ export const voiceHooks = {
     const sessionId = address.sessionId;
     const toldByWatch = isToldByWatch(address, messages, alreadyThere);
     if (VOICE_CONFIG.DISABLE_MESSAGES) return;
-    const sink = getVoiceContextSinkForSession(sessionId);
-    if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
-    const policy = resolvePolicy(address);
+    const admitted = await admitSessionUpdate(address);
+    if (!admitted) return;
+    const { sink, policy } = admitted;
     const level = policy.level;
-    if (level === 'none') return;
 
     // Assistant text is spoken at one point: the Ready observation. A reply in the
     // middle of a turn is context. Tool-result announcements keep their immediate path.
@@ -493,7 +569,7 @@ export const voiceHooks = {
       return;
     }
 
-    reportSession(sink, address);
+    reportSession(sink, address, level);
     if (canInterruptForAssistantReply(address, policy, shareRecentMessages)) {
       const filtered = filterMessagesForVoiceUpdate(messages, policy);
       const summary = summarizeMessagesForVoiceHuman(filtered, getVoiceContextPrefs(address));
@@ -548,15 +624,17 @@ export const voiceHooks = {
     return resolution.initialContext;
   },
 
-  onReady(addressInput: SessionAddress, messages?: Message[]) {
+  async onReady(addressInput: SessionAddress, messages?: Message[]) {
     const address = normalizeLifecycleAddress(addressInput);
     if (!address) return;
     const sessionId = address.sessionId;
-    const key = sessionAddressKey(address);
+    const key = voiceSessionWatchKey(address);
     // Ready can queue while the tool is still waiting for the answer.
     const admit = () => !consumeDeliveredSessionAnswer(key);
     if (!admit()) return;
-    const admitted = admitTurnEnd(address, messages);
+    const watch = voiceAttemptSessionWatches.get(key);
+    if (typeof watch === 'object' && 'localId' in watch && await reportOwedSessionAnswer(address, key, watch)) return;
+    const admitted = await admitTurnEnd(address, messages, admit);
     if (!admitted) return;
     const { sink, speaksReply } = admitted;
     const storedMessages = readStoredSessionMessagesForAddress(storage.getState(), address, {
@@ -581,11 +659,11 @@ export const voiceHooks = {
   },
 
   /** A failed turn sends no Ready. It is said where a finished one would be. */
-  onTurnFailed(addressInput: SessionAddress, cause: string | null) {
+  async onTurnFailed(addressInput: SessionAddress, cause: string | null) {
     const address = normalizeLifecycleAddress(addressInput);
     if (!address) return;
-    consumeDeliveredSessionAnswer(sessionAddressKey(address));
-    const sink = admitTurnEnd(address)?.sink;
+    consumeDeliveredSessionAnswer(voiceSessionWatchKey(address));
+    const sink = (await admitTurnEnd(address))?.sink;
     if (!sink) return;
     const message = t('voicePresence.sessionWatch.failed', { name: voiceHooks.readSessionName(address) });
     announceAssistantText(sink, address.sessionId, message);
@@ -602,5 +680,6 @@ export const voiceHooks = {
 };
 
 registerVoiceAgentRequestHook((addressInput, requestId, requestKind, toolName, toolArgs) => {
-  voiceHooks.onAgentRequest(addressInput, requestId, requestKind, toolName, toolArgs);
+  fireAndForget(voiceHooks.onAgentRequest(addressInput, requestId, requestKind, toolName, toolArgs),
+    { tag: 'Voice.foregroundAgentRequest' });
 });

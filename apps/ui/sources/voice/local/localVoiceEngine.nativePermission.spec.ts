@@ -1086,7 +1086,7 @@ describe('native Voice permission input', () => {
                     nativeChoices: offeredChoices, nativeChoice: { requirementId: offeredChoices.requirementId, choiceId: 'cancel' } } } },
             }, isLoaded: true }),
         } }));
-        voiceHooks.onReady(target, []);
+        await voiceHooks.onReady(target, []);
         await new Promise<void>(resolve => setImmediate(resolve));
         expect(expoSpeechSpeak.mock.calls.slice(beforeReady)).toHaveLength(0);
       }
@@ -1111,18 +1111,18 @@ describe('native Voice permission input', () => {
             [target.sessionId]: createSessionMessagesFixture({ messageIdsOldestFirst: ['delegated-result'],
               messagesById: { 'delegated-result': resultMessages[0]! }, isLoaded: true }),
           } }));
-          voiceHooks.onReady(target, []);
+          await voiceHooks.onReady(target, []);
         } else {
-          voiceHooks.onMessages(target, resultMessages);
+          await voiceHooks.onMessages(target, resultMessages);
           await new Promise<void>(resolve => setImmediate(resolve));
           expect(expoSpeechSpeak.mock.calls.slice(beforeResult)).toHaveLength(0);
-          voiceHooks.onReady(target, resultMessages);
+          await voiceHooks.onReady(target, resultMessages);
         }
         const expectedReadout = resultPrivacyOff ? [] : [resultText];
         await new Promise<void>(resolve => setImmediate(resolve));
         await vi.waitFor(() => expect(expoSpeechSpeak.mock.calls.slice(beforeResult).map(([text]) => text)).toEqual(expectedReadout));
         await waitForTestEvent(lifecycle.subscribe, lifecycle.getSnapshot, snapshot => snapshot.canCommitInput === true);
-        voiceHooks.onMessages(binding.conversationSessionAddress, [{ kind: 'agent-text', id: 'spoken-result-echo', localId: null,
+        await voiceHooks.onMessages(binding.conversationSessionAddress, [{ kind: 'agent-text', id: 'spoken-result-echo', localId: null,
           createdAt: Date.now(), text: resultText, meta: buildRealtimeConversationTurnMeta() }]);
         await new Promise<void>(resolve => setImmediate(resolve));
         expect(expoSpeechSpeak.mock.calls.slice(beforeResult).map(([text]) => text)).toEqual(expectedReadout);

@@ -1,3 +1,6 @@
+import 'fake-indexeddb/auto';
+import { DELIVERY_MUTE_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
+import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { SessionViewerProjectionV1Schema } from '@happier-dev/protocol/sessions/personal/viewer';
 
@@ -6,7 +9,7 @@ import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSes
 import { describeVoiceCurrentUi } from '@/voice/tools/currentUiContextToolPort';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installDisconnectedServerSocketBoundary, settleInitialHomeReadsForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import type { Message } from "@happier-dev/session-core/messages";
 import { projectParameterFreeRoute } from '@/track/parameterFreeRouteProjection';
 
@@ -18,12 +21,11 @@ installDisconnectedServerSocketBoundary();
 
 const { storage } = await import('@/sync/domains/state/storage');
 const { useVoiceTargetStore } = await import('@/voice/runtime/voiceTargetStore');
-const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
 const { setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
 const { createCurrentUiContextAutomaticUpdateProjector, voiceHooks } = await import('./voiceHooks');
 
-const TEST_SERVER_ID = getActiveServerSnapshot().serverId;
+let TEST_SERVER_ID: string;
 const fakeSink = {
   sendTextMessage: vi.fn<(text: string) => void>(),
   sendContextualUpdate: vi.fn<(text: string, contextClass?: import('@/voice/session/types').HostAuthoredContextClass) => void>(),
@@ -63,13 +65,22 @@ function seedSession(sessionId: string) {
   }));
 }
 
+let homes: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
+
 describe('voiceHooks privacy settings (opt-out defaults)', () => {
-  afterEach(() => {
+  afterEach(async () => {
+    await homes?.dispose();
     voiceHooks.onVoiceStopped();
     resetVoiceAdapterRegistryForTests();
     setVoiceSessionSnapshot({ adapterId: null, sessionId: null, status: 'disconnected', mode: 'idle', canStop: false });
   });
-  beforeEach(() => {
+  beforeEach(async () => {
+    homes = await serveAccountHomes({
+      homes: [{ key: 'voice', accountId: 'voice-account', serverUrl: 'https://voice-privacy.example.test' }],
+      route: ({ path }) => path === DELIVERY_MUTE_HTTP_PATHS_V1.account ? Response.json({ scopes: [] }) : undefined,
+    });
+    TEST_SERVER_ID = homes.homes.voice!.id;
+    await settleInitialHomeReadsForTest();
     // Reset attempt-local disclosure state through its public lifecycle owner.
     voiceHooks.onVoiceStopped();
     fakeSink.sendTextMessage.mockReset();
@@ -106,18 +117,18 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
     { otherSessions: 'none', tells: false },
     { otherSessions: 'activity', tells: true },
     { otherSessions: 'summaries', tells: true },
-  ])('keeps the answer of a Session the person is not talking to within its update level: $otherSessions', ({ otherSessions, tells }) => {
+  ])('keeps the answer of a Session the person is not talking to within its update level: $otherSessions', async ({ otherSessions, tells }) => {
     useVoiceTargetStore.getState().setPrimaryActionSessionAddress(null);
     storage.setState((s: any) => ({ ...s, settings: { ...s.settings, voice: { ...s.settings.voice,
       privacy: { ...s.settings.voice.privacy, shareRecentMessages: true }, ui: { updates: { otherSessions } } } } }));
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' },
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' },
       [{ kind: 'agent-text', id: 'answer', localId: null, createdAt: 1, text: 'PRIVATE ANSWER' }]);
     const sent = [...fakeSink.sendTextMessage.mock.calls, ...fakeSink.sendContextualUpdate.mock.calls];
     expect(JSON.stringify(sent)).not.toContain('PRIVATE ANSWER');
     expect(sent.length > 0).toBe(tells);
   });
 
-  it('does not forward permission requests when sharePermissionRequests is false', () => {
+  it('does not forward permission requests when sharePermissionRequests is false', async () => {
     storage.setState((s: any) => ({
       ...s,
       settings: {
@@ -132,7 +143,7 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
       },
     }));
 
-    (voiceHooks as any).onAgentRequest({ serverId: TEST_SERVER_ID, sessionId: 's1' }, 'r1', 'permission', 'rm', { path: '/tmp' });
+    await voiceHooks.onAgentRequest({ serverId: TEST_SERVER_ID, sessionId: 's1' }, 'r1', 'permission', 'rm', { path: '/tmp' });
     expect(fakeSink.sendTextMessage).not.toHaveBeenCalled();
     expect(fakeSink.sendContextualUpdate).not.toHaveBeenCalled();
   });
@@ -242,8 +253,8 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
     },
   );
 
-  it('redacts tool args in permission requests by default', () => {
-    (voiceHooks as any).onAgentRequest({ serverId: TEST_SERVER_ID, sessionId: 's1' }, 'r1', 'permission', 'execute', { secret: 'do_not_leak' });
+  it('redacts tool args in permission requests by default', async () => {
+    await voiceHooks.onAgentRequest({ serverId: TEST_SERVER_ID, sessionId: 's1' }, 'r1', 'permission', 'execute', { secret: 'do_not_leak' });
     expect(fakeSink.sendTextMessage.mock.calls.map(([text]) => text)).toContainEqual(
       expect.stringContaining('<request_id>r1</request_id>'),
     );
@@ -251,9 +262,9 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
     expect(fakeSink.sendTextMessage.mock.calls.map(([text]) => text)).not.toContainEqual(expect.stringContaining('do_not_leak'));
   });
 
-  it('tells tool details only when the person shares them', () => {
-    const ask = (id: string) => (voiceHooks as any).onAgentRequest({ serverId: TEST_SERVER_ID, sessionId: 's1' }, id, 'permission', 'execute', { command: 'run_the_tests' });
-    ask('r1');
+  it('tells tool details only when the person shares them', async () => {
+    const ask = (id: string) => voiceHooks.onAgentRequest({ serverId: TEST_SERVER_ID, sessionId: 's1' }, id, 'permission', 'execute', { command: 'run_the_tests' });
+    await ask('r1');
     expect(fakeSink.sendTextMessage.mock.calls.map(([text]) => text)).not.toContainEqual(expect.stringContaining('run_the_tests'));
     storage.setState((s: any) => ({
       ...s,
@@ -269,12 +280,12 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
       },
     }));
 
-    ask('r2');
+    await ask('r2');
     expect(fakeSink.sendTextMessage.mock.calls.map(([text]) => text)).toContainEqual(expect.stringContaining('run_the_tests'));
   });
 
-  it('forwards user-action requests with question details and answer guidance', () => {
-    (voiceHooks as any).onAgentRequest(
+  it('forwards user-action requests with question details and answer guidance', async () => {
+    await voiceHooks.onAgentRequest(
       { serverId: TEST_SERVER_ID, sessionId: 's1' },
       'req_question',
       'user_action',
@@ -296,8 +307,8 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
     expect(fakeSink.sendTextMessage.mock.calls.map(([text]) => text)).not.toContainEqual(expect.stringContaining('processPermissionRequest'));
   });
 
-  it('keeps non-AskUserQuestion user-action requests actionable when tool args are redacted', () => {
-    (voiceHooks as any).onAgentRequest(
+  it('keeps non-AskUserQuestion user-action requests actionable when tool args are redacted', async () => {
+    await voiceHooks.onAgentRequest(
       { serverId: TEST_SERVER_ID, sessionId: 's1' },
       'req_exit_plan',
       'user_action',
@@ -310,7 +321,7 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
     expect(fakeSink.sendTextMessage.mock.calls.map(([text]) => text)).not.toContainEqual(expect.stringContaining('/Users/alice/SecretRepo'));
   });
 
-  it('still forwards activity-only message updates when shareRecentMessages is false (no transcript content)', () => {
+  it('still forwards activity-only message updates when shareRecentMessages is false (no transcript content)', async () => {
     storage.setState((s: any) => ({
       ...s,
       settings: {
@@ -325,7 +336,7 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
       },
     }));
 
-    voiceHooks.onMessages({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [createUserTextMessage('hi', 1)]);
+    await voiceHooks.onMessages({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [createUserTextMessage('hi', 1)]);
     expect(fakeSink.sendContextualUpdate).toHaveBeenCalled();
     expect(fakeSink.sendContextualUpdate).not.toHaveBeenCalledWith(expect.stringContaining('hi'));
   });
@@ -403,12 +414,12 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
     expect(voiceHooks.onVoiceStarted('s1', 'session_context')).not.toBe('');
   });
 
-  it('does not mark activity-only sessions as shown, so later Account Follow consent can emit full context', () => {
+  it('does not mark activity-only sessions as shown, so later Account Follow consent can emit full context', async () => {
     // s1 is neither the attempt target nor included in Account Voice.
     useVoiceTargetStore.getState().setPrimaryActionSessionAddress(null);
     useVoiceTargetStore.getState().setVoiceLiveContextSessionAddresses([]);
 
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
     // activity-only sessions should not emit a full session context block.
     expect(fakeSink.sendContextualUpdate).not.toHaveBeenCalledWith(
       expect.stringContaining('# Session: Summary'),
@@ -430,19 +441,19 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
         }),
       },
     } }));
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
     expect(fakeSink.sendContextualUpdate).toHaveBeenCalledWith(
       expect.stringContaining('# Session: Summary'),
       'session_context',
     );
   });
 
-  it('does not mark activity-only sessions as shown, so later target selection can emit full context', () => {
+  it('does not mark activity-only sessions as shown, so later target selection can emit full context', async () => {
     // Neither a current target nor Include in Voice grants s1 the active-session policy.
     useVoiceTargetStore.getState().setPrimaryActionSessionAddress(null);
     useVoiceTargetStore.getState().setVoiceLiveContextSessionAddresses([]);
 
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
     // activity-only sessions should not emit a full session context block.
     expect(fakeSink.sendContextualUpdate).not.toHaveBeenCalledWith(
       expect.stringContaining('# Session: Summary'),
@@ -451,27 +462,27 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
 
     // Selecting this exact target grants the active policy, independently of the readback cache.
     useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: TEST_SERVER_ID, sessionId: 's1' });
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
     expect(fakeSink.sendContextualUpdate).toHaveBeenCalledWith(
       expect.stringContaining('# Session: Summary'),
       'session_context',
     );
   });
 
-  it('dedupes full session context within an attempt and clears it at both lifecycle boundaries', () => {
+  it('dedupes full session context within an attempt and clears it at both lifecycle boundaries', async () => {
     useVoiceTargetStore.getState().setVoiceLiveContextSessionAddresses([{ serverId: TEST_SERVER_ID, sessionId: 's1' }]);
 
     const startup = voiceHooks.onVoiceStarted('s1', 'session_context');
     expect(startup).toContain('THIS IS AN ACTIVE SESSION:');
     expect(startup).not.toContain('Summary');
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
     expect(fakeSink.sendContextualUpdate).not.toHaveBeenCalledWith(
       expect.stringContaining('# Session: Summary'),
       'session_context',
     );
 
     voiceHooks.onVoiceStopped();
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
     expect(fakeSink.sendContextualUpdate).toHaveBeenCalledTimes(1);
     expect(fakeSink.sendContextualUpdate).toHaveBeenLastCalledWith(
       expect.stringContaining('# Session: Summary'),
@@ -479,7 +490,7 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
     );
 
     voiceHooks.onVoiceStarted('s1', 'current_ui_only');
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
     expect(fakeSink.sendContextualUpdate).toHaveBeenCalledTimes(2);
     expect(fakeSink.sendContextualUpdate).toHaveBeenLastCalledWith(
       expect.stringContaining('# Session: Summary'),

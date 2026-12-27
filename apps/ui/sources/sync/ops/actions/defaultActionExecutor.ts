@@ -965,6 +965,7 @@ function deferActionPort<T>(create: () => T): () => T {
     signal?: AbortSignal; voiceApprovalGuidance?: VoiceApprovalGuidance }>) => void;
   /** A sent message whose answer this call now waits for. */
   onSessionReplyAwaited?: (signal?: AbortSignal) => void;
+  trackSessionMessageSend?: (address: SessionAddress, account: LazyActionAccountContext['accountOnlyLifetime']) => (result: unknown) => void;
   /** Exact mounted invocation whose intent must remain live through shared approval. */
   hostActionApprovalLifetime?: Extract<NonNullable<ActionExecutorDeps['hostActionApprovalLifetime']>, { actionId: ActionId }>;
   /** Exact mounted view command target; policy and raw terminal remain canonical. */
@@ -5768,20 +5769,31 @@ function deferActionPort<T>(create: () => T): () => T {
     sessionSendMessage: async (args) => {
       const targetFailure = opts?.admitSessionMessageTarget?.(args);
       if (targetFailure) return targetFailure;
-      // Embedded Sessions retain their existing scoped input port. Every Home
-      // authoring path uses the same delivery owner, including legacy direct Send.
-      const homeDelivery = isEmbedWindowContext() ? undefined : deliverSessionMessage;
-      if (opts?.sessionSendMessage) return opts.sessionSendMessage(args, homeDelivery);
-      if (homeDelivery || opts?.sessionMessageComposerSubmission
-        || args.modelSelection !== undefined || args.modelOverride !== undefined || args.providerConnectionId !== undefined
-        || !supportsAccountPendingForSessionInput({
-          ...args,
-          // Embedded input already has an exact scoped port for native recipients.
-          recipient: undefined,
-          structuredInput: args.authoredInput && 'message' in args.authoredInput ? args.authoredInput.structuredInput : undefined,
-          request: args.inputAdmission?.request,
-        })) return deliverSessionMessage(args);
-      return await withAccountLifetime(args.signal, signal => deliverSessionMessageToAccountPending({ ...args, signal }));
+      const address = opts?.trackSessionMessageSend && args.reply !== 'return'
+        && args.recipient?.kind !== 'execution_run' && args.authoredInput && 'message' in args.authoredInput
+        ? normalizeSessionAddress(args.serverId, args.sessionId) : null;
+      const recordSend = address && accountContext
+        ? opts?.trackSessionMessageSend?.(address, accountContext.accountOnlyLifetime) : undefined;
+      const send = () => {
+        // Embedded Sessions retain their existing scoped input port. Every Home
+        // authoring path uses the same delivery owner, including legacy direct Send.
+        const homeDelivery = isEmbedWindowContext() ? undefined : deliverSessionMessage;
+        if (opts?.sessionSendMessage) return opts.sessionSendMessage(args, homeDelivery);
+        if (homeDelivery || opts?.sessionMessageComposerSubmission
+          || args.modelSelection !== undefined || args.modelOverride !== undefined || args.providerConnectionId !== undefined
+          || !supportsAccountPendingForSessionInput({
+            ...args,
+            // Embedded input already has an exact scoped port for native recipients.
+            recipient: undefined,
+            structuredInput: args.authoredInput && 'message' in args.authoredInput ? args.authoredInput.structuredInput : undefined,
+            request: args.inputAdmission?.request,
+          })) return deliverSessionMessage(args);
+        return withAccountLifetime(args.signal, signal => deliverSessionMessageToAccountPending({ ...args, signal }));
+      };
+      if (!recordSend) return send();
+      const result = await send();
+      recordSend(result);
+      return result;
     },
 
     sessionAttentionSet: async ({ sessionIds, request, serverId }) => {

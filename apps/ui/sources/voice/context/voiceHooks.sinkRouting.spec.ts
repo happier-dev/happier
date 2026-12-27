@@ -6,6 +6,7 @@ import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/con
 import { ExecutionRunTurnStreamStartRequestSchema, ExecutionRunTurnStreamStartResponseSchema, ExecutionRunTurnStreamReadResponseSchema, type ExecutionRunTurnStreamStartRequest } from '@happier-dev/protocol/execution/runs/index';
 import { readStoredSessionMessages } from '@happier-dev/session-core/messages';
 import { createStandaloneVoicePolicyHarness, prepareStandaloneVoicePolicyHarness } from '@/dev/testkit/harness/standaloneVoicePolicyHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createRetainedVoiceAgentRpcBoundary } from '@/dev/testkit/harness/voiceAgentRpcBoundary';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
@@ -14,6 +15,7 @@ import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSes
 import { createSessionFixture, createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { waitForTestEvent } from '@/dev/testkit';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
+import { DELIVERY_MUTE_HTTP_PATHS_V1, ChangeDeliveryMuteRequestV1Schema, followDeliveryMuteScopeKeyV1, type FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 
 await prepareStandaloneVoicePolicyHarness();
 
@@ -34,11 +36,16 @@ const { createCurrentUiContextAutomaticUpdateProjector, voiceHooks } = await imp
 const { voiceAgentSessions } = await import('@/voice/agent/voiceAgentSessions');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { getVoiceContextSinkForSession } = await import('./getVoiceContextSinkForSession');
+const { executeSessionFollowAction } = await import('@/sync/api/session/sessionFollowApi');
+const { readAccountDeliveryMutedScopes } = await import('@/activity/source/accountDeliveryMutes');
 let TEST_SERVER_ID: string;
 let fixture: Awaited<ReturnType<typeof createStandaloneVoicePolicyHarness>>;
 let activation: Awaited<ReturnType<typeof fixture.activateLocalAgent>> | undefined;
+let otherHomes: ReturnType<typeof createHomeGovernanceHarness> | undefined;
 const CONTEXT_QUEUE_PROBE = 'CONTEXT_QUEUE_PROBE';
 let cleanProbeMessage: string;
+let mutedScopes: FollowDeliveryMuteScopeV1[];
+let muteReads: number;
 
 async function probeLocalTurn(): Promise<string> {
   const callCount = localProviderTurns.mock.calls.length;
@@ -72,6 +79,8 @@ function announcementTexts(sessionId: string): string[] {
 
 describe('voiceHooks sink routing', () => {
   beforeEach(async () => {
+    mutedScopes = [];
+    muteReads = 0;
     const daemon = await createRetainedVoiceAgentRpcBoundary({
       handleOtherRpc: async (method, input) => {
         if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START) {
@@ -93,6 +102,20 @@ describe('voiceHooks sink routing', () => {
         metadata: { path: '/voice', host: 'voice.test', flavor: 'claude',
           agentRuntimeCapabilitiesV1: { localControl: { supported: true } } } })),
       dispatch: daemon.dispatch,
+      handleRequest: async (path, init) => {
+        if (path !== DELIVERY_MUTE_HTTP_PATHS_V1.account) return null;
+        if (init?.method === 'PUT') {
+          mutedScopes = [...mutedScopes, ChangeDeliveryMuteRequestV1Schema.parse(JSON.parse(String(init.body))).scope];
+          return Response.json({ changed: true, disposition: 'muted' });
+        }
+        if (init?.method === 'DELETE') {
+          const removed = followDeliveryMuteScopeKeyV1(ChangeDeliveryMuteRequestV1Schema.parse(JSON.parse(String(init.body))).scope);
+          mutedScopes = mutedScopes.filter(scope => followDeliveryMuteScopeKeyV1(scope) !== removed);
+          return Response.json({ changed: true, disposition: 'unmuted' });
+        }
+        muteReads += 1;
+        return Response.json({ scopes: mutedScopes });
+      },
     });
     TEST_SERVER_ID = getActiveServerSnapshot().serverId;
   });
@@ -109,6 +132,8 @@ describe('voiceHooks sink routing', () => {
       voiceSessionBindingStore.setState({ bindingsByConversationSessionId: {},
         runtimeBindingsByConversationSessionId: {}, persistedBindingsByConversationSessionId: {} });
       voiceHooks.onVoiceStopped();
+      await otherHomes?.reset();
+      otherHomes = undefined;
       await fixture?.dispose();
     }
   });
@@ -223,25 +248,25 @@ describe('voiceHooks sink routing', () => {
     voiceSessionBindingStore.getState().unbind(fixture.sessionId);
   });
 
-  it('does not route ready updates when local agent mode is selected without a canonical binding', () => {
+  it('does not route ready updates when local agent mode is selected without a canonical binding', async () => {
 
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
     expect(localProviderTurns).not.toHaveBeenCalled();
   });
 
-  it('does not fall back to a stale remote voice session while local agent mode is selected without a canonical binding', () => {
+  it('does not fall back to a stale remote voice session while local agent mode is selected without a canonical binding', async () => {
     const sendContextualUpdate = vi.fn();
     const sendTextMessage = vi.fn();
     realtimeState.started = true;
     realtimeState.session = { sendContextualUpdate, sendTextMessage };
 
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
     expect(localProviderTurns).not.toHaveBeenCalled();
     expect(sendContextualUpdate).not.toHaveBeenCalled();
     expect(sendTextMessage).not.toHaveBeenCalled();
   });
 
-  it('includes fresh agent-text content in the remote ready-event announcement when available', () => {
+  it('includes fresh agent-text content in the remote ready-event announcement when available', async () => {
     storage.setState((state: any) => ({
       ...state,
       settings: {
@@ -264,7 +289,7 @@ describe('voiceHooks sink routing', () => {
       canStop: true,
     });
 
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
       kind: 'agent-text',
       text: 'Implemented the change and updated the tests.',
       createdAt: 2,
@@ -275,7 +300,63 @@ describe('voiceHooks sink routing', () => {
     );
   });
 
-  it('falls back to stored recent agent-text content when the ready event arrives without a fresh batch', () => {
+  it('silences muted background and current Sessions until unmuted, while an explicit watch still reports', async () => {
+    const sendContextualUpdate = vi.fn();
+    const sendTextMessage = vi.fn();
+    realtimeState.started = true;
+    realtimeState.session = { sendContextualUpdate, sendTextMessage };
+    setVoiceSessionSnapshot({
+      adapterId: 'happier.voice.elevenlabs/realtime-elevenlabs',
+      sessionId: 'realtime-s1',
+      status: 'connected',
+      mode: 'listening',
+      canStop: true,
+    });
+    const receiver = { kind: 'account' } as const;
+    const serverId = TEST_SERVER_ID;
+    const foreground = { serverId, sessionId: 's1' };
+    const background = { serverId, sessionId: 's2' };
+    const backgroundScope = { kind: 'source', source: { kind: 'session', sessionId: background.sessionId } } as const;
+    const foregroundScope = { kind: 'sender_session', sessionId: foreground.sessionId } as const;
+    const message = { kind: 'agent-text', id: 'report', localId: null, text: 'Work report.', createdAt: 2 } as const;
+
+    await voiceHooks.onMessages(background, [message]);
+    expect(sendContextualUpdate).toHaveBeenCalled();
+    sendContextualUpdate.mockClear();
+    for (const scope of [backgroundScope, foregroundScope]) {
+      expect(await executeSessionFollowAction({ actionId: 'session.delivery.mute.set', input: { receiver, scope }, serverId }))
+        .toMatchObject({ kind: 'ok', value: { disposition: 'muted' } });
+    }
+    expect(await readAccountDeliveryMutedScopes({ serverId, accountId: 'account-a' }))
+      .toEqual([backgroundScope, foregroundScope]);
+    const readsBeforeAnnouncements = muteReads;
+    for (const address of [background, foreground]) {
+      await voiceHooks.onMessages(address, [message]);
+      await voiceHooks.onAgentRequest(address, 'permission', 'permission', 'Read', {});
+      await voiceHooks.onReady(address, [message]);
+      await voiceHooks.onTurnFailed(address, 'turn failed');
+      expect(sendContextualUpdate).not.toHaveBeenCalled();
+      expect(sendTextMessage).not.toHaveBeenCalled();
+    }
+    expect(muteReads).toBe(readsBeforeAnnouncements);
+
+    expect(voiceHooks.onWatchReport('Explicit watch report', () => true)).toBe(true);
+    expect(sendTextMessage).toHaveBeenCalledWith(expect.stringContaining('Explicit watch report'));
+    sendTextMessage.mockClear();
+
+    expect(await executeSessionFollowAction({
+      actionId: 'session.delivery.mute.remove', input: { receiver, scope: foregroundScope }, serverId,
+    })).toMatchObject({ kind: 'ok', value: { disposition: 'unmuted' } });
+    await voiceHooks.onReady(foreground, [{ ...message, id: 'after-unmute', text: 'Later report after unmuting.' }]);
+    expect(sendTextMessage).toHaveBeenCalledWith(expect.stringContaining('Later report after unmuting.'));
+    sendTextMessage.mockClear();
+    sendContextualUpdate.mockClear();
+    await voiceHooks.onMessages(background, [{ ...message, id: 'still-muted' }]);
+    expect(sendContextualUpdate).not.toHaveBeenCalled();
+    expect(sendTextMessage).not.toHaveBeenCalled();
+  });
+
+  it('falls back to stored recent agent-text content when the ready event arrives without a fresh batch', async () => {
     storage.setState((state: any) => ({
       ...state,
       settings: {
@@ -316,14 +397,14 @@ describe('voiceHooks sink routing', () => {
       },
     }));
 
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
 
     expect(sendTextMessage).toHaveBeenCalledWith(
       expect.stringContaining('I found the root cause in the session sync path.'),
     );
   });
 
-  it('does not route to realtime from selected settings alone while the canonical voice snapshot is disconnected', () => {
+  it('does not route to realtime from selected settings alone while the canonical voice snapshot is disconnected', async () => {
     storage.setState((state: any) => ({
       ...state,
       settings: {
@@ -339,7 +420,7 @@ describe('voiceHooks sink routing', () => {
     realtimeState.started = true;
     realtimeState.session = { sendContextualUpdate, sendTextMessage };
 
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
       kind: 'agent-text',
       text: 'Should not route through a disconnected realtime owner.',
       createdAt: 2,
@@ -353,7 +434,7 @@ describe('voiceHooks sink routing', () => {
     voiceSessionBindingStore.getState().bind(activation!.binding);
     await voiceAgentSessions.stop(VOICE_AGENT_GLOBAL_SESSION_ID);
 
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
 
     expect(getVoiceContextSinkForSession('s1')).toBeNull();
     expect(announcementTexts('voice-conversation-1')).toEqual([]);
@@ -367,7 +448,7 @@ describe('voiceHooks sink routing', () => {
     realtimeState.started = true;
     realtimeState.session = { sendContextualUpdate, sendTextMessage };
 
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
     expect(localProviderTurns).not.toHaveBeenCalled();
     expect(sendContextualUpdate).not.toHaveBeenCalled();
     expect(sendTextMessage).not.toHaveBeenCalled();
@@ -388,7 +469,7 @@ describe('voiceHooks sink routing', () => {
     realtimeState.started = true;
     realtimeState.session = { sendContextualUpdate, sendTextMessage };
 
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
       kind: 'agent-text',
       text: 'The coding assistant finished the review.',
       createdAt: 1,
@@ -425,7 +506,7 @@ describe('voiceHooks sink routing', () => {
     realtimeState.started = true;
     realtimeState.session = { sendContextualUpdate, sendTextMessage };
 
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
       kind: 'agent-text',
       text: 'The coding assistant finished the review.',
       createdAt: 1,
@@ -442,21 +523,21 @@ describe('voiceHooks sink routing', () => {
   it('leaves local ready catch-up to daemon turn admission', async () => {
     await bindLocalTarget();
 
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
     expect(localProviderTurns).not.toHaveBeenCalled();
   });
 
   it('routes non-target session updates when other-session voice updates are enabled', async () => {
     await bindLocalTarget();
 
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's2' }, [{
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's2' }, [{
       kind: 'agent-text', id: 'other-completion', localId: null, createdAt: 2, text: 'Unrelated background result.',
     }]);
     expect(announcementTexts('voice-conversation-1')).toEqual([]);
     expect(localProviderTurns).not.toHaveBeenCalled();
   });
 
-  it('keeps a reply of the active target as context while it works, and speaks once when it has finished', () => {
+  it('keeps a reply of the active target as context while it works, and speaks once when it has finished', async () => {
     storage.setState((state: any) => ({
       ...state,
       settings: {
@@ -485,16 +566,16 @@ describe('voiceHooks sink routing', () => {
     const failedRun = [{ kind: 'tool-call', id: 'run', localId: null, createdAt: 0, children: [], tool: { name: 'SubAgentRun', state: 'completed',
       input: { intent: 'review' }, createdAt: 0, startedAt: 0, completedAt: 0, description: null,
       result: { status: 'failed', summary: 'The old check failed.', error: { code: 'invalid_output' } } } } as any];
-    voiceHooks.onMessages(address, failedRun, { alreadyThere: true });
+    await voiceHooks.onMessages(address, failedRun, { alreadyThere: true });
     expect(sendContextualUpdate).toHaveBeenCalledWith(expect.stringContaining('The old check failed.'));
-    voiceHooks.onMessages(address, reply('I will wait for the first check.', 1));
-    voiceHooks.onMessages(address, reply('The review is finished.', 2));
+    await voiceHooks.onMessages(address, reply('I will wait for the first check.', 1));
+    await voiceHooks.onMessages(address, reply('The review is finished.', 2));
 
     expect(sendTextMessage).not.toHaveBeenCalled();
     expect(sendContextualUpdate).toHaveBeenCalledWith(expect.stringContaining('I will wait for the first check.'));
     expect(sendContextualUpdate).toHaveBeenCalledWith(expect.stringContaining('The review is finished.'));
 
-    voiceHooks.onReady(address, reply('The review is finished.', 2));
+    await voiceHooks.onReady(address, reply('The review is finished.', 2));
     expect(sendTextMessage).toHaveBeenCalledTimes(1);
     expect(sendTextMessage).toHaveBeenCalledWith(expect.stringContaining('The review is finished.'));
   });
@@ -507,9 +588,9 @@ describe('voiceHooks sink routing', () => {
       text: 'The coding assistant needs approval.',
       createdAt: 1,
     } as any];
-    voiceHooks.onMessages({ serverId: TEST_SERVER_ID, sessionId: 's1' }, completion);
+    await voiceHooks.onMessages({ serverId: TEST_SERVER_ID, sessionId: 's1' }, completion);
     expect(announcementTexts('voice-conversation-1')).toEqual([]);
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' }, completion);
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' }, completion);
 
     await waitForTestEvent(storage.subscribe, () => {
       expect(announcementTexts('voice-conversation-1')).toEqual(expect.arrayContaining([expect.stringContaining('The coding assistant needs approval.')]));
@@ -520,7 +601,7 @@ describe('voiceHooks sink routing', () => {
   it('announces failed sub-agent run summaries immediately in the bound hidden voice conversation', async () => {
     await bindLocalTarget('voice-hidden-s1');
 
-    voiceHooks.onMessages({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
+    await voiceHooks.onMessages({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
       kind: 'tool-call',
       id: 'tool_1',
       localId: null,
@@ -550,7 +631,7 @@ describe('voiceHooks sink routing', () => {
   it('mirrors active-target assistant replies into the bound hidden voice conversation for hands-free follow-up', async () => {
     await bindLocalTarget('voice-hidden-s1');
 
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
       kind: 'agent-text',
       text: 'What do you want handled in this workspace?',
       createdAt: 1,
@@ -567,7 +648,7 @@ describe('voiceHooks sink routing', () => {
     useVoiceTargetStore.getState().setVoiceLiveContextSessionAddresses([]);
     await bindLocalTarget('voice-hidden-s1');
 
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
       kind: 'agent-text',
       text: 'Choose one of the onboarding options.',
       createdAt: 1,
@@ -582,7 +663,7 @@ describe('voiceHooks sink routing', () => {
   it('announces permission requests immediately without retaining a second detailed-request queue', async () => {
     await bindLocalTarget();
 
-    voiceHooks.onAgentRequest({ serverId: TEST_SERVER_ID, sessionId: 's1' }, 'req_1', 'permission', 'Bash', { command: 'rm -rf /tmp/x' });
+    await voiceHooks.onAgentRequest({ serverId: TEST_SERVER_ID, sessionId: 's1' }, 'req_1', 'permission', 'Bash', { command: 'rm -rf /tmp/x' });
 
     await waitForTestEvent(storage.subscribe, () => {
       expect(announcementTexts('voice-conversation-1')).toEqual(expect.arrayContaining([expect.stringContaining('needs permission')]));
@@ -593,7 +674,7 @@ describe('voiceHooks sink routing', () => {
   it('announces non-target user-action requests in the local hidden voice conversation when other-session updates are enabled', async () => {
     await bindLocalTarget();
 
-    voiceHooks.onAgentRequest({ serverId: TEST_SERVER_ID, sessionId: 's2' }, 'req_2', 'user_action', 'AskUserQuestion', {
+    await voiceHooks.onAgentRequest({ serverId: TEST_SERVER_ID, sessionId: 's2' }, 'req_2', 'user_action', 'AskUserQuestion', {
       prompt: 'Pick a shape',
       answers: [{ value: 'circle', title: 'Circle' }, { value: 'square', title: 'Square' }],
     });
@@ -604,7 +685,7 @@ describe('voiceHooks sink routing', () => {
     expect(localProviderTurns).not.toHaveBeenCalled();
   });
 
-  it('leaves non-target Session catch-up to daemon turn admission', () => {
+  it('leaves non-target Session catch-up to daemon turn admission', async () => {
     storage.setState((state: any) => ({
       ...state,
       settings: {
@@ -628,7 +709,7 @@ describe('voiceHooks sink routing', () => {
     });
     useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: TEST_SERVER_ID, sessionId: 'other-session' });
 
-    voiceHooks.onMessages({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
+    await voiceHooks.onMessages({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
       kind: 'agent-text',
       text: 'Background session reply.',
       createdAt: 1,
@@ -639,7 +720,7 @@ describe('voiceHooks sink routing', () => {
       expect.stringContaining('Background session reply.'),
     );
   });
-  it('withholds host-authored session context from a provider whose Agent runtime owns the prompt, while keeping authorized current-UI metadata', () => {
+  it('withholds host-authored session context from a provider whose Agent runtime owns the prompt, while keeping authorized current-UI metadata', async () => {
     storage.setState((state: any) => ({
       ...state,
       settings: {
@@ -665,7 +746,7 @@ describe('voiceHooks sink routing', () => {
     });
 
     voiceHooks.onSessionFocus({ serverId: TEST_SERVER_ID, sessionId: 's1' }, { summary: { text: 'Session summary' } } as any);
-    voiceHooks.onMessages({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
+    await voiceHooks.onMessages({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
       kind: 'agent-text',
       text: 'Stored transcript content.',
       createdAt: 1,
@@ -684,7 +765,7 @@ describe('voiceHooks sink routing', () => {
     expect(sendContextualUpdate.mock.calls[0]?.[0]).toContain('CURRENT UI CONTEXT');
   });
 
-  it('withholds announced stored-session text from a provider whose Agent runtime owns the prompt', () => {
+  it('withholds announced stored-session text from a provider whose Agent runtime owns the prompt', async () => {
     storage.setState((state: any) => ({
       ...state,
       settings: {
@@ -727,15 +808,19 @@ describe('voiceHooks sink routing', () => {
 
     // An announced ready/assistant update is stored-session context whichever
     // transport the sink offers, so the text-turn channel must withhold it too.
-    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' });
 
     expect(sendTextMessage).not.toHaveBeenCalled();
     expect(sendContextualUpdate).not.toHaveBeenCalled();
   });
 
-  it('routes duplicate-id lifecycle events only by their exact Home and fails closed for a bare id', () => {
+  it('routes duplicate-id lifecycle events only by their exact Home and fails closed for a bare id', async () => {
     const homeA = { serverId: TEST_SERVER_ID, sessionId: 'same' };
-    const homeB = { serverId: 'server-b', sessionId: 'same' };
+    otherHomes = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(otherHomes);
+    const otherServerId = await otherHomes.addHome({ name: 'Home B', serverUrl: 'https://voice-home-b.example.test', active: false });
+    otherHomes.answer(otherServerId, DELIVERY_MUTE_HTTP_PATHS_V1.account, { body: { scopes: [] } });
+    const homeB = { serverId: otherServerId, sessionId: 'same' };
     const metadataA = { path: '/home-a', host: 'home-a.test', summary: { text: 'Home A session', updatedAt: 1 } };
     const metadataB = { path: '/home-b', host: 'home-b.test', summary: { text: 'Home B session', updatedAt: 1 } };
     storage.setState(state => ({
@@ -780,8 +865,8 @@ describe('voiceHooks sink routing', () => {
     });
 
     voiceHooks.onSessionFocus(homeB);
-    voiceHooks.onMessages(homeB, [{ kind: 'agent-text', id: 'changed', localId: null, text: 'Only Home B changed.', createdAt: 1 }]);
-    voiceHooks.onReady(homeB, [{ kind: 'agent-text', id: 'ready', localId: null, text: 'Home B is ready.', createdAt: 2 }]);
+    await voiceHooks.onMessages(homeB, [{ kind: 'agent-text', id: 'changed', localId: null, text: 'Only Home B changed.', createdAt: 1 }]);
+    await voiceHooks.onReady(homeB, [{ kind: 'agent-text', id: 'ready', localId: null, text: 'Home B is ready.', createdAt: 2 }]);
 
     expect(useVoiceTargetStore.getState().lastFocusedSessionAddress).toEqual(homeB);
     expect(useVoiceTargetStore.getState().primaryActionSessionAddress).toEqual(homeA);
@@ -795,12 +880,12 @@ describe('voiceHooks sink routing', () => {
     sendTextMessage.mockClear();
     const focusedBeforeAmbiguousEvent = useVoiceTargetStore.getState().lastFocusedSessionAddress;
     Reflect.apply(voiceHooks.onSessionFocus, voiceHooks, ['same']);
-    Reflect.apply(voiceHooks.onMessages, voiceHooks, ['same', [{
+    await Reflect.apply(voiceHooks.onMessages, voiceHooks, ['same', [{
       kind: 'agent-text',
       text: 'Ambiguous update must not escape.',
       createdAt: 3,
     }]]);
-    Reflect.apply(voiceHooks.onReady, voiceHooks, ['same', [{
+    await Reflect.apply(voiceHooks.onReady, voiceHooks, ['same', [{
       kind: 'agent-text',
       text: 'Ambiguous ready must not escape.',
       createdAt: 4,

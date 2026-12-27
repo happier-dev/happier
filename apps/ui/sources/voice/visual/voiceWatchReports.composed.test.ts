@@ -30,6 +30,9 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createOpenAiVoiceRuntimeEnvironment } from '@/dev/testkit/harness/openAiVoiceRuntime';
 import '@/sync/syncEngine';
 import type { Message } from '@happier-dev/session-core/messages';
+import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
+import { ChangeDeliveryMuteRequestV1Schema, DELIVERY_MUTE_HTTP_PATHS_V1, type FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
+import { executeSessionFollowAction } from '@/sync/api/session/sessionFollowApi';
 import { composeExecutionRunWorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { ComputerSelectedTargetResponseV1 } from '@happier-dev/protocol/computer/v1';
 import type { MachineLiveStreamRelayEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
@@ -396,12 +399,12 @@ describe('the Session of a watched Run', () => {
             call.endReply('report');
             // Nobody has this Session open, so Sync only says that a turn ended there.
             useVoiceTargetStore.getState().setPrimaryActionSessionAddress(address);
-            voiceHooks.onReady(address, []);
+            await voiceHooks.onReady(address, []);
             await settled();
             if (working) return void await vi.waitFor(() => expect(call.spokenTexts()).toHaveLength(2));
             expect(call.spokenTexts()).toHaveLength(1);
             // The next turn that ends there is other work.
-            voiceHooks.onReady(address, []);
+            await voiceHooks.onReady(address, []);
             await settled();
             expect(call.spokenTexts()).toHaveLength(2);
         });
@@ -410,7 +413,7 @@ describe('the Session of a watched Run', () => {
 
 async function sessionHears(sessionId: string, message: Message) {
     const { voiceHooks } = await import('@/voice/context/voiceHooks');
-    voiceHooks.onMessages({ serverId: environment.accountConnection.home.id, sessionId }, [message]);
+    await voiceHooks.onMessages({ serverId: environment.accountConnection.home.id, sessionId }, [message]);
 }
 
 /** The Session writes an answer and ends its turn, as Sync reports it. */
@@ -419,8 +422,8 @@ async function sessionAnswers(sessionId: string, text: string) {
     const address = { serverId: environment.accountConnection.home.id, sessionId };
     useVoiceTargetStore.getState().setPrimaryActionSessionAddress(address);
     const answer = [{ kind: 'agent-text', id: text, localId: null, text, createdAt: Date.now() }] as never;
-    voiceHooks.onMessages(address, answer);
-    voiceHooks.onReady(address, answer);
+    await voiceHooks.onMessages(address, answer);
+    await voiceHooks.onReady(address, answer);
     await settled();
 }
 
@@ -561,8 +564,11 @@ describe('a Session watched by speaking', () => {
     });
 
     it.each([
-        { ends: 'before', shared: true }, { ends: 'after', shared: true }, { ends: 'after', shared: false },
-    ] as const)('says no end of a turn whose answer Voice was given to tell (turn ends $ends the answer, answers shared: $shared)', async ({ ends, shared }) => {
+        { ends: 'before', shared: true, muted: false },
+        { ends: 'after', shared: true, muted: false },
+        { ends: 'after', shared: false, muted: false },
+        { ends: 'after', shared: true, muted: true },
+    ] as const)('reports an explicitly awaited answer with no duplicated Ready (turn ends $ends, answers shared: $shared, source muted: $muted)', async ({ ends, shared, muted }) => {
         const [{ createExternalActionAccountHttpBoundary }, { createMachineReadBatchResponseFixture }, { actionSpecToActionDefinitionV1 }, { getActionSpec },
             { getActiveServerSnapshot }, { voiceHooks }] = await Promise.all([
             import('@/dev/testkit/harness/externalActionAccountHttpBoundary'), import('@/dev/testkit/fixtures/machineFixtures'),
@@ -575,9 +581,9 @@ describe('a Session watched by speaking', () => {
         const { serverId, serverUrl } = getActiveServerSnapshot();
         const address = { serverId, sessionId };
         /** The Home says that a turn ended there; nobody has the Session open. */
-        const turnEnds = () => {
+        const turnEnds = async () => {
             storage.getState().applySessions([{ ...storage.getState().sessions[sessionId]!, latestTurnStatus: 'completed' }]);
-            voiceHooks.onReady(address, []);
+            await voiceHooks.onReady(address, []);
         };
         const onMachine = { ...metadata, machineId: 'm1' };
         environment.sessionHttp.replaceSession(sessionId, { ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true,
@@ -591,12 +597,20 @@ describe('a Session watched by speaking', () => {
                     if (actionId === 'action.spec.get') return { actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'),
                         { surface: 'voice', includeOutputSchema: true }) };
                     await answer.promise;
-                    if (ends === 'before') turnEnds();
+                    if (ends === 'before') await turnEnds();
                     return { status: 'replied', localId: 'told', outcome: { kind: 'answer', text: 'All green',
                         messageRef: { kind: 'session', session: { serverId: 'srv_watch', sessionId }, messageId: 'answer' } } };
                 } })));
         const others = voiceRequest.getMockImplementation()!;
+        let scopes: FollowDeliveryMuteScopeV1[] = [];
         voiceRequest.mockImplementation(async (path, init) => {
+            if (path === DELIVERY_MUTE_HTTP_PATHS_V1.account && init?.method === 'PUT') {
+                scopes = [ChangeDeliveryMuteRequestV1Schema.parse(JSON.parse(String(init.body))).scope];
+                return Response.json({ changed: true, disposition: 'muted' });
+            }
+            if (path === DELIVERY_MUTE_HTTP_PATHS_V1.account && (init?.method ?? 'GET') === 'GET') {
+                return Response.json({ scopes });
+            }
             for (const boundary of boundaries) {
                 const machine = { ...boundary.machine, operationProtocolCapabilitiesRevision: 1,
                     operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] } } };
@@ -607,6 +621,13 @@ describe('a Session watched by speaking', () => {
             }
             return await others(path, init);
         });
+        if (muted) {
+            expect(await executeSessionFollowAction({
+                actionId: 'session.delivery.mute.set',
+                input: { receiver: { kind: 'account' }, scope: { kind: 'sender_session', sessionId } },
+                serverId,
+            })).toMatchObject({ kind: 'ok', value: { disposition: 'muted' } });
+        }
         await withCall(async call => {
             const { settings } = storage.getState();
             storage.setState({ settings: { ...settings, voice: { ...settings.voice, privacy: { ...settings.voice.privacy, shareRecentMessages: shared } } } });
@@ -635,7 +656,7 @@ describe('a Session watched by speaking', () => {
             await settled();
             for (const source of call.speaker.sources) source.onended?.();
             await settled();
-            if (ends === 'after') turnEnds();
+            if (ends === 'after') await turnEnds();
             await settled();
             expect(finishes()).toBe(shared ? 0 : 1);
             if (!shared) {
@@ -644,8 +665,186 @@ describe('a Session watched by speaking', () => {
             }
             // The closed Session does other work without Voice waiting on an answer.
             storage.getState().applySessions([{ ...storage.getState().sessions[sessionId]!, latestTurnStatus: 'in_progress' }]);
-            turnEnds();
-            await vi.waitFor(() => expect(finishes()).toBe(shared ? 1 : 2));
+            await turnEnds();
+            if (muted) expect(finishes()).toBe(0);
+            else await vi.waitFor(() => expect(finishes()).toBe(shared ? 1 : 2));
+        });
+    });
+
+    it.each([
+        { target: 'current', reply: 'none' },
+        { target: 'background', reply: 'none' },
+        { target: 'current', reply: 'wait' },
+        { target: 'background', reply: 'wait' },
+    ] as const)('reports only the owed answer from a muted $target Session after the send returns ($reply)', async ({ target, reply }) => {
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { sync } = await import('@/sync/syncEngine');
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { actionSpecToActionDefinitionV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
+        const { ActionExecuteFailureSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+        const { getActionSpec, SessionSendMessageInputSchema } = await import('@happier-dev/protocol/actions/actionSpecs');
+        await environment.dispose();
+        environment = await createOpenAiVoiceRuntimeEnvironment({ voiceRequest, sessionRpc, serverIdentityId: 'srv_watch' });
+        const { serverId, serverUrl } = getActiveServerSnapshot();
+        const address = { serverId, sessionId };
+        const onMachine = { ...metadata, summary: { text: 'Harbour', updatedAt: 1 }, machineId: 'm1' };
+        environment.sessionHttp.replaceSession(sessionId, createPlainSessionCurrentProjectionRecordFixture({
+            id: sessionId, active: true, activeAt: Date.now(), metadata: onMachine,
+        }));
+        storage.getState().applySessions([createSessionFixture({ ...address, active: true, presence: 'online',
+            encryptionMode: 'plain', metadata: onMachine })]);
+        const accepted = createDeferred<{ localId: string; message: string }>();
+        const sameBatch = target === 'current' && reply === 'none';
+        const muteReadStarted = createDeferred<void>();
+        const releaseMuteRead = createDeferred<void>();
+        let holdMuteRead = false;
+        const boundaryOptions = { serverUrl, serverIdentityId: 'srv_watch', accountId: 'openai-composed-account',
+            machineId: 'm1', tokenEpoch: 0 };
+        const describe = await createExternalActionAccountHttpBoundary({ ...boundaryOptions, actionId: 'action.spec.get',
+            execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'),
+                { surface: 'voice', includeOutputSchema: true }) }) });
+        const send = await createExternalActionAccountHttpBoundary({ ...boundaryOptions, actionId: 'session.message.send',
+            execute(input, { requestId }) {
+                const message = SessionSendMessageInputSchema.parse(input);
+                expect(message).toMatchObject({ sessionId, message: 'What failed?', reply });
+                if (!('message' in message)) throw new Error('Expected the authored question');
+                const localId = message.localId ?? requestId;
+                accepted.resolve({ localId, message: message.message });
+                const admission = { status: 'accepted', localId };
+                return reply === 'wait'
+                    ? { ok: false, errorCode: 'session_reply_timeout', error: 'session_reply_timeout', details: { admission } }
+                    : admission;
+            },
+            failure: outcome => ActionExecuteFailureSchema.safeParse(outcome).data ?? null,
+        });
+        let scopes: FollowDeliveryMuteScopeV1[] = [];
+        const messages: Array<{ id: string; seq: number; localId: string | null; sidechainId: null; messageRole: 'user' | 'agent';
+            createdAt: number; updatedAt: number; content: { t: 'plain'; v: { role: 'user' | 'agent'; content: unknown } } }> = [];
+        const turnsByInput = new Map<string, { turnId: string; status: 'completed'; startedAt: number; updatedAt: number;
+            terminalAt: number; transcriptAnchors: { startUserMessageSeq: number; endSeqInclusive: number; finalAssistantMessageSeq: number } }>();
+        const others = voiceRequest.getMockImplementation()!;
+        voiceRequest.mockImplementation(async (path, init) => {
+            if (path === DELIVERY_MUTE_HTTP_PATHS_V1.account && init?.method === 'PUT') {
+                scopes = [ChangeDeliveryMuteRequestV1Schema.parse(JSON.parse(String(init.body))).scope];
+                return Response.json({ changed: true, disposition: 'muted' });
+            }
+            if (path === DELIVERY_MUTE_HTTP_PATHS_V1.account && (init?.method ?? 'GET') === 'GET') {
+                if (holdMuteRead) {
+                    muteReadStarted.resolve();
+                    await releaseMuteRead.promise;
+                }
+                return Response.json({ scopes });
+            }
+            const url = new URL(path, serverUrl);
+            if (url.pathname === `/v1/sessions/${sessionId}/messages`) {
+                const afterSeq = Number(url.searchParams.get('afterSeq') ?? 0);
+                return Response.json({ hasMore: false, nextAfterSeq: null, messages: messages.filter(row => row.seq > afterSeq) });
+            }
+            if (url.pathname.startsWith(`/v2/sessions/${sessionId}/messages/by-local-id/`)) {
+                const localId = decodeURIComponent(url.pathname.split('/').at(-1)!);
+                const original = messages.find(row => row.localId === localId);
+                const turn = turnsByInput.get(localId);
+                return original ? Response.json({ message: { ...original, ...(turn ? { acceptedTurnId: turn.turnId, turn } : {}) } })
+                    : Response.json({}, { status: 404 });
+            }
+            const machine = { ...send.machine, operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] } } };
+            if (path === '/v1/machines') return Response.json([machine]);
+            if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === machine.id ? machine : null);
+            return await send.handle(new URL(path, serverUrl), init) ?? await describe.handle(new URL(path, serverUrl), init)
+                ?? await others(path, init);
+        });
+        const muteHarbour = () => executeSessionFollowAction({ actionId: 'session.delivery.mute.set',
+            input: { receiver: { kind: 'account' }, scope: { kind: 'sender_session', sessionId } }, serverId,
+        });
+        expect(await muteHarbour()).toMatchObject({ kind: 'ok', value: { disposition: 'muted' } });
+        await withCall(async call => {
+            const { settings } = storage.getState();
+            storage.setState({ settings: { ...settings, voice: { ...settings.voice,
+                privacy: { ...settings.voice.privacy, shareRecentMessages: true } } } });
+            useVoiceTargetStore.getState().setPrimaryActionSessionAddress(target === 'current' ? address : { serverId, sessionId: SESSION_ID });
+            const tool = call.askFor('Ask Harbour what failed.', 'sendSessionMessage', { sessionId, message: 'What failed?', reply });
+            if (reply === 'wait') {
+                await vi.waitFor(() => expect(call.forcedWords()).toContain(t('voiceSurface.sessionReplyAwaited')));
+                call.beginReply('waiting_for_harbour');
+                call.endReply('waiting_for_harbour');
+            }
+            expect(await tool).toMatchObject(reply === 'wait' ? { ok: false, errorCode: 'session_reply_timeout' } : { status: 'accepted' });
+            call.beginReply('send_returned');
+            call.endReply('send_returned');
+            await settled();
+            const { localId, message } = await accepted.promise;
+            const delivery = sync as unknown as {
+                handleUpdate(update: unknown): Promise<void>;
+                applyMessages(sessionId: string, messages: NormalizedMessage[]): unknown;
+            };
+            const addMessage = async (role: 'user' | 'agent', content: unknown, localId: string | null = null, publish = true) => {
+                const seq = messages.length + 1;
+                const createdAt = Date.now();
+                const message = { id: `harbour-${seq}`, seq, localId, sidechainId: null, messageRole: role,
+                    createdAt, updatedAt: createdAt, content: { t: 'plain' as const, v: { role, content } } };
+                messages.push(message);
+                if (publish) await delivery.handleUpdate({ id: `update-${message.id}`, seq, createdAt,
+                    body: { t: 'new-message', delivery: 'full', sid: sessionId, message } });
+                return message;
+            };
+            const addAnswer = async (text: string, publish = true) => {
+                const input = messages.at(-1)!;
+                const answer = await addMessage('agent', { type: 'acp', agentId: 'claude', data: { type: 'text', text } }, null, publish);
+                const at = Date.now();
+                const turn = { turnId: `turn-${input.id}`, status: 'completed' as const, startedAt: input.createdAt,
+                    updatedAt: at, terminalAt: at, transcriptAnchors: { startUserMessageSeq: input.seq,
+                        endSeqInclusive: answer.seq, finalAssistantMessageSeq: answer.seq } };
+                turnsByInput.set(input.localId!, turn);
+                const ready = await addMessage('agent', { type: 'event', id: `harbour-ready-${messages.length}`, data: { type: 'ready' } }, null, publish);
+                if (!publish) return;
+                await delivery.handleUpdate({ id: `projection-${ready.id}`, seq: ready.seq + 1, createdAt: ready.createdAt,
+                    body: { t: 'update-session', id: sessionId, latestTurnId: turn.turnId, latestTurnStatus: 'completed',
+                        latestReadyEventSeq: ready.seq, latestReadyEventAt: ready.createdAt } });
+                await vi.waitFor(() => expect(storage.getState().sessions[sessionId]?.latestReadyEventSeq).toBe(ready.seq));
+            };
+            const answer = 'The migration check failed.';
+            const readyReports = () => call.spokenTexts().filter(text => text.includes('Coding assistant finished working'));
+            if (sameBatch) {
+                await addMessage('user', { type: 'text', text: message }, localId, false);
+                await addAnswer(answer, false);
+                await muteHarbour();
+                holdMuteRead = true;
+                try {
+                    delivery.applyMessages(sessionId, messages.map(row => {
+                        const message = normalizeRawMessage(row.id, row.localId, row.createdAt, row.content.v,
+                            { seq: row.seq, messageRole: row.messageRole });
+                        if (!message) throw new Error('Expected a normalized Harbour message');
+                        return message;
+                    }));
+                    expect(storage.getState().sessionMessages[sessionId]?.latestReadyEventSeq).toBe(3);
+                    await muteReadStarted.promise;
+                    await settled();
+                    expect(readyReports()).toEqual([]);
+                } finally {
+                    releaseMuteRead.resolve();
+                }
+            } else {
+                if (target === 'current') await sync.ensureSessionVisibleForMessageRoute(sessionId, { forceRefresh: true, awaitMessageHydration: true });
+                await addMessage('user', { type: 'text', text: message }, localId);
+                await addAnswer(answer);
+                if (target === 'background') expect(storage.getState().sessionMessages[sessionId]?.latestReadyEventSeq).toBeFalsy();
+            }
+            await vi.waitFor(() => expect(readyReports()).toEqual([expect.stringContaining(answer)]));
+            const before = call.replyRequests();
+            call.beginReply('harbour_answer');
+            call.playReply('harbour_answer');
+            await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('speaking'));
+            call.endReply('harbour_answer', [{ type: 'message', role: 'assistant', content: [{ type: 'audio', transcript: answer }] }]);
+            for (const source of call.speaker.sources) source.onended?.();
+            await settled();
+            const spokenBefore = call.spokenTexts();
+            await addMessage('user', { type: 'text', text: 'Run another check.' }, 'unrelated');
+            await addAnswer('An unrelated check finished.');
+            await settled();
+            expect(call.spokenTexts()).toEqual(spokenBefore);
+            expect(call.replyRequests()).toBe(before);
         });
     });
 
@@ -1002,7 +1201,7 @@ describe('host text during a call', () => {
                 call.beginReply('answer');
                 call.playReply('answer');
                 await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('speaking'));
-                voiceHooks.onAgentRequest({ serverId: environment.accountConnection.home.id, sessionId: SESSION_ID },
+                await voiceHooks.onAgentRequest({ serverId: environment.accountConnection.home.id, sessionId: SESSION_ID },
                     'request-1', 'permission', 'Bash', { command: 'rm -rf build' });
                 await settled();
                 expect(call.spokenTexts()).toEqual([]);

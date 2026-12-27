@@ -580,6 +580,15 @@ export function formatFailedTurn(message: string, cause: string | null): string 
     return `${message} ${cause ? `Cause: ${cause}.` : "You don't have the cause."}\nTell the human now that it failed${cause ? ' and why, in plain words' : ''}. Don't guess more. It says nothing about any other request.`;
 }
 
+export function formatReadyAnswer(
+    sessionId: SessionAddress | string,
+    answer: string,
+    prefs?: VoiceContextFormatterPrefs,
+): string {
+    const sessionReference = formatSessionReference(sessionId, resolvePrefs(prefs));
+    return `Coding assistant finished working in ${sessionReference}. Its latest answer: ${JSON.stringify(answer)}\nTell the human now what it answered, and nothing it doesn't say. If it leaves their question open, say so. It says nothing about any other request.`;
+}
+
 export function formatReadyEvent(
     sessionId: SessionAddress | string,
     messages?: ReadonlyArray<Message>,
@@ -589,9 +598,7 @@ export function formatReadyEvent(
     const summary = resolved.voiceShareRecentMessages
         ? summarizeAssistantMessagesForVoiceHuman(messages ?? [], prefs)
         : null;
+    if (summary) return formatReadyAnswer(sessionId, summary, resolved);
     const sessionReference = formatSessionReference(sessionId, resolved);
-    if (summary) {
-        return `Coding assistant finished working in ${sessionReference}. Its latest answer: ${JSON.stringify(summary)}\nTell the human now what it answered, and nothing it doesn't say. If it leaves their question open, say so. It says nothing about any other request.`;
-    }
     return `Coding assistant finished working in ${sessionReference}. You don't have its answer.\nTell the human now that it finished and that the answer is in the Session. Don't say or guess what it answered. It says nothing about any other request.`;
 }

@@ -10,7 +10,8 @@ import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/syn
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { readSessionMessageReply } from './sessionMessageReplyApi';
 
-type Input = Parameters<NonNullable<ActionExecutorDeps['sessionInputResultGet']>>[0];
+type Input = Pick<Parameters<NonNullable<ActionExecutorDeps['sessionInputResultGet']>>[0],
+    'sessionId' | 'localId' | 'projection' | 'callerPluginId' | 'signal'>;
 const unavailable = { ok: false, code: 'result_read_failed' } as const;
 
 export async function readSessionInputResultForAction(input: Input, scope: ServerAccountScope): Promise<SessionInputResultGetResultV1> {

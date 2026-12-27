@@ -8,6 +8,7 @@ import { projectClaudeJsonlLineToDirectMessages } from '../../../../../packages/
 import { SessionMessagesPageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema, SessionConsumptionReplaceAckV1Schema } from '@happier-dev/protocol/sessions';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
+import { DELIVERY_MUTE_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -603,7 +604,7 @@ export async function publishLocalVoiceTranscriptMessage(input: Readonly<{
     return update.body.message;
 }
 
-async function publishLocalVoiceSocketUpdate(update: ReturnType<typeof UpdateContainerSchema.parse>) {
+export async function publishLocalVoiceSocketUpdate(update: ReturnType<typeof UpdateContainerSchema.parse>) {
     let delivered = false;
     for (const socket of localVoiceSockets) {
         const auth = socket.auth;
@@ -810,6 +811,9 @@ async function createLocalVoiceAccountHarness() {
                         if (overridden !== undefined) return overridden;
                     }
                     const { path } = request;
+                    if (path === DELIVERY_MUTE_HTTP_PATHS_V1.account && request.method === 'GET') {
+                        return Response.json({ scopes: [] });
+                    }
                     if (path === managedMachineActionEndpointPathV1('machines.managed.list')) {
                         return Response.json(ManagedMachineActionOutputSchemasV1['machines.managed.list'].parse({ machines: [] }));
                     }
@@ -869,6 +873,15 @@ async function createLocalVoiceAccountHarness() {
                             decodeURIComponent(turnsPage[1]),
                         ]));
                         if (turns) return Response.json(turns);
+                    }
+                    const inputMessage = /^\/v2\/sessions\/([^/]+)\/messages\/by-local-id\/([^/]+)$/.exec(path);
+                    if (inputMessage) {
+                        const key = JSON.stringify([request.headers.get('authorization')?.replace(/^Bearer /, '') ?? '',
+                            decodeURIComponent(inputMessage[1])]);
+                        const original = localVoiceRemoteMessages.get(key)?.find(row => row.localId === decodeURIComponent(inputMessage[2]));
+                        if (!original) return Response.json({}, { status: 404 });
+                        const turn = localVoiceRemoteTurns.get(key)?.turns.find(row => row.transcriptAnchors?.startUserMessageSeq === original.seq);
+                        return Response.json({ message: { ...original, ...(turn ? { acceptedTurnId: turn.turnId, turn } : {}) } });
                     }
                     try {
                         const metadataResponse = metadataHttp.handle(input, init);

@@ -30,6 +30,10 @@ import {
     audioSessionRelease,
     machineRpcWithServerScope,
     localVoicePendingEnqueue,
+    publishLocalVoiceAssistantMessage,
+    publishLocalVoiceSubmittedUserMessage,
+    publishLocalVoiceSocketUpdate,
+    publishLocalVoiceTranscriptMessage,
     localVoiceSpeechTranscription,
     localVoiceSpeechOutputBoundary,
     localVoiceRouteState,
@@ -2024,6 +2028,113 @@ describe('local voice engine agent behavior', () => {
             expect(navigation.pathname).toBe(`/session/${destinationId}`);
             expect(areServerProfileIdentifiersEquivalent(navigation.searchParams.get('serverId'), second.id)).toBe(true);
         }
+    });
+
+    it.each(['current', 'background'] as const)('speaks the owed answer once from a muted %s Session after a non-waiting send', async target => {
+        const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+        const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
+        const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+        const { setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+        const { voiceConversationBindingResolver } = await import('@/voice/binding/VoiceConversationBindingResolver');
+        const { executeSessionFollowAction } = await import('@/sync/api/session/sessionFollowApi');
+        const { sync } = await import('@/sync/syncEngine');
+        const { ChangeDeliveryMuteRequestV1Schema, DELIVERY_MUTE_HTTP_PATHS_V1 } =
+            await import('@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1');
+        const storage = await getStorage();
+        const { settings, profileScope: scope } = storage.getState();
+        if (!scope) throw new Error('Expected the signed-in Voice Account');
+        const { sessionId } = await sync.ensureHostedSystemSession({ tag: 'muted-harbour', metadata: {
+            name: 'Harbour', summary: { text: 'Harbour', updatedAt: Date.now() },
+            flavor: 'claude', host: 'test', machineId: 'machine-1', path: '/project',
+        } });
+        const address = { serverId: localVoiceHomeId, sessionId };
+        const voice = settings.voice;
+        const local = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...settings, voice: {
+            ...voice, providerId: 'local_conversation', spokenReplies: 'always',
+            welcome: { ...voice.welcome, enabled: false },
+            privacy: { ...voice.privacy, shareSessionSummary: true, shareRecentMessages: true },
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...local, conversationMode: 'agent', stt: { ...local.stt, provider: 'device' },
+                handsFree: { ...local.handsFree, enabled: true },
+                tts: { ...local.tts, provider: 'device', autoSpeakReplies: true },
+                streaming: { ...local.streaming, enabled: true, ttsEnabled: true },
+            } } },
+        } } });
+        let scopes: Array<ReturnType<typeof ChangeDeliveryMuteRequestV1Schema.parse>['scope']> = [];
+        setLocalVoiceHttpResponder(request => {
+            if (request.path !== DELIVERY_MUTE_HTTP_PATHS_V1.account) return undefined;
+            if (request.method === 'PUT') {
+                scopes = [ChangeDeliveryMuteRequestV1Schema.parse(request.body).scope];
+                return Response.json({ changed: true, disposition: 'muted' });
+            }
+            if (request.method === 'GET') return Response.json({ scopes });
+        });
+        expect(await executeSessionFollowAction({ actionId: 'session.delivery.mute.set',
+            input: { receiver: { kind: 'account' }, scope: { kind: 'sender_session', sessionId } },
+            serverId: address.serverId })).toMatchObject({ kind: 'ok', value: { disposition: 'muted' } });
+
+        const control = VOICE_AGENT_GLOBAL_SESSION_ID;
+        const adapter = createLocalConversationVoiceAdapter();
+        registerVoiceAdapters([adapter]);
+        const lifecycle = createVoiceSessionLifecycleController();
+        lifecycle.setConfiguredProviderId(adapter.id);
+        const unsubscribe = lifecycle.subscribe(() => setVoiceSessionSnapshot(lifecycle.getSnapshot(),
+            voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId: control }),
+            { accountScope: scope, conversationScope: null, targetSessionAddress: lifecycle.getAttemptTargetSessionAddress() }));
+        onTestFinished(async () => {
+            await lifecycle.dispose();
+            unsubscribe();
+            resetVoiceAdapterRegistryForTests();
+        });
+        speechRecStart.mockImplementation(() => { emitSpeechRecEvent('start'); emitSpeechRecEvent('audiostart'); });
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+        expoSpeechSpeak.mockImplementation((_, options) => { options.onStart?.(); options.onDone?.(); });
+        await lifecycle.toggle(target === 'current' ? address : null);
+        expect(lifecycle.getAttemptTargetSessionAddress()).toEqual(target === 'current' ? address : null);
+        const message = 'What failed?';
+        startTurnRpc.mockResolvedValueOnce({ streamId: 'harbour-send' });
+        readTurnRpc.mockResolvedValueOnce(createTurnReadReply({ streamId: 'harbour-send', assistantText: '',
+            actions: [attachVoiceAgentActionEffectId(
+                { t: 'sendSessionMessage', args: { sessionTitle: 'Harbour', message, reply: 'none' } }, 'harbour-send',
+            )],
+        }));
+        const toolResult = createDeferred<unknown>();
+        startTurnRpc.mockImplementationOnce(async ({ payload }) => {
+            const { message } = ExecutionRunTurnStreamStartRequestSchema.parse(payload);
+            const marker = message.indexOf(VOICE_TOOL_RESULTS_JSON_PREFIX);
+            toolResult.resolve(marker < 0 ? message : parseVoiceToolResultsFollowUp(message.slice(marker)));
+            readTurnRpc.mockResolvedValueOnce(createTurnReadReply({ streamId: 'harbour-followup', assistantText: '' }));
+            return { streamId: 'harbour-followup' };
+        });
+        await vi.waitFor(() => expect(lifecycle.getSnapshot().canCommitInput).toBe(true));
+        emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'Ask Harbour what failed.', confidence: 0.9 }] });
+        await lifecycle.commitInput(control);
+        expect(await toolResult.promise).toMatchObject({ toolResults: [{ result: { status: 'accepted' } }] });
+        const request = localVoicePendingEnqueue.mock.calls.find(([entry]) => entry.sessionId === sessionId)?.[0];
+        expect(request).toMatchObject({ sessionId, body: { content: { v: { content: { text: message } } } } });
+        const answer = 'The migration check failed.';
+        const spokenBefore = expoSpeechSpeak.mock.calls.length;
+        const ready = async (id: string) => {
+            const event = await publishLocalVoiceTranscriptMessage({ sessionId, id, localId: id,
+                messageRole: 'agent', content: { t: 'plain', v: { role: 'agent',
+                    content: { type: 'event', id, data: { type: 'ready' } } } }, settlesTurn: false });
+            await publishLocalVoiceSocketUpdate({ id: `projection-${id}`, seq: event.seq + 1, createdAt: event.createdAt,
+                body: { t: 'update-session', id: sessionId, latestReadyEventSeq: event.seq,
+                    latestReadyEventLocalId: event.localId ?? undefined, latestReadyEventAt: event.createdAt } });
+            await vi.waitFor(() => expect(storage.getState().sessions[sessionId]?.latestReadyEventSeq).toBe(event.seq));
+        };
+        await publishLocalVoiceSubmittedUserMessage(request!);
+        await publishLocalVoiceAssistantMessage({ sessionId, id: 'harbour-answer', text: answer });
+        await ready('harbour-ready');
+        if (target === 'background') expect(storage.getState().sessionMessages[sessionId]?.latestReadyEventSeq).toBeFalsy();
+        await vi.waitFor(() => expect(expoSpeechSpeak.mock.calls.slice(spokenBefore).map(([text]) => text)).toContain(answer));
+        await publishLocalVoiceTranscriptMessage({ sessionId, id: 'later-user', localId: 'later-input',
+            messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Run another check.' } } } });
+        await publishLocalVoiceAssistantMessage({ sessionId, id: 'harbour-later', text: 'An unrelated check finished.' });
+        await ready('harbour-later-ready');
+        await flushMicrotasks();
+        expect(expoSpeechSpeak.mock.calls.slice(spokenBefore).map(([text]) => text)).toEqual([answer]);
     });
 
     it('tells the local Voice agent what is shared on each turn until Stop sharing', async () => {

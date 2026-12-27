@@ -16620,7 +16620,7 @@ class Sync {
               onReadyProjectionAdvance: (sessionId, seq) => this.notifyReadyProjectionAdvance(sessionId, seq, sourceServerId),
               onTurnFailed: (sessionId, cause) => {
                   const address = normalizeSessionAddress(sourceServerId, sessionId);
-                  if (address) voiceHooks.onTurnFailed(address, cause);
+                  if (address) fireAndForget(voiceHooks.onTurnFailed(address, cause), { tag: 'Voice.foregroundTurnFailed' });
               },
               onMessageGapDetected: (sessionId, info) => { if (hasCurrentCarrier(sessionId)) this.recoverSessionMessageGap(sessionId, info); },
               assumeUsers: (userIds) => this.assumeUsers(userIds),
@@ -17202,14 +17202,18 @@ class Sync {
                     m.push(message);
                 }
             }
-            if (notificationAddress && m.length > 0) {
-                voiceHooks.onMessages(notificationAddress, m, { alreadyThere: options?.alreadyThere === true });
-            }
+            const messagesNotified = notificationAddress && m.length > 0
+                ? voiceHooks.onMessages(notificationAddress, m, { alreadyThere: options?.alreadyThere === true })
+                : undefined;
+            fireAndForget(messagesNotified, { tag: 'Voice.foregroundMessages' });
             if (notificationAddress && result.hasReadyEvent
                 && this.shouldNotifyReadySeq(notificationAddress.serverId, sessionId, result.latestReadyEventSeq)
                 && (options?.alreadyThere !== true || (!wasTranscriptLoaded
                     && isTimestampAfterVoiceSessionAttemptStart(result.latestReadyEventAt)))) {
-                voiceHooks.onReady(notificationAddress, m);
+                // Ready from this batch follows its Voice message observation, including async admission.
+                const notifyReady = () => voiceHooks.onReady(notificationAddress, m);
+                fireAndForget(messagesNotified ? messagesNotified.catch(() => undefined).then(notifyReady) : notifyReady(),
+                    { tag: 'Voice.foregroundReady' });
             }
         }
         return result;
@@ -17732,7 +17736,7 @@ class Sync {
     private notifyReadyProjectionAdvance(sessionId: string, seq: number, serverId: string | null): void {
         const address = normalizeSessionAddress(serverId, sessionId);
         if (!address || !this.shouldNotifyReadySeq(address.serverId, address.sessionId, seq)) return;
-        voiceHooks.onReady(address, []);
+        fireAndForget(voiceHooks.onReady(address, []), { tag: 'Voice.foregroundReady' });
     }
 
     private scheduleSessionMaterializedMaxSeqFlush(): void {

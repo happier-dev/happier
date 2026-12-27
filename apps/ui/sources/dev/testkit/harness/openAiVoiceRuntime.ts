@@ -2,6 +2,7 @@ import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/fe
 import { expect, vi } from 'vitest';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
+import { DELIVERY_MUTE_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { deriveSavedSecretImportResourceIdV1, promotePersonalSavedSecretReference } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -573,6 +574,9 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
       const url = String(input);
       const voiceResponse = await options.voiceRequest?.(new URL(url).pathname, init);
       if (voiceResponse) return voiceResponse;
+      if (new URL(url).pathname === DELIVERY_MUTE_HTTP_PATHS_V1.account && (init?.method ?? 'GET') === 'GET') {
+        return Response.json({ scopes: [] });
+      }
       const upgradeResponse = upgradeHome.handle(new URL(url).pathname, init);
       if (upgradeResponse) return upgradeResponse;
       if (new URL(url).pathname === '/v1/account/profile') return Response.json(accountProfile);
