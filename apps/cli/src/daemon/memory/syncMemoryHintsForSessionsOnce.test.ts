@@ -726,6 +726,57 @@ describe('syncMemoryHintsForSessionsOnce', () => {
     }
   });
 
+  it('counts each window Run and resumes at the first uncommitted window after the hourly deadline', async () => {
+    const dir = await mkdtemp(join(os.tmpdir(), 'happier-hints-window-permit-'));
+    const tier1 = openSummaryShardIndexDb({ dbPath: join(dir, 'memory.sqlite') });
+    try {
+      let nowMs = 10_000;
+      const deadline = nowMs + 60 * 60 * 1000;
+      const starts: number[] = [];
+      const committed: number[] = [];
+      const deferred: number[] = [];
+      const reads: (number | undefined)[] = [];
+      const sync = () => syncMemoryHintsForSessionsOnce({
+        sessionIds: ['session'], tier1, now: () => nowMs, initialCursorSeqBySessionId: new Map([['session', 2]]),
+        settings: { enabled: true, indexMode: 'hints', backfillPolicy: 'all_history', coveragePolicy: { type: 'full' },
+          hints: { enabled: true, updateMode: 'continuous', idleDelayMs: 0, windowSizeMessages: 1, maxShardChars: 12_000,
+            maxSummaryChars: 500, maxKeywords: 5, maxEntities: 5, maxDecisions: 5, maxRunsPerHour: 1,
+            maxShardsPerSession: 250, failureBackoffBaseMs: 4_000, failureBackoffMaxMs: 16_000 } },
+        onDeferred: atMs => deferred.push(atMs),
+        fetchRecentDecryptedRows: async (_id, _signal, afterSeq) => {
+          reads.push(afterSeq);
+          return [1, 2].filter(seq => seq > (afterSeq ?? 0)).map(seq => ({
+            seq, createdAtMs: 9_000, role: 'user' as const, content: { type: 'text', text: `window ${seq}` },
+          }));
+        },
+        runSummarizer: async (prompt) => {
+          const { seqFrom } = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1)) as { seqFrom: number };
+          starts.push(seqFrom);
+          return JSON.stringify({ shard: { v: 1, seqFrom, seqTo: seqFrom, createdAtFromMs: 9_000,
+            createdAtToMs: 9_000, summary: 'quartz handoff', keywords: [], entities: [], decisions: [] }, synopsis: null });
+        },
+        commitArtifacts: async ({ shardPayload }) => { committed.push(shardPayload.seqTo); },
+      });
+      const cursor = () => tier1.getSessionCursors({ sessionId: 'session', nowMs }).lastHintedSeq;
+      await sync();
+      expect.soft(starts).toEqual([1]);
+      expect.soft(committed).toEqual([1]);
+      expect.soft(cursor()).toBe(1);
+      expect.soft(deferred).toEqual([deadline]);
+
+      nowMs = deadline - 1;
+      await sync();
+      expect.soft(starts).toEqual([1]);
+      expect.soft(cursor()).toBe(1);
+      nowMs = deadline;
+      await sync();
+      expect(starts).toEqual([1, 2]);
+      expect(committed).toEqual([1, 2]);
+      expect(cursor()).toBe(2);
+      expect(reads).toEqual([undefined, 1, 1]);
+    } finally { tier1.close(); await rm(dir, { recursive: true, force: true }); }
+  });
+
   it('evicts older hint shards when maxShardsPerSession is exceeded', async () => {
     const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
 

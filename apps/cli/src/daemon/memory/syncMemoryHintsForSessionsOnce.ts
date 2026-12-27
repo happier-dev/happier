@@ -200,23 +200,13 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
       continue;
     }
 
-    const reportPermitDeferral = () => {
+    const reportPermitDeferral = (checkedAtMs: number) => {
       if (!params.onDeferred) return;
       const nextRunAtMs = params.tier1.getNextHintRunAtMs({
-        sessionId, nowMs, maxRunsPerHour: params.settings.hints.maxRunsPerHour,
+        sessionId, nowMs: checkedAtMs, maxRunsPerHour: params.settings.hints.maxRunsPerHour,
       });
-      if (nextRunAtMs > nowMs) params.onDeferred(nextRunAtMs);
+      if (nextRunAtMs > checkedAtMs) params.onDeferred(nextRunAtMs);
     };
-
-    const permitAcquired = params.tier1.tryAcquireHintRunPermit({
-      sessionId,
-      nowMs,
-      maxRunsPerHour: params.settings.hints.maxRunsPerHour,
-    });
-    if (!permitAcquired) {
-      reportPermitDeferral();
-      continue;
-    }
 
     const targetShardMessages = Math.max(1, Math.trunc(
       params.settings.hints.targetShardMessages ?? params.settings.hints.windowSizeMessages,
@@ -245,6 +235,13 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
 
     for (const window of windows) {
       params.signal?.throwIfAborted();
+      const startedAtMs = params.now();
+      if (!params.tier1.tryAcquireHintRunPermit({
+        sessionId, nowMs: startedAtMs, maxRunsPerHour: params.settings.hints.maxRunsPerHour,
+      })) {
+        reportPermitDeferral(startedAtMs);
+        break;
+      }
       let generated: Awaited<ReturnType<typeof generateMemoryHintsShard>> | null = null;
       try {
         generated = await generateMemoryHintsShard({
@@ -341,7 +338,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
       run.lightShardsCreated += 1;
     }
 
-    if (hintRunFailed) reportPermitDeferral();
+    if (hintRunFailed) reportPermitDeferral(params.now());
 
     if (lightShardCount > 0) {
       run.sessionsIndexed += 1;
