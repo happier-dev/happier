@@ -153,6 +153,38 @@ describe('registry Agent CLI through the real registry and Action owners', () =>
     expect(owner.createExecutorFn).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    [['--install-on', 'linux']],
+    [['--install-on=linux']],
+    [['--machine=linux']],
+  ])('admits only the Registry Agent install target selected by %j', async (selection) => {
+    const owner = await fixture();
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      await owner.run(['agents', 'add', 'builtin:acp-registry/junie', ...selection, '--json']);
+      expect(JSON.parse(String(output.logs.at(-1)))).toMatchObject({
+        ok: true, data: { jobs: [{ machineId: 'linux', jobId: 'job-linux' }] },
+      });
+      expect(owner.installs).toEqual([expect.objectContaining({ machineId: 'linux' })]);
+    } finally { output.restore(); }
+  });
+
+  it.each([
+    ['--install-on=', ''],
+    ['--install-on=missing', '"missing"'],
+    ['--install-on=linux,missing', 'on "missing" now'],
+  ])('refuses Registry Agent install target %s before saving or starting a job', async (selection, missing) => {
+    const owner = await fixture();
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      await owner.run(['agents', 'add', 'builtin:acp-registry/junie', selection, '--json']);
+      expect(JSON.parse(String(output.logs.at(-1)))).toMatchObject({ ok: false,
+        error: { message: expect.stringContaining(missing) } });
+      expect(owner.catalog().backends).toEqual([]);
+      expect(owner.installs).toEqual([]);
+    } finally { output.restore(); }
+  });
+
   const registryPin = { sourceId: 'builtin:acp-registry', itemId: 'junie', version: '3579.7.0' };
   const machineInput = { machineId: 'linux', agentId: 'codex', intent: 'install' };
   it.each([

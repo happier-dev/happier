@@ -14,6 +14,7 @@ import { AgentsAcpBackendsGetOutputV1Schema } from '@happier-dev/protocol/acp/ca
 import { MachinesAgentsListOutputSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { AgentsBackendsListOutputSchema } from '@happier-dev/protocol/actions/agentBackendInventory';
 import { readRegistryAgentCliLocatorV1 } from '@happier-dev/protocol/actions/specs/registries';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { readStoredCredentials, readStoredCredentialsForServerId, sameStoredCredentials } from '@/persistence';
@@ -25,7 +26,7 @@ import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
 import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import { parseActionCliInput, composeActionCliInput, validateActionCliCallerFields } from '../parseCommandInput';
 import { readActionCliServerId, resolveActionCliCredentialTarget } from '../actionServerTarget';
-import { runCompiledActionCliCommand, stripTransportTokens, type ActionCliExecutionDeps } from '../executeCommand';
+import { reportActionCliInputFailure, runCompiledActionCliCommand, stripTransportTokens, type ActionCliExecutionDeps } from '../executeCommand';
 import { throwCliActionFailure } from '@/cli/commands/session/shared/cliActionFailureError';
 import { describeDaemonNotRunning } from '@/daemon/describeDaemonRestartFailure';
 import { readDaemonPresenceForServerId } from '@/daemon/multiDaemon';
@@ -262,8 +263,18 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
       const pinned = item;
       let installOn: string[] = [];
       if (caller.install !== 'first-use') {
-        const selected = await readInstallNowMachines(pinned, Array.isArray(caller.machine) ? caller.machine : undefined);
+        const { installOn: explicitInstallOn, machine } = readRecord(validated.data);
+        const requested = explicitInstallOn ?? machine;
+        const requestedMachines = Array.isArray(requested) ? requested : undefined;
+        const selected = await readInstallNowMachines(pinned, requestedMachines);
         if (!selected) return true;
+        const missing = [...new Set(requestedMachines)].filter(id => !selected.includes(String(id)));
+        if (missing.length > 0) {
+          await reportActionCliInputFailure({ command, json, code: 'machine_unavailable', help: null,
+            message: `Nothing was added. This Agent can't be installed on ${missing.map(id => JSON.stringify(id)).join(', ')} now: `
+              + 'the computer is unknown, offline, not open to you, or not supported by this Agent. See happier machines list.' });
+          return true;
+        }
         installOn = selected;
       }
       input = { fromRegistry: { sourceId: pinned.summary.sourceId, itemId: pinned.summary.itemId, version: pinned.summary.version },

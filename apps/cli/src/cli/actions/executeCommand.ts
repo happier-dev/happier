@@ -125,7 +125,7 @@ async function resolveEnvelopeKind(command: CompiledActionCliCommand): Promise<s
   return presentation?.envelopeKind?.(command) ?? actionCliEnvelopeKind(command.path);
 }
 
-async function reportParseFailure(params: Readonly<{
+export async function reportActionCliInputFailure(params: Readonly<{
   command: CompiledActionCliCommand;
   json: boolean;
   code: string;
@@ -197,7 +197,7 @@ export async function runCompiledActionCliCommand(params: Readonly<{
   const inputTokens = stripTransportTokens(command, actionCliCommandInputArgv(command, params.argv));
   const secretError = secretCliArgumentError(command.spec, command, inputTokens);
   if (secretError) {
-    await reportParseFailure({
+    await reportActionCliInputFailure({
       command,
       json,
       code: 'invalid_arguments',
@@ -209,7 +209,7 @@ export async function runCompiledActionCliCommand(params: Readonly<{
 
   const parsed = parseActionCliInput(command, inputTokens);
   if (!parsed.ok) {
-    await reportParseFailure({
+    await reportActionCliInputFailure({
       command,
       json,
       code: parsed.code,
