@@ -1,3 +1,5 @@
+import { allowsBrowserStepsV1 } from '@happier-dev/protocol/actions/actionIds';
+
 import type { OpenApprovalInboxEntry } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { readActionApprovalReview } from './actionApprovalReview';
 
@@ -9,7 +11,7 @@ export function canShowApprovalQuickActions(
 ): boolean {
     if (!entry?.artifact.isDecrypted || !serverId || entry.parsed.family !== 'built_in' || entry.parsed.request.v !== 2) return false;
     const request = entry.strictReviewRequest;
-    if (!request) return false;
+    if (!request || allowsBrowserStepsV1(request.actionId)) return false;
     if (!readActionApprovalReview(request).simple) return false;
     return !request.requesterConfirmation || requesterMayDecide === true;
 }

@@ -424,6 +424,27 @@ describe('ApprovalInboxCard', () => {
     expect(other.findHostByTestId(`inbox.approval.${simple.id}.allow_once`)).toBeFalsy();
     expect(other.findHostByTestId(`inbox.approval.${simple.id}.review`)).toBeTruthy();
   });
+  it('opens Browser steps for review so the person can choose Session consent', async () => {
+    const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
+    const onPress = vi.fn();
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'agent', sessionId: 'session-1' }, actionId: 'browser.navigate',
+      actionArgs: { kind: 'navigate', browserSessionId: 'browser-session-1', viewId: 'view-1',
+        commandId: 'command-1', url: 'https://shop.example.test/cart' },
+      summary: 'Open the cart', executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli',
+        caller: { kind: 'host' }, serverId: serverIdB, machineId: 'machine-1', actionId: 'browser.navigate', requestId: 'request-browser' } });
+    const artifact = { ...createApprovalArtifact(), header: { ...buildApprovalRequestArtifactHeaderV1(request), sessionId: 'session-1' },
+      body: JSON.stringify(request) } satisfies DecryptedArtifact;
+    const { readActionApprovalReview } = await import('@/components/approvals/actionApprovalReview');
+    expect(readActionApprovalReview(request).simple).toBe(true);
+    const screen = await renderScreen(<ApprovalInboxCard artifact={artifact} inlineActionLabel="Review" onPress={onPress} />);
+    const prefix = `inbox.approval.${artifact.id}`;
+    expect(screen.findHostByTestId(`${prefix}.allow_once`)).toBeFalsy();
+    expect(screen.findHostByTestId(`${prefix}.deny`)).toBeFalsy();
+    await screen.pressByTestIdAsync(`${prefix}.review`);
+    expect(onPress).toHaveBeenCalledOnce();
+  });
+
   it('reads a reply waiting for Post as the card in its Session does: its words and its first line', async () => {
     const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
     const { createWorkflowPublicationApprovalArtifact } = await import('@/dev/testkit/fixtures/workflowPublicationApprovalFixture');
