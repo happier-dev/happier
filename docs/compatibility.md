@@ -16918,6 +16918,15 @@ The inspected `../0.2` frontier `7b37d65ca75e58560f8f3ca850958ac5407d2e75`
 has no corresponding passage, collaboration schema or Action spec in tracked source
 or scoped staged/unstaged paths; no predecessor adapter is added.
 
+Unreleased 0.3 Doc edit acceptances may record an optional `acceptedRange` in the
+existing accepted disposition. For an opened plain Doc and proposal, the range
+comes from the edit committed alongside the receipt. Discussion readers use it
+to locate the accepted text at that revision. Earlier receipts keep their
+original range fallback. Encrypted passage ranges remain in sealed content and
+the host-prepared acceptance flow does not emit this field. Matching development
+Protocol, server and Discussion readers refresh together because earlier strict
+readers reject the added field.
+
 Unreleased 0.3 GitLab native mutation results add optional `failure` diagnostics
 to the existing closed `refused` arm, using the existing closed
 `TriageSourceFailureV1` object. Dispatched provider refusals retain their Code

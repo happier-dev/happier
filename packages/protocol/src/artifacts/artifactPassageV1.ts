@@ -97,10 +97,11 @@ export function locateDocPassageThreadV1<M extends Pick<DiscussionOpenedMessageV
   if (content && 'kind' in content && content.kind === 'doc_edit_proposal' && disposition?.state === 'accepted') {
     const { target, after } = content.proposal;
     const start = target.range.start;
+    const range = disposition.acceptedRange ?? { start, end: start + after.length };
     if (after.length > 0) {
       const location = locateDocPassageV1({ source: input.source, revision: input.revision,
         target: { ...target, revision: disposition.acceptedRevision,
-          range: { start, end: start + after.length }, quote: after } });
+          range, quote: after } });
       if (location.state !== 'detached' || input.purpose !== 'propose') {
         return { location: location.state === 'detached' ? location : { state: 'revised', range: location.range },
           quote: after, quoteRevision: disposition.acceptedRevision, acceptedProposal };
@@ -143,7 +144,8 @@ export function locateDocPassageV1(input: Readonly<{ target: DocPassageRefV1; so
  * A later version keeps everybody's other changes: the edit applies where its passage still stands exactly once,
  * and is refused as `version_mismatch` when those words changed or are ambiguous.
  */
-export function prepareDocEditBodyV1(input: DocSourceV1 & Readonly<{ proposal: unknown }>): string {
+export function prepareDocEditV1(input: DocSourceV1 & Readonly<{ proposal: unknown }>):
+  Readonly<{ body: string; acceptedRange: PassageRangeV1 }> {
   const proposal = DocEditProposalV1Schema.parse(input.proposal);
   const ref = PromptDocArtifactRefV1Schema.parse(input.ref);
   if (!ref.serverId || !proposal.target.ref.serverId || proposal.target.ref.serverId !== ref.serverId) refuse('server_target_mismatch');
@@ -153,5 +155,11 @@ export function prepareDocEditBodyV1(input: DocSourceV1 & Readonly<{ proposal: u
     refuse(proposal.baseRevision.headerVersion === input.revision.headerVersion
       && proposal.baseRevision.bodyVersion === input.revision.bodyVersion ? 'doc_passage_mismatch' : 'version_mismatch');
   }
-  return input.source.slice(0, location.range.start) + proposal.after + input.source.slice(location.range.end);
+  const { start, end } = location.range;
+  return { body: input.source.slice(0, start) + proposal.after + input.source.slice(end),
+    acceptedRange: { start, end: start + proposal.after.length } };
+}
+
+export function prepareDocEditBodyV1(input: DocSourceV1 & Readonly<{ proposal: unknown }>): string {
+  return prepareDocEditV1(input).body;
 }
