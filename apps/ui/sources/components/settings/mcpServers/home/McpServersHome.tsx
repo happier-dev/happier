@@ -324,7 +324,7 @@ function BrandNewActs(
 }
 
 /**
- * Needs you (lab n:home, S30-R05): below the map and its line, above the suggestions. Each server that needs the
+ * Needs you (lab n:home, S30-R05): above the map, its line, and the suggestions. Each server that needs the
  * person says its status, what fixing it gives back, and carries its one fix; the fix and the row both lead to
  * the server's page, where the fix lives (its Sign-in section, its key row, its Test).
  */
