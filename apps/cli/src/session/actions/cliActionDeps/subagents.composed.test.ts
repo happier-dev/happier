@@ -33,12 +33,18 @@ function resultRow(id: string, seq: number) {
 function useHome(historySize: number, readable = true, surface: 'agent' | 'cli' | 'mcp' = 'agent', nativeControlToolId?: string) {
     const requests: URL[] = [];
     let headlineHandle = 'remote';
+    let runIds = ['workflow'];
     const readRecord = () => createSessionRecordFixture({ id: parent, encryptionMode: 'plain', metadata: JSON.stringify({
         path: '/workspace', flavor: 'muse', machineId: 'remote-machine',
-        [SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY]: { v: 1, backendId: 'muse', updatedAt: 99, activeEntries: [
-            { entryId: buildAgentActivityEntryId({ kind: 'workflow_agent', runId: 'workflow', agentId: headlineHandle }),
-                kind: 'workflow_agent', title: 'Published child', status: 'running', startedAt: 90, updatedAt: 99, sidechainId: headlineHandle },
-        ] },
+        [SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY]: { v: 1, backendId: 'muse', updatedAt: 99, activeEntries: runIds.flatMap(runId => [
+            ...(runIds.length > 1 ? [{
+                entryId: buildAgentActivityEntryId({ kind: 'workflow_run', runId }),
+                kind: 'workflow_run', runId, title: runId, status: 'running', startedAt: 90, updatedAt: 99,
+            }] : []),
+            { entryId: buildAgentActivityEntryId({ kind: 'workflow_agent', runId, agentId: headlineHandle }),
+                kind: 'workflow_agent', title: 'Published child', status: 'running', startedAt: 90, updatedAt: 99, sidechainId: headlineHandle,
+                ...(runIds.length > 1 ? { runId, parentId: buildAgentActivityEntryId({ kind: 'workflow_run', runId }) } : {}) },
+        ]) },
     }) });
     vi.spyOn(axios, 'get').mockImplementation(async href => {
         const url = new URL(String(href));
@@ -80,7 +86,10 @@ function useHome(historySize: number, readable = true, surface: 'agent' | 'cli' 
             nextBeforeSeq: number | null;
         };
     };
-    return { requests, execute, query, publishHeadline: (toolId: string) => { headlineHandle = toolId; } };
+    return { requests, execute, query, publishHeadline: (toolId: string, runs = ['workflow']) => {
+        headlineHandle = toolId;
+        runIds = runs;
+    } };
 }
 
 describe('Session child Action reads', () => {
@@ -102,6 +111,21 @@ describe('Session child Action reads', () => {
         });
         expect(requests.filter(url => url.searchParams.has('sidechainId')).map(url => url.searchParams.get('sidechainId')))
             .toEqual([toolId]);
+    });
+
+    it('gets the listed child from the selected Run when two Runs share a handle', async () => {
+        const { execute, query, publishHeadline } = useHome(100);
+        publishHeadline('remote', ['workflow', 'second']);
+        const { rows } = await query();
+        const entryId = buildAgentActivityEntryId({ kind: 'workflow_agent', runId: 'second', agentId: 'remote' });
+        const parentId = buildAgentActivityEntryId({ kind: 'workflow_run', runId: 'second' });
+        const child = rows.find(row => row.id === entryId);
+        if (!child) throw new Error('Expected the second Run child in the roster');
+        expect(await execute(get.id, child.operand)).toMatchObject({
+            ok: true, result: { id: entryId, parentId, detail: null },
+        });
+        expect(await execute(get.id, { ...child.operand, entryId: 'subagent_sidechain:remote' }))
+            .toEqual({ ok: true, result: null });
     });
 
     it('gets a transcript child using its original list operand after its headline arrives', async () => {
