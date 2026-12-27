@@ -341,6 +341,11 @@ test('a patch lands part of a file and the rest stays open, also right beside it
   assert.equal(landed('file.txt'), all);
 });
 
+test('refuses a second patch instead of leaving the first one out', t => {
+  const { dir, a } = setup(t, { 'file.txt': 'x\n' });
+  assert.throws(() => execFileSync(process.execPath, [tool, '--message-file', join(dir, 'none'), '--patch-file', 'one.patch', '--patch-file', 'two.patch'], { cwd: a.root, stdio: 'pipe' }), /Usage/u);
+});
+
 /** What `git diff HEAD` gives for older copies of files: also the reverse of all that landed since. */
 function stalePatch(checkout, start, own, paths = []) {
   const env = { ...process.env, GIT_INDEX_FILE: join(checkout.root, '../stale-index') };

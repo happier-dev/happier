@@ -646,7 +646,7 @@ function main(args) {
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === '--message-file') options.messageFile = resolve(args[++i]);
-    else if (arg === '--patch-file') options.patchFile = resolve(args[++i]);
+    else if (arg === '--patch-file' && !options.patchFile) options.patchFile = resolve(args[++i]);
     else if (arg === '--merged') options.merged.push(args[++i]);
     else if (arg === '--dry-run' || arg === '--dry') options.dry = true;
     else if (arg === '--queue-first') continue; // Written in many notes. There is no queue any more.
