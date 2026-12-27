@@ -1,4 +1,3 @@
-import { isPidPresent } from '@happier-dev/cli-common/process';
 import { processGenerationMatches } from '@happier-dev/cli-common/processInstance';
 import { logger } from '@/ui/logger';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -52,7 +51,7 @@ import {
   PersistedProviderResumeBindingError,
   readPersistedProviderResumeState,
 } from '@/providers/lifecycle/readPersistedResumeSelection';
-import { processGenerationProvesReuse, readProcessIdentitiesByPid } from '../processIdentity';
+import { inspectProcessGeneration, readProcessIdentitiesByPid } from '../processIdentity';
 import type { LocalServiceProcessFact } from '../local/services/inventory/provenance';
 import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
@@ -605,12 +604,12 @@ function projectOrphanedDeadDaemonSession(marker: DaemonSessionMarker): Orphaned
     ...(marker.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: marker.requesterWorkAttributionV1 } : {}) };
 }
 
-function classifyMarkerRunner(
+async function hasMarkerRunnerEnded(
   marker: DaemonSessionMarker,
-  identity?: LocalServiceProcessFact,
-): 'present' | 'ended' | 'pid_reused' {
-  if (marker.hostedCommandEnded || !isPidPresent(marker.pid)) return 'ended';
-  return processGenerationProvesReuse(marker.processStartTimeMs, identity?.processStartTimeMs) ? 'pid_reused' : 'present';
+  observedProcess: LocalServiceProcessFact | null,
+): Promise<boolean> {
+  return Boolean(marker.hostedCommandEnded)
+    || await inspectProcessGeneration(marker, { observedProcess }) === 'verified_stopped';
 }
 
 /** Reconnect consumes the same dead plain-runner evidence as cold startup. */
@@ -622,7 +621,7 @@ export async function readOrphanedDeadPlainRunnerMarkers(): Promise<readonly Orp
   );
   const orphans: OrphanedDeadDaemonSession[] = [];
   for (const marker of markers) {
-    if (classifyMarkerRunner(marker, identities.get(marker.pid)) === 'present') continue;
+    if (!await hasMarkerRunnerEnded(marker, identities.get(marker.pid) ?? null)) continue;
     const attachment = await readTerminalHostAttachmentState({ happyHomeDir: marker.happyHomeDir, sessionId: marker.happySessionId });
     if (attachment.status === 'absent') orphans.push(projectOrphanedDeadDaemonSession(marker));
   }
@@ -713,11 +712,12 @@ export async function reattachTrackedSessionsFromMarkers(params: Readonly<{
     const aliveMarkers = [];
     const markerlessRecoveryBlockedPidSet = new Set<number>();
     for (const marker of markers) {
-      const runner = classifyMarkerRunner(marker, observedIdentities.get(marker.pid));
-      if (runner === 'present') {
+      const observedProcess = observedIdentities.get(marker.pid) ?? null;
+      if (!await hasMarkerRunnerEnded(marker, observedProcess)) {
         aliveMarkers.push(marker);
       } else {
-        if (runner === 'pid_reused') markerlessRecoveryBlockedPidSet.add(marker.pid);
+        // A census row left at an ended runner's PID cannot inherit its Session.
+        if (observedProcess && !marker.hostedCommandEnded) markerlessRecoveryBlockedPidSet.add(marker.pid);
         const sessionId = normalizeSessionId(marker.happySessionId);
         const heldAgent = marker.heldAgentsV1?.find(agent => agent.role === 'primary');
         // The runner ended (its crash, or this daemon's predecessor's death) but its Agent is

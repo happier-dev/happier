@@ -74,6 +74,7 @@ export async function waitForExistingSessionExitIfStopRequested(params: Readonly
   await waitForTrackedRunnerProcessesExit({
     runners: captured.map(({ tracked, identity }) => ({
       pid: identity.pid,
+      identity,
       childProcess: tracked.childProcess?.pid === identity.pid ? tracked.childProcess : undefined,
     })),
     timeoutMs: params.timeoutMs,

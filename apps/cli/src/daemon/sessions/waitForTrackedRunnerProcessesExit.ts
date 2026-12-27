@@ -1,10 +1,12 @@
-import { isPidProvablyAbsent } from '@happier-dev/cli-common/process';
-import { readProcessRunState, type ProcessRunState } from '@/daemon/processRunState';
+import { inspectProcessGeneration } from '@/daemon/processIdentity';
+import type { ProcessRunState } from '@/daemon/processRunState';
 import { logger } from '@/ui/logger';
 import type { TrackedSession } from '../types';
 import { waitForChangeOrDeadline } from '../lifecycle/waitForChangeOrDeadline';
 
-type TrackedRunnerPid = Readonly<Pick<TrackedSession, 'pid' | 'childProcess'>>;
+type TrackedRunnerPid = Readonly<Pick<TrackedSession, 'pid' | 'childProcess'> & {
+  identity?: Readonly<Pick<TrackedSession, 'processStartTimeMs'>>;
+}>;
 
 async function waitForChildExit(child: NonNullable<TrackedSession['childProcess']>, remainingMs: number): Promise<boolean> {
   const hasExited = () => child.exitCode !== null || child.signalCode !== null;
@@ -38,13 +40,7 @@ type PhysicalExitWaitParams = Readonly<{
   onExitObserved?: (pid: number, exit: Readonly<{ reason: 'process-missing'; code: null; signal: null }>) => void | Promise<void>;
 }>;
 
-async function readAdoptedRunnerState(pid: number): Promise<ProcessRunState> {
-  if (process.platform === 'linux') return isPidProvablyAbsent(pid) ? 'dead' : 'servable';
-  return readProcessRunState(pid);
-}
-
 export async function waitForTrackedRunnerProcessesExit(params: PhysicalExitWaitParams): Promise<boolean> {
-  const readRunState = params.readRunState ?? readAdoptedRunnerState;
   const runnersByPid = new Map(params.runners.map(runner => [runner.pid, runner]));
   const remaining = new Set(
     params.runners
@@ -61,18 +57,18 @@ export async function waitForTrackedRunnerProcessesExit(params: PhysicalExitWait
   do {
     for (const pid of remaining) {
       const probeStartedAtMs = Date.now();
-      const child = runnersByPid.get(pid)?.childProcess;
+      const runner = runnersByPid.get(pid);
+      const child = runner?.childProcess;
       // A daemon-owned child's terminal fact is pushed by the process adapter.
-      // Adopted runners have no child handle and still need OS death proof.
-      let runState: ProcessRunState;
-      if (child?.pid === pid) {
-        runState = await waitForChildExit(child, Math.max(0, deadlineMs - Date.now())) ? 'dead' : 'servable';
-      } else {
-        runState = await readRunState(pid);
-      }
-      if (runState === 'dead' || runState === 'zombie') {
+      // Adopted runners have no child handle and need OS proof about their generation.
+      const exited = child?.pid === pid
+        ? await waitForChildExit(child, Math.max(0, deadlineMs - Date.now()))
+        : await inspectProcessGeneration({ pid, processStartTimeMs: runner?.identity?.processStartTimeMs }, {
+          readProcessRunState: params.readRunState,
+        }) === 'verified_stopped';
+      if (exited) {
         logger.infoFile('[DAEMON STOP] Tracked runner physical exit observed', {
-          pid, runState, elapsedMs: Date.now() - startedAtMs, probeElapsedMs: Date.now() - probeStartedAtMs,
+          pid, elapsedMs: Date.now() - startedAtMs, probeElapsedMs: Date.now() - probeStartedAtMs,
         });
         exitedPids.push(pid);
         remaining.delete(pid);
@@ -115,7 +111,7 @@ export async function observePlannedRunnerRetirement(
   // listings more than twice a second while retaining an explicitly slower configured cadence.
   return await waitForTrackedRunnerProcessesExit({
     ...waitOptions,
-    runners: [{ pid: tracked.pid }],
+    runners: [{ pid: tracked.pid, identity: tracked }],
     pollIntervalMs: Math.max(params.pollIntervalMs, 500),
   });
 }

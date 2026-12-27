@@ -1,4 +1,5 @@
 import { compareNumericProcessGenerationIdentities, processGenerationMatches, processGenerationProvesReuse } from '@happier-dev/cli-common/processInstance';
+import { isPidProvablyAbsent } from '@happier-dev/cli-common/process';
 
 import { parseProcessCustodyStartIdentity } from '@/subprocess/supervision/processCustody';
 import { createProcessCensusReader, readProcessCensus, type ProcessCensusDependencies, type ProcessCensusField, type ProcessCensusSnapshot, type ProcessStartIdentity } from '@/processes/census/processCensus';
@@ -25,17 +26,25 @@ export async function inspectProcessGeneration(
     dependencies: Readonly<{
         readProcessRunState?: typeof readProcessRunState;
         readProcessIdentityByPid?: typeof readProcessIdentityByPid;
+        observedProcess?: LocalServiceProcessFact | null;
     }> = {},
 ): Promise<ProcessGenerationLiveness> {
     if (!Number.isSafeInteger(ownerProcess.pid) || ownerProcess.pid <= 0) return 'unknown';
     if (ownerProcess.processStartTimeMs === undefined) {
-        const state = await (dependencies.readProcessRunState ?? readProcessRunState)(ownerProcess.pid).catch(() => null);
+        const { pid } = ownerProcess;
+        if (!dependencies.readProcessRunState && dependencies.observedProcess === undefined && process.platform === 'linux') {
+            return isPidProvablyAbsent(pid) ? 'verified_stopped' : 'unknown';
+        }
+        const state = await (dependencies.readProcessRunState ?? readProcessRunState)(pid,
+            dependencies.observedProcess === undefined ? undefined : { observedProcess: dependencies.observedProcess },
+        ).catch(() => null);
         return state === 'dead' || state === 'zombie' ? 'verified_stopped' : 'unknown';
     }
     return (await verifyProcessLiveness({
         ...ownerProcess,
         readRunState: dependencies.readProcessRunState,
-        readProcessIdentityByPidFn: dependencies.readProcessIdentityByPid,
+        readProcessIdentityByPidFn: dependencies.observedProcess === undefined
+            ? dependencies.readProcessIdentityByPid : async () => dependencies.observedProcess ?? null,
     })).status;
 }
 
@@ -269,20 +278,24 @@ export async function verifyProcessLiveness(params: Readonly<{
         ...(params.processStartTimeMs === undefined ? {} : { processStartTimeMs: params.processStartTimeMs }) };
     if (!parseProcessGenerationWitness(processIdentity)) return { status: 'unknown', ...processIdentity };
     try {
-        const observed = await (params.readProcessIdentityByPidFn ?? readProcessIdentityByPid)(params.pid);
+        const observed = await (params.readProcessIdentityByPidFn ?? readProcessIdentityByPid)(
+            params.pid, params.verifyIdentity ? undefined : { fields: [] },
+        );
         const runState = params.readRunState
             ? await params.readRunState(params.pid)
             : await readProcessRunState(params.pid, { observedProcess: observed });
         if (runState === 'dead' || runState === 'zombie') return { status: 'verified_stopped', ...processIdentity };
-        if (runState !== 'servable') return { status: 'unknown', ...processIdentity };
         const comparison = observed?.processStartTimeMs === undefined ? 'ambiguous'
             : compareProcessGenerationIdentities(
                 params.pid + ':' + params.processStartTimeMs,
                 observed.pid + ':' + observed.processStartTimeMs,
             );
+        // A paused replacement does not keep the captured generation alive.
+        if (!params.verifyIdentity && comparison === 'reused') return { status: 'verified_stopped', ...processIdentity };
+        if (runState !== 'servable') return { status: 'unknown', ...processIdentity };
         const verification = params.verifyIdentity
             ? await params.verifyIdentity(params.pid, observed)
-            : comparison === 'same' ? 'verified' : comparison === 'reused' ? 'proven_reused' : 'unknown';
+            : comparison === 'same' ? 'verified' : 'unknown';
         return { status: verification === 'verified' ? 'verified_running'
             : verification === 'proven_reused' ? 'verified_stopped' : 'unknown', ...processIdentity };
     } catch { return { status: 'unknown', ...processIdentity }; }

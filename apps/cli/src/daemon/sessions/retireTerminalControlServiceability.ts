@@ -7,10 +7,10 @@ import { resolveSessionStoredContentEncryptionMode } from '@/session/transport/e
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import type { TerminalMode } from '@/terminal/runtime/terminalConfig';
 import { configuration } from '@/configuration';
-import { isPidPresent } from '@happier-dev/cli-common/process';
 import { readTerminalHostAttachmentState } from '@/terminal/attachment/terminalAttachmentInfo';
 import { logger } from '@/ui/logger';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
+import { inspectProcessGeneration } from '../processIdentity';
 import { readSessionMarker, retainHostedCommandEnd, type DaemonSessionMarker } from '../sessionRegistry';
 import type { TrackedSession } from '../types';
 import { resolveTrackedSessionRunnerIdentity } from './sessionReportCorrelation';
@@ -38,7 +38,8 @@ export async function readRetainedPlainRunnerExitMarker(
     if (!marker || marker.pid !== pid || marker.startedBy !== tracked.startedBy || marker.happySessionId !== tracked.happySessionId
         || marker.processStartTimeMs !== startTimeMs) return null;
     if (!retainReportedHostedEnd && !marker.hostedCommandEnded
-        && (isPidPresent(pid) || (pid !== tracked.pid && isPidPresent(tracked.pid)))) return null;
+        && (await inspectProcessGeneration(runner) !== 'verified_stopped'
+            || (pid !== tracked.pid && await inspectProcessGeneration(tracked) !== 'verified_stopped'))) return null;
     const attachment = await readTerminalHostAttachmentState({ happyHomeDir: configuration.happyHomeDir, sessionId: marker.happySessionId });
     if (attachment.status !== 'absent') return null;
     return retainReportedHostedEnd ? await retainHostedCommandEnd(marker) : marker;
@@ -163,7 +164,9 @@ export async function retireExactTerminalControlServiceability(params: Readonly<
                     happyHomeDir: configuration.happyHomeDir, sessionId: params.sessionId,
                 });
                 if (attachment.status !== 'absent' || runner
-                    && !runner.hostedSessionEndReported && isPidPresent(runner.pid)) {
+                    && !runner.hostedSessionEndReported && await inspectProcessGeneration({
+                        pid: runner.pid, processStartTimeMs: runner.startTimeMs,
+                    }) !== 'verified_stopped') {
                     throw new Error('terminal_control_serviceability_retirement_runner_or_host_unresolved');
                 }
                 if (params.stoppedAt !== undefined && runner) nativeWriterStop = buildPlainRunnerNativeWriterStopEvidence({
