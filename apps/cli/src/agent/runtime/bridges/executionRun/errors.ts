@@ -14,7 +14,7 @@ import { ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protoc
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { INPUT_REFUSED_PREVIEW } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
-import { projectNativeAcpAuthenticationFailureMessage, projectNativeStartupFailureMessage } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
+import { projectNativeAcpAuthenticationFailureMessage, projectNativeStartupFailureCauseMessage, projectNativeStartupFailureMessage } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { ExecutionRunState } from './executionRunTypes';
 import type { AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime/agentRuntimeDiagnosticV1';
@@ -190,6 +190,7 @@ function classifyExecutionRunOpeningFailure(error: unknown, agentId: string): Re
   const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start', provider: agentId, error });
   if (issue.code === 'AGENT_RESUME_PROVIDER_STATE_MISSING') return issue;
   const cause = issue.failureCause;
+  if (cause?.actionCause && projectNativeStartupFailureCauseMessage(cause)) return issue;
   if (issue.source === 'agent_session_error' && (!cause || cause.failureReason === 'unknown'
     || cause.failureReason === 'unclassified_provider_error')) return undefined;
   const message = projectNativeStartupFailureMessage(typeof error === 'string' ? error : readExecutionRunErrorMessage(error, ''));

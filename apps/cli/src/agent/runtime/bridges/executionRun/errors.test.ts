@@ -11,8 +11,29 @@ import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/cont
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ExecutionRunErrorSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 
 describe('Run startup failure redaction', () => {
+    it('shows the managed server exit status on the Run read', () => {
+        const failure = new PluginError({
+            code: 'plugin_managed_service_establishment_failed',
+            message: 'Managed service establishment failed',
+            failureCause: { phase: 'managed_service.health', errorClass: 'Error',
+                errorCode: 'plugin_managed_server_process_exited', httpStatus: null },
+            details: { establishmentFailure: { cause: 'process_exited', exitCode: 23,
+                lastStderrLine: 'PRIVATE_LAUNCH_OUTPUT' } },
+        });
+        const context = { runId: 'run-managed-startup', openingAgentId: 'opencode' };
+        const projected = ExecutionRunErrorSchema.parse(projectExecutionRunError(
+            sanitizeExecutionRunError(failure, value => value, context), context));
+        expect(projected).toMatchObject({
+            code: 'plugin_managed_service_establishment_failed',
+            message: 'Managed server exited with code 23',
+            runtimeIssueV1: { failureCause: { providerErrorCode: 'plugin_managed_server_process_exited' } },
+        });
+        expect(JSON.stringify(projected)).not.toContain('PRIVATE_LAUNCH_OUTPUT');
+    });
+
     it('logs why a start was refused, and of an unknown error only its kind', () => {
         const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
         try {
