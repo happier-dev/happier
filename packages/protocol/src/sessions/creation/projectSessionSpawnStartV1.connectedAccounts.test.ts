@@ -65,13 +65,31 @@ it('reads both saved account purposes before completing a Session start', () => 
   if (choices === undefined) throw new Error('Expected saved account choices');
   const purposes = [auth.fact, search.fact];
   const resourceIds = readSessionSetupConnectedResourceIdsV1(choices, purposes, input);
-  const start = projectSessionSpawnStartV1(input, { documents, managed: {},
+  const start = (facts: SessionStartConnectedServiceFactsV1) => projectSessionSpawnStartV1(input, { documents, managed: {},
     routingFor: candidate => candidate === key ? { target: agentTarget, key } : undefined,
-    setupConnectedServiceFacts: { purposes, resources: [auth.resource, search.resource].filter(item => resourceIds.includes(item.id)) },
+    setupConnectedServiceFacts: facts,
   });
-  expect(start).toMatchObject({ ok: true, input: { teamCredentialBindings: [
-    { resourceId: 'auth', deliveryMode: 'brokered' }, { resourceId: 'search', deliveryMode: 'brokered' },
-  ] } });
+  expect(start({ purposes, resources: [auth.resource, search.resource].filter(item => resourceIds.includes(item.id)) }))
+    .toMatchObject({ ok: true, input: { teamCredentialBindings: [
+      { resourceId: 'auth', deliveryMode: 'brokered' }, { resourceId: 'search', deliveryMode: 'brokered' },
+    ] } });
+
+  const resourceDiscovery = { resourceIds, failures: [
+    { teamId: 'search-team', error: 'team_authentication_required' as const },
+  ] };
+  const unknownOwner = { purposes, resources: [], resourceDiscovery };
+  const genericRefusal = { ok: false, refusal: { code: 'resource_unavailable', purpose: auth.fact.purpose,
+    recovery: 'use_own_account_for_start' } };
+  expect(start(unknownOwner)).toMatchObject(genericRefusal);
+
+  const knownOwner = { ...unknownOwner, purposes: [{ ...auth.fact, teamResource: {
+    teamId: auth.resource.teamId, selection: auth.resource.connectedServiceSelections[0]!,
+  } }, search.fact] };
+  expect(start(knownOwner)).toMatchObject(genericRefusal);
+  expect(start({ ...knownOwner, resourceDiscovery: { ...resourceDiscovery, failures: [...resourceDiscovery.failures,
+    { teamId: auth.resource.teamId, error: 'team_authentication_policy_unavailable' as const },
+  ] } })).toMatchObject({ ok: false, refusal: { code: 'team_authentication_policy_unavailable', purpose: auth.fact.purpose,
+    recovery: 'use_own_account_for_start' } });
 });
 
 it('preserves the Home refusal for a saved Team account whose routes are unavailable', () => {

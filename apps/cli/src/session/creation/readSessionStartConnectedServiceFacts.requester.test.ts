@@ -6,7 +6,8 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
-import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1,
+  type TeamCredentialResourceDiscoveryPageV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
@@ -76,7 +77,8 @@ const shared = { id: 'shared', teamId: 'team', displayName: { content: { t: 'pla
   sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.muse', localId: 'muse-account' } }, providerModels: [] };
 
 /** Home lets only the requester see the shared account. */
-async function withHome(visible: boolean, use: (reads: string[]) => Promise<void>) {
+async function withHome(visible: boolean, use: (reads: string[]) => Promise<void>,
+    failures: TeamCredentialResourceDiscoveryPageV1['failures'] = []) {
   const channel = await createRequesterCurrentnessSocketHarness();
   const reads: string[] = [];
   vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: String(url).endsWith('/currentness')
@@ -88,9 +90,9 @@ async function withHome(visible: boolean, use: (reads: string[]) => Promise<void
     }
     const bearer = String(config.headers?.Authorization);
     reads.push(bearer);
-    return bearer === 'Bearer requester-token' && visible
-      ? { status: 200, data: { resources: [shared], nextCursor: null, failures: [] } }
-      : { status: 200, data: { resources: [], nextCursor: null, failures: [{ teamId: 'team', error: 'not_found_or_not_visible' }] } };
+    const requester = bearer === 'Bearer requester-token';
+    return { status: 200, data: { resources: requester && visible ? [shared] : [], nextCursor: null,
+      failures: requester ? failures : [] } };
   });
   try { await use(reads); } finally { await channel.close(); }
 }
@@ -102,9 +104,9 @@ it('reads a Crew row\'s Team account as the person whose Agent starts it', async
   });
 });
 
-it('refuses a Team account that person cannot use, whoever owns the Machine', async () => {
+it('does not offer a Crew row’s Team account when the requester cannot see it', async () => {
   await withHome(false, async reads => {
-    await expect(crewRowFacts(await agentStart('carried'))).rejects.toMatchObject({ errorCode: 'access_removed' });
+    await expect(crewRowFacts(await agentStart('carried'))).resolves.toMatchObject({ resources: [] });
     expect(reads).toEqual(['Bearer requester-token']);
   });
 });
@@ -125,10 +127,17 @@ it('does not open private Settings the starting Session does not hold', async ()
   });
 });
 
-it('reads the accounts a saved Preset names as the person whose Agent starts it', async () => {
-  await withHome(true, async reads => {
-    const [purpose] = readAgentPurposeDefaults({ agentId: 'muse' });
-    if (!purpose) throw new Error('The Muse Agent declares no account purpose');
+it.each([
+  { name: 'admits the selected account', visible: true, refusal: null, failures: [], batch: false },
+  { name: 'requires Team sign-in', visible: false, refusal: 'team_authentication_required', batch: false,
+    failures: [{ teamId: 'team', error: 'team_authentication_required' }] },
+  { name: 'reports a failure from another selected Team', visible: false, refusal: 'resource_unavailable', batch: true,
+    failures: [{ teamId: 'other-team', error: 'team_authentication_required' }] },
+] as const)('prepares the requester’s Preset when Home $name', async ({ visible, refusal, batch, failures }) => {
+  await withHome(visible, async reads => {
+    const target = batch ? { kind: 'agent', identity: { pluginId: 'happier.agent.droid', localId: 'droid' } } as const : agentTarget;
+    const [purpose, otherPurpose] = readAgentPurposeDefaults({ agentId: batch ? 'droid' : 'muse' });
+    if (!purpose || (batch && !otherPurpose)) throw new Error('Expected the Agent’s account purposes');
     const prepare = createPrepareSessionSpawnInput({ credentials: { token: 'custodian-token', encryption: null }, token: 'custodian-token',
       mode: 'plain', sessionId: 'lead', ctx: null, ...home, serverIdentityId: home.serverId,
       externalActionMachineInstallationId: 'installed', externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
@@ -139,13 +148,19 @@ it('reads the accounts a saved Preset names as the person whose Agent starts it'
       name: 'Shared account',
       createdAt: 1,
       updatedAt: 1,
-      connectedAccounts: [{ purpose: purpose.purpose, choice: { account: 'team', resourceId: 'shared' } }],
+      connectedAccounts: [{ purpose: purpose.purpose, choice: { account: 'team', resourceId: 'shared' } },
+        ...(batch && otherPurpose ? [{ purpose: otherPurpose.purpose, choice: { account: 'team', resourceId: 'other' } }] : [])],
     });
-    const prepared = await prepare({ agentTarget, executionTarget: { serverId: home.serverId, machineId: machine.machineId },
+    const prepared = prepare({ agentTarget: target, executionTarget: { serverId: home.serverId, machineId: machine.machineId },
       directory: { kind: 'path', path: '/repo' } }, await agentStart('carried'), { preset });
-    expect(JSON.stringify(prepared.input.connectedServices)).toContain('"resourceId":"shared"');
+    if (refusal) {
+      await expect(prepared).rejects.toMatchObject({ errorCode: refusal, effectAttempted: false,
+        details: { recovery: 'use_own_account_for_start', purpose: purpose.purpose } });
+    } else {
+      expect(JSON.stringify((await prepared).input.connectedServices)).toContain('"resourceId":"shared"');
+    }
     expect(reads).toEqual(['Bearer requester-token']);
-  });
+  }, [...failures]);
 });
 
 /** A start through the API: the root Home signed for an API token of the person whose computer this is. */
@@ -193,7 +208,7 @@ async function withOwnersHome(options: Readonly<{ entitled?: boolean; mode?: 'e2
     if (!String(config.url).endsWith(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)) throw new Error(`Unexpected Home request ${config.url}`);
     reads.push(`${JSON.stringify(config.headers)} ${JSON.stringify(config.data)}`);
     return options.entitled === false
-      ? { status: 200, data: { resources: [], nextCursor: null, failures: [{ teamId: 'team', error: 'not_found_or_not_visible' }] } }
+      ? { status: 200, data: { resources: [], nextCursor: null, failures: [] } }
       : { status: 200, data: { resources: [shared], nextCursor: null, failures: [] } };
   });
   await use(reads);
@@ -256,8 +271,14 @@ it.each([
   });
 });
 
+it('does not offer a Team account its owner may no longer use', async () => {
+  await withOwnersHome({ entitled: false }, async reads => {
+    await expect(crewRowFacts(tokenStart(), 'team', owner)).resolves.toMatchObject({ resources: [] });
+    expect(reads).toHaveLength(1);
+  });
+});
+
 it.each([
-  { name: 'a Team account its owner may no longer use', home: { entitled: false }, start: {}, reads: 1, refusal: { errorCode: 'access_removed' } },
   { name: 'a revoked token', home: { revoked: true }, start: {}, reads: 0,
     refusal: { errorCode: 'credential_scope_denied', details: { reason: 'credential_not_current' } } },
   { name: 'an encrypted Account', home: { mode: 'e2ee' as const }, start: {}, reads: 0,

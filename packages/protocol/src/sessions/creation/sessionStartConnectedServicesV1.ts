@@ -8,7 +8,8 @@ import { buildQualifiedPluginContributionKey } from '../../plugins/contributionI
 import type { ManagedConnectedServiceDefaultV1 } from '../../teams/managedSessionDefaultsV1.js';
 import type { ManagedDefaultDecision } from '../../teams/managedDefaults.js';
 import { readTeamCredentialLaunchReadinessRefusal } from '../../teams/credentials/readTeamCredentialLaunchReadinessV1.js';
-import { resolveTeamResourceConnectedServiceSelectionV1, type TeamCredentialResourceCatalogEntryV1 } from '../../teams/credentials/resourceV1.js';
+import { resolveTeamResourceConnectedServiceSelectionV1, type TeamCredentialErrorCodeV1,
+  type TeamCredentialResourceCatalogEntryV1, type TeamCredentialResourceDiscoveryPageV1 } from '../../teams/credentials/resourceV1.js';
 import type { SessionTeamCredentialBindingIntentV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
 import { readAgentSessionCloudLaunchV1 } from '../../runtime/agentSessionConfigurationV1.js';
 import type { SessionSpawnNewSelectionV2 } from './sessionSpawnNewSelectionV2.js';
@@ -27,7 +28,8 @@ export function readSessionStartConnectedAccountLayersV1(
   if (preset === null) return { preset };
   return preset === undefined && row === undefined && !overrides?.useOwnAccountForPurpose ? undefined : { preset, row };
 }
-export type TeamRefusal = NonNullable<ReturnType<typeof readTeamCredentialLaunchReadinessRefusal>> | 'resource_unavailable';
+export type TeamRefusal = NonNullable<ReturnType<typeof readTeamCredentialLaunchReadinessRefusal>>
+  | TeamCredentialErrorCodeV1 | 'resource_unavailable';
 export type SessionStartConnectedServiceOverridesV1 = Pick<SessionSpawnNewSelectionV2, 'teamCredentialBindings' | 'configuration'>
   & Readonly<{ connectedServices?: ConnectedServiceBindingsV2 | null;
     useOwnAccountForPurpose?: QualifiedConnectedAccountPurposeV1;
@@ -52,7 +54,24 @@ type StartPurpose = ManagedConnectedServiceDefaultV1 & Readonly<{ exclusiveGroup
 export type SessionStartConnectedServiceFactsV1 = Readonly<{
   purposes: readonly StartPurpose[];
   resources?: readonly TeamCredentialResourceCatalogEntryV1[];
+  /** Discovery inferred Teams from these exact resource IDs, without explicit Team IDs. */
+  resourceDiscovery?: Readonly<{
+    resourceIds: readonly string[];
+    failures: readonly TeamCredentialResourceDiscoveryPageV1['failures'][number][];
+  }>;
 }>;
+
+function readSelectedResourceDiscoveryRefusal(
+  discovery: SessionStartConnectedServiceFactsV1['resourceDiscovery'], resourceId: string | undefined,
+  knownTeamResource: StartPurpose['teamResource'],
+): TeamCredentialErrorCodeV1 | undefined {
+  if (!discovery || !resourceId || !discovery.resourceIds.includes(resourceId)) return undefined;
+  if (knownTeamResource?.selection.resourceId === resourceId) {
+    return discovery.failures.find(({ teamId }) => teamId === knownTeamResource.teamId)?.error;
+  }
+  // With one resource and no requested Teams, the Home only qualifies that resource's Team.
+  return discovery.resourceIds.length === 1 && discovery.failures.length === 1 ? discovery.failures[0]?.error : undefined;
+}
 
 export function readSessionSetupConnectedResourceIdsV1(
   layers: SessionStartConnectedAccountLayersV1, purposes: readonly StartPurpose[],
@@ -202,7 +221,7 @@ export function resolveSessionSetupConnectedServicesV1(input: Readonly<{
         purpose.teamResource ? [purpose.teamResource.selection] : resource.connectedServiceSelections));
     const refusal = resource && (selection || resource.connectedServiceSelections.length === 0)
       ? readTeamCredentialLaunchReadinessRefusal(resource, selection?.deliveryMode)
-      : 'resource_unavailable';
+      : !resource ? readSelectedResourceDiscoveryRefusal(facts?.resourceDiscovery, resourceId, purpose.teamResource) : undefined;
     if (resource && selection && !refusal) {
       revisions.set(key, resource);
       resolved.push({ ...native, teamResource: { teamId: resource.teamId, selection } });

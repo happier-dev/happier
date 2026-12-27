@@ -1,7 +1,8 @@
 import type { ActionExecutorDeps, ProviderBrokerApplicationBindingV1, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol';
 import { TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourcePageV1Schema,
-  type TeamCredentialResourceDiscoverInputV1, type TeamCredentialResourcePageV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+  type TeamCredentialResourceDiscoverInputV1, type TeamCredentialResourceDiscoveryPageV1,
+  type TeamCredentialResourcePageV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { mergeTeamCredentialCatalogResourcesV1 } from '@happier-dev/protocol/teams/credentials/teamCredentialModelCatalogV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -151,6 +152,7 @@ type CatalogInput = Readonly<{
   teamIds?: readonly string[];
   resourceId?: string;
   resourceIds?: readonly string[];
+  onDiscoveryFailures?: (failures: readonly TeamCredentialResourceDiscoveryPageV1['failures'][number][]) => void;
   applications: readonly ProviderBrokerApplicationBindingV1[];
   executionMachineId?: string;
   signal?: AbortSignal;
@@ -181,7 +183,9 @@ async function readSelectedSessionTeamCredentialResources(input: CatalogInput, r
       throw new SessionTeamCredentialLaunchUnavailableError('provider_rpc_response_invalid', 'resource_catalog');
     }
     const refusal = parsed.data.failures[0];
-    if (refusal) {
+    if (input.onDiscoveryFailures) {
+      input.onDiscoveryFailures(parsed.data.failures);
+    } else if (refusal) {
       if (refusal.error === 'not_found_or_not_visible') throw new SessionTeamCredentialBindingRejectedError('access_removed');
       const phase = 'resource_catalog';
       const code = readTeamCredentialLaunchFailureCode(refusal.error) ?? 'provider_catalog_unavailable';

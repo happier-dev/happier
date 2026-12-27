@@ -36,6 +36,7 @@ export async function readSessionStartConnectedServiceFactsInContext(accountCont
       ? resolveAgentConnectedAccountPurposeDefaults({ ...defaults, purposeBindings: catalog.record.value }) : declared;
     const resourceIds = readSessionSetupConnectedResourceIdsV1(choices, purposes, overrides);
     const resources = [];
+    const failures: NonNullable<SessionStartConnectedServiceFactsV1['resourceDiscovery']>['failures'][number][] = [];
     let cursor: string | null = null;
     if (resourceIds.length) do {
       const outcome = await discoverEntitledTeamCredentialResources({
@@ -47,7 +48,8 @@ export async function readSessionStartConnectedServiceFactsInContext(accountCont
       if (outcome.kind !== 'succeeded') throw createActionExecuteFailureError(
         homeDomainActionFailureFromDomainFailure('teams.credentials.entitled.list', outcome.failure));
       resources.push(...outcome.value.resources);
+      failures.push(...outcome.value.failures);
       cursor = outcome.value.nextCursor;
     } while (cursor);
-    return { purposes, resources };
+    return { purposes, resources, resourceDiscovery: { resourceIds, failures } };
 }

@@ -107,9 +107,11 @@ export async function readSessionStartConnectedServiceFacts(input: Input): Promi
   if (!homeDomainAction) throw createActionExecuteFailureError({ ok: false, errorCode: 'resource_unavailable',
     error: 'resource_unavailable', effectAttempted: false });
   try {
+    const failures: NonNullable<SessionStartConnectedServiceFactsV1['resourceDiscovery']>['failures'][number][] = [];
     const resources = await readSessionTeamCredentialResourceCatalog({ resourceIds, applications: [],
-      homeDomainAction: request => homeDomainAction({ ...request, context }), executionMachineId: input.executionMachineId, signal });
-    return { purposes, resources };
+      homeDomainAction: request => homeDomainAction({ ...request, context }), executionMachineId: input.executionMachineId, signal,
+      onDiscoveryFailures: page => failures.push(...page) });
+    return { purposes, resources, resourceDiscovery: { resourceIds, failures } };
   } catch (error) {
     signal?.throwIfAborted();
     const code = readTeamCredentialLaunchFailureCode(error) ?? 'resource_unavailable';

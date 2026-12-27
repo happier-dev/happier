@@ -1097,6 +1097,13 @@ export type MachineUnsupportedOperationContext = Readonly<{
     displayName?: string | null;
 }>;
 
+export function resolveTeamAuthenticationRefusalCopy(code: unknown): string | null {
+    if (code === 'team_authentication_required') return t('session.access.authenticationRequired');
+    if (code === 'team_authentication_unavailable') return t('session.access.authenticationUnavailable');
+    if (code === 'team_authentication_policy_unavailable') return t('teams.credentials.errors.teamAuthenticationPolicyUnavailable');
+    return null;
+}
+
 /** Copy for a refusal to bring the requester's own material to a Machine. */
 export function resolveRequesterAccountMaterialCauseCopy(
     code: unknown, cause: ActionFailureCauseV1 | null | undefined, machine?: string | null,
@@ -1119,8 +1126,8 @@ export function resolveRequesterAccountMaterialCauseCopy(
     if (code === 'admission_unavailable' && cause.nativeErrorReason === APP_CANNOT_RUN_CREATION_SETUP) return t('errors.presetSetupNeedsCreatingComputer');
     if (cause.nativeErrorReason === PRESET_NEEDS_MANAGING_COMPUTER_REASON) return t('errors.presetNeedsManagingComputer');
     if (cause.nativeErrorReason === 'preset_not_found' || cause.nativeErrorReason === 'preset_archived') return t('session.startFailure.cause.preset_unavailable');
-    if (cause.nativeErrorReason === 'team_authentication_required') return t('session.access.authenticationRequired');
-    if (cause.nativeErrorReason === 'team_authentication_unavailable') return t('session.access.authenticationUnavailable');
+    const teamAuthentication = resolveTeamAuthenticationRefusalCopy(cause.nativeErrorReason);
+    if (teamAuthentication) return teamAuthentication;
     if (cause.nativeErrorReason === 'preset_seat_required') return t('session.startFailure.teamCredentialBinding.presetSeatRequired');
     if (code === 'requester_account_material_unavailable'
         && cause.nativeErrorReason === REQUESTER_READMISSION_REQUIRED_REASON_V1) return t('errors.requesterReadmissionRequired');

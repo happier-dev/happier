@@ -49,7 +49,7 @@ import { presentExecutionRunStartupUnavailable, presentModelChangeRefusedByAgent
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { isFetchTransportFailure } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { presentStartSavedSecretUnavailable, readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
-import { resolveApprovalNotSupportedDescriptionKey, resolveExternalActionEnvelopeRefusalCopy, resolveMachineAvailabilityReasonCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveApprovalNotSupportedDescriptionKey, resolveExternalActionEnvelopeRefusalCopy, resolveMachineAvailabilityReasonCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy, resolveTeamAuthenticationRefusalCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 import { getUiFeatureDefinition } from '@/sync/domains/features/featureRegistry';
 import { readSessionInputHeldCauseV1, type SessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -606,8 +606,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'approval_required') return options?.notAppliedMessage ?? t('notifications.activity.permissionFallbackBody');
     if (code === 'approval_stale') return t('approvals.staleFailure');
     if (code === 'present_user_required') return t('settingsActions.reasons.presentUserRequired');
-    if (code === 'team_authentication_required') return t('session.access.authenticationRequired');
-    if (code === 'team_authentication_unavailable') return t('session.access.authenticationUnavailable');
+    const teamAuthentication = resolveTeamAuthenticationRefusalCopy(code);
+    if (teamAuthentication) return teamAuthentication;
     // A person's decline keeps the approval vocabulary the App already uses; a surface's own not-applied message still wins.
     if (code === 'approval_rejected') return options?.notAppliedMessage ?? formatApprovalDecisionFailureLabel(code);
     if (code === 'plugin_action_current_intent_rejected') {

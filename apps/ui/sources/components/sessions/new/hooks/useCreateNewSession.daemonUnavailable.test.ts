@@ -2101,7 +2101,13 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     } finally { await hook.unmount(); }
   });
 
-  it('offers the own account for one start after a Preset names a Team account that is gone', async () => {
+  it.each([
+    { name: 'the Team account is gone', failures: [], message: 'session.startFailure.cause.teamCredential' },
+    { name: 'the Team requires sign-in', failures: [{ teamId: 'studio', error: 'team_authentication_required' }],
+      message: 'session.access.authenticationRequired', secondResource: false },
+    { name: 'another selected account has a Team refusal', failures: [{ teamId: 'other-team', error: 'team_authentication_required' }],
+      message: 'session.startFailure.cause.teamCredential', secondResource: true },
+  ])('offers the own account for one start using a Preset when $name', async ({ failures, message, secondResource }) => {
     const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, modalAlertSpy, additionalBoundary, storageState, scope } = await setupTaskHarness({ httpsHome: true });
     const { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema,
       ProfileReferenceGuardReadResponseV1Schema } = await import('@happier-dev/protocol/profiles/profileRecordV1');
@@ -2114,7 +2120,8 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const { getBundledAgentDeclaration } = await import('@/agents/catalog/catalog');
     const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
     const { StartAsPicker } = await import('@/components/sessions/new/startAs/StartAsPicker');
-    const agent = getBundledAgentDeclaration('codex')!;
+    const agentId = secondResource ? 'droid' : 'codex';
+    const agent = getBundledAgentDeclaration(agentId)!;
     const declared = agent.connectedAccounts![0]!;
     const service = qualifyPluginContributionReferenceV1(declared.service, agent.identity.pluginId);
     const purpose = { consumer: agent.identity, purpose: declared.purpose };
@@ -2122,10 +2129,13 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const saved = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
       definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Studio review', createdAt: 1, updatedAt: 1,
         preferredAgentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: agent.identity }),
-        connectedAccounts: [{ purpose, choice: { account: 'team', resourceId: 'studio-account' } }] } } });
+        connectedAccounts: [{ purpose, choice: { account: 'team', resourceId: 'studio-account' } },
+          ...(secondResource ? [{ purpose: { consumer: agent.identity, purpose: agent.connectedAccounts![1]!.purpose },
+            choice: { account: 'team', resourceId: 'other-account' } }] : [])] } } });
     const transferControl = ProfileTransferRowReadResponseV1Schema.parse({ status: 'present', revision: 1, content: { t: 'plain', v: {
       v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [] } } });
     const profileWrites: string[] = [];
+    const discoveryRequests: unknown[] = [];
     additionalBoundary.http = async (url, init) => {
       const path = url.pathname;
       if (path.startsWith(PROFILE_ROWS_ROUTE_V1) && path !== PROFILE_RECORD_READ_ROUTE_V1 && init?.method && init.method !== 'GET') profileWrites.push(`${init.method} ${path}`);
@@ -2135,8 +2145,10 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       if (path === PROFILE_ROWS_ROUTE_V1) return Response.json(ProfileRowsListResponseV1Schema.parse({ status: 'listed',
         rows: [{ id: profileId, revision: 1, content: { t: 'plain', v: saved } }], nextCursor: null, complete: true,
         referenceGuardRevision: 'absent', transferControl, diagnostics: [] }));
-      // The Home no longer lists the Team's account for this person; their own default is still there.
-      if (path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) return Response.json({ resources: [], nextCursor: null, failures: [] });
+      if (path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
+        discoveryRequests.push(typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body);
+        return Response.json({ resources: [], nextCursor: null, failures });
+      }
       if (path === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) return Response.json(ConnectedAccountCatalogRowReadResponseV1Schema.parse({
         status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [
           { purpose, target: { kind: 'account', account: { service, accountId: 'my-account' } } }] } } } }));
@@ -2147,7 +2159,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     sessionSpawnNewActionBoundarySpy.mockClear();
     let intent = 'draft-1';
     const params = createRetryParams(storageState.settings, { selectedProfileId: profileId, draftScope: scope,
-      targetServerId: scope.serverId, allowedTargetServerIds: [scope.serverId],
+      targetServerId: scope.serverId, allowedTargetServerIds: [scope.serverId], agentType: agentId,
       // The composer fills in the person's default account; they picked none for this start.
       authoredConnectedServices: null,
       agentNewSessionOptions: { connectedServices: { v: 2, bindingsByServiceId: { [buildQualifiedPluginContributionKey(service)]:
@@ -2165,6 +2177,10 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await act(async () => { await create.handleCreateSession(); });
     expect(offered(), JSON.stringify(modalAlertSpy.mock.calls)).not.toHaveLength(0);
     expect(sessionSpawnNewActionBoundarySpy).not.toHaveBeenCalled();
+    expect(discoveryRequests).toEqual([expect.objectContaining({ teamIds: [],
+      resourceIds: secondResource ? ['studio-account', 'other-account'] : ['studio-account'] })]);
+    expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(message);
+    if (secondResource) return;
 
     // Another draft is another start: the offer belongs to the refused one.
     intent = 'draft-2';
