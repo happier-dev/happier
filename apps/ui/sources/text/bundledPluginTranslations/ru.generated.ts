@@ -5187,7 +5187,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.devcontainer.actions.runtime-install-docs": "Установить среду выполнения контейнеров",
   "plugins.devcontainer.actions.stream": "Открыть закрытый канал к дочерней среде",
   "plugins.devcontainer.text.anExistingDevcontainerJson": "Существующий devcontainer.json",
-  "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "Любой образ, который этот компьютер может загрузить, например ubuntu:24.04.",
+  "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "Любой образ, который этот компьютер может загрузить, например node:24. Для шагов с кодом в Workflow в образе нужен Node.",
   "plugins.devcontainer.text.buildFrom": "Собрать из",
   "plugins.devcontainer.text.buildThisPreparedContainerImageQuestion": "Собрать этот подготовленный образ контейнера?",
   "plugins.devcontainer.text.changeDevcontainerPower": "Изменить состояние питания Devcontainer",

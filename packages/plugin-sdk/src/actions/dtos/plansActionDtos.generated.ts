@@ -262,6 +262,11 @@ export type PlansActionResultById = {
             recurringSince: null | number;
         };
         supporterRing: boolean;
+        personalStorePlans?: undefined | {
+            id: string;
+            source: 'app_store' | 'play';
+            endsAt: null | number;
+        }[];
         quota?: ActionDtoShape_8b440955a14c3461;
         customerReferralsAvailable?: true | undefined;
         upcomingChange?: undefined | {

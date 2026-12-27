@@ -5187,7 +5187,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.devcontainer.actions.runtime-install-docs": "コンテナランタイムをインストール",
   "plugins.devcontainer.actions.stream": "非公開の子環境チャンネルを開く",
   "plugins.devcontainer.text.anExistingDevcontainerJson": "既存のdevcontainer.json",
-  "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "このコンピューターがプルできるイメージなら何でも指定できます（例：ubuntu:24.04）。",
+  "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "このコンピューターがプルできるイメージなら何でも指定できます（例：node:24）。Workflowのコードステップを使うには、イメージにNodeが必要です。",
   "plugins.devcontainer.text.buildFrom": "ビルド元",
   "plugins.devcontainer.text.buildThisPreparedContainerImageQuestion": "準備済みのこのコンテナイメージをビルドしますか？",
   "plugins.devcontainer.text.changeDevcontainerPower": "Devcontainer の稼働状態を変更",

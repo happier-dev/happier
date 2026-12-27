@@ -5187,7 +5187,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.devcontainer.actions.runtime-install-docs": "Instal·la un entorn d'execució de contenidors",
   "plugins.devcontainer.actions.stream": "Obre un canal privat amb la instància secundària",
   "plugins.devcontainer.text.anExistingDevcontainerJson": "Un devcontainer.json existent",
-  "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "Qualsevol imatge que aquest ordinador pugui baixar, per exemple ubuntu:24.04.",
+  "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "Qualsevol imatge que aquest ordinador pugui baixar, per exemple node:24. Els passos de codi d’un Workflow necessiten Node a la imatge.",
   "plugins.devcontainer.text.buildFrom": "Compila a partir de",
   "plugins.devcontainer.text.buildThisPreparedContainerImageQuestion": "Vols compilar aquesta imatge de contenidor preparada?",
   "plugins.devcontainer.text.changeDevcontainerPower": "Canvia l'estat d'engegada del contenidor de desenvolupament",

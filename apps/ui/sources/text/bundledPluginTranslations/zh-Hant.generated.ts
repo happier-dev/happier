@@ -5187,7 +5187,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.devcontainer.actions.runtime-install-docs": "安裝容器執行環境",
   "plugins.devcontainer.actions.stream": "開啟子容器的私有通道",
   "plugins.devcontainer.text.anExistingDevcontainerJson": "現有的 devcontainer.json",
-  "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "這台電腦能夠提取的任何映像檔，例如 ubuntu:24.04。",
+  "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "這台電腦能夠提取的任何映像檔，例如 node:24。Workflow 的程式碼步驟需要映像檔中有 Node。",
   "plugins.devcontainer.text.buildFrom": "建置來源",
   "plugins.devcontainer.text.buildThisPreparedContainerImageQuestion": "建置此已準備好的容器映像檔？",
   "plugins.devcontainer.text.changeDevcontainerPower": "變更開發容器電源狀態",

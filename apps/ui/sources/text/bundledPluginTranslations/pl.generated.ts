@@ -5187,7 +5187,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.devcontainer.actions.runtime-install-docs": "Zainstaluj środowisko uruchomieniowe kontenerów",
   "plugins.devcontainer.actions.stream": "Otwórz prywatny kanał do środowiska podrzędnego",
   "plugins.devcontainer.text.anExistingDevcontainerJson": "Istniejący plik devcontainer.json",
-  "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "Dowolny obraz, który ten komputer może pobrać, na przykład ubuntu:24.04.",
+  "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "Dowolny obraz, który ten komputer może pobrać, na przykład node:24. Kroki kodu w Workflow wymagają Node w obrazie.",
   "plugins.devcontainer.text.buildFrom": "Zbuduj z",
   "plugins.devcontainer.text.buildThisPreparedContainerImageQuestion": "Zbudować ten przygotowany obraz kontenera?",
   "plugins.devcontainer.text.changeDevcontainerPower": "Zmień stan zasilania Devcontainer",
