@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import * as coachEvaluation from './coach/evaluateUsageCoach.js';
 import { getUsageQueryKey, normalizeUsageQuery, resolveUsageQueryPeriod, usageQueryToAnalyticsRequest, type UsageQuery } from '../inputs/usageQuery.js';
 import { UsageAnalyticsQueryResponseSchema, UsageAnalyticsSourceCoverageSchema, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
-import { readUsageAgentAccountingCalendar, projectUsageQuotaCoverage, projectUsagePoolRoster, resolveUsageQuotaPageAggregation, resolveUsagePageAggregation, resolveUsagePageAccountingRequests, projectUsageAccountingSnapshotPrices, projectUsageAccountingSnapshotCalendar, retainUsageQueryResultReferences, UsageQueryBatchResultSchema, withdrawUsageQueryWork, readUsageSharedQuotaByQuery, mergeUsageSharedQuota, type UsageWorkSourceSnapshot } from './resolveUsagePageAggregation.js';
+import { readUsageAgentAccountingCalendar, projectUsageQuotaAccountSources, projectUsageQuotaCoverage, projectUsagePoolRoster, resolveUsageQuotaPageAggregation, resolveUsagePageAggregation, resolveUsagePageAccountingRequests, projectUsageAccountingSnapshotPrices, projectUsageAccountingSnapshotCalendar, retainUsageQueryResultReferences, UsageQueryBatchResultSchema, withdrawUsageQueryWork, readUsageSharedQuotaByQuery, mergeUsageSharedQuota, type UsageWorkSourceSnapshot } from './resolveUsagePageAggregation.js';
 import type { UsageWorkEvidence } from './usageOutcomeAllocation.js';
 import { buildProviderAccountUsageRecordId } from '../connect/providerAccountUsagePrimitives.js';
 import { ConnectedServiceQuotaGetResultV1Schema } from '../connect/providerAccountUsageHistorySchemasV1.js';
@@ -1028,6 +1028,26 @@ describe('resolveUsagePageAggregation', () => {
     expect(batch.results[2]).not.toHaveProperty('sharedQuota');
     expect(batch.results[2]?.sources).toContainEqual({ source: 'quota', status: 'error', errorCode: 'resource_forbidden' });
     expect(batch.results.slice(3).every(slice => !slice.sharedQuota)).toBe(true);
+  });
+  it('preserves a personal reconnect failure alongside available Team quota', async () => {
+    const query = normalizeUsageQuery({ session: ['recipient-session'], includeAccounting: false });
+    const shared = {
+      resourceId: 'team-share', service: { pluginId: 'example.accounts', localId: 'contributor' },
+      windows: [{ meterId: 'weekly', label: 'Weekly', windowDurationMs: 604800000, remainingPct: 98, resetsAt: null }],
+    };
+    const sharedByQuery = await readUsageSharedQuotaByQuery([query], async () => ({ kind: 'available', value: shared }));
+    const resolve = (accounts: Parameters<typeof projectUsageQuotaAccountSources>[0]) => {
+      const { unavailable } = projectUsageQuotaAccountSources(accounts, () => ['usage']);
+      const quota = mergeUsageSharedQuota(unavailable, sharedByQuery.get(getUsageQueryKey(query)));
+      return UsageQueryBatchResultSchema.parse(resolveUsageQuotaPageAggregation({ queries: [query], quota })).results[0]!;
+    };
+    const teamOnly = resolve([]);
+    expect(teamOnly.sharedQuota).toEqual([shared]);
+    expect(teamOnly.sources.filter(source => source.source.startsWith('quota') && source.status === 'error')).toEqual([]);
+
+    const combined = resolve([{ ref: { service: shared.service }, status: 'needs_reauth' }]);
+    expect(combined.sharedQuota).toEqual([shared]);
+    expect(combined.sources).toContainEqual({ source: 'quota:personal', status: 'error', errorCode: 'connected_account_needs_reauth' });
   });
   it('projects Work allocations only for the slice that requested Work evidence', () => {
     const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, includeWorkEvidence: false });

@@ -486,6 +486,7 @@ export type UsageSharedQuotaRead =
   | Readonly<{ kind: 'error'; errorCode: string }>;
 
 export const USAGE_SHARED_QUOTA_READ_SOURCE = 'quota:shared';
+export const USAGE_PERSONAL_QUOTA_REAUTH_ERROR_CODE = 'connected_account_needs_reauth';
 
 /** Deduplicate the finite Home read without mixing the authority of distinct Session filters. */
 export async function readUsageSharedQuotaByQuery(queries: readonly UsageQuery[],
@@ -516,8 +517,13 @@ export function mergeUsageSharedQuota(owned: UsageQuotaSourceSnapshot | undefine
     if (read.kind === 'error') errorCode ??= read.errorCode;
   }
   if (shared.size === 0 && !errorCode) return owned;
-  const sources: UsageQuerySourceState[] = [...(owned?.sources ?? []), { source: USAGE_SHARED_QUOTA_READ_SOURCE,
-    status: errorCode ? (shared.size > 0 ? 'partial' : 'error') : 'available', ...(errorCode ? { errorCode } : {}) }];
+  const sources: UsageQuerySourceState[] = [...(owned?.sources ?? [])];
+  if (owned?.status === 'error' && sources.length === 0) {
+    const { value: _value, sharedQuota: _shared, sources: _sources, ...failure } = owned;
+    sources.push({ source: 'quota:personal', ...failure });
+  }
+  sources.push({ source: USAGE_SHARED_QUOTA_READ_SOURCE,
+    status: errorCode ? (shared.size > 0 ? 'partial' : 'error') : 'available', ...(errorCode ? { errorCode } : {}) });
   if (shared.size === 0 && !owned?.value?.length) return { status: 'error', errorCode, sources };
   const ownedComplete = !owned || owned.status === 'unsupported' || owned.status === 'available';
   return { status: ownedComplete && !errorCode ? 'available' : 'partial', sources,
@@ -563,7 +569,7 @@ export function projectUsageQuotaAccountSources<Account extends Readonly<{
     }
     const eligible = capable.filter(({ status }) => !isConnectedServiceCredentialHealthStatusReconnectRequired(status));
     return eligible.length > 0 ? { accounts: eligible }
-        : { accounts: [], unavailable: { status: 'error', errorCode: 'connected_account_needs_reauth' } };
+        : { accounts: [], unavailable: { status: 'error', errorCode: USAGE_PERSONAL_QUOTA_REAUTH_ERROR_CODE } };
 }
 
 export type UsageQuotaCoverageRead = Readonly<{

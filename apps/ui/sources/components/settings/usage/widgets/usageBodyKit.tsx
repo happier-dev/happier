@@ -12,7 +12,7 @@ import type { UsageBuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
 import { UsageCardScopeSaidContext, UsagePageCaptionFactsContext } from './usageWidgetCaption';
 import type { UsageRouteAllowance } from '../usageRouteParams';
 import {
-  canRetryUsageCoverageFailure, isUsageCoverageFailure, isUsageQuotaOwnershipUnproven, needsNewerServer,
+  canRetryUsageCoverageFailure, isUsageCoverageFailure, isUsageQuotaOwnershipUnproven, isUsageQuotaReconnectRequired, needsNewerServer,
   usagePageReadFamily, usageScopeRefusalCode,
 } from '@/sync/api/account/usageReadFailure';
 export { canRetryUsageCoverageFailure, isUsageCoverageFailure, isUsageQuotaOwnershipUnproven } from '@/sync/api/account/usageReadFailure';
@@ -1072,17 +1072,18 @@ export function readUsagePageFailure(
   const eligible = failures.filter(canRetryUsageCoverageFailure);
   const retryable = eligible.filter(source => !isUsageQuotaOwnershipUnproven(source));
   const ownershipUnproven = failures.some(isUsageQuotaOwnershipUnproven);
+  const reconnectRequired = failures.some(isUsageQuotaReconnectRequired);
   // A settled Work answer with Sessions that failed retryably is partly read: said as what arrived, never as an outage
   // (r226 #61), and the page's one Retry rereads it (ruling 11-25 00:15Z: the header is the one recovery surface).
   const workPartlyRead = readUsagePageWorkRetryable(slices);
-  if (!scopeRefusal && !retryable.length && !ownershipUnproven && !workPartlyRead) return null;
+  if (!scopeRefusal && !retryable.length && !ownershipUnproven && !reconnectRequired && !workPartlyRead) return null;
   // A failed accounting reread can still carry the retained answer. A pending sibling can still supply content. A How you
   // work answer beside unread accounting fills no card (its bodies read accounting first), so it keeps no card (USAGE 346 N1).
-  const pageUnread = retryable.length > 0 && !scopeRefusal && !ownershipUnproven && !workPartlyRead
+  const pageUnread = (retryable.length > 0 || reconnectRequired) && !scopeRefusal && !ownershipUnproven && !workPartlyRead
     && !slices.some(slice => slice.accounting !== undefined || isUsageNoPlansAnswer(slice) || slice.sources.some(source => isUsagePageReadSource(source)
       && (source.status === 'available' || source.status === 'partial' || source.status === 'stale' || source.status === 'pending')
       && !usageReadWaitsOnAccounting(slice, usagePageReadFamily(source.source))));
-  const quiet = !ownershipUnproven && retryable.every(source => source.source === 'work');
+  const quiet = !ownershipUnproven && !reconnectRequired && retryable.every(source => source.source === 'work');
   const answeredQuota = new Set(slices.flatMap(slice => slice.sources.flatMap(source =>
     source.source !== 'quota' && usagePageReadFamily(source.source) === 'quota'
       && (source.status === 'available' || source.status === 'stale' || source.asOfMs !== undefined) ? [source.source] : [])));
@@ -1104,6 +1105,7 @@ export function readUsagePageFailure(
       : t('usage.board.page.coverageFailed', { sources: names })]
       : workPartlyRead ? [t('usage.board.page.coverageWitnessed', { sources: witnessed.join(', ') })] : []),
     ...(ownershipUnproven ? [t('connectedServices.errors.quotaOwnershipUnproven', {})] : []),
+    ...(reconnectRequired ? [t('connectedServices.errors.quotaRefreshNoLogin')] : []),
   ].join(' · ');
   const quotaTimes = retryable.flatMap(source => usagePageReadFamily(source.source) === 'quota' && source.asOfMs !== undefined ? [source.asOfMs] : []);
   return { scopeRefusal, reason, heading, quiet, pageUnread, unreadQuotaAccountCount, retryable: eligible.length > 0 || workPartlyRead, retainedQuotaAsOfMs: quotaTimes.length ? Math.min(...quotaTimes) : null };
