@@ -717,6 +717,7 @@ export async function startRun(
         backendTarget: { kind: 'builtInAgent' as const, agentId: agent.id }, modelId: engine.model, connectedServices: null }),
     } } : {}),
     resolveExecutionRunProfileCatalog: async () => ({ profileCatalog, engineRegistry }),
+    resolveRunReportPolicy: async () => ({ preset: 'important' }),
     ...(launchSecret ? { resolveAccountSettingsSnapshot: async () => ({
       ...accountSnapshot,
       savedSecretResources: [{

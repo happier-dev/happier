@@ -33,7 +33,7 @@ describe('the reason a bounded Copilot Run failed', () => {
       try {
         const run = await startRun(engine, 'Inspect the workspace and report back.', {
           bounded: true, attached: createRunParentSession(engine),
-          delegatedByParent: true, notifyParentOnCompletion: false,
+          delegatedByParent: true,
         });
         try {
           await run.waitForRunTerminal();
