@@ -14,7 +14,7 @@ import {
     postSupporterLookup,
     putAccountSupporter,
 } from '@/sync/api/account/apiAccountPlan';
-import { getAccountPlanEntry, readCurrentAccountPlan, refreshAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { getAccountPlanEntry, loadAccountPlan, readCurrentAccountPlan, refreshAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -257,11 +257,19 @@ export function readNativeStorePlans(data: AccountPlanResponseV1 | null): readon
 /** Quote the requested period from the current signed Plan projection. */
 export async function readNativePlanPrice(planId: string, interval: PlanPriceV1['interval'], scope: ServerAccountScopeLifetime, signal: AbortSignal): Promise<string | null> {
     const store = readNativePurchaseStore();
-    const entry = getAccountPlanEntry();
+    const shouldContinue = () => !signal.aborted && scope.isCurrent();
+    if (!store || !shouldContinue()) return null;
+
+    let entry = getAccountPlanEntry();
+    if (entry.status !== 'ready') {
+        await loadAccountPlan();
+        if (!shouldContinue()) return null;
+        entry = getAccountPlanEntry();
+    }
     const plan = entry.status === 'ready' ? entry.data?.offers?.plans.find(candidate => candidate.id === planId) : undefined;
     const price = plan?.prices.find(candidate => candidate.interval === interval);
-    if (!store || !price || plan?.full) return null;
-    return readPlanStorePrice({ appUserId: scope.scope.accountId, shouldContinue: () => !signal.aborted && scope.isCurrent() }, {
+    if (!price || plan?.full) return null;
+    return readPlanStorePrice({ appUserId: scope.scope.accountId, shouldContinue }, {
         offeringId: price.storeOfferingId, productId: readPlanStoreProductId(price, store),
     });
 }

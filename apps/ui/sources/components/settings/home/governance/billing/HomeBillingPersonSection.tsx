@@ -52,6 +52,7 @@ import {
   presentHomeBillingMovement,
 } from '../homeAuditPresentation';
 import { homeGovernanceFailureNotice } from '../homeGovernanceLabels';
+import { HomePagedReadFailure } from '../HomePagedReadFailure';
 import { showHomeBillingCancelSheet } from './HomeBillingCancelSheet';
 import { showHomeBillingCreditsSheet } from './HomeBillingCreditsSheet';
 import {
@@ -477,7 +478,7 @@ export function HomeBillingPersonView(
         // The section's one quiet action keeps the title line on a phone, as the lab draws it.
         actionLayout="trailing"
         action={
-          history.hasMore ? (
+          history.hasMore && !history.failure ? (
             <SectionActionButton
               testID="home-billing-person-timeline-all"
               title={t('homeGovernance.activity.showOlder')}
@@ -509,23 +510,12 @@ export function HomeBillingPersonView(
               />
             ))}
           </TwoLineTimelineList>
-        ) : history.readAt !== null ? (
+        ) : history.failure ? null : history.readAt !== null ? (
           <SurfaceStateCard
             testID="home-billing-person-timeline-empty"
             kind="empty"
             size="line"
             title={t('homeGovernance.billing.person.timelineEmpty')}
-          />
-        ) : history.failure ? (
-          <SurfaceStateCard
-            testID="home-billing-person-timeline-failed"
-            kind="error"
-            size="line"
-            title={t('homeGovernance.billing.person.timelineFailed')}
-            action={{
-              label: t('homeGovernance.billing.person.tryAgain'),
-              onPress: history.reload,
-            }}
           />
         ) : (
           <ItemLoadStateRows
@@ -535,6 +525,16 @@ export function HomeBillingPersonView(
             accessibilityLabel={t('homeGovernance.loading')}
           />
         )}
+        {history.failure ? (
+          <HomePagedReadFailure
+            testID="home-billing-person-timeline-failed"
+            failure={history.failure}
+            fallback={t('homeGovernance.billing.person.timelineFailed')}
+            reload={history.reload}
+            retry={history.hasMore ? history.loadMore : history.reload}
+            serverId={scope.serverId}
+          />
+        ) : null}
       </ItemGroup>
     </>
   );

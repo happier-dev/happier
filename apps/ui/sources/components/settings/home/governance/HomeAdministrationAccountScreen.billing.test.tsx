@@ -10,6 +10,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import {
   accountDisplayProfileFixture,
   homeAccountDetailFixture,
+  homeAccountRowFixture,
   homeAdministrationEventFixture,
   homeGovernanceProjectionFixture,
   homePlansFixture,
@@ -55,6 +56,12 @@ installSettingsViewCommonModuleMocks({
     }).module,
 });
 
+// Only the third-party recycler is replaced. The mounted rail and its reads stay real.
+vi.mock('@legendapp/list/react-native', async (importOriginal) => {
+  const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+  return createCapturingLegendListMock({ original: await importOriginal<Record<string, unknown>>() }).module;
+});
+
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 
@@ -70,9 +77,15 @@ const [{ HomeAdministrationAccountScreen }, { resetHomeGovernanceEngineForTests 
     import('@/sync/engine/home/governance/homeGovernanceEngine'),
   ]);
 
+const { HomePeopleCollectionRail } = await import('./HomePeopleCollectionRail');
+const { resetHomeAccountRosterEngineForTests } = await import('@/sync/engine/home/governance/homeAccountRosterEngine');
+const { resetHomeAccountRosterSnapshotsForTests } = await import('@/sync/store/home/governance/homeAccountRosterSnapshots');
+
 const GOVERNANCE_PATH = '/v1/home/governance/get';
 const GET_PATH = '/v1/home/accounts/get';
 const AUDIT_PATH = '/v1/home/audit/list';
+const BILLING_PEOPLE_PATH = '/v1/home/billing/people/list';
+const RESYNC_PATH = '/v1/home/billing/resync';
 const PERSON_PATH = '/v1/home/billing/people/get';
 /** The Home's public plans: what its owner picks from, with that Home's limits and prices. */
 const PLANS_PATH = '/v1/plans';
@@ -157,10 +170,11 @@ async function addHome(
   return home;
 }
 
-async function renderAccount(serverId: string) {
+async function renderAccount(serverId: string, withRail = false) {
   resetHomeGovernanceEngineForTests();
   const screen = await renderScreen(
     <ModalProvider>
+      {withRail ? <HomePeopleCollectionRail serverId={serverId} selectedAccountId="ada" /> : null}
       <HomeAdministrationAccountScreen serverId={serverId} accountId="ada" />
     </ModalProvider>,
   );
@@ -226,6 +240,8 @@ beforeEach(async () => {
   const { resetHomeGovernanceSnapshotsForTests } =
     await import('@/sync/store/home/governance/homeGovernanceSnapshots');
   resetHomeGovernanceSnapshotsForTests();
+  resetHomeAccountRosterEngineForTests();
+  resetHomeAccountRosterSnapshotsForTests();
   const { resetServerFeaturesClientForTests } =
     await import('@/sync/api/capabilities/serverFeaturesClient');
   resetServerFeaturesClientForTests();
@@ -435,16 +451,41 @@ describe('the billing sheets', () => {
     );
   });
 
-  it('grants a plan to someone who doesn’t pay, with no end date', async () => {
+  it('grants a plan without an end date and updates the open People rail', async () => {
     const home = await addHome({ person: freePerson() });
+    const roster = [homeAccountRowFixture('ada'), homeAccountRowFixture('grace')];
+    harness.answer(home, '/v1/home/accounts/list', { body: { items: roster, nextCursor: null } });
+    let granted = false;
+    harness.answer(home, BILLING_PEOPLE_PATH, {
+      select: () => ({ body: {
+        items: roster.map(({ accountId, profile, homeRole, status }) => ({
+          accountId, profile, homeRole, status,
+          planId: granted && accountId === 'ada' ? 'pro' : null,
+          source: granted && accountId === 'ada' ? 'manual_grant' : null,
+          planEndsAt: null,
+        })),
+        nextCursor: null,
+      } }),
+    });
+    harness.answer(home, PERSON_PATH, {
+      select: () => ({ body: { ...freePerson(), effective: {
+        planId: granted ? 'pro' : null, source: granted ? 'manual_grant' : null, endsAt: null,
+      } } }),
+    });
     harness.answer(home, PLAN_SET_PATH, {
-      body: {
-        kind: 'grant',
-        grantId: 'grant-1',
-        providerRecoveryNeeded: false,
+      select: () => {
+        granted = true;
+        return { body: { kind: 'grant', grantId: 'grant-1', providerRecoveryNeeded: false } };
       },
     });
-    const screen = await renderWithBilling(home);
+    const screen = await renderAccount(home, true);
+    const railPlan = (id: string) => screen.tree.root.findByProps({ testID: `home-people-rail-row:${id}` }).props.subtitle;
+    const detailPlan = () => screen.tree.root.findByProps({ testID: 'home-billing-person-plan' }).props.title;
+    await waitForHomeGovernance(() => {
+      expect(railPlan('ada')).toContain('Free');
+      expect(railPlan('grace')).toContain('Free');
+      expect(detailPlan()).toContain('Free');
+    });
 
     await openSheet(
       screen,
@@ -460,6 +501,11 @@ describe('the billing sheets', () => {
     expect(
       harness.requestsFor(PLAN_SET_PATH).map((request) => request.input),
     ).toEqual([{ accountId: 'ada', planId: 'pro', endsAt: null }]);
+    await waitForHomeGovernance(() => expect(detailPlan()).toContain('Pro'));
+    await waitForHomeGovernance(() => expect(railPlan('ada')).toContain('Pro'));
+    expect(railPlan('grace')).toContain('Free');
+    expect(harness.requestsFor(BILLING_PEOPLE_PATH).map(request => request.input))
+      .toEqual([{ filter: { accountIds: ['ada', 'grace'] }, limit: 2 }]);
   });
 
   it('shows the Home’s typed refusal in the sheet and keeps the choice', async () => {
@@ -976,18 +1022,54 @@ describe('the Billing timeline', () => {
     expect(row('movement:dispute').props.amount).toMatch(/^-.*CHF.*3[.,]00/u);
     expect(row('evt-credits').props.title).toBe(t('homeGovernance.billing.timeline.creditsAdded'));
     expect(row('evt-credits').props.amount).toBe(`+${t('homeGovernance.billing.timeline.minutes', { count: '100' })}`);
+    const olderPage = harness.requestsFor(AUDIT_PATH).length;
+    harness.answer(home, AUDIT_PATH, { dispatchThenFail: true });
+    await press(screen, 'home-billing-person-timeline-all');
+    await waitForHomeGovernance(() => expect(hasTestId(screen, 'home-billing-person-timeline-failed-retry')).toBe(true));
+    expect(harness.requestsFor(AUDIT_PATH).slice(olderPage).map(request => request.input))
+      .toEqual([{ targetId: 'ada', billingHistory: true, limit: 6, cursor: 'page-two' }]);
+    expect(hasTestId(screen, 'home-billing-person-ledger:movement:refund')).toBe(true);
     harness.answer(home, AUDIT_PATH, {
       body: { items: [], nextCursor: null, billingHistory: [
         { kind: 'movement', id: 'charge', at: event.at - 1, movement: 'charge', grossCents: 1599, currency: 'usd' },
       ] },
     });
-    await press(screen, 'home-billing-person-timeline-all');
+    await press(screen, 'home-billing-person-timeline-failed-retry');
     await waitForHomeGovernance(() => {
       expect(row('movement:charge').props.amount).toBe('$15.99');
     });
+    expect(hasTestId(screen, 'home-billing-person-timeline-failed')).toBe(false);
     expect(harness.requestsFor(AUDIT_PATH).at(-1)?.input)
       .toEqual({ targetId: 'ada', billingHistory: true, limit: 6, cursor: 'page-two' });
     expect(hasTestId(screen, 'home-billing-person-ledger:movement:refund')).toBe(true);
+  });
+});
+
+describe('reloading a person’s billing history', () => {
+  it.each([true, false])('retries a failed first page after resync (previous rows: %s)', async (populated) => {
+    const home = await addHome();
+    const entry = { kind: 'movement', id: 'paid', at: RENEWS_AT, movement: 'charge', grossCents: 700, currency: 'usd' };
+    const firstPage = { items: [], nextCursor: populated ? 'older' : null, billingHistory: populated ? [entry] : [] };
+    harness.answer(home, AUDIT_PATH, { body: firstPage });
+    harness.answer(home, RESYNC_PATH, { body: { changed: false } });
+    const screen = await renderWithBilling(home);
+    const row = 'home-billing-person-ledger:movement:paid';
+    const empty = 'home-billing-person-timeline-empty';
+    await waitForHomeGovernance(() => expect(hasTestId(screen, populated ? row : empty)).toBe(true));
+
+    harness.answer(home, AUDIT_PATH, { dispatchThenFail: true });
+    await press(screen, 'home-billing-person-resync');
+    await waitForHomeGovernance(() => expect(hasTestId(screen, 'home-billing-person-timeline-failed-retry')).toBe(true));
+    expect(hasTestId(screen, row)).toBe(populated);
+    expect(hasTestId(screen, empty)).toBe(false);
+
+    harness.answer(home, AUDIT_PATH, { body: firstPage });
+    await press(screen, 'home-billing-person-timeline-failed-retry');
+    await waitForHomeGovernance(() => expect(hasTestId(screen, 'home-billing-person-timeline-failed')).toBe(false));
+    expect(hasTestId(screen, populated ? row : empty)).toBe(true);
+    expect(harness.requestsFor(AUDIT_PATH).map(request => request.input)).toEqual(
+      Array.from({ length: 3 }, () => ({ targetId: 'ada', billingHistory: true, limit: 6 })),
+    );
   });
 });
 
