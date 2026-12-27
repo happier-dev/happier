@@ -34,7 +34,7 @@ import { DEFAULT_PENDING_REQUESTED_ACTION_V1 } from '@happier-dev/protocol/sessi
 import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
 import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/operations/addressV1';
 import { isFleetVitalsSummaryChildRootV1, isReviewedMachineSetupChildRootV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
-import { isManagedCreatorLifecycleInvocationV1, isSessionAgentReadinessRootActionIdV1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedCreatorLifecycleInvocationV1, isSessionAgentReadinessRootActionIdV1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 
 import { ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, isExternalActionRequestWithinLimit, isExternalActionRequestVersionAllowedForAccountModeV1, projectExternalActionExecutionResultV1, readExternalActionProtectedRequestId } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1461,7 +1461,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     const selection = acquisition?.success && isManagedPresetAcquireInputV1(acquisition.data)
       ? acquisition.data.selection : undefined;
     const creatorLifecycle = originalRootCurrentness !== undefined && nativeAdmission?.actionId === actionId.data
-      && isManagedCreatorLifecycleInvocationV1(nativeAdmission) && sameStrictJsonValue(nativeAdmission.input, decodedInput);
+      && isManagedCreatorLifecycleInvocationV1(nativeAdmission)
+      // Home signs the installer selection separately from the requester's retry operands.
+      && (nativeAdmission.actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
+        ? sameStrictJsonValue(projectExternalActionManagedAdmissionOperandV1(nativeAdmission),
+          projectExternalActionManagedAdmissionV1(actionId.data, decodedInput))
+        : sameStrictJsonValue(nativeAdmission.input, decodedInput));
     const { admissionPredicate: _predicate, ...refusal } = ownerShareRefusal('unlisted');
     const failure = { ...refusal, effectAttempted: false };
     if (!selection && !creatorLifecycle) {

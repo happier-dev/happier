@@ -476,6 +476,14 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
                 sessionId: launchedSessionId, executionTarget: { machineId: guest.machineId } } });
             expect(await db.session.findUniqueOrThrow({ where: { id: launchedSessionId! } }))
                 .toMatchObject({ accountId: requester.accountId });
+            // Home adds its signed installer selection to this member's exact request.
+            const upgrade = await pressAsMember('machines.managed.bootstrap.retry', {
+                homeId: home.serverId, managedId: managed.id, expectedIntentRevision: managed.intentRevision,
+                signInAgain: true,
+            });
+            expect(upgrade, JSON.stringify(upgrade)).toMatchObject({
+                ok: true, result: { managedId: managed.id, operation: { operationId: expect.any(String) } },
+            });
             const deletion = { homeId: home.serverId, managedId: managed.id, expectedRevision: managed.intentRevision,
                 intent: 'delete', when: 'now', reviewedDependencies: true };
             const revision = await saveSwitch(0, false);
