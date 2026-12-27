@@ -413,6 +413,46 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
     expect(store.list().find(row => row.blockId === 'quiet-handler')?.lifecycle).toBe('completed');
   });
 
+  it.each(['finish', 'fail'] as const)('settles an unchanged observation when cleanup can %s', async (cleanup) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const workflow: WorkflowDefinitionV1 = {
+      ...definition([step('check')], {
+        alwaysAtEnd: [step('cleanup'), { kind: 'finish', id: 'quiet-handler', outcome: 'no_work' }],
+      }),
+      inputs: [{ name: 'snapshot', valueType: 'string', required: true }],
+      observationFingerprint: { kind: 'input', name: 'snapshot' },
+    };
+    const executed: string[] = [];
+    const run = () => createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace,
+      executeStep: async ({ step: current, beforeInputAdmission }) => {
+        await beforeInputAdmission();
+        executed.push(current.id);
+        return cleanup === 'fail'
+          ? { kind: 'failed', code: 'source_unavailable' }
+          : { kind: 'completed', result: 'cleaned' };
+      },
+    }).run({
+      runId: `unchanged-cleanup-${cleanup}`,
+      definition: workflow,
+      inputs: { snapshot: 'accepted-fingerprint' },
+      reserveObservation: async fingerprint => fingerprint !== 'accepted-fingerprint',
+      executionTarget,
+      authorization,
+    });
+
+    if (cleanup === 'fail') {
+      await expect(run()).resolves.toEqual({ state: 'failed', reason: 'source_unavailable' });
+    } else {
+      const unchanged = { state: 'skipped', reason: 'unchanged', skippedReason: 'unchanged' };
+      await expect(run()).resolves.toMatchObject(unchanged);
+      expect(store.list().find(row => row.blockId === 'quiet-handler')?.lifecycle).toBe('completed');
+      await expect(run()).resolves.toMatchObject(unchanged);
+    }
+    expect(executed).toEqual(['cleanup']);
+  });
+
   it('D1-R3: finish(no_work) inside Group runs Group always and root alwaysAtEnd, settles Group as skipped, and excludes onRunFailure', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const executed: string[] = [];

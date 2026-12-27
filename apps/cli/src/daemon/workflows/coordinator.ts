@@ -1300,55 +1300,43 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           : context;
         const frontier = await runContext.deps.store.readFrontier();
         let resolvedObservationFingerprint: WorkflowJsonValue | undefined;
-        let observationSkippedUnchanged = false;
         const observationFingerprintRef = seed?.kind === 'test_step' ? undefined : definition.observationFingerprint;
         const observationEvaluatesBeforeBody = observationFingerprintRef !== undefined
           && observationFingerprintRef.kind !== 'result';
         const observationProducerIndex = observationFingerprintRef?.kind === 'result'
           ? definition.blocks.findIndex((b) => b.id === observationFingerprintRef.producer.blockId)
           : -1;
-        const evaluateObservationFingerprint = async (): Promise<boolean> => {
-          if (observationFingerprintRef === undefined || resolvedObservationFingerprint !== undefined) return false;
+        const evaluateObservationFingerprint = async (): Promise<void> => {
+          if (observationFingerprintRef === undefined || resolvedObservationFingerprint !== undefined) return;
           const fingerprint = await resolveWorkflowValueReference(
             observationFingerprintRef,
             createResolutionRuntime(inputs, root, deps.store, deps.sessionContext),
           );
           // A check without a reading has nothing to compare: the Run goes on.
-          if (fingerprint === null || fingerprint === '') return false;
+          if (fingerprint === null || fingerprint === '') return;
           resolvedObservationFingerprint = fingerprint;
           if (!bypassObservationDedupe && (reserveObservation
             ? !await reserveObservation(fingerprint)
             : previousObservationFingerprint !== undefined
               && sameStrictJsonValue(previousObservationFingerprint.fingerprint, fingerprint)
               && sameStrictJsonValue(previousObservationFingerprint.workflowRevision, workflowRevision))) {
-            observationSkippedUnchanged = true;
-            return true;
+            throw new WorkflowFinishNoWorkTermination('unchanged', 'Observation fingerprint unchanged since last accepted handoff');
           }
-          return false;
         };
         await executeWorkflowBody(root, runContext, async () => {
           if (observationEvaluatesBeforeBody
             || (observationProducerIndex !== -1 && observationProducerIndex < frontier.nextBlockOrdinal)) {
-            if (await evaluateObservationFingerprint()) return;
+            await evaluateObservationFingerprint();
           }
           for (let index = frontier.nextBlockOrdinal; index < definition.blocks.length; index += 1) {
             await executeSequenceBlock(definition.blocks, index, [], root, runContext);
             await runContext.deps.store.commitFrontier({ nextBlockOrdinal: index + 1 });
             if (index === observationProducerIndex) {
-              if (await evaluateObservationFingerprint()) return;
+              await evaluateObservationFingerprint();
             }
           }
           assertWorkflowAbortSignal(runContext);
         });
-        if (observationSkippedUnchanged) {
-          return {
-            state: 'skipped',
-            reason: 'unchanged',
-            skippedReason: 'unchanged',
-            skippedSummary: 'Observation fingerprint unchanged since last accepted handoff',
-            ...observedTurns(),
-          };
-        }
         // A reclaimed pause drains already-owned input, then hands off paused
         // even when that input was the last leaf in the definition.
         assertWorkflowAbortSignal(runContext);
@@ -1945,6 +1933,9 @@ async function executeWorkflowHandlers(params: Readonly<{
       if (error instanceof WorkflowFinishNoWorkTermination && (failure || terminalControl !== undefined)) return false;
       const handlerFailure = workflowHandlerFailure(error);
       if (!handlerFailure) throw error;
+      if (terminalControl instanceof WorkflowFinishNoWorkTermination && terminalControl.skippedReason === 'unchanged') {
+        throw handlerFailure;
+      }
       if (!failure && terminalControl === undefined) failure = handlerFailure;
       return false;
     }
