@@ -1,4 +1,6 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { promisify } from "node:util";
 
 import { createPlainSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1 } from "@happier-dev/protocol";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -13,6 +15,7 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
+const execFileAsync = promisify(execFile);
 const STORED_PLAIN_OWNER_METADATA_ENVELOPE = JSON.stringify(
     createPlainSessionOwnerMetadataEnvelopeV1({ v: 1 }),
 );
@@ -446,6 +449,34 @@ describe("SessionMessage author projection on SQLite", () => {
         const second = await backfillSessionMessageAuthorProjection({ batchSize: 2 });
         expect(second).toMatchObject({ ok: true, filled: 0, disagreements: 0 });
     });
+
+    it("fills several authors when the command runs in its own process", async () => {
+        const sessionId = await createPlainSession(await createAccount("command-owner"));
+        const authors = [await createAccount("command-first"), await createAccount("command-second")];
+        const ids = await inTx(async (tx) => {
+            const written: string[] = [];
+            for (const author of authors) {
+                const persisted = await writeSessionTranscriptMessageInTx(tx, {
+                    sessionId, writeAuthority: "hosted", sessionEncryptionMode: "plain", storagePolicy: "optional",
+                    content: PLAIN_CONTENT, localId: `command-${author}`, sidechainId: null, messageRole: "user",
+                    inputAdmissionReceipt: accountReceipt(author),
+                });
+                if (!persisted.ok) throw new Error("write failed");
+                written.push(persisted.message.id);
+            }
+            return written;
+        });
+        await db.sessionMessage.updateMany({ where: { id: { in: ids } }, data: { authorAccountId: null } });
+
+        const run = () => execFileAsync(process.execPath, ["./scripts/runTsx.mjs", "--tsconfig", "./tsconfig.exec.json",
+            "./scripts/sessionMessageAuthorProjectionBackfill.ts"], { env: process.env });
+        expect(JSON.parse((await run()).stdout)).toMatchObject({ provider: "sqlite", ok: true, filled: 2 });
+        for (const [index, id] of ids.entries()) {
+            expect(await db.sessionMessage.findUniqueOrThrow({ where: { id }, select: { authorAccountId: true } }))
+                .toEqual({ authorAccountId: authors[index] });
+        }
+        expect(JSON.parse((await run()).stdout)).toMatchObject({ ok: true, filled: 0 });
+    }, 120_000);
 
     it.each(["account", "machine", "legacy", "non-user"] as const)("reports a non-null %s projection disagreement without repairing the receipt", async (receiptKind) => {
         const previousAudit = await backfillSessionMessageAuthorProjection({ batchSize: 50 });

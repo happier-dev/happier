@@ -1,8 +1,9 @@
 import { resolveDbSqlDialect, type DbSqlDialect } from "@/config/databaseProvider";
-import { getActivePrismaRuntime, getDbProviderFromEnv, prismaRuntime } from "./prisma";
+import { getDbProviderFromEnv, prismaRuntime } from "./prisma";
 
 export function storageSql() {
-    const sql = getActivePrismaRuntime();
+    // Maintenance commands build statements for their own client, without a running server's database.
+    const sql = prismaRuntime;
     const provider = getDbProviderFromEnv(process.env, "postgres");
     const mysql = provider === "mysql";
     const identifier = (value: string) => sql.raw(mysql ? `\`${value}\`` : `"${value}"`);

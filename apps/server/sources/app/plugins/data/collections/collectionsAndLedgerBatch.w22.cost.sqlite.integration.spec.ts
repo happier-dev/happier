@@ -1,4 +1,6 @@
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { promisify } from 'node:util';
 import type { Prisma } from '@prisma/client';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -294,6 +296,20 @@ describe('W22-3 collections & revenue ledger batched UPDATEs and serialized inte
                 expect(state.quotaPrefixCounts).toEqual({ [expected.key]: 0 });
             }
 
+            // The repair command has no running server in its process.
+            if (count === 2) {
+                const staleCounts = resetStates.map(state => ({ id: state.id, counts: { [expectedPrefixByStateId.get(state.id)!.key]: 7 } }));
+                for (const { id, counts } of staleCounts) {
+                    await db.pluginCollectionIndexState.update({ where: { id }, data: { quotaPrefixCounts: counts } });
+                }
+                const command = await promisify(execFile)(process.execPath, ['./scripts/runTsx.mjs', '--tsconfig', './tsconfig.json',
+                    './scripts/pluginCollectionUsageBackfill.ts'], { env: process.env });
+                expect(JSON.parse(command.stdout)).toMatchObject({ provider: 'sqlite' });
+                expect(await db.pluginCollectionIndexState.findMany({
+                    where: { id: { in: stateIds } }, select: { id: true, quotaPrefixCounts: true }, orderBy: { id: 'asc' },
+                })).toEqual([...resetStates].sort((left, right) => left.id < right.id ? -1 : 1));
+            }
+
             return {
                 applyIndexStateUpdates: countTableVerb(applyMeasured.summary, 'UPDATE', 'PluginCollectionIndexState'),
                 resetIndexStateUpdates: countTableVerb(resetMeasured.summary, 'UPDATE', 'PluginCollectionIndexState'),
@@ -310,7 +326,7 @@ describe('W22-3 collections & revenue ledger batched UPDATEs and serialized inte
         expect(small.resetIndexStateUpdates).toBe(1);
         expect(large.resetIndexStateUpdates).toBe(1);
         expect(large.resetIndexStateUpdates - small.resetIndexStateUpdates).toBeLessThanOrEqual(0);
-    });
+    }, 180_000);
 
     it('batches BillingRevenueEntry measured-fee, annual-period, and multi-payer updates in O(1) SQL (N=2 vs N=8) with exact guard & idempotency parity', async () => {
         const env = { HAPPIER_PLANS__CONFIG: 'cloud' };
