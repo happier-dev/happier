@@ -85,9 +85,10 @@ export function planExistingSessionChanges(
     if (!transitioning && selection.acpSessionModeId !== undefined) add(0, EXISTING_SESSION_FIELD_APPLICATIONS.acpSessionModeId.actionId,
       buildExistingSessionModeActionInput({ sessionId, modeId: selection.acpSessionModeId ?? '', availableModeIds: target.availableModeIds }), target.address);
     if (!transitioning && selection.sessionConfigOptionOverrides !== undefined) {
-      const overrides = selection.sessionConfigOptionOverrides?.overrides ?? {};
-      for (const configId of new Set([...Object.keys(target.sessionConfigOptionOverrides?.overrides ?? {}), ...Object.keys(overrides)])) {
-        const value = overrides[configId]?.value ?? null;
+      const overrides = selection.sessionConfigOptionOverrides?.overrides;
+      const configIds = Object.keys(overrides ?? target.sessionConfigOptionOverrides?.overrides ?? {});
+      for (const configId of configIds) {
+        const value = overrides?.[configId]?.value ?? null;
         add(0, EXISTING_SESSION_FIELD_APPLICATIONS.sessionConfigOptionOverrides.actionId,
           buildExistingSessionConfigOptionActionInput({ sessionId, configId, valueId: value === null ? null : String(value) }), target.address);
       }
