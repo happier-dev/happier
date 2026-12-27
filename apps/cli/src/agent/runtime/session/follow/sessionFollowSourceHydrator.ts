@@ -899,7 +899,10 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
           consumedThroughByRenderedMessageCount[consumedThroughByRenderedMessageCount.length - 1] = row.seq;
         }
         nextContiguousSeq = row.seq + 1;
-        if (isManager && nextContiguousSeq <= observedSeq && rowIndex === rows.length - 1 && pageHasMore) {
+        // Voice has no update to deliver or acknowledge after a page of unselected rows.
+        // Look for selected context beyond that verified prefix using the same reader.
+        const shouldReadNextPage = isManager || selectsVoiceOriginals && summaries.length === 0;
+        if (shouldReadNextPage && nextContiguousSeq <= observedSeq && rowIndex === rows.length - 1 && pageHasMore) {
           signal.throwIfAborted();
           try {
             const next = useRunnerProjection ? await fetchRunnerPage(row.seq) : await fetchAccountPageAfter(row.seq);

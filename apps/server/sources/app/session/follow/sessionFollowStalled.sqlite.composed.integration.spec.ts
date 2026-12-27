@@ -1347,7 +1347,12 @@ describe('session → Follow WorkerUpdate acceptance', () => {
             },
         };
         const hydrateOptions = { ...f.hydrateOptions, session, disclosure: { level: 'snippets' as const,
-            shareRecentMessages: true, shareSessionSummary: true, includeUserMessagesInSnippets: true, snippetsMaxMessages: 1 } };
+            shareRecentMessages: true, shareSessionSummary: true, includeUserMessagesInSnippets: true, snippetsMaxMessages: 1 },
+            deps: { ...f.hydrateOptions.deps, fetchTranscriptPage: async (query: { afterSeq?: number; beforeSeq?: number; limit: number }) => {
+                const page = await f.hydrateOptions.deps.fetchTranscriptPage({ ...query, limit: query.limit + 1 });
+                return { ...page, messages: page.messages.slice(0, query.limit), hasMore: page.messages.length > query.limit };
+            } },
+        };
         const { createSessionFollowSourceHydrator } = await vi.importActual<{
             createSessionFollowSourceHydrator: (options: typeof hydrateOptions) => (input: {
                 observation: SessionFollowPendingObservationV1; signal: AbortSignal;
@@ -1381,26 +1386,39 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         expect(initial?.updates[0]?.recentMessages.map(message => message.seq)).toEqual([1]);
         expect(acknowledgements).toEqual([]);
         await accept(initial!);
-        const originals = [
-            { type: 'text', text: 'Unselected ordinary message' },
-            { type: 'event', data: TranscriptRawAgentEventV1Schema.parse({ type: 'goal-changed' }) },
-            { type: 'event', data: TranscriptRawAgentEventV1Schema.parse({ type: 'worker-report', summary: 'First selected original' }) },
-            { type: 'event', data: TranscriptRawAgentEventV1Schema.parse({ type: 'worker-report', summary: 'Second selected original' }) },
-        ];
-        for (const [index, content] of originals.entries()) {
-            await db.sessionMessage.create({ data: { sessionId: f.source.id, seq: index + 2, localId: randomUUID(), messageRole: 'agent',
-                content: { t: 'plain', v: { role: 'agent', content } } } });
+        const unselectedRow = (seq: number) => ({
+            sessionId: f.source.id, seq, localId: randomUUID(), messageRole: 'agent',
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Unselected ordinary message' } } },
+        });
+        const pageSize = SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1;
+        const silentThrough = 1 + pageSize;
+        await db.sessionMessage.createMany({ data: Array.from({ length: pageSize }, (_, index) => unselectedRow(index + 2)) });
+        await db.session.update({ where: { id: f.source.id }, data: { seq: silentThrough } });
+        expect(await prepare()).toBeNull();
+        expect(acknowledgements).toHaveLength(1);
+
+        const missingSeq = silentThrough + 1;
+        const firstReportSeq = missingSeq + 1;
+        const secondReportSeq = firstReportSeq + 1;
+        for (const [seq, summary] of [[firstReportSeq, 'First selected original'], [secondReportSeq, 'Second selected original']] as const) {
+            await db.sessionMessage.create({ data: { sessionId: f.source.id, seq, localId: randomUUID(), messageRole: 'agent',
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'event',
+                    data: TranscriptRawAgentEventV1Schema.parse({ type: 'worker-report', summary }) } } } } });
         }
-        await db.session.update({ where: { id: f.source.id }, data: { seq: 5 } });
+        await db.session.update({ where: { id: f.source.id }, data: { seq: secondReportSeq } });
+        expect(await prepare()).toBeNull();
+        expect(acknowledgements).toHaveLength(1);
+
+        await db.sessionMessage.create({ data: unselectedRow(missingSeq) });
         const first = await prepare();
-        expect(first?.updates[0]?.recentMessages.map(message => message.seq)).toEqual([4]);
-        expect(first?.updates[0]?.observed.transcriptSeq).toBe(4);
+        expect(first?.updates[0]?.recentMessages.map(message => message.seq)).toEqual([firstReportSeq]);
+        expect(first?.updates[0]?.observed.transcriptSeq).toBe(firstReportSeq);
         expect(first?.updates[0]?.truncated).toBe(true);
         expect(acknowledgements).toHaveLength(1);
         await accept(first!);
         const second = await prepare();
-        expect(second?.updates[0]?.recentMessages.map(message => message.seq)).toEqual([5]);
-        expect(second?.updates[0]?.observed.transcriptSeq).toBe(5);
+        expect(second?.updates[0]?.recentMessages.map(message => message.seq)).toEqual([secondReportSeq]);
+        expect(second?.updates[0]?.observed.transcriptSeq).toBe(secondReportSeq);
         await setAccountSessionFollow({ accountId: f.account.id, sessionId: f.source.id,
             authentication: f.authentication, preferences: { policy: { preset: 'custom', events: {
                 goal_changed: { delivery: 'quiet', voice: true },
@@ -1412,9 +1430,9 @@ describe('session → Follow WorkerUpdate acceptance', () => {
                 stalled: { delivery: 'quiet', voice: true },
             } } } });
         expect(await f.offline()).toMatchObject([{ status: 'expired' }]);
-        expect((await db.session.findUniqueOrThrow({ where: { id: f.source.id } })).seq).toBe(5);
+        expect((await db.session.findUniqueOrThrow({ where: { id: f.source.id } })).seq).toBe(secondReportSeq);
         const stalled = await prepare();
-        expect(stalled?.updates[0]).toMatchObject({ recentMessages: [], observed: { transcriptSeq: 5,
+        expect(stalled?.updates[0]).toMatchObject({ recentMessages: [], observed: { transcriptSeq: secondReportSeq,
             turn: { id: 'worker-turn', status: 'stalled' } } });
         await db.session.update({ where: { id: f.source.id }, data: { active: true } });
         expect(await stalled!.recheckAdmission(new AbortController().signal)).toBe(false);
