@@ -211,7 +211,7 @@ import {
 } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { createPluginSurfaceAccountActionServices } from './pluginSurfaceAccountActionServices';
-import { activateAddressedAccountExecutables } from '@/components/plugins/reactNative/addressedAccountExecutables';
+import { ensureAccountActionExecutable } from '@/components/plugins/reactNative/addressedAccountExecutables';
 import { executeContributedActionAtRuntimeHost, resolvesAccountActionLocally } from './accountActionPlacement';
 import { readAccountTargetedContributionSnapshot } from './accountTargetedContributionSnapshot';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -3415,8 +3415,12 @@ async function executeContributedAction(
         if (projectedAction.execution.target === 'account' && accountOrigin
             && areServerAccountScopesEqual(input.actionAccountLifetime?.scope, accountOrigin)
             && !resolveClientContributedActionSelection(input, identity, projectedAction)) {
-            await activateAddressedAccountExecutables({ accountLifetime: input.actionAccountLifetime!,
-                platform: resolvePluginUiClientExecutablePlatform() });
+            const accountLifetime = input.actionAccountLifetime!;
+            await ensureAccountActionExecutable({ identity, action: projectedAction, accountLifetime,
+                platform: resolvePluginUiClientExecutablePlatform(), signal: input.signal,
+                isCurrent: () => accountLifetime.isCurrent() && input.isCurrent?.() !== false });
+            const stopped = preflightFailure(input);
+            if (stopped) return stopped;
         }
         // Missing confidential operands enter the existing request producer before
         // either placement's executable schema can reject the value-free input. That

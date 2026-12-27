@@ -4278,15 +4278,28 @@ describe('Account Action placement through the executable dispatcher', () => {
         }
     });
 
-    it.each(['missing', 'other Machine'] as const)('waits when the Account Action declaration reaches AppShell after a cold Environment catalog request (%s)', async initialDeclaration => {
+    it.each(['missing', 'other Machine', 'direct Account launch'] as const)('waits when the Account Action declaration reaches AppShell after a cold invocation (%s)', async initialDeclaration => {
+        const direct = initialDeclaration === 'direct Account launch';
+        const { launchPluginSurfaceAction } = await import('./launchPluginSurfaceAction');
         const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
         const { createAppShellPluginUiProjectionPublication } = await import('@/components/appShell/plugins/appShellPluginUiProjectionPublication');
         const { readCommittedAppShellClientActionAdmission, readCurrentAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
         const lifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier('server-client-action'));
         await publishManageMachine(lifetime.scope);
+        if (direct) {
+            const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } =
+                await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+            const previousSnapshot = getAppliedActiveServerSnapshot();
+            const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+            onTestFinished(() => publishAppliedActiveServerSnapshot(previousSnapshot, previousAvailable));
+            publishAppliedActiveServerSnapshot({ serverId: lifetime.scope.serverId,
+                serverUrl: rpcHomes.get('server-client-action')!.serverUrl, generation: 0 });
+            const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+            expect(getActiveServerAccountScope()).toEqual(lifetime.scope);
+        }
         const machineId = CLIENT_ACTION_ORIGIN.materializationRef.machineId;
         const action = { pluginId: 'acme.cold-environment-catalog', localId: 'read' };
-        const { execution, title, scopes, surfaces, placementBindings } = createClientTargetAction({ identity: action, accountPlacement: true, accountClient: true });
+        const { execution, title, scopes, surfaces, placementBindings } = createClientTargetAction({ identity: action, accountPlacement: true, accountClient: !direct, ...(direct ? { invokingUi: true } : {}) });
         const manifest = ingestPluginManifestV2({ schemaVersion: 2, id: action.pluginId, version: '1.2.3',
             displayName: 'Environment catalog fixture', runtime: { apiVersion: 1 }, contributes: { actions: [{
                 id: action.localId, execution, title, scopes, surfaces, placementBindings, dangerLevel: 'safe', inputSchema: {},
@@ -4312,7 +4325,7 @@ describe('Account Action placement through the executable dispatcher', () => {
         if (!availabilityInputs || !accountProjection || !declaration?.hostAccountOrigin) throw new Error('Missing the Account-owned client Action');
         const handler = vi.fn(async () => ({ actions: [] }));
         const fixture = createClientActionActivation({ pluginId: action.pluginId, localId: action.localId, accountLifetime: lifetime,
-            handler, accountPlacement: true, accountClient: true, occurrenceId: declaration.occurrenceId });
+            ...(direct ? { accountHandler: handler } : { handler }), accountPlacement: true, accountClient: !direct, ...(direct ? { invokingUi: true } : {}), occurrenceId: declaration.occurrenceId });
         const otherMachine = initialDeclaration === 'other Machine'
             ? createClientActionActivation({ pluginId: action.pluginId, localId: action.localId, accountLifetime: lifetime }) : null;
         const publication = createAppShellPluginUiProjectionPublication();
@@ -4348,9 +4361,12 @@ describe('Account Action placement through the executable dispatcher', () => {
         const context = { surface: 'ui', authority: 'present_user', serverId: lifetime.scope.serverId,
             expectedAccountId: lifetime.scope.accountId,
             externalActionTarget: { kind: 'machine', machineId: otherMachine ? 'environment-controller' : machineId } } as const;
-        let outcome: Awaited<ReturnType<typeof executeCurrentUiContextContributedAction>> | undefined;
-        const read = executeCurrentUiContextContributedAction({ action, input: {}, context, signal: controller.signal },
-            { execute: async () => { throw new Error('Unexpected child Action'); }, context }, lifetime)
+        let outcome: unknown;
+        const hostAction = { execute: async () => { throw new Error('Unexpected child Action'); }, context };
+        const read = (direct ? launchPluginSurfaceAction({ action, input: {}, hostAction: {
+            ...hostAction, context: { surface: 'ui', authority: 'present_user' },
+        }, clientAction: {}, actionAccountLifetime: lifetime, signal: controller.signal }).then(launched => launched.outcome)
+            : executeCurrentUiContextContributedAction({ action, input: {}, context, signal: controller.signal }, hostAction, lifetime))
             .then(answer => { outcome = answer; return answer; });
         try {
             await act(async () => {});
@@ -5462,6 +5478,7 @@ describe('Account Action placement through the executable dispatcher', () => {
     });
 
     it('refuses an admitted Account Action until its exact executable registration commits, and again after withdrawal', async () => {
+        const { t } = await import('@/text');
         const accountLifetime = clientAccountLifetime();
         let effects = 0;
         const activation = createClientActionActivation({ accountPlacement: true, accountLifetime,
@@ -5474,7 +5491,7 @@ describe('Account Action placement through the executable dispatcher', () => {
         await activation.composition.unload();
         try {
             expect(await dispatch()).toMatchObject({ ok: false, code: 'unavailable',
-                reason: 'plugin_surface_client_action_unavailable' });
+                reason: 'plugin_surface_client_action_unavailable', message: t('pluginRuntime.actionNotLoaded') });
             expect(effects).toBe(0);
             expect((await activation.composition.reconcile([activation.activation])).map(attempt => attempt.result))
                 .toEqual([{ ok: true }]);

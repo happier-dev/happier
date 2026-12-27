@@ -497,6 +497,7 @@ const PLUGIN_RUNTIME_KEYS = {
     host_retired: 'pluginRuntime.actionStale',
     host_unavailable: 'pluginRuntime.actionUnavailable',
     action_not_loaded: 'pluginRuntime.actionNotLoaded',
+    plugin_surface_client_action_unavailable: 'pluginRuntime.actionNotLoaded',
     plugin_host_access_disclosure_mismatch: 'pluginRuntime.hostAccessMismatch',
     artifact_bytes_rpc_unavailable: 'pluginRuntime.routeUnavailable',
     artifact_bytes_response_invalid: 'pluginRuntime.responseInvalid',

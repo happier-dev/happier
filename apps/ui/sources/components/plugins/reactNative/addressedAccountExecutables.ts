@@ -1,3 +1,7 @@
+import { acquireCurrentContributedAction } from '@/components/appShell/plugins/currentContributedAction';
+import { readCommittedAppShellClientActionAdmission, readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { PluginUiActionProjection } from '@/sync/domains/plugins/ui/projection';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import {
@@ -40,15 +44,29 @@ function openAddressedAccount(lifetime: ServerAccountScopeLifetime): AddressedAc
 /**
  * AppShell activates the Account code of the focused Home only. An Action addressed to a Home open beside it
  * (a GIF search in a Discussion of another Home) registers that Account's code here on its first use, and keeps
- * it until the Account's lifetime ends. The focused Account stays with AppShell.
+ * it until the Account's lifetime ends. For the focused Home, borrow AppShell's publication and activation.
  */
-export async function activateAddressedAccountExecutables(input: Readonly<{
+export async function ensureAccountActionExecutable(input: Readonly<{
+    identity: PluginContributionIdentityV1;
+    action: PluginUiActionProjection;
     accountLifetime: ServerAccountScopeLifetime;
     platform: PluginContributionClientPlatform;
+    signal?: AbortSignal;
+    isCurrent(): boolean;
 }>): Promise<void> {
     // The code outlives the reader that first needed it, not the Account.
     const accountLifetime = readServerAccountScopeOwnerLifetime(input.accountLifetime);
-    if (!accountLifetime.isCurrent() || areServerAccountScopesEqual(getActiveServerAccountScope(), accountLifetime.scope)) return;
+    if (!accountLifetime.isCurrent()) return;
+    if (areServerAccountScopesEqual(getActiveServerAccountScope(), accountLifetime.scope)) {
+        const scope = accountLifetime.scope;
+        await acquireCurrentContributedAction({
+            readProjection: () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }),
+            identity: input.identity, expectedAction: input.action, waitForExpectedDeclaration: true,
+            admission: readCommittedAppShellClientActionAdmission(), scope, callerLifetime: input.accountLifetime,
+            signal: input.signal, isCurrent: input.isCurrent,
+        });
+        return;
+    }
     const reader = readPluginAccountAvailability(accountLifetime.scope);
     const projection = reader.readAccountUiProjection();
     if (!projection) return;

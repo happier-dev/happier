@@ -52,11 +52,14 @@ type FailureMetadata = Omit<Failure, 'ok' | 'code' | 'reason'>;
 type ActionEffectDeclaration = Pick<PluginUiActionProjection, 'readOnly' | 'accountActionDeclaration'>;
 
 export function createPluginSurfaceActionFailure(code: string, reason: string, author?: FailureMetadata): Failure {
+    const message = author?.message ?? (reason === 'plugin_surface_client_action_unavailable'
+        ? resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: reason }).body
+        : undefined);
     return {
         ok: false, code, reason,
         ...(author?.requestId === undefined ? {} : { requestId: author.requestId }),
         ...(author?.effectAttempted === undefined ? {} : { effectAttempted: author.effectAttempted }),
-        ...(author?.message === undefined ? {} : { message: author.message }),
+        ...(message === undefined ? {} : { message }),
         ...(author?.retryable === undefined ? {} : { retryable: author.retryable }),
         ...(author?.remediation === undefined ? {} : { remediation: author.remediation }),
         ...(author?.diagnostics === undefined ? {} : { diagnostics: author.diagnostics }),
