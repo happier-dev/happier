@@ -1,8 +1,7 @@
 import type { FastifyReply } from "fastify";
 
 /** Ends when the caller leaves before the answer was sent. */
-export function createRequestAbortSignal(reply: FastifyReply): AbortSignal {
-    const controller = new AbortController();
+export function createRequestAbortSignal(reply: FastifyReply, controller = new AbortController()): AbortSignal {
     const abortIfUnfinished = () => {
         if (!reply.raw.writableFinished) controller.abort();
     };

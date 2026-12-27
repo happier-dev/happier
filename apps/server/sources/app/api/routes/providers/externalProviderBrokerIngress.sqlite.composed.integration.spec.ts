@@ -1319,6 +1319,90 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
         expect(headers["Retry-After"]).toBe("2");
     }, 180_000);
 
+    it.each([
+        { caller: "disconnected", disconnect: true },
+        { caller: "connected", disconnect: false },
+    ])("settles a completed upload during verification ($caller caller)", async ({ disconnect }) => {
+        const fixture = await createDirectBrokerIngressFixture(disconnect ? "verification-disconnect" : "verification-complete");
+        const readCurrentBrokerPresence = vi.fn(async () => ({
+            state: "known", machineIds: new Set([fixture.brokerMachineId]),
+        }));
+        const dispatch = vi.fn<ExternalProviderBrokerDispatch>(async () => ({
+            ok: true,
+            statusCode: 200,
+            headers: { "content-type": "application/json" },
+            body: (async function* () { yield Buffer.from('{"id":"completion"}'); })(),
+        }));
+        const app = Fastify();
+        const started = Promise.withResolvers<boolean>();
+        const closed = Promise.withResolvers<void>();
+        const handled = Promise.withResolvers<void>();
+        for (const options of fixture.register({ dispatch, readCurrentBrokerPresence })) {
+            const route = options as unknown as RouteOptions;
+            app.route({
+                ...route,
+                async handler(request, reply) {
+                    reply.raw.once("close", () => closed.resolve());
+                    try {
+                        const result = route.handler.call(this, request, reply);
+                        started.resolve(request.raw.complete);
+                        return await result;
+                    } finally {
+                        handled.resolve();
+                    }
+                },
+            });
+        }
+        const controller = new AbortController();
+        const writerReady = Promise.withResolvers<void>();
+        const releaseWriter = Promise.withResolvers<void>();
+        // SQLite holds the writer slot from the start of the transaction.
+        const writer = inTx(async () => {
+            writerReady.resolve();
+            await releaseWriter.promise;
+        });
+        try {
+            await Promise.race([writerReady.promise, writer]);
+            const address = await app.listen({ port: 0, host: "127.0.0.1" });
+            const response = fetch(`${address}/api/provider-broker/v1/chat/completions`, {
+                method: "POST",
+                headers: { authorization: `Bearer ${fixture.token}`, "content-type": "application/json" },
+                body: JSON.stringify({ model: "gpt-test", stream: false }),
+                signal: controller.signal,
+            });
+            void response.catch(() => {});
+            expect(await started.promise).toBe(true);
+            if (disconnect) {
+                controller.abort();
+                await expect(response).rejects.toMatchObject({ name: "AbortError" });
+                await closed.promise;
+            }
+            releaseWriter.resolve();
+            await handled.promise;
+
+            if (disconnect) {
+                const key = await db.teamCredentialExternalApiKey.findFirstOrThrow({
+                    where: { resourceId: fixture.resourceId }, select: { currentBrokerOperationJson: true },
+                });
+                expect({
+                    presenceChecks: readCurrentBrokerPresence.mock.calls.length,
+                    dispatches: dispatch.mock.calls.length,
+                    hasPlacement: key.currentBrokerOperationJson !== null,
+                }).toEqual({ presenceChecks: 0, dispatches: 0, hasPlacement: false });
+            } else {
+                const completed = await response;
+                expect(completed.status).toBe(200);
+                expect(await completed.json()).toEqual({ id: "completion" });
+                expect(dispatch).toHaveBeenCalledOnce();
+            }
+        } finally {
+            controller.abort();
+            releaseWriter.resolve();
+            try { await writer; }
+            finally { await app.close(); }
+        }
+    }, 180_000);
+
     it("streams broker bytes without eager buffering and cancels the broker request when the client disconnects", async () => {
         const fixture = await createDirectBrokerIngressFixture("streaming");
         const raw = new EventEmitter();
@@ -1357,9 +1441,8 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
 
         expect(sent).toBeInstanceOf(Readable);
         expect(yieldedChunks).toBe(0);
-        raw.emit("aborted");
+        replyRaw.emit("close");
         expect(dispatchSignal?.aborted).toBe(true);
-        expect(raw.listenerCount("aborted")).toBe(0);
         expect(replyRaw.listenerCount("close")).toBe(0);
     }, 180_000);
 
@@ -1441,7 +1524,7 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
             raw,
         }, reply);
         await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
-        raw.emit("aborted");
+        reply.raw.emit("close");
         resolveDispatch?.({
             ok: true,
             statusCode: 200,
@@ -1454,6 +1537,5 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
             error: expect.objectContaining({ code: "request_cancelled" }),
         }));
         expect(reply.send).not.toHaveBeenCalledWith(expect.any(Readable));
-        expect(raw.listenerCount("aborted")).toBe(0);
     }, 180_000);
 });
