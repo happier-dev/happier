@@ -50,6 +50,7 @@ export type PersistSessionMediaInput = Readonly<{
   role: 'input' | 'output';
   category: 'attachment' | 'generated' | 'tool-artifact';
   source: SessionMediaIngestionSource;
+  mediaId?: string;
   origin: SessionMediaOrigin;
   suggestedName?: string;
   createdAtMs?: number;
@@ -319,7 +320,7 @@ export async function persistSessionMedia(params: Readonly<{
     success: true,
     created,
     item: {
-      id: sha256.slice(0, 16),
+      id: params.input.mediaId ?? sha256.slice(0, 16),
       role: params.input.role,
       category: params.input.category,
       mediaKind,

@@ -355,6 +355,7 @@ export async function finalizeComposerStagedMediaToSession(params: Readonly<{
       category: 'attachment',
       meta: params.meta,
       media: staged.map(({ handle, inspection }) => ({
+        mediaId: handle.id,
         source: {
           kind: 'local-file' as const,
           path: inspection.filePath,

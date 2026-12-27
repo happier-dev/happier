@@ -32,6 +32,7 @@ import type {
 
 export type SessionMediaBridgeInput = Readonly<{
     source: SessionMediaIngestionSource;
+    mediaId?: string;
     origin: SessionMediaOrigin;
     suggestedName?: string;
     createdAtMs?: number;
@@ -346,6 +347,7 @@ export async function persistSessionMediaForTranscript(
                     role: deps.request.role,
                     category: deps.request.category,
                     source: entry.source,
+                    ...(entry.mediaId === undefined ? {} : { mediaId: entry.mediaId }),
                     origin: entry.origin,
                     ...(entry.suggestedName ? { suggestedName: entry.suggestedName } : {}),
                     ...(typeof entry.createdAtMs === 'number' ? { createdAtMs: entry.createdAtMs } : {}),

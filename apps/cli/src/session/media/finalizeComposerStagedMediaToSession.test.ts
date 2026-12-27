@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import {
   HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1,
@@ -51,14 +51,14 @@ function sha256(bytes: Buffer): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-async function createReadyStage(root: string, format?: 'mp4' | 'webm' | 'jpeg') {
+async function createReadyStage(root: string, format?: 'mp4' | 'webm' | 'jpeg', existingStore?: ReturnType<typeof createComposerMediaStageStore>) {
   const bytes = format === 'mp4' ? Buffer.from('000000186674797069736f6d0000020069736f6d61766331', 'hex')
     : format === 'webm' ? Buffer.concat([Buffer.from('1a45dfa342868101', 'hex'), Buffer.from('webm recording bytes')])
     : format === 'jpeg' ? jpegBytes : pngBytes;
   const mediaKind = format === 'mp4' || format === 'webm' ? 'video' : 'image';
   const sourcePath = join(root, `incoming.${format ?? 'png'}`);
   await writeFile(sourcePath, bytes);
-  const stageStore = createComposerMediaStageStore({
+  const stageStore = existingStore ?? createComposerMediaStageStore({
     rootDirectory: join(root, 'stages'),
     executionTarget,
   });
@@ -176,6 +176,40 @@ describe('finalizeComposerStagedMediaToSession', () => {
     expect(SessionMediaMessageMetaV1Schema.parse(admitted.meta.happierMedia).payload.media).toHaveLength(1);
     expect(admitted.structuredInput).not.toHaveProperty('reviewComments');
     expect(admitted.meta).toMatchObject({ unrelated: 'retained' });
+  });
+
+  it('admits two independent picks of the same image and reuses their file on retry', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-composer-identical-'));
+    temporaryDirectories.push(root);
+    const first = await createReadyStage(root);
+    const second = await createReadyStage(root, undefined, first.stageStore);
+    const attachments = [first.draftAttachment, {
+      ...second.draftAttachment, instanceId: 'attachment-image-2', key: 'second-image',
+    }];
+    const params = {
+      ...finalizationParams({ root, stageStore: first.stageStore, draftAttachment: first.draftAttachment }),
+      attachments,
+      meta: { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: { v: 1, composerAttachments: attachments } },
+    };
+    const finalizeAndAdmit = async () => {
+      const finalized = await finalizeComposerStagedMediaToSession(params);
+      const admitted = admitSessionStructuredInputV1({ text: 'Compare the images', meta: finalized.meta,
+        preparedComposerAttachments: finalized.attachments });
+      const media = SessionMediaMessageMetaV1Schema.parse(admitted.meta.happier).payload.media;
+      expect(media).toHaveLength(2);
+      expect(media[0]!.id).not.toBe(media[1]!.id);
+      expect(admitted.structuredInput?.composerAttachments?.map(attachment => attachment.content)).toEqual(
+        media.map(item => ({ kind: 'sessionMedia', mediaId: item.id })),
+      );
+      expect(media.map(item => item.sha256)).toEqual([sha256(pngBytes), sha256(pngBytes)]);
+      expect(media[1]!.path).toBe(media[0]!.path);
+      const persistedPath = join(params.workingDirectory, media[0]!.path);
+      expect(await readFile(persistedPath)).toEqual(pngBytes);
+      expect(await readdir(dirname(persistedPath))).toHaveLength(1);
+      return media;
+    };
+    const initial = await finalizeAndAdmit();
+    expect(await finalizeAndAdmit()).toEqual(initial);
   });
 
   it('turns one verified staged image into exactly one durable SessionMedia item and attachment ref without releasing the retry stage', async () => {
