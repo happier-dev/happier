@@ -634,6 +634,14 @@ async function readPrepareTargetJobFileUnlocked(filePath: string, quarantineInva
   }
 }
 
+export function buildPrepareJobId(handoffId: string): string {
+  return `prepare_${handoffId}`;
+}
+
+export function buildSourceExportOnlyPrepareJobId(handoffId: string): string {
+  return `source_${handoffId}`;
+}
+
 function selectHandoffJob(records: readonly SessionHandoffPrepareTargetJobRecord[], handoffId: string): SessionHandoffPrepareTargetJobRecord | null {
   let latestPrepare: SessionHandoffPrepareTargetJobRecord | null = null;
   let latestSource: SessionHandoffPrepareTargetJobRecord | null = null;
@@ -851,6 +859,12 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
     async findByHandoffId(handoffId) {
       await mkdir(jobsDirectory, { recursive: true });
       const entries = (await readdir(jobsDirectory)).filter(entry => entry.endsWith('.json'));
+      for (const jobId of [buildPrepareJobId(handoffId), buildSourceExportOnlyPrepareJobId(handoffId)]) {
+        const fileName = `${jobId}.json`;
+        if (!entries.includes(fileName)) continue;
+        const record = await readPrepareTargetJobFile(join(jobsDirectory, fileName));
+        if (record?.handoffId === handoffId && record.jobId === jobId) return record;
+      }
       const records = (await Promise.all(entries.map(entry => readPrepareTargetJobFile(join(jobsDirectory, entry)))))
         .filter((record): record is SessionHandoffPrepareTargetJobRecord => record !== null);
       return selectHandoffJob(records, handoffId);

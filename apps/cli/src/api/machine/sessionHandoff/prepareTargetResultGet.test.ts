@@ -1,13 +1,18 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
-import { readPersistedPrepareJob, isTerminalHandoffStatus } from './prepareTargetState';
+import { buildPrepareJobId, buildSourceExportOnlyPrepareJobId, readPersistedPrepareJob, isTerminalHandoffStatus } from './prepareTargetState';
 import { describe, expect, it, vi } from 'vitest';
 
 import { SessionHandoffPrepareTargetResultGetResponseSchema } from '@happier-dev/protocol';
 
 import { createSessionHandoffPrepareTargetResultGetActionHandler } from './prepareTargetResultGet';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, readFile: vi.fn(actual.readFile) };
+});
 
 describe('prepareTargetResultGet typed native-import failures', () => {
   it('delivers the next target change and terminal refusal from the prepare job writer', async () => {
@@ -16,11 +21,21 @@ describe('prepareTargetResultGet typed native-import failures', () => {
     const controller = new AbortController();
     try {
       const handoffId = 'handoff-observation';
-      const jobId = 'prepare_handoff_observation';
+      const jobId = buildPrepareJobId(handoffId);
       const status = { handoffId, jobId, status: 'in_progress' as const,
         phase: 'preparing' as const, recoveryActions: [] };
       const record = { jobId, handoffId, createdAtMs: 1, updatedAtMs: 1, status };
       await prepareJobStore.write(record);
+      const sourceJobId = buildSourceExportOnlyPrepareJobId(handoffId);
+      await prepareJobStore.write({ ...record, jobId: sourceJobId, updatedAtMs: 4, status: { ...status, jobId: sourceJobId } });
+      for (const otherHandoffId of ['other-handoff', 'another-handoff']) {
+        const otherJobId = buildPrepareJobId(otherHandoffId);
+        await prepareJobStore.write({
+          ...record, handoffId: otherHandoffId, jobId: otherJobId,
+          status: { ...status, handoffId: otherHandoffId, jobId: otherJobId },
+        });
+      }
+      vi.mocked(readFile).mockClear();
       const handler = createSessionHandoffPrepareTargetResultGetActionHandler({ prepareJobStore, readPersistedPrepareJob,
         isTerminalHandoffStatus, invalidRequest: () => ({ ok: false, errorCode: 'invalid_request' }) });
       const observe = (after: unknown) => handler({ handoffId, observe: { after } }, { signal: controller.signal });
@@ -28,6 +43,11 @@ describe('prepareTargetResultGet typed native-import failures', () => {
       const staging = { ...status, phase: 'staging_target' as const };
       await prepareJobStore.write({ ...record, updatedAtMs: 2, status: staging });
       expect(await firstChange).toEqual({ handoffId, status: staging });
+      const unrelatedReads = vi.mocked(readFile).mock.calls.filter(([path]) =>
+        /prepare-target-jobs[/\\][^/\\]+\.json$/.test(String(path))
+        && !String(path).endsWith(`/${jobId}.json`)
+        && !String(path).endsWith(`\\${jobId}.json`));
+      expect(unrelatedReads).toHaveLength(0);
       const completion = observe(staging);
       await prepareJobStore.write({ ...record, updatedAtMs: 3,
         status: { ...staging, status: 'failed', failure: { code: 'target_identity_conflict' } },

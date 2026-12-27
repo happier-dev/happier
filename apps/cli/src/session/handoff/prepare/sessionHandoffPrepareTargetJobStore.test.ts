@@ -435,6 +435,21 @@ describe('sessionHandoffPrepareTargetJobStore', () => {
     }
   });
 
+  it('looks up retained jobs by their recorded handoff ID', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-handoff-prepare-retained-'));
+    try {
+      const store = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+      const handoffId = 'retained-handoff';
+      const jobId = 'retained-job';
+      const status = { handoffId, jobId, status: 'completed' as const, phase: 'finalizing' as const, recoveryActions: [] };
+      await store.write({ jobId, handoffId, createdAtMs: 1, updatedAtMs: 1, status });
+
+      await expect(store.findByHandoffId(handoffId)).resolves.toMatchObject({ jobId, status });
+    } finally {
+      await rm(activeServerDir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects incoherent records where the top-level handoffId disagrees with the status.handoffId', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-handoff-prepare-coherence-'));
     try {
