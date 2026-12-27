@@ -2218,9 +2218,13 @@ describe('Environment draft Machine Home', () => {
           // The CLI Action returns this code after its daemon writes the cancelled receipt.
           errorCode: 'cancelled', error: 'cancelled',
         } : readRecord(result).deploySettlement === 'failed' ? {
-          errorCode: 'provider_request_failed', error: 'provider_request_failed', effectAttempted: true,
+          // Railway's GraphQL BAD_USER_INPUT response with null data is a known send refusal.
+          errorCode: 'provider_request_failed', error: 'provider_request_failed',
           details: { serverId, environmentId: 'created-environment', targetLinkId: 'railway-link', deploymentId: pendingReceipt.id,
-            failure: { code: 'provider_request_failed', phase: 'build' } },
+            failure: { code: 'provider_request_failed', phase: 'send', remedy: 'The build command is invalid.', failureCause: {
+              phase: 'deployment.railway.send', errorClass: 'Error', errorCode: 'railway_invalid_request',
+              nativeErrorCode: 'BAD_USER_INPUT', httpStatus: 200,
+            } } },
         } : null,
         execute: async input => {
           expect(input).toMatchObject({ environmentId: 'created-environment', targetLinkId: 'railway-link', sourceMethod: 'gitIntegration' });
@@ -2456,16 +2460,23 @@ describe('Environment draft Machine Home', () => {
           expect(frame().step).toBe('configure');
           const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
           const { buildDeploymentAccountChangeV1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
-          admitted = true;
           const publishReceipt = () => act(async () => publishHomeAccountChange(serverId, [buildDeploymentAccountChangeV1({
             projectSourceId: 'source-app', environmentId: 'created-environment', revision: pendingReceipt.revision,
             deploymentId: pendingReceipt.id,
           }).entityId], { changeKinds: ['account'] }));
-          await publishReceipt();
-          await settle(() => expect(frame().handoff?.phase).toBe('deploying'));
-          expect(frame().step).toBe('deploying');
+          if (deploySettlement === 'cancelled') {
+            admitted = true;
+            await publishReceipt();
+            await settle(() => expect(frame().handoff?.phase).toBe('deploying'));
+            expect(frame().step).toBe('deploying');
+          }
           await act(async () => deploymentResult.resolve());
+          if (deploySettlement === 'failed') {
+            await settle(() => expect(frame().primary.loading).toBe(false));
+            expect(frame().handoff?.phase).toBe('deploying');
+          }
           // Home publishes the daemon's signed settlement after the Action result takes the sheet's handoff path.
+          admitted = true;
           pendingReceipt = { ...pendingReceipt, state: deploySettlement, revision: pendingReceipt.revision + 1 };
           await publishReceipt();
           await settle(() => expect(frame().handoff?.phase).toBe(deploySettlement));
@@ -2570,9 +2581,14 @@ describe('Environment draft Machine Home', () => {
       { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, 'provisioned');
   });
 
-  it.each(['approve', 'decline', 'occupied'] as const)('handles the %s checkout inline after creating the platform service', async checkout => {
+  it.each(['decline', 'occupied'] as const)('handles the %s checkout inline after creating the platform service', async checkout => {
     await refusePlatformCreateAfterSave('draft-platform-checkout-' + checkout,
       { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, checkout);
+  });
+
+  it('keeps a known Railway deploy refusal out of the unknown state while Home delivers its failed receipt', async () => {
+    await refusePlatformCreateAfterSave('draft-platform-checkout-approve',
+      { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, 'approve');
   });
 
   it('keeps the Deploy handoff when the controller returns cancelled and Home publishes its cancelled receipt', async () => {

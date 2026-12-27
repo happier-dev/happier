@@ -208,13 +208,13 @@ function refusedPlatformLink(outcome: Extract<DeploymentActionOutcome, { kind: '
 }
 
 /**
- * Whether a dispatched Deploy's refusal came before it had a receipt to show. One carrying its admitted receipt, or whose
- * outcome the Action lost after dispatch (the person's Cancel on the card ends a deploy the Action was still waiting on),
- * stays in the hand-off, where the receipt says what happened (R6 D12).
+ * A Deploy refusal carrying its admitted receipt stays in the handoff so the receipt can show what happened.
+ * The handoff can report a lost answer before History arrives only when the dispatched Action reported uncertainty.
  */
-function refusedBeforeDeployReceipt(outcome: Extract<DeploymentActionOutcome, { kind: 'refused' }>, dispatched: boolean): boolean {
-  return !DeploymentExecutionFailureDetailsV1Schema.safeParse(outcome.failure?.details).success
-    && !(dispatched && isActionOutcomeUnknownErrorCodeV1(outcome.code));
+function readDeployRefusalHandoff(outcome: Extract<DeploymentActionOutcome, { kind: 'refused' }>,
+  dispatched: boolean): 'answerLost' | 'receipt' | 'beforeReceipt' {
+  if (dispatched && isActionOutcomeUnknownErrorCodeV1(outcome.code)) return 'answerLost';
+  return DeploymentExecutionFailureDetailsV1Schema.safeParse(outcome.failure?.details).success ? 'receipt' : 'beforeReceipt';
 }
 
 /** Deploy refused after Create made the Environment: what exists stays, and the Environment's own Deploy continues. */
@@ -1363,8 +1363,8 @@ export const DeploymentEnvironmentDraft = React.memo(
               return accepted;
             } });
           // The admitted receipt owns the hand-off, including the cancelled Deploy result.
-          const refusedBeforeReceipt = deployed.kind === 'refused' && (!handoffTarget || refusedBeforeDeployReceipt(deployed, sentDeploy));
-          if (deployed.kind === 'approval' || refusedBeforeReceipt) {
+          const refusalHandoff = deployed.kind === 'refused' && readDeployRefusalHandoff(deployed, sentDeploy);
+          if (deployed.kind === 'approval' || (deployed.kind === 'refused' && (!handoffTarget || refusalHandoff === 'beforeReceipt'))) {
             setHandoff(null);
             if (deployed.kind === 'approval') {
               if (stepped) setRefusal(deployed);
@@ -1374,7 +1374,7 @@ export const DeploymentEnvironmentDraft = React.memo(
             }
             return;
           }
-          if (deployed.kind === 'refused') answerLost = true;
+          if (refusalHandoff === 'answerLost') answerLost = true;
         }
         // The place an app was deployed to is what Where offers first next time, on this device.
         if (stepped && targetKey !== null) rememberDeployTargetLastUsed(props.lifetime.scope, targetKey);
@@ -1437,8 +1437,8 @@ export const DeploymentEnvironmentDraft = React.memo(
           },
           onDispatch: () => { sentDeploy = true; setHandoff(current => current ?? { ...handoffTarget, progress: null }); },
           confirmCheckout: stepConfirm });
-        const refusedBeforeReceipt = deployed.kind === 'refused' && refusedBeforeDeployReceipt(deployed, sentDeploy);
-        if (deployed.kind === 'approval' || refusedBeforeReceipt) {
+        const refusalHandoff = deployed.kind === 'refused' && readDeployRefusalHandoff(deployed, sentDeploy);
+        if (deployed.kind === 'approval' || (deployed.kind === 'refused' && refusalHandoff === 'beforeReceipt')) {
           setHandoff(null);
           if (deployed.kind === 'approval') {
             if (stepped) setRefusal(deployed);
@@ -1447,7 +1447,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           return;
         }
         setHandoff(current => ({ ...(current?.progress ? current : { ...handoffTarget, progress: HANDOFF_DEPLOYING }),
-          ...(deployed.kind === 'refused' ? { answerLost: true as const } : {}) }));
+          ...(refusalHandoff === 'answerLost' ? { answerLost: true as const } : {}) }));
       } catch (error) {
         if (wizardAbort.signal.aborted) return;
         setHandoff(null);
