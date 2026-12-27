@@ -247,6 +247,7 @@ import {
     applyTailDiscontinuityOpaqueForwardPage,
     openTailDiscontinuityFromSnapshot,
     openTailDiscontinuityFromOpaqueSnapshot,
+    type SequenceSessionMessagesTailDiscontinuity,
     type SessionMessagesTailDiscontinuity,
 } from '@/sync/runtime/sessionMessagesTailDiscontinuity';
 import { makeExternalSessionHistoricalImportLocalId } from '@happier-dev/protocol/sessions/external/historicalImportIdentity';
@@ -4615,6 +4616,7 @@ class Sync {
                 const isCurrent = pageOptions.isCurrent;
                 if (!isCurrent()) return;
                 const session = storage.getState().sessions[normalized] ?? null;
+                const prefixMaxSeqBeforeSnapshot = this.readSessionMessagesCatchUpAfterSeq(normalized);
                 await fetchAndApplyMessages({
                     sessionId: normalized,
                     serverId: authority.scope.serverId,
@@ -4647,6 +4649,7 @@ class Sync {
                                 page,
                                 { allowHasMoreInference: true, deferHistoryStartCoverage: true },
                             );
+                            this.openSessionTailDiscontinuityFromSnapshotPage(normalized, prefixMaxSeqBeforeSnapshot, page);
                         }
                     },
                     ...pageOptions,
@@ -14237,24 +14240,9 @@ class Sync {
                       { allowHasMoreInference: true },
                   );
                   if (tailDiscontinuity !== null) {
-                      const nextDiscontinuity = applyTailDiscontinuityOlderPage({
-                          prev: tailDiscontinuity,
-                          pageMinSeq: null,
-                          nextBeforeSeq: typeof result.page.nextBeforeSeq === 'number'
-                              ? result.page.nextBeforeSeq
-                              : null,
-                      });
-                      // Terminal network exhaustion does not make the stale prefix
-                      // contiguous. Keep the canonical discontinuity record (and its
-                      // deepest prefix authority) while hasMore=false stops this walk.
-                      // A later tail reset can then restart from a new island without
-                      // forgetting the still-disconnected prefix.
-                      if (
-                          nextDiscontinuity !== null
-                          || typeof result.page.nextBeforeSeq === 'number'
-                      ) {
-                          this.commitSessionTailDiscontinuity(params.sessionId, nextDiscontinuity);
-                      }
+                      const nextDiscontinuity = this.advanceSessionTailDiscontinuityFromOlderPage(
+                          params.sessionId, tailDiscontinuity, result.page,
+                      );
                       if (nextDiscontinuity !== null) {
                           return { loaded: 0, hasMore: true, status: 'loaded' };
                       }
@@ -14284,18 +14272,9 @@ class Sync {
               );
 
               if (tailDiscontinuity !== null) {
-                  let pageMinSeq: number | null = null;
-                  for (const message of result.page.messages) {
-                      if (typeof message.seq === 'number' && Number.isFinite(message.seq)) {
-                          pageMinSeq = pageMinSeq === null ? message.seq : Math.min(pageMinSeq, message.seq);
-                      }
-                  }
-                  const nextDiscontinuity = applyTailDiscontinuityOlderPage({
-                      prev: tailDiscontinuity,
-                      pageMinSeq,
-                      nextBeforeSeq: typeof result.page.nextBeforeSeq === 'number' ? result.page.nextBeforeSeq : null,
-                  });
-                  this.commitSessionTailDiscontinuity(params.sessionId, nextDiscontinuity);
+                  const nextDiscontinuity = this.advanceSessionTailDiscontinuityFromOlderPage(
+                      params.sessionId, tailDiscontinuity, result.page,
+                  );
                   if (nextDiscontinuity !== null) {
                       // The hole is still open: more older content exists by construction.
                       return { loaded: result.applied, hasMore: true, status: 'loaded' };
@@ -14342,7 +14321,9 @@ class Sync {
               if (knownHasMore === false) {
                   return { loaded: 0, hasMore: false, status: 'no_more' };
               }
-              const beforeSeq = this.sessionMessagesBeforeSeqByKey.get(pagingKey) ?? null;
+              const tailDiscontinuity = this.sessionMessagesTailDiscontinuityBySessionId.get(normalizedSessionId);
+              const beforeSeq = (tailDiscontinuity?.kind === 'seq' ? tailDiscontinuity.walkCursor : null)
+                  ?? this.sessionMessagesBeforeSeqByKey.get(pagingKey) ?? null;
               if (!beforeSeq) {
                   return {
                       loaded: 0,
@@ -14376,6 +14357,9 @@ class Sync {
                               page,
                               { allowHasMoreInference: true },
                           );
+                          if (tailDiscontinuity?.kind === 'seq') {
+                              this.advanceSessionTailDiscontinuityFromOlderPage(normalizedSessionId, tailDiscontinuity, page);
+                          }
                       }
                   },
                   ...this.getSessionMessagesPageOptions(normalizedSessionId, authority),
@@ -14387,7 +14371,9 @@ class Sync {
               const hasMore = this.sessionMessagesHasMoreOlderByKey.get(pagingKey)
                   ?? result.page.hasMore === true;
               // A page can advance the cursor without applying any transcript rows.
-              const nextBeforeSeq = this.sessionMessagesBeforeSeqByKey.get(pagingKey) ?? beforeSeq;
+              const remainingDiscontinuity = this.sessionMessagesTailDiscontinuityBySessionId.get(normalizedSessionId);
+              const nextBeforeSeq = (remainingDiscontinuity?.kind === 'seq' ? remainingDiscontinuity.walkCursor : null)
+                  ?? this.sessionMessagesBeforeSeqByKey.get(pagingKey) ?? beforeSeq;
               if (hasMore && nextBeforeSeq >= beforeSeq) {
                   return { loaded: result.applied, hasMore, status: 'retryable_error' };
               }
@@ -17313,6 +17299,27 @@ class Sync {
         if (next !== prev) {
             this.commitSessionTailDiscontinuity(sessionId, next);
         }
+    }
+
+    private advanceSessionTailDiscontinuityFromOlderPage(
+        sessionId: string,
+        discontinuity: SequenceSessionMessagesTailDiscontinuity,
+        page: SessionMessagesPageV1,
+    ): SequenceSessionMessagesTailDiscontinuity | null {
+        let pageMinSeq: number | null = null;
+        for (const { seq } of page.messages) {
+            if (typeof seq === 'number' && Number.isFinite(seq)) {
+                pageMinSeq = pageMinSeq === null ? seq : Math.min(pageMinSeq, seq);
+            }
+        }
+        const nextBeforeSeq = typeof page.nextBeforeSeq === 'number' ? page.nextBeforeSeq : null;
+        const next = applyTailDiscontinuityOlderPage({ prev: discontinuity, pageMinSeq, nextBeforeSeq });
+        // An empty terminal page stops paging, but does not join the stale prefix
+        // to the tail. Preserve that boundary for display and the next snapshot.
+        if (next !== null || page.messages.length > 0 || nextBeforeSeq !== null) {
+            this.commitSessionTailDiscontinuity(sessionId, next);
+        }
+        return next;
     }
 
     private applySessions = (sessions: (Omit<Session, "presence"> & {

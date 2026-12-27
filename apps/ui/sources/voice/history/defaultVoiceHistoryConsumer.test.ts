@@ -20,7 +20,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { SessionCurrentProjectionRecordV1Schema, type SessionCurrentProjectionRecordV1 } from '@happier-dev/protocol/sessions/listing/response';
-import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { SESSION_MESSAGES_PAGE_SIZE, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
 import type { DefaultVoiceHistoryRuntime } from './defaultVoiceHistoryConsumer';
 import { VoiceHistoryOperationSupersededError, type VoiceHistoryExportArtifact } from './voiceHistoryConsumer';
@@ -60,6 +60,57 @@ afterEach(async () => {
 });
 
 describe('canonical History Account boundary', () => {
+  it('exports the missing middle after a saved conversation grows while disconnected', async () => {
+    const { switchConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+    const homeId = await historyHttp.addHome({ name: 'Long History Home', serverUrl: 'https://long-history.test',
+      accountId: 'long-history-account', currentAccount: true });
+    const id = 'long-history';
+    const initialCount = 2;
+    const finalCount = initialCount + 2 * SESSION_MESSAGES_PAGE_SIZE + 10;
+    let remoteCount = initialCount;
+    const sessionResponse = () => createPlainSessionByIdResponseFixture(createSessionFixture({
+      id, serverId: homeId, seq: remoteCount, active: false,
+      metadata: { ...fixtureMetadata, ...buildVoiceConversationMetadata() },
+    }));
+    historyHttp.answer(homeId, '/v2/sessions', { select: () => ({
+      body: { sessions: [sessionResponse().session], hasNext: false, nextCursor: null },
+    }) });
+    historyHttp.answer(homeId, '/v2/sessions/archived', { body: { sessions: [], hasNext: false, nextCursor: null } });
+    historyHttp.answer(homeId, `/v2/sessions/${id}`, { select: () => ({ body: sessionResponse() }) });
+    const turnText = (seq: number) => `Saved turn ${seq}`;
+    historyHttp.answer(homeId, `/v1/sessions/${id}/messages`, { select: (_input, { url }) => {
+      const query = new URL(url).searchParams;
+      const newest = Math.min(remoteCount, Number(query.get('beforeSeq') ?? remoteCount + 1) - 1);
+      const limit = Number(query.get('limit') ?? SESSION_MESSAGES_PAGE_SIZE);
+      const messages = Array.from({ length: Math.min(newest, limit) }, (_, index) => {
+        const seq = newest - index;
+        const messageId = `long-history-${seq}`;
+        return { id: messageId, localId: null, seq, createdAt: seq, messageRole: 'agent', content: { t: 'plain',
+          v: buildRealtimeConversationRawRecord({ id: messageId, role: 'assistant', text: turnText(seq) }) } };
+      });
+      const hasMore = newest > limit;
+      return { body: SessionMessagesPageV1Schema.parse({
+        messages, hasMore, nextBeforeSeq: hasMore ? messages.at(-1)?.seq : null,
+      }) };
+    } });
+    setRuntimeFetch(createSessionReadBatchFetchBoundary(historyHttp.request));
+    try {
+      await switchConnectionToActiveServer();
+      const consumer = createDefaultVoiceHistoryConsumer();
+      expect((await consumer.open()).rows.map(row => row.text)).toEqual([turnText(1), turnText(2)]);
+      expect((await consumer.loadOlder()).hasMore).toBe(false);
+
+      // The socket boundary is disconnected. Only Home knows about these turns.
+      remoteCount = finalCount;
+      const artifact = await consumer.exportHistory({ range: 'all' });
+      expect(artifact.rowCount).toBe(finalCount);
+      expect(JSON.parse([...artifact.chunks()].join('')).entries.map((row: { text: string }) => row.text))
+        .toEqual(Array.from({ length: finalCount }, (_, index) => turnText(index + 1)));
+    } finally {
+      await disconnectActiveServerConnection();
+    }
+  });
+
   it('loads one discovery page at a time and reuses warm metadata on explicit refresh', async () => {
     const { storage } = await import('@/sync/domains/state/storage');
     const { sync } = await import('@/sync/sync');
