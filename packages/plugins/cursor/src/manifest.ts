@@ -90,6 +90,7 @@ export const CURSOR_PLUGIN = definePlugin({
         ui: { iconResourceId: 'agent-mark' },
         capabilities: ['usage'],
         accountQuota: true,
+        requiresMachineInBrowser: true,
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'subscription',

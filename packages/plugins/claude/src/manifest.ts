@@ -245,6 +245,7 @@ export const CLAUDE_PLUGIN = definePlugin({
         recoveryCredits: { supported: true },
         capabilities: ['usage'],
         accountQuota: true,
+        requiresMachineInBrowser: true,
         usageIdentity: { providerId: CLAUDE_ACCOUNT_USAGE_PROVIDER_ID, requiredContext: 'organization' },
         metadata: CLAUDE_ACCOUNT_USAGE_PLAN_METADATA,
         authentication: {

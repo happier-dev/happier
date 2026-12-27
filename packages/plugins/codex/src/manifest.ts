@@ -163,6 +163,7 @@ export const CODEX_PLUGIN = definePlugin({
         usageIdentity: { providerId: CODEX_ACCOUNT_USAGE_PROVIDER_ID },
         capabilities: ['usage'],
         accountQuota: true,
+        requiresMachineInBrowser: true,
         metadata: CODEX_ACCOUNT_USAGE_PLAN_METADATA,
         recoveryCredits: { supported: true },
         authentication: {

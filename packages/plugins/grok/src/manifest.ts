@@ -62,6 +62,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         title: 'Grok / xAI',
         capabilities: ['usage'],
         accountQuota: true,
+        requiresMachineInBrowser: true,
         ui: { iconResourceId: 'agent-mark' },
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },

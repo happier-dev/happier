@@ -93,6 +93,7 @@ export const DEVIN_PLUGIN = definePlugin({
         title: 'Devin',
         capabilities: ['usage'],
         accountQuota: true,
+        requiresMachineInBrowser: true,
         accountStatusConsent: {
           notice: {
             key: 'connectedServices.accountStatusConsent.devinNoticeBody',

@@ -1,4 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveLocalServicePreviewPlatform } from '@/sync/domains/local/services/preview/platform';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import {
     isTokenOnlyAuthCredentials,
@@ -178,8 +179,10 @@ export function offersQualifiedAccountQuotaRefresh(
     availability: Pick<ReturnType<typeof readPluginAccountAvailability>, 'readAccountUiProjection'> | null,
     service: QualifiedConnectedAccountRef['service'],
 ): boolean {
-    return availability?.readAccountUiProjection()?.connectedAccountDescriptorsById?.[
-        buildQualifiedPluginContributionKey(service)]?.definition.accountQuota === true;
+    const descriptor = availability?.readAccountUiProjection()?.connectedAccountDescriptorsById?.[
+        buildQualifiedPluginContributionKey(service)]?.definition;
+    return descriptor?.accountQuota === true
+        && (descriptor.requiresMachineInBrowser !== true || resolveLocalServicePreviewPlatform() !== 'web');
 }
 
 export async function refreshQualifiedConnectedAccountQuota(

@@ -84,3 +84,34 @@ describe('qualified quota refresh Action authority', () => {
         expect(boundary.refresh).not.toHaveBeenCalled();
     });
 });
+
+describe('qualified Account quota browser placement', () => {
+    it.each([
+        ['happier.agent.claude/claude-subscription', false],
+        ['happier.machine.vercel/vercel-account', true],
+        ['happier.agent.opencode/opencode-go', true],
+    ] as const)('offers direct browser quota for %s only when the vendor allows it', async (key, expected) => {
+        const { BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const { offersQualifiedAccountQuotaRefresh } = await import('@/sync/api/account/qualifiedConnectedAccountQuotaTransport');
+        const declaration = BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS[key]!;
+        const projection = {
+            ...EMPTY_PLUGIN_UI_PROJECTION,
+            connectedAccountDescriptorsById: { [key]: {
+                id: key, pluginId: declaration.service.pluginId,
+                definition: declaration.descriptor,
+                occurrenceId: 'bundled', hostAccountOrigin: { serverId: 'home', accountId: 'person', custodyId: 'bundled', sourceCustody: { kind: 'bundled_first_party' as const, packagedRuntime: { kind: 'source_declaration' as const, packageName: 'fixture' } } },
+            } },
+        };
+        const availability = { readAccountUiProjection: () => projection };
+        expect(offersQualifiedAccountQuotaRefresh(availability, declaration.service)).toBe(expected);
+        if (!expected) {
+            vi.stubGlobal('__TAURI_INTERNALS__', { invoke() {} });
+            try {
+                expect(offersQualifiedAccountQuotaRefresh(availability, declaration.service)).toBe(true);
+            } finally {
+                vi.unstubAllGlobals();
+            }
+        }
+    });
+});
