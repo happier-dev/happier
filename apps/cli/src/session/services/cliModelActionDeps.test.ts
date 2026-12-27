@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
 import { ConnectedAccountSessionModelRefV2Schema } from '@happier-dev/protocol/providers/selection/v2';
 import { SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { listCompiledActionCliCommandsForRoot } from '@/cli/actions/compiledCommands';
+import { SESSION_SET_MODEL_PRESENTATION } from '@/cli/commands/session/sessionLeafPresentation';
 import { normalizeActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 
 import { createCliSessionModelActionDeps } from './cliModelActionDeps';
@@ -78,8 +80,38 @@ describe('CLI model transition recovery', () => {
     expect(callSessionRpc).toHaveBeenCalledWith(expect.objectContaining({ request: { v: 1, selection: modelSelection } }));
   });
 
+  it('reports the active and pending models when the runner arms a change for the next message', async () => {
+    callSessionRpc.mockResolvedValue(SessionModelTransitionResultV1Schema.parse({
+      ok: true, status: 'armed', activeSelection, requestedSelection,
+    }));
+    const deps = createCliSessionModelActionDeps({
+      token: 'fixture-token', credentials: { token: 'fixture-token', encryption: null }, sessionId: '', mode: 'plain', ctx: null,
+    }, { projectHomeId: 'fixture-home', resolveServerRequestHeaders: () => null });
+
+    const result = await deps.sessionModelSet!({ sessionId, modelId: requestedSelection.modelId,
+      providerConnectionId: requestedSelection.providerConnectionId });
+
+    expect(result).toMatchObject({ ok: true, status: 'armed', modelId: activeSelection.modelId,
+      activeSelection, requestedSelection });
+    expect(normalizeActionExecuteResult({ ok: true, result }).ok).toBe(true);
+    const command = listCompiledActionCliCommandsForRoot(['session', 'set-model']).find((entry) => entry.actionId === 'session.model.set');
+    if (!command) throw new Error('Missing session model command');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await SESSION_SET_MODEL_PRESENTATION.presentSuccess!(result, {
+        command, json: false, input: { sessionId }, callerInput: {},
+      });
+      const output = log.mock.calls.flat().join(' ');
+      expect(output).toContain(requestedSelection.modelId);
+      expect(output).toContain(activeSelection.modelId);
+      expect(output).toContain('next message');
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it.each([
-    ['restart_required', undefined], ['restart_required', 'provider_binding_changed'],
+    ['restart_required', 'provider_binding_changed'],
     ['unsupported', 'exact_model_mutation_requires_live_transition'], ['apply_failed', undefined],
   ] as const)(
     'preserves %s (%s) and the actual model, and offers a new Session only when the next message can not apply the change',
@@ -108,11 +140,7 @@ describe('CLI model transition recovery', () => {
       const presented = normalizeActionExecuteResult({ ok: true, result });
       expect(presented.ok).toBe(false);
       if (!presented.ok) {
-        if (status === 'restart_required' && reason) expect(presented.errorMessage).toContain('happier session create');
-        else if (status === 'restart_required') {
-          expect(presented.errorMessage).toMatch(/next message/);
-          expect(presented.errorMessage).not.toMatch(/new Session/);
-        }
+        if (status === 'restart_required') expect(presented.errorMessage).toContain('happier session create');
         else expect(presented.errorMessage).toBe(status);
       }
     },

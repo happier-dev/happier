@@ -173,15 +173,20 @@ describe('useProviderModelProjection', () => {
         expect(inputs.every(input => input.includes('pc_mine') && !input.includes('muse-account'))).toBe(true);
     });
 
-    it('leaves broad picker discovery disabled on a shared Machine with selected managed bindings', async () => {
+    it.each(['restricted', 'full'] as const)('opens the whole picker with %s access to a shared Machine', async accessClass => {
         await account.reset();
-        const machine = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,
+        const machine = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true, accessClass,
             access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' },
-                role: 'use', resourceMode: 'plain', accessState: 'ready' } });
-        rpc.state.machines.splice(0, rpc.state.machines.length, machine);
+                role: 'use', resourceMode: 'plain', accessState: 'ready' },
+            installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey) });
+        const own = createMachineFixture({ id: 'own-machine', activeAt: Date.now() });
+        rpc.state.machines.splice(0, rpc.state.machines.length, machine, own);
         const guest = await account.restore({ accountId: 'projection-guest', currentAccount: true,
-            serverIdentityId: 'srv_provider_combined_guest', machines: [machine] });
-        describeProviderModels.mockResolvedValue(projection(['connected-source:muse']));
+            serverIdentityId: 'srv_provider_combined_guest', machines: [machine, own] });
+        describeProviderModels.mockResolvedValue({
+            ...projection(['pc_saved_a', 'pc_saved_b', 'connected-source:muse']),
+            combinedProjection: { savedConnections: { status: 'success', groupCount: 2 }, managedSources: { status: 'success' } },
+        });
         const result = await renderHook(() => useProviderModelProjection({ enabled: true, machineId: machine.id,
             serverId: guest.serverId, agentTargetKey: 'agent:happier.agent.codex/codex', includeSavedConnections: true,
             connectedServices: { v: 2, bindingsByServiceId: {
@@ -189,8 +194,20 @@ describe('useProviderModelProjection', () => {
             } } }));
 
         await flushHookEffects();
-        expect(result.getCurrent()).toMatchObject({ status: 'disabled', combinedProjectionRequested: false, data: null });
-        expect(projectionRequests).toHaveLength(0);
+        if (accessClass === 'restricted') {
+            expect(result.getCurrent()).toMatchObject({ status: 'disabled', combinedProjectionRequested: false, data: null });
+            expect(projectionRequests).toHaveLength(0);
+        } else {
+            await waitForHomeGovernance(() => {
+                expect(result.getCurrent().data?.groups.map(group => group.connectionId),
+                    JSON.stringify([result.getCurrent().status, result.getCurrent().error, projectionRequests.length]))
+                    .toEqual(['pc_saved_a', 'pc_saved_b', 'connected-source:muse']);
+            });
+            expect(projectionRequests[0]?.payload).toMatchObject({ machineId: own.id, includeSavedConnections: true,
+                connectedServices: { v: 2, bindingsByServiceId: {
+                    'happier.agent.muse/muse-account': { source: 'connected', selection: 'profile', profileId: 'journey' },
+                } } });
+        }
     });
 
     it('lists the models of a picked account from the person\'s own computer when the Session runs on somebody else\'s', async () => {

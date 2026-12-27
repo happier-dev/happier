@@ -1578,12 +1578,11 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       // The admitted selection itself needs a restart only when its Provider
       // binding changed after admission (endpoint/credential/re-consent). Name
       // that closed Provider refusal so callers present its restart recovery.
-      await settleBeforeRuntimeEffect(proposal, failure(
-        'restart_required',
-        activeTarget.selection,
-        proposal.selection,
-        requiresConnectedAccountRestart || sameSelection(activeTarget.selection, proposal.selection) ? 'provider_binding_changed' : undefined,
-      ));
+      const result = requiresConnectedAccountRestart || sameSelection(activeTarget.selection, proposal.selection)
+        ? failure('restart_required', activeTarget.selection, proposal.selection, 'provider_binding_changed')
+        : { ok: true as const, status: 'armed' as const,
+            activeSelection: activeTarget.selection, requestedSelection: proposal.selection };
+      await settleBeforeRuntimeEffect(proposal, result);
       return;
     }
 

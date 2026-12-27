@@ -319,7 +319,9 @@ export const probeProviderDraft: ProviderActionMethod<'probeProviderDraft'> = as
 export const describeProviderModels = async (input: ProviderActionInput<'providers.models.projection' | 'providers.models.refresh'> & Readonly<{ serverId: string | null }>, approval?: ProviderActionApprovalOptions) => {
     const { serverId, ...request } = input;
     const id = input.forceRefresh ? 'providers.models.refresh' : 'providers.models.projection';
-    const listed = input.machineId && 'connectedServices' in input && input.connectedServices
+    const listsAccountSources = ('connectedServices' in input && input.connectedServices !== undefined)
+        || ('includeSavedConnections' in input && input.includeSavedConnections === true);
+    const listed = input.machineId && listsAccountSources
         ? { ...request, machineId: resolvePickedAccountModelsMachineId(serverId, input.machineId, approval?.scope) } : request;
     const result = await invoke(id, listed, outputs[id], { serverId }, approval);
     if (result.status === 'success') {

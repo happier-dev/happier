@@ -83,10 +83,7 @@ export function createCliSessionModelActionDeps(
         return {
           ok: false,
           errorCode,
-          // Without a reason the change is armed, and the next message reopens the Agent with it.
-          error: errorCode === 'restart_required' && 'status' in res && res.reason === undefined
-            ? 'The Session keeps its current model until its next message. That message restarts the Agent with the new model.'
-            : errorCode === 'restart_required'
+          error: errorCode === 'restart_required'
             ? 'This model change requires a runner restart. Create a new Session with happier session create using the requested model and Provider.'
             : 'failureCause' in res && res.failureCause?.code === 'agent_conversation_stays_with_provider' ? res.reason ?? errorCode
             : errorCode,

@@ -1004,7 +1004,7 @@ describe('createSessionModelTransitionCoordinator', () => {
     });
     try {
       await expect(coordinator.submit(selection, { source: 'command', applyTiming: 'next_prompt' }))
-        .resolves.toMatchObject({ ok: false, status: 'restart_required' });
+        .resolves.toMatchObject({ ok: true, status: 'armed', requestedSelection: selection });
       expect(durableIntent).toEqual(selection);
       await expect(coordinator.submit(durableIntent, {
         source: 'prompt', restartRuntime: { required: false, run: async () => {
@@ -1361,7 +1361,7 @@ describe('createSessionModelTransitionCoordinator', () => {
     }
   });
 
-  it('cancels a durable restart-required intent when a prompt selects the still-active model', async () => {
+  it('cancels an armed intent when a prompt selects the still-active model', async () => {
     const active = native('still-active');
     const pending = provider('pc_review', 'requires-restart');
     const pendingRef = { ...pending, source: 'account_provider_connection' as const };
@@ -1379,7 +1379,7 @@ describe('createSessionModelTransitionCoordinator', () => {
     });
     try {
       await expect(harness.coordinator.submit(pendingRef, { source: 'metadata' }))
-        .resolves.toMatchObject({ ok: false, status: 'restart_required' });
+        .resolves.toMatchObject({ ok: true, status: 'armed', requestedSelection: pending });
       const dispatch = vi.fn(async () => undefined);
       await expect(harness.coordinator.submit(active, {
         source: 'prompt',
@@ -1654,7 +1654,7 @@ describe('createSessionModelTransitionCoordinator', () => {
       .resolves.toMatchObject({ ok: true, status: 'applied' });
     await harness.coordinator.dispose();
   });
-  it.each(['old', 'next'])('requires restart from Team custody to native model %s, even for the same model id', async modelId => {
+  it('arms the next native model while the active Session still uses Team custody', async () => {
     const initialTarget = { ...authorized(native('old')), readAppliedTeamCredentialModel: () => ({
       kind: 'team_credential_provider_model' as const, teamId: 'team-1', resourceId: 'resource-1',
       expectedResourceRevision: 7, deliveryMode: 'brokered' as const,
@@ -1666,8 +1666,10 @@ describe('createSessionModelTransitionCoordinator', () => {
       readActiveTarget: () => initialTarget,
     });
     const harness = createHarness({ initialTarget, authorize });
-    await expect(harness.coordinator.submit(native(modelId), { source: 'command' }))
+    await expect(harness.coordinator.submit(native('old'), { source: 'command' }))
       .resolves.toMatchObject({ ok: false, status: 'restart_required' });
+    await expect(harness.coordinator.submit(native('next'), { source: 'command' }))
+      .resolves.toMatchObject({ ok: true, status: 'armed', requestedSelection: native('next') });
     expect(harness.applyRuntime).not.toHaveBeenCalled();
     expect(harness.coordinator.readActiveTarget()).toEqual(initialTarget);
     await harness.coordinator.dispose();
@@ -2861,14 +2863,14 @@ describe('createSessionModelTransitionCoordinator', () => {
     [provider('pc_work', 'old'), 'Provider to native', native('native-next')],
     [provider('pc_work', 'old'), 'Provider A to B', provider('pc_other', 'next')],
   ] as const)(
-    'keeps the old active target and publishes only pending intent for restart-required %s',
+    'keeps the old active target and publishes only pending intent for a staged restart %s',
     async (initial, _label, next) => {
       const harness = createHarness({ initial });
       harness.authorize.mockResolvedValueOnce(authorized(next, 'restart_session'));
 
       await expect(harness.coordinator.submit(next, { source: 'command' })).resolves.toMatchObject({
-        ok: false,
-        status: 'restart_required',
+        ok: true,
+        status: 'armed',
         activeSelection: initial,
         requestedSelection: next,
       });
@@ -4086,7 +4088,7 @@ describe('createSessionModelTransitionCoordinator', () => {
     const harness = createHarness({ initialTarget, authorize });
     readActiveTarget = () => harness.coordinator.readActiveTarget();
     await expect(harness.coordinator.submit(provider('pc_other', 'new'), { source: 'command' }))
-      .resolves.toMatchObject({ status: 'restart_required' });
+      .resolves.toMatchObject({ ok: true, status: 'armed' });
     await expect(harness.coordinator.unarm()).resolves.toMatchObject({ ok: true, status: 'already_active', activeSelection: active });
     expect(harness.publishIntent.mock.calls.at(-1)?.[0]).toEqual(active);
     expect(harness.applyRuntime).not.toHaveBeenCalled();
@@ -4670,7 +4672,7 @@ describe('createSessionModelTransitionCoordinator', () => {
       .toEqual(['first', 'second']);
   });
 
-  it('finishes an effected live proposal before classifying the latest proposal as restart-required', async () => {
+  it('finishes the live proposal before arming the latest proposal', async () => {
     const harness = createHarness();
     const firstApply = deferred<Readonly<{ status: 'applied' }>>();
     harness.applyRuntime.mockImplementationOnce(async (target) => {
@@ -4700,8 +4702,8 @@ describe('createSessionModelTransitionCoordinator', () => {
       activeSelection: firstSelection,
     });
     await expect(restart).resolves.toMatchObject({
-      ok: false,
-      status: 'restart_required',
+      ok: true,
+      status: 'armed',
       activeSelection: firstSelection,
       requestedSelection: restartSelection,
     });

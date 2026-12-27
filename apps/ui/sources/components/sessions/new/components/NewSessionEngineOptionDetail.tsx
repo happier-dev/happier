@@ -36,13 +36,14 @@ import {
     resolveCanonicalNativeModelSelectionRef,
 } from '@/sync/domains/models/modelOptions';
 import { t } from '@/text';
+import { readConnectedAccountRouteBindings } from '@/providers/session/readSessionConnectedAccountRouteBindings';
 import { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
 import {
     SessionModelPicker,
     type SessionModelPickerProps,
 } from '@/components/sessions/modelPicker/SessionModelPicker';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
-import { hiddenModelVisibilityKeys, resolveSessionModelSourceDescriptor } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
+import { findSessionModelProjectionRow, hiddenModelVisibilityKeys, resolveSessionModelSourceDescriptor } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
 import { sessionModelSelectionKey, sessionModelPickerValueFromRef, isTeamCredentialProviderModelPickerValue, type SessionModelPickerValue } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -506,7 +507,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
             ? { ...ref, modelId }
             : ref;
         const sourceDescriptor = resolveSessionModelSourceDescriptor({
-            selected: canonicalRef, providerGroups,
+            selected: canonicalRef, providerGroups, connectedAccountBinding,
             teamCredentialResources: props.teamModels?.teamCredentialResources,
         });
         const overrides = selectionRef.current.configOverrides;
@@ -523,6 +524,11 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         }, connectedAccountBinding);
         return true;
     };
+    const selectedConnectedAccountBinding = React.useMemo(() => readConnectedAccountRouteBindings({
+        selection: isTeamCredentialProviderModelPickerValue(canonicalSelectedRef) ? null : canonicalSelectedRef,
+        bindings: pickerConnectedServices ?? null,
+        projection: null,
+    })[0], [canonicalSelectedRef, pickerConnectedServices]);
     const providerPicker = (
         <SessionModelPicker
             fillAvailableSpace
@@ -555,6 +561,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
             hiddenSources={providersFeatureEnabled ? providerProjection.shownData?.hiddenSources : undefined}
             sourceBrowse={providersFeatureEnabled ? providerSourceBrowse : undefined}
             selected={canonicalSelectedRef}
+            selectedConnectedAccountBinding={selectedConnectedAccountBinding}
             mixedSelection={props.mixedSelection}
             canEnterCustomNativeValue={canEnterCustomModel}
             notes={modelNotes}
@@ -573,16 +580,15 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
                     },
                 });
             }}
-            onToggleFavorite={props.onToggleFavoriteModel ? (ref, reasoningEffort, savedModelLabel) => {
+            onToggleFavorite={props.onToggleFavoriteModel ? (ref, reasoningEffort, savedModelLabel, connectedAccountBinding) => {
                 const key = sessionModelSelectionKey(sessionModelPickerValueFromRef(ref));
-                const group = providerGroups.find((candidate) => candidate.rows.some((row) => (
-                    sessionModelSelectionKey(row.ref) === key
-                )));
+                const group = providerGroups.find(candidate => findSessionModelProjectionRow([candidate], key, connectedAccountBinding));
                 const row = group?.rows.find((candidate) => (
                     sessionModelSelectionKey(candidate.ref) === key
                 ));
                 props.onToggleFavoriteModel?.({
                     modelId: ref.modelId,
+                    ...(connectedAccountBinding ? { connectedAccountBinding } : {}),
                     ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
                     modelLabel: savedModelLabel ?? row?.descriptor.name ?? (!isSessionModelRefSourceBound(ref)
                         ? modelProbe.retainedModelName?.(ref.modelId)

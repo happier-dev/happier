@@ -22,6 +22,7 @@ export type FavoriteModelEntry = Readonly<{
   description: string;
   accessibilityLabel: string;
   reasoningEffort?: string;
+  connectedAccountBinding?: FavoriteModelSelectionV1['connectedAccountBinding'];
   /** The Provider connection a favourite saved ("OpenRouter — Work"); null for the Agent's own models. */
   sourceLabel: string | null;
 }>;
@@ -87,6 +88,7 @@ export function projectFavoriteModelEntries(
         ...(favorite.reasoningEffort
           ? { reasoningEffort: favorite.reasoningEffort }
           : {}),
+        ...(favorite.connectedAccountBinding ? { connectedAccountBinding: favorite.connectedAccountBinding } : {}),
         sourceLabel:
           [provider?.providerName, provider?.connectionName]
             .filter(Boolean)

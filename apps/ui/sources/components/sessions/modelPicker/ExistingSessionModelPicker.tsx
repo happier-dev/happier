@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { FavoriteModelRef } from '@happier-dev/protocol/providers/modelFavoritesV1';
 import { sessionModelPickerValueFromRef, sessionModelSelectionKey } from './sessionModelSelectionKey';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
@@ -9,6 +10,7 @@ import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/dom
 import { useCurrentFavoriteModelSelectionsV1Mutable } from '@/sync/store/hooks';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { rememberFavoriteModelPresentation, useFavoriteModelPresentations } from '@/sync/domains/state/favoriteModelPresentationUiState';
+import { findSessionModelProjectionRow } from './buildSessionModelPickerSections';
 import { projectFavoriteModelEntries } from './favoriteModelEntries';
 import { SessionModelPicker, type SessionModelPickerProps } from './SessionModelPicker';
 
@@ -30,9 +32,10 @@ export function ExistingSessionModelPicker(props: SessionModelPickerProps & Read
     const entries = React.useMemo(() => enabled
         ? projectFavoriteModelEntries(favorites, backendIdentity, favoritePresentations)
         : undefined, [backendIdentity, enabled, favoritePresentations, favorites]);
-    const toggleFavorite = React.useCallback((ref: FavoriteModelRef, reasoningEffort?: string, savedModelLabel?: string) => {
+    const toggleFavorite = React.useCallback((ref: FavoriteModelRef, reasoningEffort?: string, savedModelLabel?: string,
+        connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1) => {
         const key = sessionModelSelectionKey(sessionModelPickerValueFromRef(ref));
-        const group = providerGroups.find(candidate => candidate.rows.some(row => sessionModelSelectionKey(row.ref) === key));
+        const group = providerGroups.find(candidate => findSessionModelProjectionRow([candidate], key, connectedAccountBinding));
         const modelLabel = savedModelLabel ?? group?.rows.find(row => sessionModelSelectionKey(row.ref) === key)?.descriptor.name
             ?? (!isSessionModelRefSourceBound(ref)
                 ? nativeModels.find(model => model.value === ref.modelId)?.label
@@ -57,6 +60,7 @@ export function ExistingSessionModelPicker(props: SessionModelPickerProps & Read
             favorites,
             backend: backendIdentity,
             modelRef: ref,
+            connectedAccountBinding,
             reasoningEffort,
             addedAtMs,
         }));

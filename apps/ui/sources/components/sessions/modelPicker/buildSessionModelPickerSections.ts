@@ -6,7 +6,7 @@ import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/des
 import type { ProviderSettingsV1 } from '@happier-dev/protocol/providers/settings/v1';
 import type { ProviderWireProtocol } from '@happier-dev/protocol/providers/capabilities/v1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { qualifiedPurposeKey, type QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc';
 import type { DaemonProviderCurrentSelectionRecoveryV1 } from '@happier-dev/protocol/rpc';
 import type { TeamCredentialProviderModelSelectionV1, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
@@ -44,6 +44,7 @@ export function resolveSessionModelSourceDescriptor(input: Readonly<{
     selected: SessionModelPickerOptionValue;
     providerGroups: readonly SessionModelProjectionGroup[];
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
+    connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
 }>): ProviderModelDescriptorV1 | null {
     const selected = input.selected;
     if (!selected) return null;
@@ -54,12 +55,17 @@ export function resolveSessionModelSourceDescriptor(input: Readonly<{
             && resource.resourceRevision === selected.expectedResourceRevision)
             ?.providerModels.find(row => sessionModelSelectionKey(row.selection) === key)?.descriptor ?? null;
     }
-    return findSessionModelProjectionRow(input.providerGroups, key)?.descriptor ?? null;
+    return findSessionModelProjectionRow(input.providerGroups, key, input.connectedAccountBinding)?.descriptor ?? null;
 }
 
-export function findSessionModelProjectionRow(groups: readonly SessionModelProjectionGroup[], key: string) {
+export function findSessionModelProjectionRow(
+    groups: readonly SessionModelProjectionGroup[],
+    key: string,
+    binding?: QualifiedConnectedAccountPurposeBindingV1,
+) {
     for (const group of groups) {
-        const row = group.rows.find(row => sessionModelSelectionKey(row.ref) === key);
+        const row = group.rows.find(row => sessionModelSelectionKey(row.ref) === key
+            && (!binding || row.gatewaySlots?.some(slot => sameStrictJsonValue(slot, binding))));
         if (row) return row;
     }
     return null;
@@ -94,6 +100,10 @@ export type SessionModelPickerOptionSource = Readonly<{ label: string; native: b
 export type SessionModelPickerOption = OptionPickerOption<SessionModelPickerOptionValue> & Readonly<{
     source?: SessionModelPickerOptionSource;
     connectedAccountGroup?: SessionModelProjectionGroup;
+    savedConnectedAccountFavorite?: Readonly<{
+        binding: QualifiedConnectedAccountPurposeBindingV1;
+        reasoningEffort?: string;
+    }>;
     upstreamRef?: ProviderModelDescriptorV1['upstreamRef'];
     sourceState?: SessionModelPickerSourceState;
     /** Recovery can be clickable while the model remains unavailable for selection. */

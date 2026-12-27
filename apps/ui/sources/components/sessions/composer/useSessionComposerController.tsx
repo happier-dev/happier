@@ -8,6 +8,7 @@ import { isSessionModelRefSourceBound, projectSessionModelSelectionV2ToV1, type 
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { SessionRunnerRuntimeRefreshActionInputV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
 import { readProjectedConnectedAccountRoute } from '@/providers/session/resolveSessionRoutePresentation';
+import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { readSessionConnectedAccountRouteBindings } from '@/providers/session/readSessionConnectedAccountRouteBindings';
 import { followSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { SessionSurfacePresenceSignal } from '@/components/sessions/shell/sessionSurfacePresence';
@@ -4628,6 +4629,20 @@ export function useSessionComposerController({
     const selectedConnectedAccount = armedModelRef ? armedConnectedAccountRef
         : !pickerTeamCredentialModel && pickerRoute && 'source' in pickerRoute && pickerRoute.source === 'connected_account'
             ? pickerRoute : null;
+    const selectedConnectedAccountBinding = React.useMemo(() => {
+        if (!selectedConnectedAccount) return undefined;
+        if (armedConnectedAccountRef) {
+            const binding = visibleLocalModelTransitionActionRequired?.connectedAccountBinding;
+            if (binding) return binding;
+        }
+        const bindings = proposedRoute === selectedConnectedAccount && modelSelectionDisposition?.selectionTransitionPending
+            ? readSessionConnectedAccountRouteBindings({ selection: selectedConnectedAccount, metadata: ownerMetadata,
+                agentId, projection: declarationProjection })
+            : appliedConnectedAccountBindings;
+        return bindings.find(binding => qualifiedPurposeKey(binding.purpose) === qualifiedPurposeKey(selectedConnectedAccount.purpose));
+    }, [agentId, appliedConnectedAccountBindings, armedConnectedAccountRef, declarationProjection,
+        modelSelectionDisposition?.selectionTransitionPending, ownerMetadata, proposedRoute, selectedConnectedAccount,
+        visibleLocalModelTransitionActionRequired?.connectedAccountBinding]);
     const armedLegacyModelRef = armedModelRef && 'providerConnectionId' in armedModelRef ? armedModelRef : null;
     const existingSessionSelectedModelRef = React.useMemo<ProviderBoundModelRef | null>(() => (
         armedLegacyModelRef
@@ -4823,6 +4838,7 @@ export function useSessionComposerController({
                             // first allowed one (the outgoing record applies the same protocol rule).
                             ? readEffectiveAllowedModelRef(embedded.allowedModels, selectedRef, modelPickerAgentTargetKey)
                             : selectedConnectedAccount ?? selectedRef ?? null}
+                        selectedConnectedAccountBinding={selectedConnectedAccountBinding}
                         selectedTeamCredentialModel={pickerTeamCredentialModel}
                         reportedModel={existingSessionReportedModel}
                         canEnterCustomNativeValue={canEnterCustomModel}
@@ -4899,6 +4915,7 @@ export function useSessionComposerController({
         modelChoiceByOwner,
         canSelectModel,
         publishFavoriteModelSelection,
+        selectedConnectedAccountBinding,
         publishModelSelection,
         sessionActionDefaultBackendEntry,
         modelTransitionFailureText,
@@ -5476,8 +5493,9 @@ export function useSessionComposerController({
                 };
             }
             const ref = resolveCanonicalNativeModelSelectionRef(existingSessionNativeModels, savedRef);
-            const effort = entry.reasoningEffort;
-            const current = sessionModelSelectionKey(ref) === selectedKey;
+            const { reasoningEffort: effort, connectedAccountBinding } = entry;
+            const current = sessionModelSelectionKey(ref) === selectedKey
+                && (!connectedAccountBinding || sameStrictJsonValue(connectedAccountBinding, selectedConnectedAccountBinding));
             const requiresRestart = session.active === true && !current && (isTeamCredentialProviderModelPickerValue(applied) || (applied !== null && 'source' in applied) || 'source' in ref);
             return {
                 key: entry.key,
@@ -5487,12 +5505,12 @@ export function useSessionComposerController({
                     ? t('settingsProviders.models.builtIn') : null),
                 current,
                 requiresRestart,
-                apply: () => publishFavoriteModelSelection(ref, effort),
+                apply: () => publishFavoriteModelSelection(ref, effort, undefined, connectedAccountBinding),
                 invokeAction: async ({ executeOrdinaryChildAction, serverId }) => {
                     if (!executeOrdinaryChildAction || (serverId && serverId !== sessionRouteServerId)) {
                         return { ok: false, errorCode: 'unsupported_action', error: 'command_palette_entry_unavailable' };
                     }
-                    const input = readSelectableModelActionInput(ref);
+                    const input = readSelectableModelActionInput(ref, undefined, connectedAccountBinding);
                     if (!input) return { ok: false, errorCode: 'target_unavailable', error: 'model_selection_unavailable' };
                     const outcome = await executeOrdinaryChildAction('session.model.set', input);
                     if (!outcome.ok || effort === undefined || ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result).success) {

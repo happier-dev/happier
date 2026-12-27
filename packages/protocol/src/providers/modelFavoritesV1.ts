@@ -1,4 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
+import { qualifiedPurposeKey, QualifiedConnectedAccountPurposeBindingV1Schema } from '../connect/connectedAccountPurposeBindings.js';
+import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { AgentModelOptionValueIdSchema } from '../models/descriptor.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 import { readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
@@ -38,9 +40,18 @@ export type FavoriteModelPresentationV1 = z.infer<typeof FavoriteModelPresentati
 const CanonicalFavoriteModelSelectionV1Schema = z.strictObject({
     selection: z.union([SessionModelSelectionV1Schema, ConnectedAccountSessionModelSelectionV2Schema, TeamBrokeredFavoriteModelSelectionSchema]),
     ...FavoriteModelPresentationV1Schema.shape,
+    connectedAccountBinding: z.optional(QualifiedConnectedAccountPurposeBindingV1Schema),
     reasoningEffort: z.optional(AgentModelOptionValueIdSchema),
 }).check(z.superRefine((value, context) => {
     const ref = value.selection.ref;
+    if (value.connectedAccountBinding && (!('source' in ref) || ref.source !== 'connected_account'
+        || qualifiedPurposeKey(ref.purpose) !== qualifiedPurposeKey(value.connectedAccountBinding.purpose))) {
+        context.addIssue({
+            code: 'custom',
+            path: ['connectedAccountBinding'],
+            message: 'The saved binding must match the connected-account model purpose',
+        });
+    }
     if (!isFavoriteModelRefSelectable(ref)) {
         context.addIssue({
             code: "custom",
@@ -149,6 +160,7 @@ export function favoriteModelPresentation(value: FavoriteModelSelectionV1): Favo
     const {
         selection: _selection,
         reasoningEffort: _reasoningEffort,
+        connectedAccountBinding: _connectedAccountBinding,
         ...presentation
     } = value;
     return Object.keys(presentation).length === 0 ? null : FavoriteModelPresentationV1Schema.parse(presentation);
@@ -183,13 +195,17 @@ export function setModelFavoriteV1(raw: Readonly<Record<string, unknown>>, input
     const identity = favoriteSelectionIdentityKey(intent.selection);
     const existing = parsedFavorites.find(({ favorite }) => favoriteSelectionIdentityKey(favorite) === identity);
     if (intent.favorite && existing) {
-        const { reasoningEffort } = intent.selection;
-        if (reasoningEffort === undefined || reasoningEffort === existing.favorite.reasoningEffort) return { ...raw };
+        const { reasoningEffort, connectedAccountBinding } = intent.selection;
+        const effortChanged = reasoningEffort !== undefined && reasoningEffort !== existing.favorite.reasoningEffort;
+        const bindingChanged = connectedAccountBinding !== undefined
+            && !sameStrictJsonValue(connectedAccountBinding, existing.favorite.connectedAccountBinding);
+        if (!effortChanged && !bindingChanged) return { ...raw };
         const nextFavorites = [...rawFavorites];
         const stored = rawFavorites[existing.index];
         nextFavorites[existing.index] = {
             ...(stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : existing.favorite),
-            reasoningEffort,
+            ...(effortChanged ? { reasoningEffort } : {}),
+            ...(bindingChanged ? { connectedAccountBinding } : {}),
         };
         return { ...raw, favoriteModelSelectionsV1: nextFavorites };
     }

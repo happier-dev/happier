@@ -25,6 +25,7 @@ import type { ProfileBuiltinEnabledResultV1, ProfileOperationResult, ProfileRemo
 import type {
   CurrentSessionAuthoringSelectionsRuntimeProjection,
 } from '../domains/settings/sessionAuthoringSelectionPersistence';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { favoriteModelRefIdentityKey, ModelFavoriteMutationV1Schema } from '@happier-dev/protocol/providers/modelFavoritesV1';
 import type { AuthoringMemory } from './domains/authoringMemory';
 import type { AuthoringMemoryDelta } from '@/sync/engine/authoringMemory/authoringMemorySync';
@@ -309,7 +310,10 @@ export function useApplyFavoriteModelSelectionReplacementIntent(): (
     }
     for (const selection of input.proposed) {
       const previous = before.get(key(selection));
-      if (previous && (selection.reasoningEffort === undefined || previous.reasoningEffort === selection.reasoningEffort)) continue;
+      const sameEffort = selection.reasoningEffort === undefined || previous?.reasoningEffort === selection.reasoningEffort;
+      const sameBinding = selection.connectedAccountBinding === undefined
+        || sameStrictJsonValue(previous?.connectedAccountBinding, selection.connectedAccountBinding);
+      if (previous && sameEffort && sameBinding) continue;
       const result = await execute('models.favorite.set', ModelFavoriteMutationV1Schema.parse({ selection, favorite: true }));
       if (!result.ok) throw createActionExecuteFailureError(result);
     }

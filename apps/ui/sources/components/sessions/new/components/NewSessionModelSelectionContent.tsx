@@ -1,3 +1,4 @@
+import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { FavoriteModelRef } from '@happier-dev/protocol/providers/modelFavoritesV1';
 import type { TeamCredentialResourceStatusByKey } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import * as React from 'react';
@@ -20,6 +21,7 @@ import { AgentInputContentPopover } from '@/components/sessions/agentInput/compo
 import { deferAgentInputPopoverClose } from '@/components/sessions/agentInput/selection/deferAgentInputPopoverClose';
 import {
     buildSessionModelSelectedTriggerPresentation,
+    findSessionModelProjectionRow,
     type SessionModelProjectionGroup,
 } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
 import { SessionModelPicker } from '@/components/sessions/modelPicker/SessionModelPicker';
@@ -44,6 +46,7 @@ import { favoriteModelPickerKey, projectFavoriteModelEntries } from '@/component
 import type { ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { rememberFavoriteModelPresentation, useFavoriteModelPresentations } from '@/sync/domains/state/favoriteModelPresentationUiState';
+import { readConnectedAccountRouteBindings } from '@/providers/session/readSessionConnectedAccountRouteBindings';
 import { t } from '@/text';
 import { teamCredentialDetailPath } from '@/components/settings/teams/teamsRoutes';
 
@@ -131,6 +134,11 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
     const anchorRef = React.useRef<RNView>(null);
     const providerGroups = props.providerGroups ?? [];
     const selected = selectedModelRef(props);
+    const selectedConnectedAccountBinding = readConnectedAccountRouteBindings({
+        selection: isTeamCredentialProviderModelPickerValue(selected) ? null : selected,
+        bindings: props.connectedServices ?? null,
+        projection: props.declarationContext?.projection ?? null,
+    })[0];
     const selectedTeamCredentialModel = props.selectedTeamCredentialModel
         ?? (isTeamCredentialProviderModelPickerValue(selected) ? selected : null);
     const agentTargetKey = props.selectedBackendEntry?.backendTargetKey
@@ -222,10 +230,11 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
         }
         props.onSelectModel((canonicalRef?.modelId ?? 'default') as ModelMode);
     }, [props.modelOptions, props.onSelectModel, props.onSelectSelection]);
-    const toggleFavorite = React.useCallback((ref: FavoriteModelRef, _reasoningEffort?: string, savedModelLabel?: string) => {
+    const toggleFavorite = React.useCallback((ref: FavoriteModelRef, reasoningEffort?: string, savedModelLabel?: string,
+        connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1) => {
         if (!props.selectedBackendEntry || !props.onFavoriteModelSelectionsChange) return;
         const key = favoriteModelPickerKey(sessionModelPickerValueFromRef(ref));
-        const providerGroup = providerGroups.find(group => group.rows.some(row => sessionModelSelectionKey(row.ref) === key));
+        const providerGroup = providerGroups.find(group => findSessionModelProjectionRow([group], key, connectedAccountBinding));
         const providerRow = providerGroup?.rows.find((row) => (
             sessionModelSelectionKey(row.ref) === key
         ));
@@ -257,6 +266,8 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
             favorites: props.favoriteModelSelections ?? [],
             backend,
             modelRef: ref,
+            connectedAccountBinding,
+            reasoningEffort,
             addedAtMs,
         }));
     }, [
@@ -306,6 +317,7 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
             currentSelectionRecovery={props.currentSelectionRecovery}
             hiddenNativeModelKeys={props.hiddenNativeModelKeys}
             selected={selected}
+            selectedConnectedAccountBinding={selectedConnectedAccountBinding}
             favoriteEntries={favoriteEntries}
             favoriteKeys={favoriteKeys}
             onToggleFavorite={favoritesEnabled ? toggleFavorite : undefined}

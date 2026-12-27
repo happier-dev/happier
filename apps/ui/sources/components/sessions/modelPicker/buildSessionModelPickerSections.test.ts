@@ -150,6 +150,33 @@ describe('buildSessionModelPickerSections', () => {
             ['OpenRouter work', [refFor('responses', 'gpt'), refFor('chat', 'opus')]]]);
     });
 
+    it('takes Thinking options from the selected account for a model shared by two accounts', () => {
+        const purpose = { consumer: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' }, purpose: 'openrouter-upstream' };
+        const selected = {
+            source: 'connected_account' as const, purpose, endpointTemplateId: 'responses',
+            agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt',
+        };
+        function route(accountId: string, effort: string) {
+            const target = { kind: 'account' as const, account: {
+                service: { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' }, accountId,
+            } };
+            const connectedAccountBinding = { purpose, target };
+            const base = providerGroup({ connectionId: `connected-source:${accountId}`, modelId: 'gpt' });
+            const modelOptions = [{ id: 'reasoning_effort', name: 'Thinking', type: 'select' as const,
+                currentValue: effort, options: [{ value: effort, name: effort }] }];
+            return { connectedAccountBinding, group: { ...base, connectedAccountTarget: target, rows: [{
+                ...base.rows[0]!, ref: selected, gatewaySlots: [connectedAccountBinding],
+                descriptor: { id: 'gpt', name: 'GPT', modelOptions },
+            }] } };
+        }
+        const personal = route('personal', 'low');
+        const work = route('work', 'high');
+        const request = { selected, connectedAccountBinding: work.connectedAccountBinding,
+            providerGroups: [personal.group, work.group] };
+        expect(resolveSessionModelSourceDescriptor(request)?.modelOptions).toEqual(work.group.rows[0]!.descriptor.modelOptions);
+        expect(resolveSessionModelSourceDescriptor({ ...request, providerGroups: [personal.group] })).toBeNull();
+    });
+
     it('offers credential recovery instead of counting a gateway that rejected its API key', () => {
         const agentTargetKey = 'agent:happier.agent.codex/codex';
         const upstreamRef = { vendor: 'openai', vendorModelId: 'gpt-4' };

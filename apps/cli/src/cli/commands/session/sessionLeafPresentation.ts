@@ -111,6 +111,14 @@ export const SESSION_SET_MODEL_PRESENTATION: ActionCliPresentation = {
       });
       return true;
     }
+    const requestedModelId = readRecord(result.requestedSelection).modelId;
+    if (result.status === 'armed' && typeof requestedModelId === 'string') {
+      console.log(
+        chalk.green('✓'),
+        `Session ${readSessionId(payload, context.input)} will use ${requestedModelId} on its next message. Current model: ${String(modelId)}.`,
+      );
+      return true;
+    }
     console.log(
       chalk.green('✓'),
       `model ${String(result.status ?? 'updated')} for ${readSessionId(payload, context.input)}: ${String(modelId)}`,

@@ -178,6 +178,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
             backend: buildFavoriteBackendIdentity(entry),
             modelRef,
             reasoningEffort: model.reasoningEffort,
+            connectedAccountBinding: model.connectedAccountBinding,
             addedAtMs,
         }));
     }, [

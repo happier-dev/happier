@@ -26,7 +26,7 @@ import { createSessionActiveModelSelection } from '@happier-dev/protocol/provide
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { resolveSessionModelSelectionDisposition } from '@/sync/domains/models/resolveSessionModelSelectionDisposition';
 import { projectFavoriteModelEntries } from './favoriteModelEntries';
-import { toggleFavoriteModelSelection, type FavoriteModelSelectionV1 } from '@/sync/domains/models/favoriteModelSelections';
+import { StoredFavoriteModelSelectionV1Schema, toggleFavoriteModelSelection, type FavoriteModelSelectionV1 } from '@/sync/domains/models/favoriteModelSelections';
 import { sessionModelSelectionKey } from './sessionModelSelectionKey';
 
 /**
@@ -110,19 +110,50 @@ function brokeredTeamModelFixture() {
 }
 
 describe('SessionModelPicker', () => {
-    it('stars the running connected-account row with its qualified reference', async () => {
+    it('recalls the exact connected-account favorite and keeps it unavailable when its pool disappears', async () => {
         const { selected, providerGroups } = experimentalProviderGroup('pc_brokered_favorite');
         const connected = { source: 'connected_account' as const, agentTargetKey: selected.agentTargetKey,
             modelId: selected.modelId, endpointTemplateId: 'connected-responses',
             purpose: { consumer: { pluginId: 'happier.provider.test', localId: 'test' }, purpose: 'model-inference' } };
-        const onToggleFavorite = vi.fn();
-        const screen = await renderScreen(<SessionModelPicker agentTargetKey={connected.agentTargetKey}
-            nativeModels={[{ value: connected.modelId, label: 'Native model' }]}
-            providerGroups={[{ ...providerGroups[0]!, rows: [{ ...providerGroups[0]!.rows[0]!, ref: connected }] }]}
-            providerProjectionAuthoritative selected={connected} onSelect={() => {}}
-            favoriteKeys={new Set()} onToggleFavorite={onToggleFavorite} />);
-        await screen.pressByTestIdAsync('model-picker-overlay-option-favorite:' + sessionModelSelectionKey(connected));
-        expect(onToggleFavorite).toHaveBeenCalledWith(connected);
+        const target = { kind: 'group' as const, service: { pluginId: 'happier.provider.test', localId: 'test' }, groupId: 'work' };
+        const binding = { purpose: connected.purpose, target };
+        const makeGroup = (name: string, route: typeof binding) => ({
+            ...providerGroups[0]!, connectionId: ProviderConnectionIdSchema.parse(`connected-source:${name}`),
+            connectionName: name, connectedAccountTarget: route.target,
+            rows: [{ ...providerGroups[0]!.rows[0]!, ref: connected, gatewaySlots: [route] }],
+        });
+        const work = makeGroup('Work', binding);
+        const personal = makeGroup('Personal', { ...binding, target: { ...target, groupId: 'personal' } });
+        const backend = { backendTargetKey: connected.agentTargetKey };
+        const onSelect = vi.fn();
+        const onSelectFavoriteModel = vi.fn(() => true);
+        let favorites: FavoriteModelSelectionV1[] = [];
+        const picker = (groups: readonly typeof work[]) => <SessionModelPicker agentTargetKey={connected.agentTargetKey}
+            nativeModels={[]} providerGroups={groups} providerProjectionAuthoritative selected={connected} onSelect={onSelect}
+            favoriteKeys={new Set(favorites.map(() => sessionModelSelectionKey(connected)))}
+            favoriteEntries={projectFavoriteModelEntries(favorites, backend)}
+            onSelectFavoriteModel={onSelectFavoriteModel}
+            onToggleFavorite={(modelRef, reasoningEffort, _label, connectedAccountBinding) => {
+                const input = { favorites, backend, modelRef, reasoningEffort, connectedAccountBinding };
+                favorites = toggleFavoriteModelSelection(input);
+            }} />;
+        const modelKey = sessionModelSelectionKey(connected);
+        const before = await renderScreen(picker([work]));
+        await before.pressByTestIdAsync('model-picker-overlay-option-favorite:' + modelKey);
+        expect(favorites).toMatchObject([{ connectedAccountBinding: binding }]);
+        await before.unmount();
+        favorites = [StoredFavoriteModelSelectionV1Schema.parse(JSON.parse(JSON.stringify(favorites[0])))];
+        const after = await renderScreen(picker([personal, work]));
+        const readFavorite = () => after.findByType(SelectionList).props.rootStep.sections
+            .find((section: { id: string }) => section.id === 'favorites')?.options[0];
+        expect(readFavorite()?.disabled).toBeFalsy();
+        await after.pressByTestIdAsync('model-picker-overlay-option:' + readFavorite()?.id);
+        expect(onSelectFavoriteModel).toHaveBeenCalledWith(connected, undefined, binding);
+        expect(onSelect).not.toHaveBeenCalled();
+
+        await after.update(picker([personal]));
+        expect(readFavorite()?.disabled).toBe(true);
+        await after.unmount();
     });
 
     it('keeps omitted Session model selection on Automatic without a clear preference row', async () => {

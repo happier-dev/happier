@@ -160,7 +160,8 @@ describe('SessionModelDiscoveryDetail', () => {
                     expect(screen.getTextContent()).toContain(label);
                 });
                 await expect(machineReply.mock.results[0]?.value).resolves.toMatchObject({ ok: true });
-                expect(screen.getTextContent()).not.toContain(t('agentInput.model.unavailable'));
+                // The rows stay usable; only a failed refresh says so, with its Retry.
+                expect(screen.getTextContent().includes(t('agentInput.model.unavailable'))).toBe(refreshError);
                 await screen.pressByTestIdAsync(option);
                 if (surface === 'New Session') {
                     expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ modelId: ref.modelId }));

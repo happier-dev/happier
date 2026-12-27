@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ProviderConnectionDisplaySnapshotV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import type { ProviderBoundModelRef, SessionModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
 import {
@@ -200,6 +201,7 @@ export function toggleFavoriteModelSelection(params: Readonly<{
     favorites: readonly FavoriteModelSelectionV1[];
     backend: FavoriteModelBackendIdentity;
     modelRef: FavoriteModelRef;
+    connectedAccountBinding?: FavoriteModelSelectionV1['connectedAccountBinding'];
     reasoningEffort?: FavoriteModelSelectionV1['reasoningEffort'];
     addedAtMs?: number;
 }>): FavoriteModelSelectionV1[] {
@@ -213,20 +215,21 @@ export function toggleFavoriteModelSelection(params: Readonly<{
     const withoutExisting = params.favorites.filter(favorite => (
         favoriteModelRefIdentityKey(getFavoriteModelRef(favorite)) !== identity
     ));
-    if (withoutExisting.length !== params.favorites.length) {
-        return withoutExisting;
-    }
+    const existing = params.favorites.find(favorite => favoriteModelRefIdentityKey(getFavoriteModelRef(favorite)) === identity);
+    if (existing && (!params.connectedAccountBinding
+        || sameStrictJsonValue(existing.connectedAccountBinding, params.connectedAccountBinding))) return withoutExisting;
 
     const reasoningEffort = normalizeOptionalString(params.reasoningEffort);
 
     return [
-        ...params.favorites,
-        {
+        ...withoutExisting,
+        FavoriteModelSelectionV1Schema.parse({
             selection: createFavoriteModelSelection(modelRef,
                 typeof params.addedAtMs === 'number' && Number.isFinite(params.addedAtMs)
                     ? Math.max(0, Math.trunc(params.addedAtMs))
                     : Date.now()),
             ...(reasoningEffort ? { reasoningEffort } : {}),
-        },
+            ...(params.connectedAccountBinding ? { connectedAccountBinding: params.connectedAccountBinding } : {}),
+        }),
     ];
 }

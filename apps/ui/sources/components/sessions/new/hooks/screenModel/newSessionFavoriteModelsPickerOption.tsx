@@ -26,6 +26,7 @@ export type FavoriteModelTogglePayload = Readonly<{
     modelSelection?: FavoriteModelSelectionV1['selection'];
     providerDisplaySnapshot?: FavoriteProviderDisplaySnapshot;
     reasoningEffort?: FavoriteModelSelectionV1['reasoningEffort'];
+    connectedAccountBinding?: FavoriteModelSelectionV1['connectedAccountBinding'];
 }>;
 
 function NewSessionFavoriteModelsPickerDetail(props: Omit<NewSessionFavoriteModelsDetailProps, 'settings'>) {
