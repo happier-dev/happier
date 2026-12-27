@@ -2181,16 +2181,25 @@ describe('SessionHandoffPickerModal', () => {
         let readRoot: ReturnType<typeof readTestRendererRoot> | undefined;
         const picker = <SessionHandoffPickerModal sessionId="sess_1" serverId={homeA.id}
             onClose={vi.fn()} setChrome={vi.fn()} onResolve={onResolve} />;
+        let commits = 0;
         const tree = (unrelated: string) => <React.Profiler id="handoff-picker" onRender={() => {
+            commits += 1;
             if (!readRoot || unrelated !== 'unrelated') return;
             counter.onCommitRoot(readRoot());
             // Count the sibling update's commit. The async update helper also drains pending inventory work.
             counter.stop();
         }}>
             <Observe /><span>{unrelated}</span>{picker}</React.Profiler>;
+        // The open list redraws while its offers arrive; a sibling update is counted once the list is quiet.
+        const inventorySettled = () => vi.waitFor(async () => {
+            const before = commits;
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
+            expect(commits).toBe(before);
+        }, { timeout: 5_000 });
         const baseline = await renderScreenBase(tree('before'));
         await baseline.pressByTestIdAsync('session-handoff-machine-dropdown-trigger');
         await vi.waitFor(() => expect(baseline.findAllByType(PlanOptionRow).length).toBeGreaterThan(0));
+        await inventorySettled();
         readRoot = readTestRendererRoot(baseline.tree.root);
         counter.start();
         await baseline.update(tree('unrelated'));
@@ -2201,6 +2210,7 @@ describe('SessionHandoffPickerModal', () => {
         const screen = await renderMountedCurrentUiContext(tree('before'));
         await screen.pressByTestIdAsync('session-handoff-machine-dropdown-trigger');
         await vi.waitFor(() => expect(screen.findAllByType(PlanOptionRow).length).toBeGreaterThan(0));
+        await inventorySettled();
         readRoot = readTestRendererRoot(screen.tree.root);
         counter.start();
         await screen.update(tree('unrelated'));
