@@ -1,3 +1,5 @@
+import { compactActionSchemas } from './actionSchemas.ts';
+
 /** Semantic bundled UI projection. The app inventory supplies compiler facts,
  * while the build-owned declaration projector owns their interpretation. */
 export async function projectBundledPluginUiDeclaration({ packageName, packageVersion, manifest, artifactGraphs }) {
@@ -5,7 +7,6 @@ export async function projectBundledPluginUiDeclaration({ packageName, packageVe
   const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
   const { normalizePluginAccountCollectionContractsV1 } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
   const { normalizeStrictJsonValue } = await import('@happier-dev/protocol/json/strictJsonValue');
-  const { compactPluginJsonSchemaV2 } = await import('@happier-dev/protocol/plugins/actions/compactPluginJsonSchema');
   const declaration = PluginPortableReleaseManifestV1Schema.safeParse(manifest);
   if (!declaration.success) {
     const issues = declaration.error.issues.map(({ path, message }) =>
@@ -16,10 +17,7 @@ export async function projectBundledPluginUiDeclaration({ packageName, packageVe
   // JSON publication must not silently omit opaque schema members (for
   // example enum: undefined) and thereby change their authored meaning.
   normalizeStrictJsonValue(normalizedManifest);
-  const compactContributes = compactDeclarationContributesSchemas(normalizedManifest.contributes, compactPluginJsonSchemaV2);
-  const compactedManifest = compactContributes === normalizedManifest.contributes
-    ? normalizedManifest
-    : { ...normalizedManifest, contributes: compactContributes };
+  const compactedManifest = compactActionSchemas(normalizedManifest);
   const pluginId = compactedManifest.id;
   return {
     pluginId, pluginVersion: packageVersion, packageName,
@@ -38,25 +36,6 @@ export async function projectBundledPluginUiDeclaration({ packageName, packageVe
       contributions: compactedManifest.contributes.accountCollections }).map(({ pluginId, collectionId, schemaVersion, contractDigest }) =>
       ({ pluginId, collectionId, schemaVersion, contractDigest })),
   };
-}
-
-// Contribution-point protocol schemas stay as authored: target admission accepts only the
-// canonical composable projection, which hoisted `definitions`/`$ref` subschemas are not.
-function compactDeclarationContributesSchemas(contributes, compactSchema) {
-  if (!Array.isArray(contributes.actions)) return contributes;
-  let changed = false;
-  const actions = contributes.actions.map((action) => {
-    const nextInput = action.inputSchema ? compactSchema(action.inputSchema) : action.inputSchema;
-    const nextResult = action.resultSchema ? compactSchema(action.resultSchema) : action.resultSchema;
-    if (nextInput === action.inputSchema && nextResult === action.resultSchema) return action;
-    changed = true;
-    return {
-      ...action,
-      ...(nextInput !== undefined ? { inputSchema: nextInput } : {}),
-      ...(nextResult !== undefined ? { resultSchema: nextResult } : {}),
-    };
-  });
-  return changed ? { ...contributes, actions } : contributes;
 }
 
 /** Publish target-owned points, bound Actions and their exact renderer chains. */

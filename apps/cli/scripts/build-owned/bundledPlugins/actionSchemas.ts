@@ -1,10 +1,10 @@
 import { normalizePluginActionInputHintsV2, type PluginActionContributionV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { readInputPredicatePaths } from '@happier-dev/protocol/inputs/inputPredicates';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
-import { readMachineProvisionerActionRolesV1 } from '../../../../../packages/protocol/src/plugins/contributions/machineProvisioners.js';
-import { readAccessProviderActionRolesV1 } from '../../../../../packages/protocol/src/plugins/contributions/accessProviders.js';
-import { readDeploymentTargetActionRolesV1 } from '../../../../../packages/protocol/src/plugins/contributions/deploymentTargets.js';
-import { canonicalizeJsonValue } from '../../../src/plugins/manifest/serialize.js';
+import { readMachineProvisionerActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { readAccessProviderActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
+import { readDeploymentTargetActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
+import { canonicalizeJsonValue } from '../../../src/plugins/manifest/serialize.ts';
 import type { PluginManifestJson } from './projectionFacts.ts';
 
 type Schema = PluginJsonSchemaV2;

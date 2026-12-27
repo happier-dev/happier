@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { ModuleKind, transpileModule } from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { PluginAvailabilityCollectionWritersClaimActionInputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { createPackageLayoutSandbox, writeBundledPluginSourceInputs, writeCliBundledHostPackage, writeWorkspacePackageFixture } from '../__tests__/testkit/packageLayoutSandbox';
 import { readIndexedBundledDeclarationManifest } from '../../src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
@@ -30,6 +31,14 @@ function sourceBetween(startMarker: string, endMarker: string, source: string): 
 }
 
 describe('bundled Account declaration publication', () => {
+  it('publishes the GitHub declaration in a form Home can admit for a Collection writer claim', async () => {
+    const { PLUGIN_MANIFEST } = await import('../../../../packages/plugins/scm-github/src/manifest');
+    const full = await projectBundledPluginUiDeclaration({ packageName: '@happier-dev/plugins-scm-github',
+      packageVersion: PLUGIN_MANIFEST.version, manifest: PLUGIN_MANIFEST, artifactGraphs: [] });
+    const claim = JSON.parse(JSON.stringify({ manifest: full.normalizedManifest }));
+    const admission = PluginAvailabilityCollectionWritersClaimActionInputV1Schema.safeParse(claim);
+    expect(admission.success).toBe(true);
+  });
   it('retains recipe demand in first paint without putting executable recipe bodies there', async () => {
     const { PLUGIN_MANIFEST } = await import('../../../../packages/plugins/machine-recipes/src/manifest');
     const full = await projectBundledPluginUiDeclaration({ packageName: '@happier-dev/plugins-machine-recipes',
