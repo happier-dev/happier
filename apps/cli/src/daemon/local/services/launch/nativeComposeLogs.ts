@@ -1,7 +1,9 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ManagedServiceNativeLogResultV1 } from '@happier-dev/protocol';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ManagedServiceNativeLogReadForHost, ManagedServiceNativeLogWatchForHost } from '@/plugins/runtime/invocation/services/managedServiceNativeLogs';
 import { createProviderRedactionLease, type ProviderRedactionLease } from '@/providers/spawn/redaction';
+import { logger } from '@/ui/logger';
 import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 
 type NativeLogCapture = Pick<Parameters<ProjectNativeToolchainIo['run']>[0],
@@ -138,7 +140,7 @@ export function watchNativeComposeLogsForHost(input: NativeComposeLogSource, opt
     const settled = Promise.allSettled(input.containerIds.map(async id => {
         const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
         try {
-            await input.run(['logs', '--follow', '--tail', '0', id], signal, {
+            const result = await input.run(['logs', '--follow', '--tail', '0', id], signal, {
                 maxStdoutBytes: 0, maxStderrBytes: 0, allowTruncatedStdout: true,
                 output: { redaction, onChunk(stream, chunk) {
                     if (signal.aborted) return;
@@ -151,10 +153,21 @@ export function watchNativeComposeLogsForHost(input: NativeComposeLogSource, opt
                     }
                 } },
             });
+            if (!signal.aborted && result.exitCode !== 0) {
+                logger.warnLocalFile('[Native Compose] Log follower exited', { exitCode: result.exitCode });
+            }
         } catch (error) {
             if (error instanceof PluginError && error.code === 'plugin_exec_termination_incomplete') throw error;
-        } finally { end('unavailable'); }
-    })).finally(() => temporaryRedaction?.close());
+            if (!signal.aborted) {
+                logger.warnLocalFile('[Native Compose] Log follower failed',
+                    projectActionFailureCauseV1(error, 'native_compose.logs.follow', { allowUnknownErrorCode: false }));
+            }
+        }
+    })).then(results => {
+        try { end('unavailable'); }
+        catch (reason) { results.push({ status: 'rejected', reason }); }
+        return results;
+    }).finally(() => temporaryRedaction?.close());
     return { async dispose() {
         lifetime.abort();
         const failed = (await settled).find(result => result.status === 'rejected');

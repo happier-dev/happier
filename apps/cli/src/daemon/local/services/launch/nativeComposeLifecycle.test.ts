@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { execFile, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -18,6 +19,8 @@ import { openDockerEngineEvents } from './dockerEngineObservation';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { canReadIncompleteSecretMaskingForHost } from '@/plugins/runtime/invocation/services/managedServiceNativeLogs';
 import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
+import { spawnInlineNodeTestProcess } from '@/testkit/process/spawn';
+import { logger } from '@/ui/logger';
 
 // Mirror the genuine process boundary: streamed output is sanitized before
 // reaching its sink and is independent of the optional process result buffer.
@@ -1038,6 +1041,50 @@ describe('Compose exact native resource lifetime', () => {
             ]);
             expect(h.requests.filter(args => args[0] === 'logs')).toEqual([['logs', '--follow', '--tail', '0', 'a'.repeat(64)]]);
         } finally { await watch.dispose(); }
+    });
+    it.each([0, 7])('keeps a second native follower open when the first exits with status %i', async firstExitCode => {
+        const [firstId, secondId] = ['a'.repeat(64), 'b'.repeat(64)] as const;
+        const args = ['compose', '--project-name', 'happier-test', 'up', 'worker'];
+        const followers = new Map<string, { child: ReturnType<typeof spawnInlineNodeTestProcess>; exit: Promise<number> }>();
+        const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+        const control = createNativeComposeLifecycle({ args, environment: { composeService: 'worker', containerIds: [firstId, secondId] },
+            io: { async run(request) {
+                const id = request.args.at(-1)!;
+                const exitCode = id === firstId ? firstExitCode : 0;
+                const child = spawnInlineNodeTestProcess(
+                    `process.stdin.pipe(process.stdout); process.exitCode = ${exitCode}`,
+                    { stdio: ['pipe', 'pipe', 'pipe'], signal: request.signal });
+                child.stdout!.on('data', (chunk: Buffer) => request.output?.onChunk('stdout', chunk));
+                const exit = once(child, 'close').then(([code]) => typeof code === 'number' ? code : -1);
+                followers.set(id, { child, exit });
+                return { exitCode: await exit, stdout: '' };
+            } } });
+        const redaction = createProviderRedactionLease({ values: [] });
+        control.bindLaunch({ command: '/docker', args, cwd: '/release', env: {}, secretRedactionLease: redaction, release() {} });
+        const terminal = createDeferred();
+        const message = createDeferred<string>();
+        const watch = await control.lifecycle.logs!({ kind: 'watch', maxBytes: 8192, emit(result) {
+            if (result.kind === 'page') message.resolve(result.page.text);
+            else terminal.resolve();
+        } });
+        if (!('dispose' in watch)) throw new Error('Expected a native follow subscription');
+        try {
+            const first = followers.get(firstId)!;
+            const second = followers.get(secondId)!;
+            first.child.stdin!.end();
+            expect(await first.exit).toBe(firstExitCode);
+            const beforeSibling = await Promise.race([terminal.promise.then(() => 'closed'), nextTurn('open')]);
+            expect(beforeSibling).toBe('open');
+            if (firstExitCode) expect(diagnostic).toHaveBeenCalledWith('[Native Compose] Log follower exited', { exitCode: firstExitCode });
+            second.child.stdin!.write('sibling still following\n');
+            await expect(Promise.race([message.promise, terminal.promise.then(() => 'closed')])).resolves.toBe('sibling still following\n');
+            second.child.stdin!.end();
+            expect(await second.exit).toBe(0);
+            await terminal.promise;
+        } finally {
+            try { await watch.dispose(); }
+            finally { redaction.close(); diagnostic.mockRestore(); }
+        }
     });
     it('recovers the incumbent identity, treats unavailable inspection as unknown, and never stops a replacement', async () => {
         const h = fixture();
