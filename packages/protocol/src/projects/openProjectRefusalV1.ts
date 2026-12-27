@@ -2,6 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
 import { MachineProvisionerNativeCauseV1Schema } from '../machines/managed/providerFactsV1.js';
+import { MachineAvailabilityDiagnosticV1Schema } from '../machines/machineAccessV1.js';
 import { ScmRepositoryCloneInputSchema } from '../scm/repositoryClone.js';
 import { ScmRepositoryProvisioningFailureResponseSchema, ScmRepositoryProvisioningRemediationSchema } from '../scm/repositoryProvisioning.js';
 
@@ -12,6 +13,7 @@ export const OpenProjectRefusalV1Schema = lazyZodSchema(() => z.strictObject({
   effectAttempted: z.optional(z.boolean()),
   failureCause: z.optional(ActionFailureCauseV1Schema),
   nativeCause: z.optional(MachineProvisionerNativeCauseV1Schema),
+  unavailableMachine: z.optional(z.strictObject({ machineId: IdSchema, diagnostic: MachineAvailabilityDiagnosticV1Schema })),
   /** Own destination display fact. A later Open receives ordinary admission. */
   destinationReview: z.optional(z.strictObject({
     accountId: IdSchema, serverId: IdSchema, machineId: IdSchema,

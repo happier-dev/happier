@@ -54,6 +54,11 @@ describe('Project Open refusal presentation', () => {
         expect(projectOpenRefusalPresentation('source_changed', null).title).toBe(t('projects.open.sourceChanged'));
         expect(projectOpenRefusalPresentation('machine_unreachable', null).title).toBe(t('workspaceSync.start.blocked.targetMachineOffline'));
     });
+    it('names the computer identified by the availability refusal', () => {
+        expect(projectOpenRefusalPresentation('target_unavailable', null, undefined, null, undefined, null,
+            { reason: 'machine_offline', name: 'Source laptop' }))
+            .toMatchObject({ title: t('errors.machineNotAnsweringNamed', { machine: 'Source laptop' }), details: ['target_unavailable'] });
+    });
     it.each([
         ['machine_offline', 'errors.machineNotAnswering'],
         ['machine_stopped', 'errors.machineStopped'],

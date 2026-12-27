@@ -1040,7 +1040,9 @@ function renderProjectOpenOutcome(props: ProjectOpenOutcomeProps): React.ReactEl
                         : { label: t('projects.open.privateDestinationUse'), onPress: () => props.onUseDestination(review.destination) }} />;
             }
             return <AttentionBanner testID="projects.open.refused" tone="danger" announce="alert"
-                {...projectOpenRefusalPresentation(result.code, props.gitRef, result.remediation, props.repository, result.failureCause, props.subfolder)}
+                {...projectOpenRefusalPresentation(result.code, props.gitRef, result.remediation, props.repository, result.failureCause, props.subfolder,
+                    result.unavailableMachine && { reason: result.unavailableMachine.diagnostic.reason,
+                        name: props.sentenceMachineName(result.unavailableMachine.machineId) })}
                 action={connectGitHubAction(result.remediation, props.onConnectGitHub)} />;
     }
 }

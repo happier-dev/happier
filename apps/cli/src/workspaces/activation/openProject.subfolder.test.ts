@@ -16,6 +16,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import type { ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
 import { access, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -124,7 +125,7 @@ describe('openProject with a subfolder the repository lacks', () => {
   });
 
 
-  it.each(['copied', 'wrong Machine at preflight', 'wrong Machine at prepare', 'refused with failing cleanup'] as const)(
+  it.each(['copied', 'wrong Machine at preflight', 'wrong Machine at prepare', 'refused with failing cleanup', 'source offline'] as const)(
     'settles an admitted plain-folder Copy to a fresh path (%s)', async outcome => {
       const fixture = await realpath(await mkdtemp(join(tmpdir(), 'happier-remote-open-copy-')));
       temporaryRoots.push(fixture);
@@ -239,6 +240,10 @@ describe('openProject with a subfolder the repository lacks', () => {
           expect(sentOperation).toBe(operationId);
           publishedBeforeDispatch = (await readRows()).workspaceRefs.some(ref =>
             ref.machineId === 'target' && ref.rootPath === targetRoot);
+          if (outcome === 'source offline') {
+            throw createRpcCallError({ error: 'RPC target unavailable', errorCode: 'target_unavailable', effectAttempted: false,
+              machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
+          }
           try {
             const preflight = await target.preflightHandoffTargetReplacementHere({ v: 1, serverId,
               machineId: 'target', operationId, targetPath: targetRoot, destinationIntent: 'materialize_from_source_workspace',
@@ -297,6 +302,11 @@ describe('openProject with a subfolder the repository lacks', () => {
         if (other.kind !== 'opened') throw new Error(`Ordinary folder did not open: ${other.kind}`);
         expect((await readRows()).workspaceRefs.find(ref => ref.rootPath === otherRoot))
           .toMatchObject({ id: other.workspace.workspaceId, projectKey: other.workspace.workspaceId });
+      } else if (outcome === 'source offline') {
+        expect(opened).toMatchObject({ kind: 'refused', code: 'target_unavailable', effectAttempted: false,
+          unavailableMachine: { machineId: 'source', diagnostic: { reason: 'machine_offline' } } });
+        expect(final.workspaceRefs).toMatchObject(initial.workspaceRefs);
+        await expect(access(targetRoot)).rejects.toMatchObject({ code: 'ENOENT' });
       } else {
         // The Source's typed refusal survives a cleanup that cannot settle.
         expect(opened).toMatchObject({ kind: 'refused', code: 'workspace_sync_child_unavailable', failureCause: {

@@ -16,6 +16,7 @@ import { ActionFailureCauseV1Schema, parseActionExecuteFailure } from '@happier-
 import { readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { OpenProjectResultV1Schema, ProjectOpenSyncMaterializationResultV1Schema, type ProjectOpenSyncMaterializationResultV1, type OpenProjectInputV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { isManagedDevcontainerChildProjectionCurrentV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
+import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readWorkspaceSyncChildMachineFacts } from '@/workspaces/sync/workspaceSyncTargetAuthority';
 import { resolveCanonicalAbsolutePathComparisonIdentity } from '@/utils/path/expandHomeDirPath';
 import { resolveWorkspaceSyncEndpoint, resolveWorkspaceSyncExecutionMachineIdV1, resolveWorkspaceSyncTransportAddress } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
@@ -720,6 +721,8 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
               workspaceRefId: row.id, message: error instanceof Error ? error.message : String(error) });
           }
         };
+        const sourceMachineId = remoteSyncSource;
+        let unavailableMachine: Extract<OpenProjectResultV1, { kind: 'refused' }>['unavailableMachine'];
         effectsIssued = true;
         const sourceMaterialization = await (requester.rows.authorization
           ? runtime.callWorkspaceSource!({ machineId: remoteSyncSource, operationId: sync!.request.operationId,
@@ -737,6 +740,10 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
           const refusal = parseActionExecuteFailure(error);
           if (refusal?.effectAttempted === false) {
             effectsIssued = effectsBeforeSource;
+            if (refusal.errorCode === 'target_unavailable') {
+              const diagnostic = MachineAvailabilityDiagnosticV1Schema.safeParse(refusal.details);
+              if (diagnostic.success) unavailableMachine = { machineId: sourceMachineId, diagnostic: diagnostic.data };
+            }
             return { kind: 'refused' as const, code: refusal.errorCode, failureCause: refusal.failureCause };
           }
           if (readRpcRequestDisposition(error) === 'notSent') {
@@ -752,8 +759,8 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         if (materialized.data.kind === 'refused') {
           confirmedSyncRefusal = true;
           await discardRefusedCopyTarget();
-          return refused(materialized.data.code, materialized.data.failureCause
-            ? { failureCause: materialized.data.failureCause } : undefined);
+          return { ...refused(materialized.data.code, materialized.data.failureCause
+            ? { failureCause: materialized.data.failureCause } : undefined), ...(unavailableMachine ? { unavailableMachine } : {}) };
         }
         copyOnceBaseline = materialized.data.copyOnceBaseline;
         copyOnceExcludedPaths = materialized.data.copyOnceExcludedPaths;

@@ -1,6 +1,7 @@
 import { t } from '@/text';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
+import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { isInstallationKeyRefusalV1 } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -20,7 +21,8 @@ export function projectOpenRefusalPresentation(code: string, gitRef: string | nu
     repository?: string | null,
     failureCause?: ActionFailureCauseV1,
     /** The subfolder this Open asked for; null when it asked for the whole repository. */
-    subfolder?: string | null): ProjectOpenRefusalPresentation {
+    subfolder?: string | null,
+    unavailableMachine?: Readonly<{ reason: MachineAvailabilityDiagnosticV1['reason']; name: string }>): ProjectOpenRefusalPresentation {
     const failed = failureCause?.errorCode ?? failureCause?.errorClass;
     const nativeReason = failureCause && 'nativeErrorReason' in failureCause ? failureCause.nativeErrorReason : undefined;
     const details = [code];
@@ -52,7 +54,7 @@ export function projectOpenRefusalPresentation(code: string, gitRef: string | nu
     }
     if (code === RPC_ERROR_CODES.UPDATE_REQUIRED) return shown(t('errors.machineActionUnsupported'));
     // The Machines owner's observed reason (offline, stopped, suspended): its one sentence already says when to retry.
-    const availabilityCopy = resolveMachineAvailabilityReasonCopy(code);
+    const availabilityCopy = resolveMachineAvailabilityReasonCopy(unavailableMachine?.reason ?? code, unavailableMachine?.name);
     if (availabilityCopy) return shown(availabilityCopy);
     if (code.includes('unreachable') || code.includes('offline'))
         return shown(t('workspaceSync.start.blocked.targetMachineOffline'), t('projects.open.machineOfflineHint'));
