@@ -4815,6 +4815,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.textOnPrimary": "プライマリカラー上のテキスト",
   "plugins.design.ui.textShadow": "テキストの影",
   "plugins.design.ui.textShadow2": "テキストの影 {key}",
+  "plugins.design.ui.textWithoutLayer": "レイヤーが削除またはロックされたため、このテキストは保存されませんでした：「{text}」",
   "plugins.design.ui.textures": "テクスチャ",
   "plugins.design.ui.thatChangeWasntSavedTry": "その変更は保存されませんでした。もう一度お試しください。",
   "plugins.design.ui.thatSourceCouldNotBe": "そのソースに入れ替えられませんでした。",

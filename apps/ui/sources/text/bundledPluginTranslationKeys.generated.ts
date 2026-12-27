@@ -4814,6 +4814,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.textOnPrimary'
     | 'plugins.design.ui.textShadow'
     | 'plugins.design.ui.textShadow2'
+    | 'plugins.design.ui.textWithoutLayer'
     | 'plugins.design.ui.textures'
     | 'plugins.design.ui.thatChangeWasntSavedTry'
     | 'plugins.design.ui.thatSourceCouldNotBe'
@@ -16582,6 +16583,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.textOnPrimary",
   "plugins.design.ui.textShadow",
   "plugins.design.ui.textShadow2",
+  "plugins.design.ui.textWithoutLayer",
   "plugins.design.ui.textures",
   "plugins.design.ui.thatChangeWasntSavedTry",
   "plugins.design.ui.thatSourceCouldNotBe",

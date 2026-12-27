@@ -5065,6 +5065,9 @@
 | `./ui/client` | `mountedRenderMethodV1` | value | any |
 | `./ui/icon-tokens` | `PLUGIN_UI_ICON_TOKENS_V1` | value | any |
 | `./ui/icon-tokens` | `PluginUiIconTokenV1` | type | any |
+| `./ui/media` | `UnsplashPhotoCreditV1` | type | any |
+| `./ui/media` | `UnsplashPhotoCreditV1Schema` | value | any |
+| `./ui/media` | `UnsplashPhotoImageUrlV1Schema` | value | any |
 | `./ui/theme-surfaces` | `SurfaceAddress` | type | any |
 | `./ui/theme-surfaces` | `SurfaceId` | type | any |
 | `./ui/theme-surfaces` | `SurfacePart` | type | any |

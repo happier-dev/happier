@@ -1509,6 +1509,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `document` (json, required): Document
 - `ref` (json): Ref
+- `useInMode` (select): Use in mode
 - `clientId` (text): Client id
 
 ## `appearance.themes.sharePlugin`
@@ -2195,6 +2196,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `artifactId` (text, required): Artifact id
 - `audience` (select): Audience
 - `cloudDestination` (json): Cloud destination
+- `additionalPreviewArtifactIds` (text_list): Additional preview artifact ids
 
 ## `artifact.public_link.revoke`
 
@@ -2543,7 +2545,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `billing.plan.cancel`
 
-**Cancel billed plan** — Cancel this Account’s own web plan at the end of its paid period. The plan stays on until then and does not renew.
+**Cancel billed plan** — Cancel one of this Account’s own web subscriptions at the end of its paid period. The plan stays on until then and does not renew. Read the Account plan first and pass the subscriptionId it shows.
 
 - Safety: `danger`; side effect: `external`.
 - Approval: `required` result; `blocking` flow.
@@ -2553,6 +2555,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `subscriptionId` (text, required): Subscription
 - `clientId` (text): Client id
 
 ## `billing.plan.change`
@@ -29081,6 +29084,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `role` (text, required): Team role
 - `historyAccess` (text, required): History access
 - `approveSeat` (text): Approve the seat’s charge
+- `renewalShown` (text): Renew a plan that is set to end
 - `v` (number): V
 
 ## `teams.members.get`
@@ -29219,6 +29223,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `teamId` (text, required): Team ID
 - `membershipId` (text, required): Membership ID
 - `approveSeat` (text): Approve the seat’s charge
+- `renewalShown` (text): Renew a plan that is set to end
 - `v` (number): V
 
 ## `teams.members.remove`
@@ -29253,6 +29258,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `membershipId` (text, required): Membership ID
 - `role` (text, required): Team role
 - `approveSeat` (text): Approve the seat’s charge
+- `renewalShown` (text): Renew a plan that is set to end
 - `v` (number): V
 
 ## `teams.members.suspend`
@@ -29331,6 +29337,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `teamId` (text, required): Team ID
 - `requestId` (text, required): Seat request ID
 - `decision` (text, required): Decision
+- `renewalShown` (text): Renew a plan that is set to end
 - `v` (number): V
 
 ## `teams.seats.get`

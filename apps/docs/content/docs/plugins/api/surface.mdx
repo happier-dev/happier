@@ -3,8 +3,8 @@ title: Public API surface
 description: Every symbol the Plugin SDK exports and the entrypoint it comes from — generated from the SDK's own api-surface projection.
 ---
 
-The SDK exports **5,279 symbols** across **64 entrypoints**:
-1,963 values and 3,316 types. This page is the index — it answers
+The SDK exports **5,282 symbols** across **65 entrypoints**:
+1,965 values and 3,317 types. This page is the index — it answers
 "does this exist, and where do I import it from", which is the question a type
 definition file cannot answer until you already know the answer.
 
@@ -14,7 +14,7 @@ counterpart to it.
 
 ## How to read it
 
-**Visibility** separates the 64 entrypoints a plugin author may import
+**Visibility** separates the 65 entrypoints a plugin author may import
 from the 0 the host reserves for itself.
 
 <Callout type="warn">
@@ -89,6 +89,7 @@ catch.
 | `@happier-dev/plugin-sdk/ui/build` | author | daemon | 5 | 3 |
 | `@happier-dev/plugin-sdk/ui/client` | author | browser | 14 | 10 |
 | `@happier-dev/plugin-sdk/ui/icon-tokens` | author | any | 1 | 1 |
+| `@happier-dev/plugin-sdk/ui/media` | author | any | 2 | 1 |
 | `@happier-dev/plugin-sdk/ui/theme-surfaces` | author | any | 5 | 8 |
 | `@happier-dev/plugin-sdk/usage` | author | any | 18 | 7 |
 | `@happier-dev/plugin-sdk/validation` | author | any | 14 | 3 |
@@ -658,6 +659,16 @@ Anywhere. Source: `src/ui/icon-tokens/index.ts`.
 **Values** — `PLUGIN_UI_ICON_TOKENS_V1`
 
 **Types** — `PluginUiIconTokenV1`
+
+</Accordion>
+
+<Accordion title="@happier-dev/plugin-sdk/ui/media — 3 exports">
+
+Anywhere. Source: `src/ui/media/index.ts`.
+
+**Values** — `UnsplashPhotoCreditV1Schema`, `UnsplashPhotoImageUrlV1Schema`
+
+**Types** — `UnsplashPhotoCreditV1`
 
 </Accordion>
 

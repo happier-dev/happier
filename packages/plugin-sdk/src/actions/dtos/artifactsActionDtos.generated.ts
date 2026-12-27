@@ -202,6 +202,7 @@ export type ArtifactsActionInputById = {
     };
     readonly "artifact.public_link.list": {
         artifactId: string;
+        additionalPreviewArtifactIds?: string[] | undefined;
         cloudDestination?: ActionDtoShape_09e79a0f94252a13;
         audience?: 'anonymous' | 'signed_in' | undefined;
     };

@@ -4815,6 +4815,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.textOnPrimary": "Text sobre el color principal",
   "plugins.design.ui.textShadow": "Ombra del text",
   "plugins.design.ui.textShadow2": "Ombra del text {key}",
+  "plugins.design.ui.textWithoutLayer": "La capa s’ha suprimit o blocat, així que aquest text no s’ha desat: «{text}»",
   "plugins.design.ui.textures": "Textures",
   "plugins.design.ui.thatChangeWasntSavedTry": "Aquest canvi no s’ha desat. Torna-ho a provar.",
   "plugins.design.ui.thatSourceCouldNotBe": "No s’ha pogut canviar a aquesta font.",
