@@ -96,6 +96,7 @@ export async function applyBackgroundServiceRepairPlan(
         managedBy: action.managedBy ?? undefined,
         enablement: action.enablement,
         preserveRunningWhenDisabled: action.preserveRunningWhenDisabled,
+        commandFailureMode: 'strict',
         runCommands: true,
       });
       if (hadPreexistingExactDefaultTarget) {
@@ -152,6 +153,7 @@ export async function applyBackgroundServiceRepairPlan(
           managedBy: service.managedBy ?? undefined,
           enablement: service.enablement,
           preserveRunningWhenDisabled: service.preserveRunningWhenDisabled,
+          commandFailureMode: 'strict',
           runCommands: true,
         });
       } catch (rollbackError) {
