@@ -296,10 +296,35 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         const home = join(scratch, 'agent-sessions-watch');
         await mkdir(home, { recursive: true });
         const target = { serverId: 'home', machineId: 'machine', installationId: 'install', custodianAccountId: 'owner' };
+        const source = { agentId: 'codex', sourceKey: 'fixture' };
+        const log = join(home, 'native-session.jsonl');
+        const now = 100 * 86_400_000;
+        const activity = now - 27 * 86_400_000;
+        await writeFile(log, 'log');
+        await utimes(log, activity / 1000, activity / 1000);
         let walks = 0;
-        const history = createLocalHistoryService({ machineId: target.machineId, activeServerDir: home,
-            discover: async () => [{ key: { agentId: 'codex', sourceKey: 'fixture' }, label: 'Fixture', storage: 'files',
-                async listMetadata() { walks++; return []; }, async describe() { return []; } }],
+        const history = createLocalHistoryService({ machineId: target.machineId, activeServerDir: home, now: () => now,
+            discover: async () => [{ key: source, label: 'Fixture', storage: 'files',
+                retention: { async read() {
+                    return { currentDays: 30, never: false, defaultDays: 30, minDays: 1, neverDays: 36500, presets: [30], writable: true };
+                } },
+                async listMetadata() {
+                    walks++;
+                    return [{ remoteSessionId: 'native', updatedAtMs: (await lstat(log)).mtimeMs }];
+                },
+                async describe(candidates) {
+                    const { mtimeMs } = await lstat(log);
+                    return candidates.map(({ remoteSessionId }) => ({
+                        remoteSessionId, paths: [log], exists: true, mtimeMs, sizeBytes: 3, subagentTranscripts: null,
+                    }));
+                },
+                async keep({ remoteSessionId }) {
+                    if (remoteSessionId !== 'native') throw new Error('Second native touch failed');
+                    const { mtimeMs } = await lstat(log);
+                    await utimes(log, now / 1000, now / 1000);
+                    return { activityMs: mtimeMs, touchedMtimeMs: (await lstat(log)).mtimeMs };
+                },
+            }],
             publishKeptDueAtMs() {} });
         const routes = createDaemonStorageRoutes({ target: () => target, readOwnSessionIds: () => new Set(),
             deps: async () => ({ resourcesPolicy: await createStoragePolicyFixture(), homeDir: home, readVolumes: () => [],
@@ -322,13 +347,23 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             watch = handlers.get(RPC_METHODS.DAEMON_STORAGE_WATCH)!({ machineId: target.machineId, agentSessions: true }, context);
             await vi.waitFor(() => expect(watcherCount()).toBe(1));
             expect(walks).toBe(0);
-            await history.status({ includeTotals: true });
-            await history.list({ sort: 'oldest' });
+            await expect(history.status({ includeTotals: true })).resolves.toMatchObject({ leavingSoonCount: 1 });
+            await expect(history.list({ leavingSoon: true })).resolves.toMatchObject({ rows: [{ remoteSessionId: 'native', kept: false }] });
             expect(walks).toBe(1);
+            await expect(history.keep({ items: [
+                { source, remoteSessionId: 'native' },
+                { source, remoteSessionId: 'failed' },
+            ] })).rejects.toThrow('Second native touch failed');
+            await expect(history.status({ includeTotals: true })).resolves.toMatchObject({ leavingSoonCount: 0 });
+            await expect(history.list({ leavingSoon: true })).resolves.toMatchObject({ rows: [] });
+            await expect(history.list({ sort: 'oldest' })).resolves.toMatchObject({ rows: [{
+                remoteSessionId: 'native', kept: true, updatedAtMs: activity, leavesAtMs: now + 30 * 86_400_000,
+            }] });
+            expect(walks).toBe(2);
             cancellation.abort();
             await expect(watch).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
             await history.list({ sort: 'newest' });
-            expect(walks).toBe(2);
+            expect(walks).toBe(3);
         } finally {
             cancellation.abort();
             await watch?.catch(() => {});

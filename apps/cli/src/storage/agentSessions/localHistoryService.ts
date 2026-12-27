@@ -335,6 +335,7 @@ export function createLocalHistoryService(deps: Readonly<{
     }
 
     async function keep(input: Unrouted<LocalHistoryItemsInputV1>, signal?: AbortSignal) {
+        let changed = 0;
         return await kept.change(async records => {
             const items = uniqueItems(input.items);
             const allAgents = [...new Set([...records.map(record => record.agentId), ...items.map(item => item.source.agentId)])];
@@ -342,7 +343,6 @@ export function createLocalHistoryService(deps: Readonly<{
             const rows = await readRetentionRows(sources, signal);
             const periods = periodsFromRows(rows);
             const changes = new Map(records.map(record => [keptSessionKey(record), record]));
-            let changed = 0;
             let failure: unknown;
             for (const item of items) {
                 try {
@@ -357,20 +357,22 @@ export function createLocalHistoryService(deps: Readonly<{
                     const locator = { remoteSessionId: item.remoteSessionId, ...(previous?.linkData && { linkData: previous.linkData }) };
                     const keptMs = now();
                     const result = await source.keep(locator, signal);
+                    changed++;
                     changes.set(key, {
                         ...source.key, ...locator, ...(result.linkData && { linkData: result.linkData }), keptMs,
                         activityMs: previous ? readKeptSessionActivity(previous, result.activityMs) ?? result.activityMs : result.activityMs,
                         touchedMtimeMs: result.touchedMtimeMs,
                     });
-                    changed++;
                 } catch (error) {
                     failure = error;
                     break;
                 }
             }
             const current = [...changes.values()];
-            return withNotice(records, current, rows, { changed, failure }, periods);
-        }).then(({ changed, failure }) => {
+            return withNotice(records, current, rows, failure, periods);
+        }).finally(() => {
+            if (changed) inventory.invalidate();
+        }).then(failure => {
             if (failure) throw failure;
             return { changed };
         });
