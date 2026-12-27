@@ -5,9 +5,9 @@ import { once } from 'node:events';
 import { writeFileSync } from 'node:fs';
 import fs, { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, sep } from 'node:path';
 import { createInterface } from 'node:readline';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch } from './directSourceRuntime.mjs';
 import { resolveCliRuntimeLaunchSpec } from './resolveCliRuntimeLaunchSpec.mjs';
@@ -227,9 +227,31 @@ test('direct daemon launch publishes screens, admits screen-only refreshes and s
   const firstInode = (await stat(fixture.path(output))).ino;
   const otherInode = (await stat(fixture.path(otherOutput))).ino;
   const sourceLoader = new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url);
+  // Worker runs share compiler inodes. Linking or unlinking another run changes
+  // their ctimes, while this fixture controls edits only under its own checkout.
+  function fixtureLstat(lstat, toolingRoot, fixtureRoot) {
+    return async (path, ...args) => {
+      const entry = await lstat(path, ...args);
+      if (args.length === 0 && typeof path === 'string' && path.startsWith(toolingRoot)
+        && !path.startsWith(fixtureRoot) && entry.isFile()) {
+        entry.ctimeMs = entry.mtimeMs;
+      }
+      return entry;
+    };
+  }
+  const statRoots = [fileURLToPath(new URL('../../', sourceLoader)), fixture.root + sep];
+  const lstat = t.mock.method(fs, 'lstat', fixtureLstat(fs.lstat, ...statRoots));
+  syncBuiltinESMExports();
+  t.after(() => {
+    lstat.mock.restore();
+    syncBuiltinESMExports();
+  });
   const freshProcessStart = () => execFileSync(process.execPath, [
     '--conditions=happier-source', '--import', sourceLoader.href, '--input-type=module', '-e', `
-    import { registerHooks } from 'node:module';
+    import fs from 'node:fs/promises';
+    import { registerHooks, syncBuiltinESMExports } from 'node:module';
+    fs.lstat = (${fixtureLstat})(fs.lstat, ...${JSON.stringify(statRoots)});
+    syncBuiltinESMExports();
     registerHooks({ load(url, context, next) {
       if (/apps[/]ui[/]scripts[/](prepareSourcePluginUiArtifacts|generateBundledPluginUiArtifacts)[.]mjs$/.test(url)) {
         console.log(url);
