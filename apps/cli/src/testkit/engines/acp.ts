@@ -310,7 +310,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
                 const flushed = new Promise<void>((resolve, reject) => answers.set(id, { socket, resolve,
                   reject(error) {
                     // ACP acknowledges the barrier by rejecting the unknown fixture method.
-                    if ('code' in error && error.code === RequestError.methodNotFound().code) resolve(undefined);
+                    if ('code' in error && error.code === RequestError.methodNotFound('_fixture/flush').code) resolve();
                     else reject(error);
                   },
                 }));
