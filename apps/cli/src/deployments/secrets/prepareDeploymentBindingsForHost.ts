@@ -39,7 +39,8 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import type { DeploymentBindingPreparationRequestV1, PreparedDeploymentBindingStorageV1 } from '../createCliDeploymentActionDeps';
+import { isBackupVaultDestinationRefV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
+import type { DeploymentBindingPreparationRequestV1, DeploymentBindingPreparationResultV1, PreparedDeploymentBindingStorageV1 } from '../createCliDeploymentActionDeps';
 import { createDeploymentArtifactForHost } from '../createArtifactForHost';
 import { environmentSecretMarkV1 } from '@happier-dev/protocol/deployments/environmentSecretAnchorV1';
 import type { ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -104,7 +105,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
         Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
 }>) {
     return async (request: DeploymentBindingPreparationRequestV1):
-        Promise<PreparedDeploymentBindingStorageV1 | ActionExecuteFailure> => runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => {
+        Promise<DeploymentBindingPreparationResultV1> => runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => {
         let providerVariables: PreparedDeploymentBindingStorageV1['providerVariables'];
         let completeProviderVariables: PreparedDeploymentBindingStorageV1['completeProviderVariables'];
         let telemetrySyncAcknowledgement: PreparedDeploymentBindingStorageV1['telemetrySyncAcknowledgement'];
@@ -190,6 +191,13 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                     return refuse('deployment_invalid');
                 const opened = readDeploymentEnvironmentContentForHost(loaded.environment, await open(loaded.environment.contentArtifactId), context);
                 if (!opened.ok) return refuseDeploymentArtifactRead(opened);
+                const backup = opened.content.backup;
+                // The destination opens the Vault using its own repository custody.
+                if (backup && !('notNeeded' in backup) && backup.ownership.environmentId === loaded.environment.id
+                    && isBackupVaultDestinationRefV1(backup.destinationRef) && backup.credentialBindings.length === 0) {
+                    await assertAuthority();
+                    return { ok: true, environmentId: loaded.environment.id, revision: loaded.environment.revision };
+                }
                 const backupBindings = opened.content.bindings.filter(binding => binding.purpose === 'backupDestination');
                 if (!backupBindings.length) return refuse('backup_required');
                 const { machineId } = host;

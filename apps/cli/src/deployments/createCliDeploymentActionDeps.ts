@@ -83,6 +83,8 @@ export type PreparedDeploymentBindingStorageV1 = Omit<DeploymentBindingsSetStora
     telemetrySyncAcknowledgement?: DeploymentBindingsSetStorageInputV1['telemetrySyncAcknowledgement'];
   }>>;
 }>;
+export type DeploymentBindingPreparationResultV1 = PreparedDeploymentBindingStorageV1 | ActionExecuteFailure
+  | Pick<Extract<import('@happier-dev/protocol').DeploymentBindingsSetResultV1, { ok: true }>, 'ok' | 'environmentId' | 'revision'>;
 export type DeploymentBindingPreparationRequestV1 = Readonly<{
   input: DeploymentBindingsSetInputV1; context: ActionExecutorContext;
   /** Exact future placement from this invocation's admitted update operand. */
@@ -142,7 +144,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
     onSubject?: ObserveTeardownSubject): Promise<ActionExecuteFailure | null>;
   prepareEnvironment?(request: DeploymentEnvironmentContentPreparation): Promise<DeploymentEnvironmentContentPreparationResult>;
   prepareBindings?(request: DeploymentBindingPreparationRequestV1):
-    Promise<PreparedDeploymentBindingStorageV1 | ActionExecuteFailure>;
+    Promise<DeploymentBindingPreparationResultV1>;
   prepareHostedTelemetry?(environment: Extract<DeploymentEnvironmentGetResultV1, { ok: true }>['environment'], enabled: boolean,
     context: ActionExecutorContext): Promise<Readonly<{ eventsPublicKey?: string;
         sealedContent?: DeploymentHostedTelemetrySetStorageInputV1['sealedContent'] }> | ActionExecuteFailure>;
@@ -408,7 +410,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
             }, context, bindingContent: preparedContent?.bindingContent,
               ...(preparedInput.patch?.bindings ? { environmentUpdate: true as const } : {}),
               ...(preparedInput.patch?.buildMachineId ? { buildMachineId: preparedInput.patch.buildMachineId } : {}) });
-            if ('errorCode' in prepared) return prepared;
+            if ('ok' in prepared) return prepared;
             preparedUpdateBindings = { grants: prepared.grants,
               referencedSavedSecretRevisions: prepared.referencedSavedSecretRevisions };
             secretRecipients = prepared.secretRecipients;
@@ -485,7 +487,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       if (actionId === 'deployments.bindings.set') {
         if (!params.prepareBindings) return failure('client_required');
         const prepared = await params.prepareBindings({ input: DeploymentActionInputSchemasV1[actionId].parse(input), context });
-        if ('errorCode' in prepared) return prepared;
+        if ('ok' in prepared) return prepared;
         preparedBindingArtifact = { contentArtifactId: prepared.contentArtifactId,
           contentHeaderVersion: prepared.contentHeaderVersion, contentBodyVersion: prepared.contentBodyVersion };
         const { providerVariables: observed, completeProviderVariables: complete, secretRecipients: sealedTo, ...storage } = prepared;
