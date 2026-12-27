@@ -40,5 +40,7 @@ export async function explainRejectedProviderModel(cause: FailureCause | undefin
   const missing = await readMissingModelSentence({ happyHomeDir, machineId, binding }).catch(() => undefined);
   if (!missing) return cause;
   const reason = projectNativeTurnFailureReason(cause);
-  return { ...cause, providerErrorMessage: reason ? `${reason}${/[.!?]$/u.test(reason) ? '' : '.'} ${missing}` : missing };
+  const failureReason = cause.failureReason === 'unclassified_provider_error' || cause.failureReason === 'unknown'
+    ? 'model_selection_invalid' : cause.failureReason;
+  return { ...cause, failureReason, providerErrorMessage: reason ? `${reason}${/[.!?]$/u.test(reason) ? '' : '.'} ${missing}` : missing };
 }

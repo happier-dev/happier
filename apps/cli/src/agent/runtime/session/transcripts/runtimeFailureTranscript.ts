@@ -83,7 +83,6 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
     if (event.kind === 'turn-failed') lastAssistantMessage = null;
     const failure = projection?.issue ?? runtimeIssueFromFailureEvent(event, params.provider);
     const inputRejected = event.kind === 'input-rejected';
-    const issue = projectRuntimeIssueForServer(inputRejected ? { ...failure, inputRejected: true } : failure);
     const details = event.diagnostic.details;
     const requestErrorCode = details && typeof details === 'object' && !Array.isArray(details)
       && 'requestErrorCode' in details && typeof details.requestErrorCode === 'number' && Number.isSafeInteger(details.requestErrorCode)
@@ -91,18 +90,20 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
     // Happier refused this tool itself, so the row says the host's own sentence, not that the Agent failed.
     const refusedTool = ExecutionRunRefusedToolSchema.safeParse(
       details && typeof details === 'object' && !Array.isArray(details) && 'refusedTool' in details ? details.refusedTool : undefined).data;
-    const meta = {
-      source: 'runtime', runtimeIssueCode: issue.teamCredential?.reasonCode ?? issue.code, runtimeIssueSource: issue.source,
-      runtimeIssueV1: issue,
-      ...(refusedTool ? { runtimeRefusedToolV1: refusedTool } : {}),
-      ...(requestErrorCode === null ? {} : { runtimeIssueRequestErrorCode: requestErrorCode }),
-      ...(issue.agentId ? { runtimeIssueProvider: issue.agentId } : {}),
-      ...(issue.agentTurnId ? { runtimeIssueProviderTurnId: issue.agentTurnId } : {}),
-    };
     const ids = event.kind === 'turn-failed' ? [event.turnId] : event.inputIds;
     return (async () => {
       const failureCause = params.explainCause ? await params.explainCause(failure.failureCause) : failure.failureCause;
-      const native = readNativeFailureReason({ ...failure, failureCause }, issue);
+      const explainedFailure = { ...failure, failureCause };
+      const issue = projectRuntimeIssueForServer(inputRejected ? { ...explainedFailure, inputRejected: true } : explainedFailure);
+      const meta = {
+        source: 'runtime', runtimeIssueCode: issue.teamCredential?.reasonCode ?? issue.code, runtimeIssueSource: issue.source,
+        runtimeIssueV1: issue,
+        ...(refusedTool ? { runtimeRefusedToolV1: refusedTool } : {}),
+        ...(requestErrorCode === null ? {} : { runtimeIssueRequestErrorCode: requestErrorCode }),
+        ...(issue.agentId ? { runtimeIssueProvider: issue.agentId } : {}),
+        ...(issue.agentTurnId ? { runtimeIssueProviderTurnId: issue.agentTurnId } : {}),
+      };
+      const native = readNativeFailureReason(explainedFailure, issue);
       for (const id of ids) {
         // A failed turn still needs its cause after a partial assistant reply.
         const diagnosticId = runtimeFailureDiagnosticLocalId(id);
