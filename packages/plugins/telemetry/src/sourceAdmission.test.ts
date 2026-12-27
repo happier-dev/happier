@@ -138,6 +138,40 @@ async function setup(canClear = false) {
 }
 
 describe('R2-A3 local capture Source/project admission through the real manifest', () => {
+  it('stops after the in-flight trace page on cancellation and reads both pages on reopen', async () => {
+    const f = await setup();
+    const traceId = 'two-page-trace';
+    const worktree = captureSourcePartition(source, 'alice');
+    const trace = local(database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1);
+    const input = { source, traceId, page: { limit: 1 } };
+    const controller = new AbortController();
+    const query = f.fixture.db.query;
+    let tracePageReads = 0;
+    f.fixture.db.query = (statement, params) => {
+      if (params?.includes(traceId) && statement.includes('FROM captureSummaries')) {
+        tracePageReads++;
+        controller.abort();
+      }
+      return query(statement, params);
+    };
+    try {
+      await f.lease.runtime.store.write([
+        { id: 'first', worktree, traceId, kind: 'span', source: 'otlp', at: 1 },
+        { id: 'second', worktree, traceId, kind: 'span', source: 'otlp', at: 2 },
+      ]);
+      const settled = await f.host.invokeAction(trace, input, {
+        ...owner, signal: controller.signal, retainResultAfterCallerCancellation: true,
+      }).catch((error: unknown) => error);
+      expect(tracePageReads).toBe(1);
+      expect(settled).toMatchObject({ code: 'plugin_action_aborted' });
+      const reopened = database.DatabaseCaptureTraceGetResultV1Schema.parse(await f.host.invokeAction(trace, input, owner));
+      expect(reopened).toMatchObject({ ok: true, summaries: [{ id: 'second' }, { id: 'first' }] });
+      expect(tracePageReads).toBe(3);
+    } finally {
+      await f.close();
+    }
+  });
+
   it('opens application trace and log evidence for an agent without exposing the same trace’s database evidence', async () => {
     const f = await setup();
     const traceId = 'app-trace';

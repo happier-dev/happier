@@ -73,9 +73,9 @@ export function createCaptureReader(store: ReturnType<typeof createCaptureStore>
         },
         async trace(input: Pick<CaptureListInput, 'worktree' | 'databaseMember' | 'applicationEvidenceOnly'> & {
             traceId: string; pageSize: number; includeWorktreeRepetitions?: boolean;
-        }) {
+        }, signal?: AbortSignal) {
             const { worktree, traceId, databaseMember, applicationEvidenceOnly, pageSize } = input;
-            const summaries = await pages({ worktree, traceId, applicationEvidenceOnly, ...(databaseMember && { databaseMember, kind: 'query' }) }, pageSize);
+            const summaries = await pages({ worktree, traceId, applicationEvidenceOnly, ...(databaseMember && { databaseMember, kind: 'query' }) }, pageSize, signal);
             // Database scope restricts visible SQL. Retention belongs to the whole trace in this source partition.
             const retained = summaries.length > 0 || (databaseMember !== undefined && await store.hasRetainedTrace(worktree, traceId));
             const { spans: visibleSpans, queries } = evidence(summaries);
