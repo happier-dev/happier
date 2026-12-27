@@ -45,6 +45,7 @@ function createSocketStub() {
 describe('waitForIdleViaSocket', () => {
   it('rechecks the admitted input when its completed projection precedes native assistant delivery', async () => {
     vi.useFakeTimers();
+    vi.resetModules();
     const socket = createSocketStub();
     vi.doMock('@/api/session/sockets', () => ({
       createSessionScopedSocketConnection: () => ({ socket, transport: createSocketTransportAdapter({ ...socket, connected: false }) }),
@@ -65,7 +66,7 @@ describe('waitForIdleViaSocket', () => {
       },
     });
     let settled = false;
-    void result.then(() => { settled = true; }, () => {});
+    void result.then(() => { settled = true; }, () => { settled = true; });
     await vi.advanceTimersByTimeAsync(0);
     // QA seq34 was committed before completion, which preceded seq37 by 66ms.
     // No task-start or assistant delivery was observed by this subscriber.

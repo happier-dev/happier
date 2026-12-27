@@ -6316,7 +6316,7 @@ describe('createCliActionDeps session lifecycle bindings', () => {
     expect(missing).not.toHaveProperty('failureCause');
   });
 
-  it('refuses retained attached Run reads with the wrong signed Machine or installation', async () => {
+  it('refuses retained attached Run reads without verified Machine admission', async () => {
     resolveSession(false);
     const { ExternalActionExecutionAuthorizationV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
     const { EXECUTION_RUN_GET_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/actionIds');
@@ -6340,7 +6340,7 @@ describe('createCliActionDeps session lifecycle bindings', () => {
       await expect(deps.executionRunGet?.('session-1', { runId: 'run-fixture' }, { runtimeAccountContext: {
         surface: 'cli', authority: 'present_user', actionRequestId: 'run-observation',
         externalActionExecutionAuthorization: authorization, externalActionTarget: target,
-      } })).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_target_unavailable' });
+      } })).resolves.toMatchObject({ ok: false, code: 'permission_denied' });
     }
   });
 
@@ -6373,13 +6373,15 @@ describe('createCliActionDeps session lifecycle bindings', () => {
         machineId: 'machine-source', installationId: 'installation-source', target, requestEnvelopeDigest: 'a'.repeat(43),
       } });
       const opts = { runtimeAccountContext: { surface: 'cli', authority: 'present_user', actionRequestId: 'run-observation',
-        externalActionExecutionAuthorization: authorization, externalActionTarget: target } } as const;
+        externalActionExecutionAuthorization: authorization, externalActionTarget: target,
+        ...(active ? {} : { verifiedExternalActionRequester: { authorization, isCurrent: async () => true } }),
+      } } as const;
       return actionId === 'execution.run.get' ? await deps.executionRunGet?.('session-1', { runId: lookupId }, opts)
         : await deps.executionRunWait?.('session-1', { runId: lookupId }, opts);
     };
 
     const missing = await read('other-requester', 'run-missing');
-    expect(missing).toMatchObject({ ok: false, [active ? 'code' : 'errorCode']: 'execution_run_not_found' });
+    expect(missing).toMatchObject({ ok: false, code: 'execution_run_not_found' });
     expect(await read('other-requester', runId)).toEqual(missing);
     expect(await read('run-requester', runId)).toMatchObject({ ok: true,
       [actionId === 'execution.run.get' ? 'data' : 'result']: { run: { runId, status: 'succeeded' } } });
