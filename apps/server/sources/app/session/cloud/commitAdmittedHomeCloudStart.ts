@@ -29,7 +29,7 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
     encryptionPolicy: Pick<Parameters<typeof createHomeCloudSessionBirth>[0]['birth'], 'storagePolicy' | 'defaultAccountMode'>;
     accountEncryptionMode: Parameters<typeof createHomeCloudSessionBirth>[0]['birth']['accountEncryptionMode'];
     /** The requester's saved Settings; null when Home can't read them. */
-    accountSettings: unknown;
+    accountSettings: Readonly<Record<string, unknown>> | null;
     signal: AbortSignal;
     reportCleanupFailure(error: unknown): void;
 }>) {
@@ -61,6 +61,7 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
         const birth = await createHomeCloudSessionBirth({
             homeId, input, authentication: requester.authentication,
             descriptor: source.descriptor, providerSessionId: prepared?.providerSessionId,
+            accountSettings: params.accountSettings ?? undefined,
             birth: {
                 ...encryptionPolicy,
                 accountId: requester.accountId, tag: identity.sessionCreationTag, accountEncryptionMode: params.accountEncryptionMode,

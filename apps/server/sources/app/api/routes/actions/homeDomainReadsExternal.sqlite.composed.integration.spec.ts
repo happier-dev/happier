@@ -73,6 +73,7 @@ import { registerGitHubAppCloneSourcesRoute } from '@/app/integrations/github/gi
 import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
 import { registerHomePlanEditorRoutes } from '@/app/plans/registerHomePlanEditorRoutes';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { readAdmittedHomeCloudOwnerMetadata } from '@/app/session/cloud/homeCloudOwnerMetadata';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { setSessionManager } from '@/app/session/follow/sessionManagerService';
 import { createHomeCloudSessionBirth } from '@/app/session/cloud/createHomeCloudSessionBirth';
@@ -1202,6 +1203,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'asks for consent before Cursor uses a key after its owner turns encryption on', branch: 'encryption_turned_on' },
         { name: 'leaves Cursor Turn uncancelled on 202', branch: 'cancel' },
         { name: 'starts Cursor via normal Home startup', branch: 'startup' },
+        { name: 'uses the saved Memory preference when starting a Cloud Session', branch: 'saved_memory' },
         { name: 'publishes a typed Cursor refusal on the admitted Pending input', branch: 'refusal' },
         { name: 'dispatches the next Home input after Cursor loses a send receipt', branch: 'unknown' },
         { name: 'goes on with a new message after Cursor loses the first receipt and its publisher closes', branch: 'lost_first' },
@@ -1238,6 +1240,13 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const startHeaders = await credential(owner.id);
         const reopenHeaders = await credential(requester.id);
         const outsiderHeaders = await credential(outsider.id);
+        if (branch === 'saved_memory') {
+            await db.account.update({ where: { id: owner.id }, data: {
+                settings: storePlainAccountSettingsDbValue({
+                    accountId: owner.id, content: { t: 'plain', v: { memoryUseInNewSessions: true } },
+                }),
+            } });
+        }
         const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'selected-cursor-account' };
         const resourceId = randomUUID();
         const vendorAgentId = 'bc-00000000-0000-0000-0000-000000000001';
@@ -1476,6 +1485,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
             } });
             const start = SessionSpawnNewHomeActionSuccessV1Schema.parse(started.json().execution.result);
             const { sessionId } = start;
+            if (branch === 'saved_memory' || branch === 'filed') {
+                const { ownerEnvelope } = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id });
+                expect(ownerEnvelope.v).toMatchObject({ work: { memoryEnabled: branch === 'saved_memory' } });
+                if (branch === 'saved_memory') return;
+            }
             if (branch === 'refusal') {
                 expect(start.initialInput?.status).toBe('accepted');
                 await vi.waitFor(async () => {
