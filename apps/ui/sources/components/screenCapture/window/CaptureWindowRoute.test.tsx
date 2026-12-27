@@ -378,6 +378,64 @@ describe('Capture permission route', () => {
         expect(discarded).toEqual(['partial', 'partial']);
     });
 
+    it.each(['Close', 'Escape'] as const)('keeps the recording when %s leaves a refused Pause', async way => {
+        browser = new JSDOM('<!doctype html><body></body>', { url: 'http://capture.test' });
+        vi.stubGlobal('window', browser.window);
+        vi.stubGlobal('document', browser.window.document);
+        const actions: string[] = [];
+        let hides = 0;
+        let refuse = true;
+        let ready: () => void = () => {};
+        let announced = new Promise<void>(resolve => { ready = resolve; });
+        const snapshot: NativeCaptureSnapshot = { status: 'recording', operationRef: 1, origin: null, recording: { phase: 'recording',
+            timing: { durationMs: 1000, activeSinceMs: Date.now() }, sourceRef: 'kept', result: null, error: null } };
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string, args?: Record<string, unknown>) => {
+            if (command === 'desktop_capture_window_ready') {
+                if (args?.phase === 'paint') return true;
+                if (args?.phase === 'wake') events.listeners.get('desktopCapture://window')?.({ payload: 'start' });
+                else { events.listeners.get('desktopCapture://state')?.({ payload: snapshot }); ready(); }
+                return true;
+            }
+            if (command === 'desktop_capture_display_facts') return [{ displayId: 1,
+                frame: { x: 0, y: 0, width: 1440, height: 900 }, scale: 1, desktopScale: 1,
+                storageKey: null, localizedName: null, safeAreaTop: 0, physicalNotchSize: null }];
+            if (command === 'desktop_capture_window_present') return null;
+            if (command === 'desktop_capture_window_hide') { hides++; events.listeners.get('desktopCapture://window')?.({ payload: 'hidden' }); return; }
+            if (command === 'desktop_window_emit_action') {
+                const request = args?.payload as DesktopWindowActionRequest;
+                actions.push(request.actionIdentifier);
+                events.listeners.get('desktopWindow://action-result')?.({ payload: { ...request, phase: 'settled',
+                    ...(refuse && request.actionIdentifier === 'screenCapture.recording.pause'
+                        ? { ok: false, errorCode: 'native_failure' } : { ok: true, result: snapshot.recording }) } });
+                return;
+            }
+            throw new Error(`Unexpected recording boundary: ${command}`);
+        } });
+        const screen = await renderScreen(<CaptureWindowRoute />);
+        await act(async () => { await announced; });
+        await act(async () => { screen.findByType(RecordingControlWindow).props.onPause(); });
+        await settled(() => screen.findAllByType(CaptureWindowStates).length).toBe(1);
+        if (way === 'Close') await act(async () => { screen.findByType(CaptureWindowStates).props.onClose(); });
+        else await act(async () => { document.dispatchEvent(new browser!.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+        await settled(() => hides).toBe(1);
+        expect(actions).toEqual(['screenCapture.recording.pause']);
+
+        announced = new Promise<void>(resolve => { ready = resolve; });
+        refuse = false;
+        await act(async () => { events.listeners.get('desktopCapture://window')?.({ payload: 'start' }); await announced; });
+        expect(screen.findAllByType(CaptureWindowStates)).toHaveLength(0);
+        expect(screen.findByType(RecordingControlWindow).props).toMatchObject({ discarded: false, snapshot: { sourceRef: 'kept' } });
+        await act(async () => { screen.findByType(RecordingControlWindow).props.onPause(); });
+        expect(actions).toEqual(['screenCapture.recording.pause', 'screenCapture.recording.pause']);
+        expect(screen.findAllByType(CaptureWindowStates)).toHaveLength(0);
+
+        // Only the person's own Discard removes it, after its Undo time.
+        await act(async () => { screen.findByType(RecordingControlWindow).props.onDiscard(); });
+        expect(actions).not.toContain('screenCapture.discard');
+        await act(async () => { await vi.advanceTimersByTimeAsync(motionTokens.undoHoldMs); });
+        await settled(() => actions.at(-1)).toBe('screenCapture.discard');
+    });
+
     it('disables delivery with the projected image-input refusal for a pinned target', async () => {
         const reason = 'This Agent cannot receive images';
         const onSend = vi.fn();

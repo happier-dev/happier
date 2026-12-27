@@ -19,7 +19,10 @@ export type CaptureWindowActionState =
 
 /** Thin window-side controls: no Sync, attachment store or draft writer is loaded here. */
 export function useCaptureWindowActions(signal?: AbortSignal) {
-    const [state, setState] = React.useState<CaptureWindowActionState>({ status: 'idle' });
+    // A result belongs to the presentation that asked for it; a reopened window starts with working controls.
+    const [settled, setSettled] = React.useState<Readonly<{ signal?: AbortSignal; state: CaptureWindowActionState }> | null>(null);
+    const state: CaptureWindowActionState = settled && settled.signal === signal ? settled.state : { status: 'idle' };
+    const setState = (next: CaptureWindowActionState) => setSettled({ signal, state: next });
     const failedOperation = React.useRef<FailedOperation | null>(null);
     const run = async (
         action: DeliveryOperation,
