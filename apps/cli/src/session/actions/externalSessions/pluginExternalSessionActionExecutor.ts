@@ -321,7 +321,8 @@ export async function executePluginExternalSessionAction(args: Readonly<
         source: linked.session.source,
       }
     : semantic;
-  const rpcMethod = getActionSpec(args.actionId).bindings?.rpcMethod;
+  const spec = getActionSpec(args.actionId);
+  const rpcMethod = spec.bindings?.rpcMethod;
   if (!rpcMethod) {
     return {
       ok: false,
@@ -330,15 +331,23 @@ export async function executePluginExternalSessionAction(args: Readonly<
     };
   }
   try {
+    const response = await callMachineRpc({
+      credentials: args.credentials,
+      machineId: linked.session.machineId,
+      method: rpcMethod,
+      request: transportInput,
+      ...(args.signal ? { signal: args.signal } : {}),
+    });
+    const projectOutput = spec.surfaceBindings?.plugin?.projectOutput;
     return {
       ok: true,
-      result: await callMachineRpc({
-        credentials: args.credentials,
-        machineId: linked.session.machineId,
-        method: rpcMethod,
-        request: transportInput,
+      result: projectOutput ? await projectOutput(response, {
+        actionId: args.actionId,
+        surface: 'plugin',
+        caller: { kind: 'plugin', pluginId: args.pluginId },
+        input: args.input,
         ...(args.signal ? { signal: args.signal } : {}),
-      }),
+      }) : response,
     };
   } catch (error) {
     const code = error && typeof error === 'object'

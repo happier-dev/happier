@@ -6,6 +6,8 @@ import { dirname, join } from 'node:path';
 import axios from 'axios';
 
 import {
+  ActionsSettingsV1Schema,
+  createActionExecutor,
   ExternalSessionOperationRecordV1Schema,
   projectExternalSessionOperationProgressV1,
   resolveExternalSessionOperationTimelineV1,
@@ -17,6 +19,9 @@ import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSess
 import { deriveExternalSessionPluginOperationDurableKey } from '@/session/external/pluginOperationDurableKey';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { authenticateOwnedExternalSessionRecord } from '@/api/session/external/takeover/loadLinkedExternalSession';
+import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
+import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
 const mocks = vi.hoisted(() => ({
   fetchSessionById: vi.fn(),
@@ -265,7 +270,64 @@ function storedOperationPath(activeServerDir: string, operationId: string): stri
   );
 }
 
+function installedPluginActions(signal = new AbortController().signal) {
+  const pluginId = 'author.example';
+  return createPluginInvocationActionsService({
+    seed: {
+      plugin: { id: pluginId, version: '1.0.0' },
+      occurrenceId: 'external-session-action',
+      surface: 'ui',
+      sourceCustody: { kind: 'development', registeredRootId: 'external-session-action' },
+      resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
+      signal,
+      isOccurrenceCurrent: () => true,
+    },
+    actionExecutor: createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      externalSessionAction: (args) => executePluginExternalSessionAction({ ...args, credentials }),
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({
+        v: 1,
+        approvalWaivedSurfaces: { 'sessions.external.status.get': ['plugin'], 'sessions.external.operation.cancel': ['plugin'] },
+      }),
+    }),
+    invokeContributedAction: async () => { throw new Error('Unexpected contributed Action'); },
+  });
+}
+
 describe('plugin External Session action executor', () => {
+  it('returns the public status from a full Machine reply through the plugin Actions service', async () => {
+    const status = {
+      ok: true,
+      machineOnline: true,
+      runnerActive: false,
+      activity: 'idle',
+      canTakeOverDirect: true,
+      canTakeOverPersist: true,
+      canForceStop: false,
+      lastKnownActivityAtMs: 1200,
+    } as const;
+    mocks.callMachineRpc.mockResolvedValueOnce({ ...status, trustedPid: 1234, externalAgent: null });
+
+    await expect(installedPluginActions().execute('sessions.external.status.get', { sessionId: 'session-1' }))
+      .resolves.toEqual(status);
+  });
+
+  it('returns public cancellation progress through the plugin Actions service after one Machine call', async () => {
+    const record = terminalOperationRecord({ status: 'cancelled' });
+    mocks.callMachineRpc.mockResolvedValueOnce({ ok: true, progress: projectExternalSessionOperationProgressV1(record) });
+    const input = { sessionId: 'session-1', operationId: record.operationId, revision: record.revision - 1 };
+
+    await expect.soft(installedPluginActions().execute('sessions.external.operation.cancel', input)).resolves.toEqual({
+      ok: true,
+      operation: { ...input, revision: record.revision },
+      presentation: expect.objectContaining({ operationId: record.operationId, revision: record.revision, status: 'cancelled' }),
+    });
+    expect(mocks.callMachineRpc).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      method: 'daemon.externalSessions.operation.cancel',
+      request: input,
+    }));
+  });
+
   it('resolves private linked authority and invokes the existing RPC owner', async () => {
     mocks.callMachineRpc.mockResolvedValue({ ok: true, machineOnline: true });
     const signal = new AbortController().signal;
