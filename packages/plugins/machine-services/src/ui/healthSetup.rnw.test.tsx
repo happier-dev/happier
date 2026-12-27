@@ -50,6 +50,11 @@ async function mount(launchInput: JsonValue, handlers: Parameters<typeof createP
         ...handlers,
         // The readonly Configure transport is independent of finite probes and diagnostics.
         executeAction: async request => {
+          if (request.action === 'action.options.resolve') {
+            expect(request.input).toEqual({ optionsSourceId: 'notifications.channels.available' });
+            return { actionId: null, fieldPath: null, optionsSourceId: 'notifications.channels.available',
+              options: [{ value: 'happier.outbound-notify/ntfy', label: 'ntfy' }] };
+          }
           if (typeof request.action === 'object' && request.action.localId === 'health/setup') {
             if (preview) return preview(request);
             const { mode, ...sourceConfig } = request.input as Record<string, JsonValue>;
@@ -415,6 +420,29 @@ it('tests only the unchanged saved alert through the host Action control and sho
   await expect(page.getByText('Test sent')).resolves.toBeDefined();
   await act(async () => { await page.press(await page.getByRole('radio', { name: 'Recovery only' })); });
   await vi.waitFor(() => expect(control?.presentation.disabled).toBe(true));
+});
+
+it('names an added channel and says where its details are, and that it is not set up when its Test finds none', async () => {
+  type ControlHandler = NonNullable<NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['actionControl']>;
+  let publish: Parameters<ControlHandler>[0]['publish'] | undefined;
+  const channel = { channelId: 'happier.outbound-notify/ntfy' };
+  const input = { v: 1, subject, alerts: { channels: [channel], phases: ['open', 'recovered'] } };
+  const { page } = await mount({ initialInput: input }, {
+    actionControl: ({ request, publish: answer }) => {
+      if (request.kind === 'bind') { publish = answer; return { dispose() {} }; }
+      if (request.kind !== 'update' && request.preparation) answer({ kind: 'settled', requestId: request.requestId, execution: { ok: true,
+        result: { status: 'unavailable', controllerMachineId: subject.machineId, channelId: channel.channelId,
+          reason: 'notification_configuration_missing' } } });
+    },
+  }, async () => ({ mode: 'preview', sourceConfig: input, testContext: { serverId: 'home', machineId: subject.machineId,
+    sourceInstanceId: createHealthCheckSourceInstanceIdV1(subject), expectedSourceRevision: '7' } }));
+  await vi.waitFor(async () => expect(await page.getByText('ntfy')).toBeDefined());
+  expect(document.body.textContent).not.toContain(channel.channelId);
+  await expect(page.getByText('Where it sends is set in Settings > Plugins.')).resolves.toBeDefined();
+  await vi.waitFor(() => expect(publish).toBeDefined());
+  await act(async () => { publish!({ kind: 'prepare', requestId: 'person-test-gesture' }); });
+  await vi.waitFor(async () => expect(await page.getByText('Not set up yet. Set it up in Settings > Plugins.')).toBeDefined());
+  expect(document.body.textContent).not.toContain('notification_configuration_missing');
 });
 
 it('keeps Test unavailable when alert choices change before saved preparation completes', async () => {

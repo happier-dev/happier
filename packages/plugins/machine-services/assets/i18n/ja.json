@@ -84,6 +84,8 @@
   "machineServices.healthSetup.alerts.testPaused": "テストは一時停止中です",
   "machineServices.healthSetup.alerts.testOff": "アラートはオフです",
   "machineServices.healthSetup.alerts.testUnavailable": "アラートのテストは利用できません。",
+  "machineServices.healthSetup.alerts.testNotSetUp": "まだ設定されていません。「設定 > プラグイン」で設定してください。",
+  "machineServices.healthSetup.alerts.setInPlugins": "送信先は「設定 > プラグイン」で設定します。",
   "machineServices.healthSetup.alerts.changeDestination": "送信先を変更",
   "machineServices.healthSetup.alerts.removeDestination": "送信先を削除",
   "machineServices.healthSetup.alerts.addDestination": "送信先を追加",

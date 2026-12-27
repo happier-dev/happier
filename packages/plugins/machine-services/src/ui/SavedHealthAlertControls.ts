@@ -1,5 +1,5 @@
-import { createElement as h, useState, type ReactElement } from 'react';
-import type { HealthCheckSetupInputV1, HealthCheckSetupPreviewResultV1 } from '@happier-dev/plugin-sdk';
+import { createElement as h, useEffect, useState, type ReactElement } from 'react';
+import { parseQualifiedPluginContributionKey, type HealthCheckSetupInputV1, type HealthCheckSetupPreviewResultV1 } from '@happier-dev/plugin-sdk';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID, SAVED_HEALTH_ALERT_TEST_ACTION_ID,
     SavedHealthAlertTestResultSchema } from '@happier-dev/plugin-sdk/actions';
 import { Action, Button, Field, SelectionTiles, Stack, Text, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
@@ -25,6 +25,18 @@ export function SavedHealthAlertControls(props: Readonly<{
     if (prepared.context !== props.testContext) setPrepared({ context: props.testContext, alerts: props.alerts });
     const preparedAlerts = prepared.alerts;
     const alerts = props.alerts;
+    // A saved choice holds only the channel's id; the Account's channel list names it.
+    const [names, setNames] = useState<ReadonlyMap<string, string> | null>(null);
+    const hasChannels = Boolean(alerts?.channels.length);
+    useEffect(() => {
+        if (!hasChannels) return;
+        const controller = new AbortController();
+        void host.executeAction('action.options.resolve', { optionsSourceId: 'notifications.channels.available' }, { signal: controller.signal })
+            .then(({ options }) => new Map(options.flatMap(({ value, label }) => typeof value === 'string' ? [[value, label] as const] : [])),
+                () => new Map<string, string>())
+            .then(read => { if (!controller.signal.aborted) setNames(read); });
+        return () => controller.abort();
+    }, [host, hasChannels]);
     return h(Field, {
         label: t('machineServices.healthSetup.alerts', 'Alerts'),
     }, h(Stack, {},
@@ -32,7 +44,10 @@ export function SavedHealthAlertControls(props: Readonly<{
                 ? t('machineServices.healthSetup.alerts.off', 'Off')
                 : t('machineServices.healthSetup.alerts.saved', 'Saved destinations are kept when you add a check.') }) : null,
         ...(alerts?.channels.map((channel, index) => h(Stack, { key: `${channel.channelId}:${index}` },
-            h(Text, { value: channel.channelId }),
+            h(Text, { value: names === null ? '…' : names.get(channel.channelId) ?? channel.channelId }),
+            // An app without a recipient to choose sends where its own settings say.
+            channel.destination === undefined && parseQualifiedPluginContributionKey(channel.channelId) !== null
+                ? h(Text, { tone: 'secondary', value: t('machineServices.healthSetup.alerts.setInPlugins', 'Where it sends is set in Settings > Plugins.') }) : null,
             props.testContext ? h(Action.Control, {
                 action: SAVED_HEALTH_ALERT_TEST_ACTION_ID,
                 title: t('machineServices.healthSetup.alerts.test', 'Test'),
@@ -54,7 +69,8 @@ export function SavedHealthAlertControls(props: Readonly<{
                             const message = result.status === 'sent' ? t('machineServices.healthSetup.alerts.testSent', 'Test sent')
                                 : result.status === 'paused' ? t('machineServices.healthSetup.alerts.testPaused', 'Test paused')
                                     : result.status === 'off' ? t('machineServices.healthSetup.alerts.testOff', 'Alerts are off')
-                                        : result.reason;
+                                        : result.reason === 'notification_configuration_missing'
+                                            ? t('machineServices.healthSetup.alerts.testNotSetUp', 'Not set up yet. Set it up in Settings > Plugins.') : result.reason;
                             setTestResult({ channel, message });
                         } catch { setTestResult({ channel,
                             message: t('machineServices.healthSetup.alerts.testUnavailable', 'Test result is unavailable.') }); }

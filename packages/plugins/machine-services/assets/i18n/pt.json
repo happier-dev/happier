@@ -84,6 +84,8 @@
   "machineServices.healthSetup.alerts.testPaused": "Teste em pausa",
   "machineServices.healthSetup.alerts.testOff": "Os alertas estão desativados",
   "machineServices.healthSetup.alerts.testUnavailable": "O teste de alerta não está disponível.",
+  "machineServices.healthSetup.alerts.testNotSetUp": "Ainda não está configurado. Configura-o em Configurações > Plugins.",
+  "machineServices.healthSetup.alerts.setInPlugins": "O destino é definido em Configurações > Plugins.",
   "machineServices.healthSetup.alerts.changeDestination": "Alterar destino",
   "machineServices.healthSetup.alerts.removeDestination": "Remover destino",
   "machineServices.healthSetup.alerts.addDestination": "Adicionar destino",

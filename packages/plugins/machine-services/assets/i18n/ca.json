@@ -84,6 +84,8 @@
   "machineServices.healthSetup.alerts.testPaused": "Prova en pausa",
   "machineServices.healthSetup.alerts.testOff": "Les alertes estan desactivades",
   "machineServices.healthSetup.alerts.testUnavailable": "La prova d’alerta no està disponible.",
+  "machineServices.healthSetup.alerts.testNotSetUp": "Encara no està configurat. Configura’l a Configuració > Connectors.",
+  "machineServices.healthSetup.alerts.setInPlugins": "La destinació es defineix a Configuració > Connectors.",
   "machineServices.healthSetup.alerts.changeDestination": "Canvia la destinació",
   "machineServices.healthSetup.alerts.removeDestination": "Elimina la destinació",
   "machineServices.healthSetup.alerts.addDestination": "Afegeix una destinació",

@@ -11,6 +11,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ScheduleRows } from '@/components/workflows/triggers/TriggerPopover';
+import { useNotifyMeChannelOptions } from '@/components/workflows/triggers/useTriggerThenOptions';
 import { buildTriggerDefinition, createDefaultWhen, readScheduleWhen } from '@/components/workflows/triggers/sessionTriggerForm';
 import { usePluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
@@ -109,6 +110,10 @@ export function DeploymentDefaultsEditorSections(props: Readonly<{
     } catch { setAlertUnavailable(true); }
     finally { setSelectingAlert(false); }
   };
+  // A chosen channel reads by its name; only the Account's channel list knows it.
+  const channelOptions = useNotifyMeChannelOptions(Boolean(preferences.alertChannels?.length), accountLifetime).result;
+  const channelName = (channelId: string) => (channelOptions?.kind === 'ready'
+    ? channelOptions.options.find(option => option.value === channelId)?.label : undefined) ?? channelId;
   const destinations = Object.values(projection.pluginUiProjection?.backupDestinationsById ?? {});
   const destinationId = preferences.backupDestination === undefined ? 'inherit'
     : preferences.backupDestination === null ? 'off' : buildQualifiedPluginContributionKey(preferences.backupDestination);
@@ -208,10 +213,10 @@ export function DeploymentDefaultsEditorSections(props: Readonly<{
           }} />} />
       {preferences.alertChannels?.map((channel, index) => <Item
         key={`${channel.channelId}:${index}`} testID={`deployment-defaults.alertChannels.${index}`}
-        title={channel.channelId} disabled={props.disabled || selectingAlert}
+        title={channelName(channel.channelId)} disabled={props.disabled || selectingAlert}
         onPress={() => selectAlert(index)} rightElementOutsidePressable
         rightElement={<IconButton testID={`deployment-defaults.alertChannels.remove.${index}`}
-          iconName="trash" accessibilityLabel={`${t('common.remove')}: ${channel.channelId}`}
+          iconName="trash" accessibilityLabel={`${t('common.remove')}: ${channelName(channel.channelId)}`}
           variant="plain" disabled={props.disabled || selectingAlert}
           onPress={() => change('alertChannels', preferences.alertChannels?.filter((_, position) => position !== index))} />} />)}
       {preferences.alertChannels?.length ? <Item testID="deployment-defaults.alertChannels.add"

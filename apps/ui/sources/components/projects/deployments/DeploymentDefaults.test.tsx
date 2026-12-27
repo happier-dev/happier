@@ -126,10 +126,13 @@ describe('deployment defaults pages', () => {
             await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledTimes(priorPresentations + 1));
             // The platform modal boundary carries the real owner form.
             const readPresentedForm = () => vi.mocked(Modal.show).mock.calls.at(-1)![0].props!.form as Parameters<typeof presentActionInputForm>[0]['form'];
-            await act(async () => { const form = readPresentedForm(); form.replaceInput({ channelId: 'health-push' }); await form.submit(); });
+            await act(async () => { const form = readPresentedForm(); form.replaceInput({ channelId: 'builtin:expo_push' }); await form.submit(); });
             await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledTimes(priorPresentations + 2));
-            await act(async () => { const form = readPresentedForm(); form.replaceInput({ channel: { channelId: 'health-push' } }); await form.submit(); });
-            await vi.waitFor(() => expect(account.persistedSettings.deploymentDefaultsV1.alertChannels).toEqual([{ channelId: 'health-push' }]));
+            await act(async () => { const form = readPresentedForm(); form.replaceInput({ channel: { channelId: 'builtin:expo_push' } }); await form.submit(); });
+            await vi.waitFor(() => expect(account.persistedSettings.deploymentDefaultsV1.alertChannels).toEqual([{ channelId: 'builtin:expo_push' }]));
+            // A chosen channel reads by its name, never by its id.
+            await vi.waitFor(() => expect(screen.findAllByType(Item).find(row => row.props.testID === 'deployment-defaults.alertChannels.0')!.props.title)
+                .toBe(t('settingsNotifications.push.title')));
             const addAlert = () => screen.findAllByType(Item).find(row => row.props.testID === 'deployment-defaults.alertChannels.add');
             expect(addAlert()).toBeDefined();
             await act(async () => { void addAlert()!.props.onPress(); });
@@ -138,7 +141,7 @@ describe('deployment defaults pages', () => {
                 endpoint: { kind: 'shared', audience: 'shared', id: 'slack:T1:channel:C1' } } };
             await act(async () => { const form = readPresentedForm(); form.replaceInput({ channel: secondChannel }); await form.submit(); });
             await vi.waitFor(() => expect(account.persistedSettings.deploymentDefaultsV1.alertChannels)
-                .toEqual([{ channelId: 'health-push' }, secondChannel]));
+                .toEqual([{ channelId: 'builtin:expo_push' }, secondChannel]));
             const removeAlert = screen.findAllByType(IconButton).find(row => row.props.testID === 'deployment-defaults.alertChannels.remove.0');
             expect(removeAlert).toBeDefined();
             await act(async () => { removeAlert!.props.onPress(); });

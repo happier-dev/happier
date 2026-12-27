@@ -84,6 +84,8 @@
   "machineServices.healthSetup.alerts.testPaused": "Тест приостановлен",
   "machineServices.healthSetup.alerts.testOff": "Оповещения выключены",
   "machineServices.healthSetup.alerts.testUnavailable": "Тестовое оповещение недоступно.",
+  "machineServices.healthSetup.alerts.testNotSetUp": "Ещё не настроено. Настройте в разделе «Настройки > Плагины».",
+  "machineServices.healthSetup.alerts.setInPlugins": "Куда отправлять, задаётся в разделе «Настройки > Плагины».",
   "machineServices.healthSetup.alerts.changeDestination": "Изменить получателя",
   "machineServices.healthSetup.alerts.removeDestination": "Удалить получателя",
   "machineServices.healthSetup.alerts.addDestination": "Добавить получателя",

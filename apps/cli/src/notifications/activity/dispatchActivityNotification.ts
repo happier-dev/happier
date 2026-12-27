@@ -367,13 +367,15 @@ export async function dispatchSavedHealthAlertTestAsync(params: Omit<Parameters<
   }>): Promise<Readonly<{ status: 'sent' | 'paused' } | { status: 'unavailable'; reason: string }>> {
   const { channel, ...runtime } = params;
   let quietHours = false;
+  let notReached: string | undefined;
   const result = await dispatchActivityNotificationAsync({ ...runtime,
     channels: [channel.channelId], channelDestinations: [channel],
     event: { topic: 'notify_me', title: 'Health alert test', message: 'Your saved health alert destination is working.' },
     onChannelSuppressed: (_channelId, reason) => { if (reason === 'quiet_hours') quietHours = true; },
+    onChannelNotReached: (_channelId, reason) => { notReached = reason; },
   });
   return result.deliveredChannels > 0 ? { status: 'sent' } : quietHours ? { status: 'paused' }
-    : { status: 'unavailable', reason: 'notification_delivery_unavailable' };
+    : { status: 'unavailable', reason: notReached ?? 'notification_delivery_unavailable' };
 }
 
 async function dispatchActivityNotification(params: Readonly<{

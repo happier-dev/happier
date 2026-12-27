@@ -84,6 +84,8 @@
   "machineServices.healthSetup.alerts.testPaused": "測試已暫停",
   "machineServices.healthSetup.alerts.testOff": "警報已關閉",
   "machineServices.healthSetup.alerts.testUnavailable": "警報測試無法使用。",
+  "machineServices.healthSetup.alerts.testNotSetUp": "尚未設定。請在「設定 > 外掛程式」中設定。",
+  "machineServices.healthSetup.alerts.setInPlugins": "傳送位置在「設定 > 外掛程式」中設定。",
   "machineServices.healthSetup.alerts.changeDestination": "變更接收目標",
   "machineServices.healthSetup.alerts.removeDestination": "移除接收目標",
   "machineServices.healthSetup.alerts.addDestination": "新增接收目標",

@@ -84,6 +84,8 @@
   "machineServices.healthSetup.alerts.testPaused": "Test pausiert",
   "machineServices.healthSetup.alerts.testOff": "Warnmeldungen sind ausgeschaltet",
   "machineServices.healthSetup.alerts.testUnavailable": "Der Warnmeldungstest ist nicht verfügbar.",
+  "machineServices.healthSetup.alerts.testNotSetUp": "Noch nicht eingerichtet. Richte es unter Einstellungen > Plugins ein.",
+  "machineServices.healthSetup.alerts.setInPlugins": "Wohin gesendet wird, legst du unter Einstellungen > Plugins fest.",
   "machineServices.healthSetup.alerts.changeDestination": "Ziel ändern",
   "machineServices.healthSetup.alerts.removeDestination": "Ziel entfernen",
   "machineServices.healthSetup.alerts.addDestination": "Ziel hinzufügen",
