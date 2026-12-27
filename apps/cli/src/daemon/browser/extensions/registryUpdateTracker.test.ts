@@ -146,6 +146,59 @@ describe('browser extension updates through the registry tracker', () => {
     }
   });
 
+  it('records an unpacked update when the Web Store version list is unreachable', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-extension-metadata-outage-'));
+    const source = join(root, 'source');
+    const manifest = { manifest_version: 3, name: 'Tracker fixture', version: '1.0' };
+    vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', join(root, 'tools'));
+    const metadata = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', metadata);
+    try {
+      await mkdir(source);
+      await writeFile(join(source, 'manifest.json'), JSON.stringify(manifest));
+      const store = createBrowserProfileStore({ storageRootDirectory: root,
+        partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: root }) });
+      const service = createBrowserExtensionService({ profileStore: store });
+      expect(await service.execute('browser.extensions.install', { machineId: 'machine', profileId: 'personal',
+        source: { kind: 'unpacked', directory: source },
+        reviewedPermissions: { version: '1.0', permissions: [], hostPermissions: [] } })).toMatchObject({ status: 'updated' });
+      const installed = await store.listExtensions('personal');
+      if (!installed.ok || !installed.extensions[0]) throw new Error('Expected installed extension');
+      const unpacked = installed.extensions[0];
+      const id = 'a'.repeat(32);
+      const previouslyCurrent = { state: 'current' as const, latest: { kind: 'version' as const, version: '1.0' } };
+      expect(await store.setExtension('personal', { ...unpacked, id, source: { kind: 'webStore', extensionId: id },
+        upstream: previouslyCurrent })).toMatchObject({ ok: true });
+      await writeFile(join(source, 'manifest.json'), JSON.stringify({ ...manifest, version: '2.0' }));
+      const unused = async (): Promise<never> => { throw new Error('Native extension checks do not read registry catalogs'); };
+      const cancellation = new AbortController();
+      const check = createRegistryUpdateCheck({
+        trackers: [createBrowserExtensionRegistryUpdateTracker({ profileStore: store, signal: cancellation.signal })],
+        ctx: { http: { getJson: unused, getText: unused, getBytes: unused } }, readSources: unused,
+      });
+      expect(await check.checkNow({ kind: 'browserExtension' })).toMatchObject({ results: expect.arrayContaining([
+        { kind: 'browserExtension', key: JSON.stringify(['personal', id]), upstream: { state: 'unchecked', reason: { state: 'unreachable' } } },
+        { kind: 'browserExtension', key: JSON.stringify(['personal', unpacked.id]), upstream: { state: 'update_available', latest: { kind: 'version', version: '2.0' } } },
+      ]) });
+      expect(metadata).toHaveBeenCalledWith(expect.stringContaining('last-known-good-versions-with-downloads.json'), expect.anything());
+      expect(await store.listExtensions('personal')).toMatchObject({ ok: true, extensions: expect.arrayContaining([
+        expect.objectContaining({ id, upstream: previouslyCurrent }),
+        expect.objectContaining({ id: unpacked.id, version: '1.0',
+          upstream: { state: 'update_available', latest: { kind: 'version', version: '2.0' } } }),
+      ]) });
+      const cancelled = new DOMException('Request cancelled', 'AbortError');
+      metadata.mockImplementationOnce(async () => {
+        cancellation.abort(cancelled);
+        throw cancelled;
+      });
+      await expect(check.checkNow({ kind: 'browserExtension' })).rejects.toBe(cancelled);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('registers native profile checks in the production CLI composition without fetching Account catalogs', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-extension-composition-'));
     vi.stubEnv('HAPPIER_HOME_DIR', root);

@@ -68,7 +68,11 @@ export function createBrowserExtensionRegistryUpdateTracker(input: Readonly<{
       const extensionsByProfile = new Map(profileEntries);
       let chromeVersionPromise: Promise<string | null> | undefined;
       const getChromeVersion = (): Promise<string | null> => {
-        chromeVersionPromise ??= resolveChromeForTestingVersionForExtension(input.signal);
+        chromeVersionPromise ??= resolveChromeForTestingVersionForExtension(input.signal).catch(error => {
+          input.signal?.throwIfAborted();
+          if (error instanceof Error && error.name === 'AbortError') throw error;
+          return null;
+        });
         return chromeVersionPromise;
       };
       const results = await Promise.all(parsedItems.map(async ({ item, profileId, extensionId }): Promise<readonly [string, RegistryUpstreamCheckV1]> => {
