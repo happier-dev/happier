@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { HappierField } from '@happier-dev/plugin-ui/presentation';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DeploymentTelemetryFunnelStepsV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -18,6 +19,7 @@ import { Modal } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 import { deploymentActionRefusalRemedy, deploymentReadIssue } from '../deploymentPresentation';
@@ -128,6 +130,8 @@ export function ProductFunnelEditor(
   ] as const;
   const { onDelete, onClose, onReload, setChrome, testID } = props;
   const contentUnavailable = failure?.code === 'deployment_content_unavailable';
+  const unknownOutcomeMessage = failure && isActionOutcomeUnknownErrorCodeV1(failure.code)
+    ? resolveActionExecutionFailureMessage({ ok: false, errorCode: failure.code }, t('errors.scmOutcomeUnknown')) : null;
   const reload = failure?.code === 'deployment_conflict' || contentUnavailable ? onReload : undefined;
   const canSave = parsedSteps.success && !saving && !reload;
   const submit = (operation: 'save' | 'delete', write: () => Promise<void>) => {
@@ -206,9 +210,9 @@ export function ProductFunnelEditor(
         <SurfaceStateCard
           kind="error"
           size="line"
-          title={deploymentReadIssue(failure.code) === 'homeUnreachable' ? t('projects.deployments.unavailableTitle')
-            : failure.operation === 'save' ? t('common.saveError') : t('common.requestFailed')}
-          reason={contentUnavailable ? t('projects.deployments.environmentErrorTitle') : deploymentActionRefusalRemedy(failure.code)}
+          title={unknownOutcomeMessage ?? (deploymentReadIssue(failure.code) === 'homeUnreachable' ? t('projects.deployments.unavailableTitle')
+            : failure.operation === 'save' ? t('common.saveError') : t('common.requestFailed'))}
+          reason={unknownOutcomeMessage ? null : contentUnavailable ? t('projects.deployments.environmentErrorTitle') : deploymentActionRefusalRemedy(failure.code)}
           diagnosticCode={failure.code}
           testID={`${testID}.failure`}
           action={reload ? {

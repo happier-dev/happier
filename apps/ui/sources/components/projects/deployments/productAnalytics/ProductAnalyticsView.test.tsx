@@ -2121,6 +2121,38 @@ describe('ProductAnalyticsView', () => {
       now.mockRestore();
     }
   });
+
+  it('shows an unconfirmed funnel save and keeps the editor open for recovery', async () => {
+    let replyLost = true;
+    const { reads, funnels } = productReads({ beforeRead: async (actionId) => {
+      if (actionId === database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1 && replyLost) {
+        replyLost = false;
+        throw new HappyError('outcome_unknown', false, { code: 'outcome_unknown' });
+      }
+    } });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    try {
+      const screen = await renderScreen(productTab(reads));
+      const funnel = 'project-deployments.telemetry.product.funnel';
+      const editor = `${funnel}.editor`;
+      await vi.waitFor(() => expect(screen.findByTestId(`${funnel}.new`)).not.toBeNull());
+      await screen.pressByTestIdAsync(`${funnel}.new`);
+      await vi.waitFor(() => expect(screen.findByTestId(`${editor}.eventName.trial_started`)).not.toBeNull());
+      await screen.pressByTestIdAsync(`${editor}.eventName.trial_started`);
+      await act(async () => screen.changeTextByTestId(`${editor}.name`, 'Trial funnel'));
+      await screen.pressByTestIdAsync(`${editor}.save`);
+      await vi.waitFor(() => expect(textIn(screen.findByTestId(`${editor}.failure`))).toContain(t('errors.scmOutcomeUnknown')));
+      expect(screen.findByTestId(`${editor}.name`)?.props.value).toBe('Trial funnel');
+      expect(funnels().some((entry) => entry.id === 'trial-funnel')).toBe(false);
+      await screen.pressByTestIdAsync(`${editor}.save`);
+      await vi.waitFor(() => expect(screen.findByTestId(`${funnel}.funnels:trial-funnel`)).not.toBeNull());
+      expect(funnels().filter((entry) => entry.id === 'trial-funnel')).toEqual([
+        { id: 'trial-funnel', name: 'Trial funnel', steps: [{ event: '$pageview' }, { event: 'trial_started' }] },
+      ]);
+    } finally {
+      now.mockRestore();
+    }
+  });
 });
 
 describe('clusterProductDeployMarkers', () => {
