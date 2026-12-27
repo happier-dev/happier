@@ -62,8 +62,8 @@ export function mapAiLaunchProfileToListItemV1(
     isBuiltIn: isBuiltInAiLaunchProfileV1(profile),
     ...(profile.description ? { description: profile.description } : {}),
     supportedAgentIds: params.agentIds.filter(agentId => isProfileCompatibleWithAgent(profile, agentId)),
-    requiredSecretEnvVarNames: slim ? [] : getRequiredSecretEnvVarNames(profile),
-    requiredConfigEnvVarNames: slim ? [] : getRequiredConfigEnvVarNames(profile),
+    requiredSecretEnvVarNames: getRequiredSecretEnvVarNames(profile),
+    requiredConfigEnvVarNames: getRequiredConfigEnvVarNames(profile),
     ...(!slim && profile.authMode ? { authMode: profile.authMode } : {}),
     ...(!slim && profile.requiresMachineLoginTargetKey
       ? { requiresMachineLoginTargetKey: profile.requiresMachineLoginTargetKey }

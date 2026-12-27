@@ -183,6 +183,15 @@ describe('profiles (protocol)', () => {
     expect(result.profile.id).toBe('p1');
   });
 
+  it('finds a favorite built-in by name once, and still asks when another Preset has that name', () => {
+    const builtIn = getBuiltInBackendProfile('gemini-api-key')!;
+    const kept = { ...builtIn, environmentVariables: [] };
+    expect(resolveBackendProfile({ query: builtIn.name, customProfiles: [kept] }))
+      .toEqual({ ok: true, profile: kept, resolvedBy: 'name' });
+    expect(resolveBackendProfile({ query: builtIn.name, customProfiles: [kept, { ...kept, id: 'mine', isBuiltIn: false }] }))
+      .toMatchObject({ ok: false, reason: 'ambiguous_name', candidates: [{ id: builtIn.id }, { id: 'mine' }] });
+  });
+
   it('fails with an actionable ambiguity result when multiple names match', () => {
     const customProfiles = [
       {

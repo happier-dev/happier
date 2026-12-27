@@ -17,7 +17,7 @@ export function isProfileSecretEnvironmentValuePresent(value: unknown): value is
   return typeof value === 'string' && value.length > 0;
 }
 
-export function getRequiredSecretEnvVarNames(profile: Pick<AIBackendProfile, 'envVarRequirements'>): string[] {
+export function getRequiredSecretEnvVarNames(profile: Partial<Pick<AIBackendProfile, 'envVarRequirements'>>): string[] {
   const reqs = profile.envVarRequirements ?? [];
   return reqs
     .filter((r) => (r.kind ?? 'secret') === 'secret' && r.required === true)
@@ -25,7 +25,7 @@ export function getRequiredSecretEnvVarNames(profile: Pick<AIBackendProfile, 'en
     .filter((name): name is string => typeof name === 'string' && name.length > 0);
 }
 
-export function getRequiredConfigEnvVarNames(profile: Pick<AIBackendProfile, 'envVarRequirements'>): string[] {
+export function getRequiredConfigEnvVarNames(profile: Partial<Pick<AIBackendProfile, 'envVarRequirements'>>): string[] {
   const reqs = profile.envVarRequirements ?? [];
   return reqs
     .filter((r) => (r.kind ?? 'secret') === 'config' && r.required === true)

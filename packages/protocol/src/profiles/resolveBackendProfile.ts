@@ -50,8 +50,9 @@ export function resolveBackendProfile(params: Readonly<{
     }
   }
 
+  // A favorite built-in is already among the Account's own rows under the same id.
   for (const profile of DEFAULT_BUILT_IN_BACKEND_PROFILES) {
-    if (normalizeName(profile.name) === byNameKey) {
+    if (!customProfiles.some(own => own.id === profile.id) && normalizeName(profile.name) === byNameKey) {
       matchesByName.push(profile);
     }
   }

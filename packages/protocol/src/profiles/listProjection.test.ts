@@ -44,6 +44,21 @@ describe('projectLaunchProfileListV1', () => {
     });
   });
 
+  it('names what a current Preset still needs, and only what it requires', () => {
+    const current = LaunchProfileV2Schema.parse({
+      v: SESSION_PRESET_BODY_VERSION, id: 'work', name: 'Work', createdAt: 1, updatedAt: 1,
+      envVarRequirements: [
+        { name: 'WORK_TOKEN', kind: 'secret', required: true },
+        { name: 'WORK_HOST', kind: 'config', required: true },
+        { name: 'OPTIONAL_TOKEN', kind: 'secret', required: false },
+        { name: 'OPTIONAL_REGION', kind: 'config', required: false },
+      ],
+    });
+    expect(projectLaunchProfileListV1([current], { agentIds: AGENT_IDS }).items[0]).toMatchObject({
+      requiredSecretEnvVarNames: ['WORK_TOKEN'], requiredConfigEnvVarNames: ['WORK_HOST'],
+    });
+  });
+
   it('answers every profile when the caller names no bound', () => {
     // The default cap this replaces sliced silently, so a caller resolving one
     // stored id could not tell a deleted profile from an unsent one. There is
