@@ -1681,7 +1681,8 @@ describe('runHostSessionRuntime', () => {
     expect(received).toEqual([expect.objectContaining({ permissionIntent: expect.objectContaining({ value: 'read-only' }) })]);
   });
 
-  it('rolls back host repository checkpoints through the registered Session Action without an Agent rollback facet', async () => {
+  it.each(['ordinary file', 'ordinary file and submodule'] as const)(
+    'handles a checkpoint rewind of an %s through the registered Session Action', async (changes) => {
     const harness = createHarness();
     const rpc = new RpcHandlerManager({ scopePrefix: harness.session.sessionId, encryptionMode: 'plain' });
     harness.session.rpcHandlerManager = rpc;
@@ -1703,6 +1704,20 @@ describe('runHostSessionRuntime', () => {
       await git('config', 'user.email', 'test@example.com');
       await writeFile(join(root, 'tracked.txt'), 'initial\n');
       await git('add', 'tracked.txt');
+      const submodule = changes === 'ordinary file and submodule';
+      const source = join(root, '.git', 'dependency-source');
+      const dependency = join(root, 'dependency');
+      let nextDependencyHead: string | undefined;
+      if (submodule) {
+        await git('init', source);
+        await git('-C', source, '-c', 'user.name=Happier Test', '-c', 'user.email=test@example.com',
+          'commit', '--allow-empty', '-m', 'initial dependency');
+        await git('-c', 'protocol.file.allow=always', 'submodule', 'add', source, 'dependency');
+        await git('-C', source, '-c', 'user.name=Happier Test', '-c', 'user.email=test@example.com',
+          'commit', '--allow-empty', '-m', 'updated dependency');
+        nextDependencyHead = await git('-C', source, 'rev-parse', 'HEAD');
+        await git('-C', dependency, '-c', 'protocol.file.allow=always', 'fetch', 'origin');
+      }
       await git('commit', '-m', 'initial');
       const repoRoot = await git('rev-parse', '--show-toplevel');
       await harness.session.updateMetadata((metadata: Metadata) => ({ ...metadata, path: repoRoot }));
@@ -1715,6 +1730,7 @@ describe('runHostSessionRuntime', () => {
         await params.checkpointLifecycle?.onBeforePromptDispatch?.({ messageId: 'message-1' });
         await params.checkpointLifecycle?.onTurnStarted?.({ messageId: 'message-1', turnId: 'turn-1' });
         await writeFile(join(root, 'tracked.txt'), 'agent change\n');
+        if (nextDependencyHead) await git('-C', dependency, 'checkout', '--detach', nextDependencyHead);
         await params.checkpointLifecycle?.onTurnFinal?.({ messageId: 'message-1', turnId: 'turn-1', status: 'completed' });
         const refs = buildRepositoryCheckpointRefs({ scopeId: `${harness.session.sessionId}:${repoRoot}`, turnId: 'turn-1' });
         const request = {
@@ -1753,9 +1769,19 @@ describe('runHostSessionRuntime', () => {
         expect(executed, JSON.stringify(executed)).toMatchObject({ ok: true });
         if (!executed.ok) throw new Error('Checkpoint Action failed');
         const result = CheckpointCodeRollbackResultSchema.parse(executed.result);
-        expect(result).toMatchObject({ status: 'applied', changedPaths: ['tracked.txt'], diagnostics: [] });
+        if (submodule) {
+          expect(await git('rev-parse', `${refs.turnFinal?.ref}:dependency`)).toBe(nextDependencyHead);
+          expect(await git('-C', dependency, 'rev-parse', 'HEAD')).toBe(nextDependencyHead);
+          expect(await readFile(join(root, 'tracked.txt'), 'utf8')).toBe('agent change\n');
+          expect(result).toMatchObject({
+            status: 'unavailable', changedPaths: [], skippedPaths: ['dependency', 'tracked.txt'],
+            receipts: expect.arrayContaining(['checkpoint.rollback_aborted']),
+          });
+        } else {
+          expect(result).toMatchObject({ status: 'applied', changedPaths: ['tracked.txt'], diagnostics: [] });
+          expect(await readFile(join(root, 'tracked.txt'), 'utf8')).toBe('initial\n');
+        }
         expect(result.receipts).toContain('checkpoint.rollback_backup_captured');
-        expect(await readFile(join(root, 'tracked.txt'), 'utf8')).toBe('initial\n');
         expect(await git('show', `${result.backupCheckpointRef}:tracked.txt`)).toBe('agent change');
       };
       await runHostSessionRuntime(harness.opts, harness.config, harness.deps);

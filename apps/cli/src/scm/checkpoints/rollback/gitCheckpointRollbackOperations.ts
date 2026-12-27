@@ -227,14 +227,35 @@ async function readChangedPaths(input: Readonly<{
     cwd: string;
     expectedStartRef: string;
     expectedFinalRef: string;
-}>): Promise<readonly string[]> {
+}>): Promise<
+    | { success: true; paths: string[]; submodulePaths: string[] }
+    | { success: false; diagnostics: readonly string[] }
+> {
     const result = await runGitCheckpointCommand({
         cwd: input.cwd,
-        args: ['diff', '--name-only', '-z', input.expectedStartRef, input.expectedFinalRef],
+        args: ['diff', '--raw', '-z', '--ignore-submodules=none', input.expectedStartRef, input.expectedFinalRef],
         timeoutMs: 10_000,
     });
-    if (!result.success) return [];
-    return result.stdout.split('\0').filter((path) => path.trim().length > 0);
+    if (!result.success) {
+        const failure = classifyGitCheckpointCommandFailure(result, 'Failed to read checkpoint rollback paths');
+        return { success: false, diagnostics: [failure.reason, failure.error] };
+    }
+
+    const fields = result.stdout.split('\0');
+    const invalid = { success: false, diagnostics: ['Invalid checkpoint rollback path inventory'] } as const;
+    if (fields.pop() !== '') return invalid;
+    const paths: string[] = [];
+    const submodulePaths: string[] = [];
+    for (let index = 0; index < fields.length;) {
+        const header = /^:([0-7]{6}) ([0-7]{6}) [a-f0-9]+ [a-f0-9]+ ([A-Z])[0-9]*$/.exec(fields[index++] ?? '');
+        if (!header) return invalid;
+        const source = fields[index++];
+        const path = header[3] === 'R' || header[3] === 'C' ? fields[index++] : source;
+        if (!source || !path) return invalid;
+        paths.push(path);
+        if (header[1] === '160000' || header[2] === '160000') submodulePaths.push(path);
+    }
+    return { success: true, paths, submodulePaths };
 }
 
 async function compareCurrentWorktreeToExpectedFinal(input: Readonly<{
@@ -337,11 +358,23 @@ export async function applyGitCheckpointReversePatch(input: Readonly<{
         };
     }
 
-    const changedPaths = await readChangedPaths({
+    const inventory = await readChangedPaths({
         cwd: availability.repoRoot,
         expectedStartRef: input.request.expectedStartRef,
         expectedFinalRef: input.request.expectedFinalRef,
     });
+    if (!inventory.success || inventory.submodulePaths.length > 0) {
+        return {
+            status: 'unavailable',
+            changedPaths: [],
+            skippedPaths: inventory.success ? inventory.paths : [],
+            receipts: [CHECKPOINT_ROLLBACK_RECEIPT_IDS.aborted],
+            diagnostics: inventory.success
+                ? inventory.submodulePaths.map(path => `Checkpoint rollback cannot restore submodule: ${path}`)
+                : inventory.diagnostics,
+        };
+    }
+    const changedPaths = inventory.paths;
 
     const currentMatchesExpectedFinal = await compareCurrentWorktreeToExpectedFinal({
         cwd: availability.repoRoot,
@@ -386,11 +419,7 @@ export async function applyGitCheckpointReversePatch(input: Readonly<{
         return {
             status: 'unavailable',
             changedPaths: [],
-            skippedPaths: await readChangedPaths({
-                cwd: availability.repoRoot,
-                expectedStartRef: input.request.expectedStartRef,
-                expectedFinalRef: input.request.expectedFinalRef,
-            }),
+            skippedPaths: changedPaths,
             receipts: [CHECKPOINT_ROLLBACK_RECEIPT_IDS.aborted],
             diagnostics: ['binary_checkpoint_rollback_unsupported'],
         };
