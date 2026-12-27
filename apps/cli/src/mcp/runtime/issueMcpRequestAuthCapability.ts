@@ -31,7 +31,7 @@ export type McpRequestAuthIssuanceContext = Readonly<{
   catalogCredentials?: StoredCredentials;
   /** From this Session's retained preparation or the finite Machine Test admission. */
   admittedPluginRemote?: McpPluginItemMetadataV1['remote'];
-  establishedOwner: Pick<QualifiedConnectedAccountEstablishedRuntimeOwner, 'readMcpOAuthGrantBinding'>;
+  establishedOwner: Pick<QualifiedConnectedAccountEstablishedRuntimeOwner, 'readMaterialSnapshot'>;
   activatePurposeBindings: ConnectedAccountPurposeBindingOwner['activatePurposeBindings'];
   registry: ConnectedAccountRequestAuthSubjectRegistry;
   httpPort: number;
@@ -98,9 +98,11 @@ export async function issueMcpRequestAuthCapability(
     await (() => context.assertCurrent(requestSignal))();
     if (!context.isCurrent() || requestSignal.aborted) throw new Error('mcp_request_auth_not_active');
   };
-  const assertGrantResource = async () => {
-    const grant = await context.establishedOwner.readMcpOAuthGrantBinding({ account, signal });
-    if (grant?.resource !== resource) throw new Error('mcp_resource_mismatch');
+  /** Opens the sign-in once, so a missing or unreadable one says so here. Each request then checks its binding. */
+  const assertSignIn = async () => {
+    const grant = await context.establishedOwner.readMaterialSnapshot({ account, signal });
+    const storedResource = grant.configuration?.values.resource;
+    if (typeof storedResource !== 'string' || canonicalMcpOAuthResourceUrlV1(storedResource) !== resource) throw new Error('mcp_resource_mismatch');
   };
   const validateCurrent = async (requestSignal: AbortSignal): Promise<boolean> => {
     try {
@@ -125,8 +127,9 @@ export async function issueMcpRequestAuthCapability(
           lifetimeToken: catalogLifetime, signal, maintainSource: false }));
         if (catalog.status === 'unavailable') throw new McpServerCatalogUnavailableError(catalog.reason);
       }
-      await assertGrantResource();
       await assertAdmitted(signal);
+      await assertSignIn();
+      await context.assertCurrent(signal);
     })());
   } catch (error) {
     throw new Error(readMcpRequestAuthFailureCode(error));
@@ -155,10 +158,7 @@ export async function issueMcpRequestAuthCapability(
       materializationId: input.materializationId, httpPort: context.httpPort,
       onRetire: () => { unregister?.(); lease.dispose(); },
       finalizeStagedAuthorityCommit: async (_descriptor, commit) => {
-        await observe('authority_commit', async () => {
-          await assertGrantResource();
-          await assertAdmitted(signal);
-        });
+        await observe('authority_commit', () => assertAdmitted(signal));
         commit();
       },
     });
