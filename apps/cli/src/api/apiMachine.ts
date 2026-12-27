@@ -1614,7 +1614,8 @@ export class ApiMachineClient {
         requesterSessionId: string | null = null, retryFailedPublications = false): Promise<void> | undefined {
         if (this.projectionSchedulingClosed || this.socket !== socket || !socket.connected
             || !this.isActiveTransportGeneration(generation)
-            || this.machineControlRunningGeneration !== generation) return;
+            || this.machineControlRunningGeneration !== generation
+            || (requesterSessionId === null && readRestrictedMachineCredentialScope(this.token) !== undefined)) return;
         let recovery = this.sessionMessageReplyRecovery;
         if (!recovery || recovery.socket !== socket || recovery.generation !== generation) {
             recovery?.controller.abort();
@@ -1675,13 +1676,6 @@ export class ApiMachineClient {
                     const retryFailed = activeEntry.retryFailedPublications;
                     activeEntry.pending = false;
                     activeEntry.retryFailedPublications = false;
-                    // A Restricted Machine may not read an Account's replies, so there is nothing to recover here.
-                    // Its sign-in itself proves a Home which accepts the capability.
-                    if (scope === null && readRestrictedMachineCredentialScope(this.token) !== undefined) {
-                        active.isCurrent = async () => transportCurrent();
-                        await announceSupported(active.isCurrent);
-                        continue;
-                    }
                     const requesterPort = this.lifecycleDependencies.requesterSessionRuntime;
                     let requester: Awaited<ReturnType<NonNullable<typeof requesterPort>['resolve']>> = null;
                     try {
@@ -6488,7 +6482,11 @@ export class ApiMachineClient {
         const snapshot = known?.status === 'ready' ? known : await this.readConnectedHomeFeatures() ?? known;
         let capabilities = this.currentMachineOperationProtocolCapabilities(includeSessionCapabilities);
 
-        if (capabilities?.sessionMessageReply && !await this.sessionMessageReplyRecovery?.isCurrent?.()) {
+        // The Restricted Machine sign-in proves Home supports replies. Publish that support with input admission
+        // so the first scheduled step can use both before the startup acknowledgement returns.
+        if (readRestrictedMachineCredentialScope(this.token)) {
+            capabilities = { ...capabilities, sessionMessageReply: { protocolVersions: [1] } };
+        } else if (capabilities?.sessionMessageReply && !await this.sessionMessageReplyRecovery?.isCurrent?.()) {
             const { sessionMessageReply: _retiredReply, ...currentCapabilities } = capabilities;
             capabilities = Object.keys(currentCapabilities).length > 0 ? currentCapabilities : null;
         }
