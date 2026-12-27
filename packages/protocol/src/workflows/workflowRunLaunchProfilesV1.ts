@@ -211,7 +211,7 @@ function visitWorkflowDefinitionStartChoicesV1({ root, inputs, read }: WorkflowD
   visit(root, supplied, new Set());
 }
 
-/** The selections of new Sessions, drawn only from the operands that start them. */
+/** The selections of new Sessions and detached Runs, drawn from the operands that start them. */
 export function readWorkflowRunLaunchSelectionsV1(input: Parameters<typeof readWorkflowRunDefinitionChoicesV1>[0]): readonly WorkflowLaunchSelection[] {
   const choices = readWorkflowRunDefinitionChoicesV1(input);
   return choices ? readWorkflowDefinitionLaunchSelectionsV1(choices) : [];
@@ -225,8 +225,10 @@ export function readWorkflowDefinitionLaunchSelectionsV1(input: WorkflowDefiniti
     };
     if (choice.kind === 'participant') add(readParticipantLaunch(choice.participant));
     else if (choice.kind === 'step') add(resolveWorkflowStepSelectionV1({ ...choice.selection, purpose: 'authoring' }).selection);
-    else if (isSessionSpawnNewActionIdV1(choice.actionId)) add(readSpawnLaunchFields(choice.input));
-    else if (isReviewAgentRunActionIdV1(choice.actionId)) {
+    else if (isSessionSpawnNewActionIdV1(choice.actionId)) {
+      const { selection } = resolveWorkflowStepSelectionV1({ ...choice.selection, purpose: 'authoring' });
+      add(readSpawnLaunchFields(projectActionWorkflowSelectionInputV1(choice.actionId, choice.input, selection)));
+    } else if (isReviewAgentRunActionIdV1(choice.actionId)) {
       const start = resolveWorkflowActionStart(choice);
       if (!start.ok) {
         for (const request of start.knownRequests ?? []) {
@@ -239,6 +241,12 @@ export function readWorkflowDefinitionLaunchSelectionsV1(input: WorkflowDefiniti
             : reviewer.kind === 'model' ? readSpawnLaunchFields(readRecord(reviewer.launch)) : readParticipantLaunch(readSavedReviewAgent(reviewer)));
         }
       }
+    } else if (isExecutionRunStartActionIdV1(choice.actionId)) {
+      const { selection } = resolveWorkflowStepSelectionV1({ ...choice.selection, purpose: 'authoring' });
+      const fields = projectActionWorkflowSelectionInputV1(choice.actionId, choice.input, selection);
+      const launch = readSpawnLaunchFields({ ...fields, profileId: fields.presetId ?? fields.launchProfileId });
+      // A Run in an open Session uses that Session's values; only the Workflow's own Preset is still opened for its rules.
+      if (typeof fields.sessionId !== 'string' || launch.profileId === selection.profileId) add(launch);
     }
   });
   return launches;

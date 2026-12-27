@@ -1,6 +1,6 @@
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import nacl from 'tweetnacl';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -24,8 +24,11 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { projectActionWorkflowSelectionInputV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { WorkflowRunSignInsV1Schema } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { WorkflowRunSignInsV1Schema, sealWorkflowStartEnvironmentsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { AgentExecutionRunConversationEventV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
@@ -242,6 +245,7 @@ function writeOwnAgent(directory: string) {
     import { appendFileSync } from 'node:fs';
     import { createInterface } from 'node:readline';
     appendFileSync(${JSON.stringify(join(directory, 'started-as'))}, process.argv[2] + ' ' + process.env.MY_AGENT_KEY + '\\n');
+    if (process.env.WORKFLOW_PRESET) appendFileSync(${JSON.stringify(join(directory, 'workflow-preset-used'))}, process.env.WORKFLOW_PRESET + '\\n');
     for await (const line of createInterface({ input: process.stdin })) {
       const request = JSON.parse(line);
       if (request.id === undefined) continue;
@@ -263,9 +267,12 @@ it.each([
   { requesterKind: 'requester B with an encrypted Account, from a Crew row', installedAccountId: 'account-a', encrypted: true, expected: filtered },
   { requesterKind: 'requester A', installedAccountId: undefined, encrypted: false, expected: inherited },
   { requesterKind: 'encrypted requester B, for an own Agent their device sent', installedAccountId: 'account-a', encrypted: true, ownAgent: 'sent', expected: filtered },
-  { requesterKind: 'encrypted requester B, for a Workflow step with an own Agent their device sent', installedAccountId: 'account-a', encrypted: true, ownAgent: 'sent with the Workflow', expected: filtered },
+  { requesterKind: 'encrypted requester B, for a Workflow Run with an explicit Preset', installedAccountId: 'account-a', encrypted: true,
+    ownAgent: 'sent with the Workflow', workflowPreset: 'explicit', expected: filtered },
+  { requesterKind: 'encrypted requester B, for a held Workflow Run with an inherited Preset', installedAccountId: 'account-a', encrypted: true,
+    ownAgent: 'sent with the Workflow', workflowPreset: 'inherited', expected: filtered },
   { requesterKind: 'encrypted requester B, for an own Agent nobody sent', installedAccountId: 'account-a', encrypted: true, ownAgent: 'not sent', expected: filtered },
-])('resolves the launch environment of a detached Run for $requesterKind', async ({ installedAccountId, encrypted, ownAgent, expected }) => {
+])('resolves the launch environment of a detached Run for $requesterKind', async ({ installedAccountId, encrypted, ownAgent, workflowPreset, expected }) => {
   stubEnvironment();
   let answersEncrypted = false;
   let script = '';
@@ -358,16 +365,28 @@ it.each([
     const ownAgents = ownAgent ? [{ definition: agentsNamedFor(script, 'guest').definitions[0]!, secretEnvironment: { MY_AGENT_KEY: 'guest-agent-key' } }] : [];
     const custody = await admit(seal({ runSignIns: { ...lentToRun, ...(ownAgent === 'sent' ? { ownAgents } : {}) } }));
     if (!custody) throw new Error('The signed requester was not admitted');
-    // A Workflow step starts its Run for the person whose Workflow this computer holds.
+    // The guest's device has already armed the Workflow. The child uses the installation-held copy.
+    const workflowId = 'workflow';
+    const heldProfileId = workflowPreset === 'explicit' ? 'explicit-preset' : 'inherited-preset';
     const holdWorkflow = async () => {
+      const startEnvironments = await sealWorkflowStartEnvironmentsV1({
+        environments: [{ selection: { profileId: heldProfileId }, values: { WORKFLOW_PRESET: heldProfileId } }],
+        scope: { homeId: 'fixture-home', accountId: requester.accountId, runId: workflowId, installationId: installation.installationId },
+        recipientXWingPublicKey: decodeBase64(await readInstallationXWingPublicKey(installation), 'base64url'),
+        randomBytes: nacl.randomBytes,
+      });
       const admittedAccount = readRequesterAccountActionContext(custody.authorization)!;
       const runDataKey = nacl.randomBytes(32);
-      const prepared = await prepareRequesterSessionBootstrap({ admittedAccount, attribution: requester, homeServerIdentityId: 'fixture-home',
+      const prepared = await prepareRequesterSessionBootstrap({ admittedAccount,
+        attribution: { ...requester, installationId: installation.installationId }, homeServerIdentityId: 'fixture-home',
         machineAdmission: { actorAccountId: requester.accountId, custodianAccountId }, ownRequestEvidence: { kind: 'admitted' }, verifyMachineAdmissionCurrent: async () => true,
         boundary: { serverId: requester.serverId, serverHttpBaseUrl: fixture.serverHttpBaseUrl, happyHomeDir: configuration.happyHomeDir },
-        credentials: bindHeldWorkflowRun({ ...admittedAccount.credentials }, { runId: 'workflow', birth: { runDataKey: encodeBase64(runDataKey),
+        credentials: bindHeldWorkflowRun({ ...admittedAccount.credentials }, { runId: workflowId, birth: { runDataKey: encodeBase64(runDataKey),
           dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'workflow-run', contentRoot: nacl.randomBytes(32),
-            dataKey: runDataKey, randomBytes: nacl.randomBytes })), launchFacts: { workDepthLimit: 3 }, signIns: { ...lentToRun, ownAgents } } }) });
+            dataKey: runDataKey, randomBytes: nacl.randomBytes })), launchFacts: { workDepthLimit: 3 },
+          launchProfiles: [{ id: heldProfileId, name: heldProfileId, environmentVariables: [],
+            createdAt: 1, updatedAt: 1, version: '1.0.0', isBuiltIn: false }],
+          signIns: { ...lentToRun, ownAgents, startEnvironments } } }) });
       if (!prepared) throw new Error('The Workflow is not held');
       onTestFinished(async () => { await prepared.cleanupOnFailure(); });
       return { requesterSessionBootstrap: prepared.admitted };
@@ -379,7 +398,10 @@ it.each([
         runtimeAccountId: custodianAccountId, readPromptCredentials: () => fixture.credentials,
         // As the Machine host does: the launch keeps the signed starter.
         resolveProjectLaunchContext: async context => context.signal ? {
-          ingress: { ...context, ...held, signal: context.signal, localActionContext: { ...context } }, isCurrent: () => !context.signal!.aborted,
+          ingress: { ...context, ...held, signal: context.signal, localActionContext: { ...context } },
+          ...(held.requesterSessionBootstrap ? { requester: { bootstrap: held.requesterSessionBootstrap,
+            isCurrent: held.requesterSessionBootstrap.isCurrent } } : {}),
+          isCurrent: () => !context.signal!.aborted,
           resolveRuntime: async () => {
             if (!ownAgent || ownAgent === 'not sent') { if (ownAgent) return null; throw new Error('This Run has no Project'); }
             return await createInstalledProjectFiniteRuntime({ api: await ApiClient.create(custodianCredentials), credentials: custodianCredentials,
@@ -394,20 +416,29 @@ it.each([
             terminalSessions: createTerminalPtySessionManager({ config: readDaemonTerminalPtyConfig({}).sessionManager,
               ptyProvider: { spawn: () => { throw new Error('No terminal here'); } } }) }, { ...context, signal: context.signal! });
           } } : null } });
-    const start = (intent: 'plan' | 'review' | 'agent', secret: string = SECRETS.own, callerInputAuthorization = custody.authorization) => actions.execute('execution.run.start', {
+    const start = (intent: 'plan' | 'review' | 'agent', secret: string = SECRETS.own, callerInputAuthorization = custody.authorization) => actions.execute('execution.run.start',
+      projectActionWorkflowSelectionInputV1('execution.run.start', {
       sessionId: null, intent, ...(intent === 'review' ? { intentInput: { engineIds: [agentId], instructions: 'Review.', changeType: 'all' } } : {}), backendTarget: ownAgent ? { kind: 'configuredAcpBackend', backendId: 'my-agent' } : { kind: 'agent', identity: fixture.agentIdentity },
       instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: intent === 'agent' ? 'resumable' : 'ephemeral', runClass: 'bounded',
       ioMode: 'request_response', modelSelection: null, connectedServices: null,
-      ...(ownAgent ? {} : { launchProfileId: PRESET }),
+      ...(workflowPreset === 'explicit' ? { launchProfileId: heldProfileId } : ownAgent ? {} : { launchProfileId: PRESET }),
       ...(encrypted ? {} : { presetSecretReferences: { PRESET_SECRET: formatSharedSavedSecretRefV1(secret) } }),
-    }, buildActionExecutorContextForRpc({ actionId: 'execution.run.start', serverId: requester.serverId,
+    }, workflowPreset === 'inherited' ? { profileId: heldProfileId } : undefined), workflowPreset
+      ? { ...buildWorkflowActionContext({ runId: workflowId, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }, requester),
+        signal: new AbortController().signal,
+        agentStartContext: {
+          caller: { kind: 'originless', runId: workflowId, runDepth: 0 },
+          baseline: { machineId: requester.machineId, directory: fixture.directory },
+          callerPermissionCeiling: 'default', ledSubtreeSessionIds: [], workDepthLimit: 3, roles: {},
+        } }
+      : buildActionExecutorContextForRpc({ actionId: 'execution.run.start', serverId: requester.serverId,
       callerAuthority: 'present_user', callerInputAuthorization, localActionContext: { surface: 'rpc',
         ...(encrypted ? { startedCrewRunRow: { rowId: 'build', title: 'Build', job: 'Build it.' } } : {}) },
       signal: new AbortController().signal, machineAdmission: { actorAccountId: requester.accountId, custodianAccountId, machineId: requester.machineId,
         installationId: installation.installationId, role: installedAccountId ? 'use' : 'manage', encryptionMode: encrypted ? 'e2ee' : 'plain' },
       verifyMachineAdmissionCurrent: async () => true }));
     // Its findings would need a key that only a Review's own start brings.
-    if (encrypted) {
+    if (encrypted && !workflowPreset) {
       await expect(start('review')).resolves.toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
       const reviewDataKey = nacl.randomBytes(32);
       const withReviewKey = await admit(seal({ reviewRunKey: { discussionId: 'discussion', reviewDataKey: encodeBase64(reviewDataKey),
@@ -440,6 +471,10 @@ it.each([
     try {
       if (ownAgent) {
         await vi.waitFor(() => expect(bridge.getPublic(runId)?.status).not.toBe('running'), SLOW);
+        if (workflowPreset) {
+          expect(await readFile(join(fixture.directory, 'workflow-preset-used'), 'utf8').catch(() => null),
+            JSON.stringify(bridge.getPublic(runId)?.error)).toBe(heldProfileId + '\n');
+        }
         // Never the computer owner's Agent of the same id. It has its key, and what it says about it is masked.
         expect({ startedAs: await readFile(join(fixture.directory, 'started-as'), 'utf8').catch(() => null), code: bridge.getPublic(runId)?.error?.code })
           .toEqual(ownAgent !== 'not sent' ? { startedAs: 'guest guest-agent-key\n', code: undefined } : { startedAs: null, code: 'own_agent_unavailable_on_machine' });

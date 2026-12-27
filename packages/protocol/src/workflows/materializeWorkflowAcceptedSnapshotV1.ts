@@ -11,7 +11,7 @@ import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { WorkspaceAddressV1Schema } from '../workspaces/workspaceRefV1.js';
 import type { ActionCaller } from '../actions/executor/types.js';
-import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, WORKSPACE_FILES_EXEC_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { isExecutionRunStartActionIdV1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, WORKSPACE_FILES_EXEC_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import { describePluginJsonSchemaValueIssues } from '../plugins/actions/jsonSchemaValidation.js';
 import { compileActionInputJsonSchema } from '../actions/actionInputJsonSchemaValidation.js';
@@ -1442,7 +1442,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         selection = { ...selection };
         for (const field of WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS) delete selection[field];
         // The Preset an Action names in its own input replaces the Workflow's.
-        if (!boundEngines && leaf.kind === 'action' && leaf.actionId === 'session.spawn_new' && Object.hasOwn(leaf.input, 'profileId')) delete selection.profileId;
+        const presetFields = leaf.kind !== 'action' ? [] : leaf.actionId === 'session.spawn_new' ? ['profileId']
+          : isExecutionRunStartActionIdV1(leaf.actionId) ? ['launchProfileId', 'presetId'] : [];
+        if (!boundEngines && leaf.kind === 'action' && presetFields.some(field => Object.hasOwn(leaf.input, field))) delete selection.profileId;
         if (leaf.kind === 'action' && isAgentStartActionV1(leaf.actionId)) {
           const model = readAuthoredSessionModelSelection(resolved.selection);
           if (model?.v === 2 && model.ref.source === 'team_resource' && resolved.selection.modelSelection?.v !== 2) {

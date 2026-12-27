@@ -65,7 +65,7 @@ import { readActionCompletionRunObservationV1, isActionCompletionRunObservationP
 import { listSecretReferenceOverlayV1BindingNames } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { refuseSavedSecret } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { describeWorkflowStepProviderRefusalV1, selectRunStartEnvironmentV1, selectWorkflowStepProviderV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
-import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readWorkflowRunLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
 import { VoiceAgentError, VoiceAgentManager } from '../../../voice/agent/VoiceAgentManager';
@@ -3792,8 +3792,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     let environments: Parameters<typeof selectRunStartEnvironmentV1>[0];
     let workflowPreset: RunStartEnvironmentV1['launchProfile'];
     let startContentOmissions: ExecutionRunState['startContentOmissions'];
-    if (ingress.sessionId === null && startCaller?.admittedWorkflowStepStart === EXECUTION_RUN_START_ACTION_ID_V1
-      && workflow && heldRun && heldRun.runId === ingress.workflowRunId) {
+    if (ingress.sessionId === null && workflow && heldRun && heldRun.runId === ingress.workflowRunId) {
       startContentOmissions = heldRun.birth.signIns?.startContentOmissions;
       if (ingress.launchProfileId) workflowPreset = readWorkflowRunLaunchProfileV1(heldRun.birth, ingress.launchProfileId) ?? undefined;
       if (typeof heldRun.birth.signIns?.startEnvironments === 'string') {

@@ -17,7 +17,9 @@ import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.
 import { RoleArtifactV1Schema } from '../prompts/roles/roleArtifactV1.js';
 import { SessionInitialTriggerV1Schema } from './triggers/workflowTriggerActionsV1.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
-import { ActionIdSchema } from '../actions/actionIds.js';
+import { WorkflowDefinitionV1Schema } from './workflowV1.js';
+import { readWorkflowDefinitionLaunchSelectionsV1 } from './workflowRunLaunchProfilesV1.js';
+import { ActionIdSchema, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '../actions/actionCatalog.js';
 import { projectDiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '../teams/credentials/resourceV1.js';
@@ -276,6 +278,61 @@ describe('accepted Workflow selection bindings', () => {
     } }, replay: { snapshot: accepted.snapshot } });
     expect(replay).toMatchObject({ ok: true, snapshot: { materializedLeaves: accepted.snapshot.materializedLeaves } });
     expect(reads).toEqual([]);
+  });
+
+  it.each(['inherited', 'explicit'] as const)('materializes a guest Session Action using its %s Preset copy', async selection => {
+    const defaultId = 'workflow-preset';
+    const explicitId = 'action-preset';
+    const selectedId = selection === 'explicit' ? explicitId : defaultId;
+    const profiles = [defaultId, explicitId].map(id => LaunchProfileV2Schema.parse({
+      ...emptyProfile(id), startsAs: { kind: 'role', roleId: id },
+      extraEnvironmentVariables: [{ name: 'WORKFLOW_PRESET', value: id }],
+    }));
+    const authored = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: { profileId: defaultId }, blocks: [{
+      kind: 'action', id: 'start', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: {
+        executionTarget: { kind: 'literal', value: { serverId: 'home', machineId: 'machine' } },
+        directory: { kind: 'literal', value: { kind: 'path', path: '/project' } },
+        ...(selection === 'explicit' ? { profileId: { kind: 'literal', value: explicitId } } : {}),
+      },
+    }] });
+    const selections = readWorkflowDefinitionLaunchSelectionsV1({ root: authored, read: () => undefined });
+    const transported = profiles.filter(profile => selections.some(choice => choice.profileId === profile.id));
+    const role = RoleArtifactV1Schema.parse({ name: 'Reviewer', instructions: roleInstructionsFromTextV1('Check the docs.'),
+      engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) }, runsAs: { kind: 'session' },
+      workspaceWrites: 'deny', secondOpinion: 'off', enabled: true });
+    const accepted = await materialize({ definition: authored, effects: {
+      resolveTargetAvailability: available,
+      readLaunchProfile: async id => transported.find(profile => profile.id === id) ?? null,
+      readRoleSelection: async id => id ? { settingsRoles: { [id]: role } } : {},
+      readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    } });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const leaf = accepted.snapshot.materializedLeaves[0];
+    expect(leaf?.actionInput).toMatchObject({ profileId: selectedId });
+    expect(selection === 'explicit' ? leaf?.actionInput?.roleId : leaf?.role?.roleId).toBe(selectedId);
+    expect(transported).toMatchObject([{ id: selectedId, extraEnvironmentVariables: [{ name: 'WORKFLOW_PRESET', value: selectedId }] }]);
+  });
+
+  it('opens only the Preset a detached Run Action names, not the Workflow default', async () => {
+    const authored = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: { profileId: 'workflow-preset' }, blocks: [{
+      kind: 'action', id: 'check', actionId: EXECUTION_RUN_START_ACTION_ID_V1, input: {
+        sessionId: { kind: 'literal', value: null }, intent: { kind: 'literal', value: 'delegate' },
+        instructions: { kind: 'literal', value: 'Check the docs.' },
+        backendTarget: { kind: 'literal', value: agentTarget },
+        launchProfileId: { kind: 'literal', value: 'action-preset' },
+        permissionMode: { kind: 'literal', value: 'read_only' }, retentionPolicy: { kind: 'literal', value: 'ephemeral' },
+        runClass: { kind: 'literal', value: 'bounded' }, ioMode: { kind: 'literal', value: 'request_response' },
+      },
+    }] });
+    const reads: string[] = [];
+    const accepted = await materialize({ definition: authored, effects: {
+      resolveTargetAvailability: available,
+      readLaunchProfile: async id => { reads.push(id); return LaunchProfileV2Schema.parse(emptyProfile(id)); },
+      readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    } });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    expect(reads).not.toContain('workflow-preset');
+    expect(accepted.snapshot.materializedLeaves[0]?.actionInput).toMatchObject({ launchProfileId: 'action-preset' });
   });
 
   it.each(['its Preset', 'its own input'] as const)('starts a Session from an Action whose Agent %s names, with what its Preset holds', async source => {

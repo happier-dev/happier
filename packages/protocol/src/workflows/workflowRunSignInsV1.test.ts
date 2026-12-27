@@ -1,10 +1,11 @@
 import { expect, it, vi } from 'vitest';
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 import { materializeWorkflowAcceptedSnapshotV1 } from './materializeWorkflowAcceptedSnapshotV1.js';
-import { readArmedWorkflowSignInNeedsV1, readWorkflowRunSignInNeedsV1, readWorkflowStartContentProbesV1 } from './workflowRunLaunchProfilesV1.js';
+import { readArmedWorkflowSignInNeedsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowStartContentProbesV1 } from './workflowRunLaunchProfilesV1.js';
 import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunAccountsV1, readBackgroundRunSignInNeedsV1, readWorkflowRunPoolAccountsV1, readWorkflowStepAccountsV1, replaceWorkflowRunPoolsV1, readBackgroundRunSignInRefusalV1, selectWorkflowStepSignInGrantsV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
 
 const agent = (localId: string) => ({ kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId } });
@@ -112,6 +113,23 @@ it.each([
       expect(needs.connectedServices).toEqual(accounts ? [named] : []);
     }
   }
+});
+
+it.each([
+  { name: 'explicit', launchProfileId: 'run-preset', expected: ['run-preset'] },
+  { name: 'inherited', launchProfileId: undefined, expected: ['workflow-preset'] },
+  { name: 'attached inherited', sessionId: 'open-session', launchProfileId: undefined, expected: ['workflow-preset'] },
+  { name: 'attached and therefore unused', sessionId: 'open-session', launchProfileId: 'run-preset', expected: [] },
+])('collects the $name detached Run Preset for a guest launch', ({ sessionId = null, launchProfileId, expected }) => {
+  const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: { profileId: 'workflow-preset' }, blocks: [{
+    kind: 'action', id: 'check', actionId: EXECUTION_RUN_START_ACTION_ID_V1, input: {
+      sessionId: { kind: 'literal', value: sessionId },
+      backendTarget: { kind: 'literal', value: agent('claude') },
+      ...(launchProfileId ? { launchProfileId: { kind: 'literal', value: launchProfileId } } : {}),
+    },
+  }] });
+  const selections = readWorkflowRunLaunchSelectionsV1({ request: { source: { kind: 'inline', definition } }, savedSources: [] });
+  expect(selections.map(selection => selection.profileId)).toEqual(expected);
 });
 
 const modelChoices = ['none', 'Provider', 'native', 'null'] as const;
