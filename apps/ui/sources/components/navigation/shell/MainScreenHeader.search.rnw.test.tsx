@@ -36,17 +36,22 @@ function typeInto(input: HTMLInputElement, text: string) {
 
 describe('a main screen search on web', () => {
     it.each([[true, true], [false, false]])('puts the cursor in a field that stands open (%s) when / is pressed', async (open, focused) => {
+        // A computer with a mouse: keys are only named where there is a keyboard.
+        vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: fine)', addEventListener: () => {}, removeEventListener: () => {} }));
         const container = document.createElement('div');
         document.body.appendChild(container);
         const root = createRoot(container);
         try {
             await act(async () => root.render(<MainScreenHeader title="Discover"
                 search={{ value: '', onChangeText: () => {}, placeholder: 'Search the Store', testID: 'store-search', open }} />));
+            // The field says the key that reaches it, and only where the key works.
+            expect(container.querySelector('[data-testid="store-search:shortcut"]')?.textContent ?? null).toBe(open ? '/' : null);
             const press = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true });
             await act(async () => { document.body.dispatchEvent(press); });
             expect(press.defaultPrevented).toBe(focused);
             expect(document.activeElement === container.querySelector('input')).toBe(focused);
         } finally {
+            vi.unstubAllGlobals();
             await act(async () => root.unmount());
             container.remove();
         }
