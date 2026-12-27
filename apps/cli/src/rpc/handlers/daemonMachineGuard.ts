@@ -140,8 +140,12 @@ export function registerDaemonMachineGuardRpcHandlers(rpc: RpcHandlerRegistrar, 
     // These original owners encode native refusal inside a valid result, not an Action failure envelope.
     if (wayBack.actionId === 'browser.view.open'
       && BrowserCommandDispatchResultV1Schema.parse(output.data).status !== 'dispatched') return output.data;
-    if (wayBack.actionId === 'localServices.launcher.start'
-      && DaemonLocalServiceLauncherStartResponseV1Schema.parse(output.data).status !== 'succeeded') return output.data;
+    if (wayBack.actionId === 'localServices.launcher.start') {
+      const { status, reasonCode, failureCause } = DaemonLocalServiceLauncherStartResponseV1Schema.parse(output.data);
+      if (status !== 'succeeded' && reasonCode) {
+        return { ...failure(reasonCode), details: { status, reasonCode }, ...(failureCause ? { failureCause } : {}) };
+      }
+    }
     await options.activity.markUndone({ id: randomUUID(), at: (options.nowMs ?? Date.now)(), ref: entry!.id,
       attribution: { serverId: admitted.target.serverId, accountId: admitted.requester.accountId,
         machineId: admitted.target.machineId, installationId: admitted.target.installationId } });

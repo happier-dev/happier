@@ -716,15 +716,15 @@ describe('Machine guard current admission and original Action restoration', () =
     expect(await undo({ machineId: 'machine', entryId: 'browser' }, viewer)).toMatchObject({ status: 'dispatched' });
     expect((await f.activity.read('browser'))?.undoneAt).toBe(now);
   });
-  it.each(['denied', 'failed'] as const)('preserves a real service start %s result without claiming restoration', async status => {
+  it.each(['denied', 'failed'] as const)('reports a service start %s as a failed Undo and leaves the receipt outstanding', async status => {
     const f = await setup();
-    const viewer = { ...context(), localActionContext: { surface: 'ui' as const, authority: 'present_user' as const } };
-    const undo = f.handlers.get(RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO)!;
     f.setClockFailed(status === 'failed');
     await f.activity.append(entry('service', { kind: 'stopped_service', subject: { kind: 'service', label: 'Service' },
       wayBack: [{ label: 'start_again', actionId: 'localServices.launcher.start', input: { machineId: 'machine', targetId: 'missing' } }] }));
-    expect(await undo({ machineId: 'machine', entryId: 'service' }, viewer)).toMatchObject({ status,
-      reasonCode: status === 'denied' ? 'launcher_target_unknown' : 'launcher_snapshot_unavailable' });
+    const errorCode = status === 'denied' ? 'launcher_target_unknown' : 'launcher_snapshot_unavailable';
+    const result = await f.client.execute('machines.guard.activity.undo', { machineId: 'machine', entryId: 'service' },
+      { surface: 'ui', authority: 'present_user', serverId: 'home' });
+    expect(result).toMatchObject({ ok: false, errorCode, details: { status, reasonCode: errorCode } });
     expect((await f.activity.read('service'))?.undoneAt).toBeUndefined();
   });
   it('uses the first restorative Action, preserves its approval, and commits undo only after a valid owner result', async () => {

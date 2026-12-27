@@ -311,6 +311,7 @@ describe('MachineActivityWidget', () => {
 
   it.each([false, true])('starts a stopped service again for a manager (shared: %s) and then shows what happened', async (isShared) => {
     const undone: unknown[] = [];
+    let launcherAvailable = false;
     let entries = [stoppedService({})];
     const { screen } = await mount({
       bound: true,
@@ -320,6 +321,10 @@ describe('MachineActivityWidget', () => {
           return list(entries);
         if (method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO) {
           undone.push(payload.entryId);
+          if (!launcherAvailable) return {
+            ok: false, errorCode: 'launcher_target_unknown', error: 'launcher_target_unknown',
+            details: { status: 'denied', reasonCode: 'launcher_target_unknown' },
+          };
           entries = [
             entry({
               id: 'e2',
@@ -347,12 +352,11 @@ describe('MachineActivityWidget', () => {
     expect(screen.getTextContent()).toContain(
       '1 automatic action this week · 1 can be undone',
     );
-    await act(async () => {
-      screen.pressByTestId('machine-activity-e1-start_again');
-    });
-    await act(async () => {
-      await vi.waitFor(() => expect(undone).toEqual(['e1']));
-    });
+    await screen.pressByTestIdAsync('machine-activity-e1-start_again');
+    expect(undone).toContain('e1');
+    expect(screen.findByTestId('machine-activity-e1-start_again')).not.toBeNull();
+    launcherAvailable = true;
+    await screen.pressByTestIdAsync('machine-activity-e1-start_again');
     // The next answer says what happened; the undone receipt has no way back left.
     await act(async () => {
       await vi.waitFor(() =>
