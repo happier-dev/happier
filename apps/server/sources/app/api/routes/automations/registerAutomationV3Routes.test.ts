@@ -1721,10 +1721,10 @@ describe("registerAutomationV3Routes", () => {
             const { response } = await pending;
 
             expect(calledBeforeProjectionsResolved).toBe(true);
-            expect(spy).toHaveBeenCalledWith({
+            expect(spy).toHaveBeenCalledWith(expect.objectContaining({
                 accountId: "account-1",
                 workflowDefinitionIds: ["wf-shared-1"],
-            });
+            }));
             expect(response).toMatchObject({ automations: [], sharedWorkflowSummaries: [], nextCursor: null });
         } finally {
             spy.mockRestore();

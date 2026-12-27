@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent, encodePlainMachineStoredContent } from '@happier-dev/protocol';
@@ -475,5 +475,67 @@ describe('Team workflow schedule summaries', () => {
         expect(await readSignedInWith('email_password')).toEqual([ownId]);
         await db.teamMembership.updateMany({ where: { teamId: team.id, accountId: viewer!.id }, data: { status: 'suspended' } });
         expect(await readSignedInWith('key_challenge')).toEqual([ownId]);
+    });
+
+    it("shows a Team's Workflow summaries only for the sign-in that Team accepts", async () => {
+        const [colleague, viewer] = await Promise.all(['colleague', 'viewer'].map(name => db.account.create({
+            data: { encryptionMode: 'plain', publicKey: `${name}-${randomUUID()}` } })));
+        const team = await db.team.create({ data: { name: 'Restricted Workflow owners', authenticationPolicy: {
+            v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] } } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: colleague!.id, role: 'owner' }, { teamId: team.id, accountId: viewer!.id, role: 'member' }] });
+        const subject = { kind: 'machine' as const, serverId: await getOrCreateServerIdentityId(), machineId: randomUUID() };
+        const createWorkflow = async (owner: { accountId: string } | { ownerTeamId: string; teamEncryptionMode: 'plain' }) => {
+            const workflowDefinitionId = randomUUID();
+            await db.artifact.create({ data: { id: workflowDefinitionId, ...owner,
+                header: Buffer.from(encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1' }), 'base64'),
+                body: Buffer.from(encodePlainArtifactStoredContent({}), 'base64'),
+                dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64') } });
+            const recipe = AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: 1,
+                workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, visibleTeamId: team.id } },
+                triggerEvidence: null });
+            const automationId = randomUUID();
+            await db.automation.create({ data: { id: automationId, accountId: colleague!.id, workflowDefinitionId,
+                name: 'schedule', enabled: true, templateCiphertext: JSON.stringify(recipe), templateVersion: 1,
+                triggers: { create: { id: randomUUID(), kind: 'schedule', enabled: true, scheduleKind: 'interval', everyMs: 60_000,
+                    nextRunAt: new Date('2030-01-01T12:00:00Z') } } } });
+            const actionAutomationId = randomUUID();
+            await db.automation.create({ data: { id: actionAutomationId, accountId: colleague!.id, workflowDefinitionId,
+                name: 'action', templateCiphertext: 'opaque', templateVersion: 1,
+                triggers: { create: createActionTriggerRow({ automationId: actionAutomationId, triggerId: randomUUID(), subject }) } } });
+            return workflowDefinitionId;
+        };
+        const teamOwned = await createWorkflow({ ownerTeamId: team.id, teamEncryptionMode: 'plain' });
+        const teamShared = await createWorkflow({ accountId: colleague!.id });
+        await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: teamShared, teamId: team.id,
+            accessLevel: 'view', createdByAccountId: colleague!.id } });
+        const workflowDefinitionIds = [teamOwned, teamShared].sort();
+        const app = createAuthenticatedTestApp();
+        registerAutomationV3Routes(app);
+        await app.ready();
+        vi.stubEnv('HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED', '1');
+        const visibleWith = async (methodId: string) => {
+            const query = async (payload: object) => {
+                const response = await app.inject({ method: 'POST', url: '/v3/automations/query', payload, headers: {
+                    'x-test-user-id': viewer!.id, 'x-test-authentication-evidence': JSON.stringify([{ kind: 'home_method', methodId }]) } });
+                expect(response.statusCode, response.body).toBe(200);
+                return AutomationDefinitionListResponseSchema.parse(response.json());
+            };
+            const ids = (rows: readonly { workflowDefinitionId?: string | null }[] | undefined) =>
+                (rows ?? []).map(row => row.workflowDefinitionId).sort();
+            return {
+                summaries: ids((await query({ workflowDefinitionIds, workflowSummaries: true })).workflowSummaries),
+                besideDefinitions: ids((await query({ workflowDefinitionIds })).sharedWorkflowSummaries),
+                attached: ids((await query({ subject })).attached),
+            };
+        };
+        try {
+            expect(await visibleWith('key_challenge')).toEqual({
+                summaries: workflowDefinitionIds, besideDefinitions: workflowDefinitionIds, attached: workflowDefinitionIds });
+            expect(await visibleWith('email_password')).toEqual({ summaries: [], besideDefinitions: [], attached: [] });
+        } finally {
+            vi.unstubAllEnvs();
+            await app.close();
+        }
     });
 });

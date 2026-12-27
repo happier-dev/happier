@@ -28,6 +28,7 @@ import type { AutomationTriggerSummarySource } from './automationTypes';
 import { canProjectSharedAutomationTriggerSummary } from './automationActionIndex';
 import { resolveAutomationActionSubjectAccessInTx } from './automationActionReachAdmission';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
+import { sessionAccessAuthenticationFromTeamOperation } from '@/app/session/access/sessionAccessAuthentication';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 
 const { definitionEnvelope: _privateEnvelope, ...summaryTriggerSelect } = automationTriggerListItemSelect;
@@ -321,6 +322,7 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
           const scoped = candidates.filter(row => attachedEnvironmentKey(row) !== undefined || row.automation.accountId === params.accountId
             || (canProjectSharedAutomationTriggerSummary(row.automation, row) && row.automation.workflowDefinitionId !== null));
           const visible = await readWorkflowSummaryArtifactAccessInTx(tx, { accountId: params.accountId,
+            authentication: sessionAccessAuthenticationFromTeamOperation(params.authentication),
             workflowDefinitionIds: [...new Set(scoped.flatMap(row => {
                 const ref = parseWorkflowDefinitionRefV1(row.automation.workflowDefinitionId);
                 return ref?.kind === 'artifact' ? [ref.artifactId] : [];

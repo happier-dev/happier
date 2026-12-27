@@ -106,6 +106,7 @@ import type { AutomationListItem, AutomationPatchInput, AutomationRunItem } from
 import { isVerifiedPresentPersonRequest, requireNonMachinePresentUserSignIn, requirePresentUser } from "../../utils/requirePresentUser";
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
+import { sessionAccessAuthenticationFromTeamOperation } from '@/app/session/access/sessionAccessAuthentication';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import {
     DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
@@ -338,7 +339,8 @@ export function registerAutomationV3Routes(
             if (!('details' in query) && query.workflowSummaries === true) {
                 const workflowDefinitionIds = query.workflowDefinitionIds
                     ?? (query.workflowDefinitionId !== undefined ? [query.workflowDefinitionId] : []);
-                const workflowSummaries = await readWorkflowTriggerSummaries({ accountId, workflowDefinitionIds });
+                const workflowSummaries = await readWorkflowTriggerSummaries({ accountId, workflowDefinitionIds,
+                    authentication: sessionAccessAuthenticationFromTeamOperation(authentication) });
                 return {
                     automations: [],
                     workflowSummaries,
@@ -382,7 +384,8 @@ export function registerAutomationV3Routes(
                 'details' in query ? loadAutomationScheduleHolds(accountId, rows) : undefined,
                 getCurrentAutomationAccountCurrentness(accountId),
                 includeSharedWorkflowSummaries
-                    ? readSharedWorkflowTriggerSummaries({ accountId, workflowDefinitionIds: query.workflowDefinitionIds ?? [query.workflowDefinitionId!] })
+                    ? readSharedWorkflowTriggerSummaries({ accountId, workflowDefinitionIds: query.workflowDefinitionIds ?? [query.workflowDefinitionId!],
+                        authentication: sessionAccessAuthenticationFromTeamOperation(authentication) })
                     : undefined,
                 loadHostedDataViewArtifactIds(accountId, rows),
                 'details' in query ? loadAutomationArmingReadbacks(accountId, rows) : undefined,

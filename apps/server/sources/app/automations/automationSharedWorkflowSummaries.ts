@@ -38,10 +38,10 @@ export type WorkflowSummaryArtifactAccess = Pick<ArtifactHeaderForCaller, 'owner
 
 /** Preserve the Artifact owner's admitted sharing facts for selected rows, without another access read. */
 export async function readWorkflowSummaryArtifactAccessInTx(tx: Tx, input: Readonly<{
-    accountId: string; workflowDefinitionIds: readonly string[];
+    accountId: string; authentication?: SessionAccessAuthentication; workflowDefinitionIds: readonly string[];
 }>): Promise<ReadonlyMap<string, WorkflowSummaryArtifactAccess>> {
     const access = await resolveArtifactAccessBatchInTx(tx, {
-        actorAccountId: input.accountId, artifactIds: input.workflowDefinitionIds,
+        actorAccountId: input.accountId, authentication: input.authentication, artifactIds: input.workflowDefinitionIds,
     });
     return new Map([...access].map(([artifactId, decision]) => [artifactId, {
         ownerAccountId: decision.ownerAccountId, access: decision.level,
@@ -109,7 +109,7 @@ async function readWorkflowSummaryArtifactAccessAndRevisionsInTx(tx: Tx, input: 
 
 /** Candidate-scoped Artifact admission includes direct-person grants without a Team selection. */
 export async function readVisibleWorkflowSummaryIdsInTx(tx: Tx, input: Readonly<{
-    accountId: string; workflowDefinitionIds: readonly string[];
+    accountId: string; authentication?: SessionAccessAuthentication; workflowDefinitionIds: readonly string[];
 }>): Promise<ReadonlySet<string>> {
     return new Set((await readWorkflowSummaryArtifactAccessInTx(tx, input)).keys());
 }
@@ -275,16 +275,17 @@ function projectWorkflowSummaryTrigger(trigger: WorkflowSummaryTriggerRow): Work
 }
 
 async function readSharedWorkflowTriggerSummariesInTx(tx: Tx, input: Readonly<{
-    accountId: string; workflowDefinitionIds: readonly string[];
+    accountId: string; authentication?: SessionAccessAuthentication; workflowDefinitionIds: readonly string[];
 }>): Promise<WorkflowTriggerSummaryV1[]> {
     const workflowDefinitionIds = [...new Set(input.workflowDefinitionIds)];
     if (workflowDefinitionIds.length === 0) return [];
     const scopes = await resolveWorkflowRunVisibilityScopesInTx(tx, {
-        actorAccountId: input.accountId, sourceArtifactIds: workflowDefinitionIds,
+        actorAccountId: input.accountId, authentication: input.authentication, sourceArtifactIds: workflowDefinitionIds,
     });
     const teamsBySource = new Map(scopes.map(scope => [scope.sourceArtifactId, new Set(scope.visibleTeamIds)]));
     const otherVisibleIds = await readVisibleWorkflowSummaryIdsInTx(tx, {
-        accountId: input.accountId, workflowDefinitionIds: workflowDefinitionIds.filter(id => !teamsBySource.has(id)),
+        accountId: input.accountId, authentication: input.authentication,
+        workflowDefinitionIds: workflowDefinitionIds.filter(id => !teamsBySource.has(id)),
     });
     const visibleIds = [...teamsBySource.keys(), ...otherVisibleIds];
     if (visibleIds.length === 0) return [];
@@ -334,7 +335,7 @@ async function readSharedWorkflowTriggerSummariesInTx(tx: Tx, input: Readonly<{
 
 /** Attached triggers follow Artifact access, while schedules follow the selected Team audience. */
 export async function readSharedWorkflowTriggerSummaries(input: Readonly<{
-    accountId: string; workflowDefinitionIds: readonly string[];
+    accountId: string; authentication?: SessionAccessAuthentication; workflowDefinitionIds: readonly string[];
 }>): Promise<WorkflowTriggerSummaryV1[]> {
     if (input.workflowDefinitionIds.length === 0) return [];
     return inReadSnapshot(tx => readSharedWorkflowTriggerSummariesInTx(tx, input));
@@ -346,7 +347,7 @@ export async function readSharedWorkflowTriggerSummaries(input: Readonly<{
  * run history, or event/lifecycle status projections.
  */
 export async function readWorkflowTriggerSummaries(input: Readonly<{
-    accountId: string; workflowDefinitionIds: readonly string[];
+    accountId: string; authentication?: SessionAccessAuthentication; workflowDefinitionIds: readonly string[];
 }>): Promise<WorkflowTriggerSummaryV1[]> {
     const workflowDefinitionIds = [...new Set(input.workflowDefinitionIds)];
     if (workflowDefinitionIds.length === 0) return [];
@@ -366,7 +367,7 @@ export async function readWorkflowTriggerSummaries(input: Readonly<{
             }));
         }
         const sharedSummaries = await readSharedWorkflowTriggerSummariesInTx(tx, {
-            accountId: input.accountId, workflowDefinitionIds,
+            accountId: input.accountId, authentication: input.authentication, workflowDefinitionIds,
         });
         const merged = summarizeWorkflowTriggerRowsV1(ownedRows.map(row => {
             const withWatches = projectAutomationPullRequestWatches({
