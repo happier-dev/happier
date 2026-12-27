@@ -34,7 +34,6 @@ import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useDeviceType } from '@/utils/platform/responsive';
 
-import { storeKinds } from '../catalog/storeKinds';
 import type { StoreInstalledInput } from '../catalog/storeKinds';
 import { InstalledScreen } from './InstalledScreen';
 import { partialInventoryCoverageState } from './inventoryCoverage';
@@ -58,7 +57,7 @@ import type {
   ManagedInventoryGroupBy,
   ManagedInventorySectionsState,
 } from './ManagedInventorySections';
-import type { ManagedInventoryRow } from './useManagedInventory';
+import type { ManagedInventoryKind } from './useManagedInventory';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 
 const GROUPS: readonly ManagedInventoryGroupBy[] = [
@@ -66,7 +65,12 @@ const GROUPS: readonly ManagedInventoryGroupBy[] = [
   'machine',
   'project',
 ];
-const KINDS = new Set<string>([...Object.keys(storeKinds), 'watchedService', 'setup', 'configuredCheck', 'configuredBackup']);
+/** Checks are listed in Monitoring, Backups in their Environment's Settings. */
+const INSTALLED_KINDS = [
+  'app', 'theme', 'asset', 'browserExtension', 'software', 'setup', 'watchedService',
+  'mcpServer', 'agent', 'skill', 'provider', 'plugin',
+] as const satisfies readonly ManagedInventoryKind[];
+const KINDS = new Set<string>(INSTALLED_KINDS);
 const NO_FILTERS = {};
 
 function readGroupBy(value: unknown): ManagedInventoryGroupBy {
@@ -134,7 +138,7 @@ export function InstalledPage(props: Readonly<{ projectKey?: string | null }>): 
         label: t('storeInstalled.groupKind'),
         icon: 'board' as const,
         valueLabel: (value) => {
-          if (KINDS.has(value)) return inventoryKindWord(value as ManagedInventoryRow['kind']);
+          if (KINDS.has(value)) return inventoryKindWord(value as ManagedInventoryKind);
           const contribution = contributedKinds.find(kind => kind.key === value);
           return contribution ? localize(contribution.pluginId, contribution.definition.title) : value;
         },
@@ -169,7 +173,7 @@ export function InstalledPage(props: Readonly<{ projectKey?: string | null }>): 
   const admittedScope = route && (!exactMachineKey || machine) ? scope : null;
   const queryPresented = presented && route !== null && !pendingMachine;
   const query = React.useMemo(
-    () => ({ scope: admittedScope, machine, projectKey, presented: queryPresented }),
+    () => ({ scope: admittedScope, machine, projectKey, kinds: INSTALLED_KINDS, presented: queryPresented }),
     [admittedScope, machine, projectKey, queryPresented],
   );
   const setGroupBy = React.useCallback(

@@ -1,5 +1,5 @@
 /**
- * Signed Store Installed Check replay on a Linux host with a user systemd instance.
+ * Signed saved Check replay from Monitoring on a Linux host with a user systemd instance.
  *
  * ./apps/stack/bin/hstack-exec --local --local-reason='Own the disposable local Machine fixtures' -- \
  *   node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs \
@@ -274,14 +274,13 @@ async function replay(config: ReturnType<typeof configuration>) {
         console.log(JSON.stringify({ journey: 'store-configured-check', step: 'signed-native-target-and-observer',
             appSha: config.appSha, automationId, triggerId, subjectMachine: target.id, observerMachine: observer.id, serviceId: service.serviceId }));
 
-        step = 'mount the phone Installed page and find its exact trigger row';
+        step = 'mount the phone Monitoring page and find its exact trigger row';
         const hitsBeforeOpen = hits;
-        await open('/plugins?view=installed');
-        const check = page.getByTestId(/^store\.installed\.section\.configuredCheck\.row\./)
-            .and(page.locator(`[data-testid*="${triggerId}"]`)).filter({ visible: true }).first();
+        await open('/monitoring');
+        const check = page.locator(`[data-testid^="services.checks.row.${automationId}.${triggerId}"]`).filter({ visible: true }).first();
         await check.waitFor();
-        assert.equal(hits, hitsBeforeOpen, 'Installed started a new request to the configured endpoint');
-        step = 'open the Installed row and verify the exact native Check address';
+        assert.equal(hits, hitsBeforeOpen, 'Monitoring started a new request to the configured endpoint');
+        step = 'open the Monitoring row and verify the exact native Check address';
         await check.click();
         await page.waitForURL(url => url.searchParams.get('automation') === automationId
             && url.searchParams.get('trigger') === triggerId && url.searchParams.get('check') === 'http');
@@ -307,7 +306,7 @@ async function replay(config: ReturnType<typeof configuration>) {
         }
         step = 'return to the same Check row with Back';
         await page.goBack({ waitUntil: 'domcontentloaded' });
-        await page.waitForURL(url => url.pathname === '/plugins' && url.searchParams.get('view') === 'installed');
+        await page.waitForURL(url => url.pathname === '/monitoring');
         await check.waitFor();
         console.log(JSON.stringify({ journey: 'store-configured-check', appSha: config.appSha, result: 'passed',
             nativeHits: hits, automationId, triggerId, subjectMachine: target.id, observerMachine: observer.id }));

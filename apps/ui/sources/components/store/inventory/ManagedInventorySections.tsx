@@ -6,7 +6,6 @@ import type { StoreInstalledInput } from '../catalog/storeKinds';
 import type { ManagedInventoryView, ManagedInventoryRow as InstalledRow } from './useManagedInventory';
 import { inventoryColumnAdapter, inventoryMachineKey, matchesInventoryQuery, presentInventoryAttention, presentInventoryRows,
     type ManagedInventoryField, type ManagedInventoryRowPresentation } from './inventoryRows';
-import { inventoryFamilyPageContinuation } from './inventoryCoverage';
 import { useReachProjects } from '@/sync/domains/capabilities/reach/useReachProjection';
 
 export type ManagedInventoryGroupBy = 'kind' | 'machine' | 'project';
@@ -74,8 +73,7 @@ export function ManagedInventorySections(props: SectionsProps): React.ReactNode 
     const groups = React.useMemo(() => {
         const groups = new Map<string, { rows: InstalledRow[]; kinds: Set<InstalledRow['kind']> }>();
         const visible = new Set(rows.map(keyOf));
-        // Placement belongs to the loaded inventory, before search. An unsearched page still belongs to that
-        // group when none of its held rows match, and its continuation stays beside the rows it extends.
+        // Placement and coverage belong to the loaded inventory, before search.
         for (const row of props.inventory.rows) {
             const native = presentations.get(row.key)!;
             const keys = props.groupBy === 'kind' ? [row.kind] : props.groupBy === 'machine'
@@ -88,9 +86,8 @@ export function ManagedInventorySections(props: SectionsProps): React.ReactNode 
             }
         }
         return [...groups].flatMap(([key, group]) => {
-            const groupFamilies = families.filter(family => group.kinds.has(family.kind));
-            return group.rows.length > 0 || groupFamilies.some(family => inventoryFamilyPageContinuation(family.result))
-                ? [{ key, rows: group.rows, families: groupFamilies }] : [];
+            return group.rows.length > 0
+                ? [{ key, rows: group.rows, families: families.filter(family => group.kinds.has(family.kind)) }] : [];
         });
     }, [families, presentations, props.groupBy, props.inventory.rows, rows]);
     const keys = new Set(rows.map(keyOf));
@@ -122,7 +119,7 @@ export function FilteredManagedInventorySections(props: Omit<SectionsProps, 'que
     const projectNames = React.useMemo(() => {
         const names = new Map(projects.map(project => [project.projectKey, project.name]));
         for (const row of props.inventory.rows) {
-            if ((row.kind === 'app' || row.kind === 'configuredBackup') && row.projectSource) {
+            if (row.kind === 'app' && row.projectSource) {
                 names.set(row.projectSource.id, row.projectSource.name);
             }
         }

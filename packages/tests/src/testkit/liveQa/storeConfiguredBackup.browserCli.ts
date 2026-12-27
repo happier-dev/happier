@@ -1,4 +1,4 @@
-/** Follow the configured backup from Store Installed into native Inventory, Run, Verify and History. */
+/** Follow the configured backup from its Machine's Agents & tools into native Inventory, Run, Verify and History. */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
@@ -399,7 +399,7 @@ async function replay(config: ReturnType<typeof configuration>) {
         assert.equal(recorded.backupTarget.deploymentId, receipt.deployment.id);
         note({ result: 'signed-configuration-readback', environmentId: row.id, configRevision: recorded.backupTarget.configRevision });
 
-        step = 'mount configured Backups in Store Installed before any repository reads';
+        step = 'mount configured Backups on their Machine before any repository reads';
         const collected: string[] = [];
         page.on('request', request => {
             const url = new URL(request.url());
@@ -408,14 +408,14 @@ async function replay(config: ReturnType<typeof configuration>) {
             }
         });
         await page.setViewportSize({ width: 390, height: 844 });
-        await open('/plugins?view=installed');
-        await visible('store.installed.search').waitFor();
-        const backup = page.getByTestId(/^store\.installed\.section\.configuredBackup\.row\./).filter({ visible: true })
+        const machineTools = `/machines/${encodeURIComponent(machineId)}?tab=tools&serverId=${encodeURIComponent(config.homeId)}`;
+        await open(machineTools);
+        const backup = page.getByTestId(/^machine\.inventory\.section\.installed\.row\./).filter({ visible: true })
             .and(page.locator(`[data-testid$=":${row.id}"]`));
         await backup.waitFor();
         assert.deepEqual(collected, []);
-        note({ result: 'configured-backup-present', installedRepositoryReads: collected.length });
-        step = 'follow the exact Installed row to the native deployment settings URL';
+        note({ result: 'configured-backup-present', machineRepositoryReads: collected.length });
+        step = 'follow the exact Machine row to the native deployment settings URL';
         await backup.click();
         await page.waitForURL(url => url.pathname === `/deployments/${row.projectSourceId}`
             && url.searchParams.get('deploymentEnvironment') === row.id
@@ -553,21 +553,20 @@ async function replay(config: ReturnType<typeof configuration>) {
                 assert.equal(offlineConfig.environment.id, row.id);
                 assert.deepEqual(offlineConfig.backupPolicy?.sources, [source]);
 
-                step = 'return to Installed while the exact Machine remains offline';
-                const readsBeforeOfflineInstalled = collected.length;
+                step = 'return to the Machine page while the exact Machine remains offline';
+                const readsBeforeOfflineMachine = collected.length;
                 await page.goBack();
-                await page.waitForURL(url => url.pathname === '/plugins' && url.searchParams.get('view') === 'installed');
-                await visible('store.installed.search').waitFor();
+                await page.waitForURL(url => url.pathname === `/machines/${encodeURIComponent(machineId!)}`);
                 await backup.waitFor();
-                const offlineInstalledRepositoryReads = collected.length - readsBeforeOfflineInstalled;
-                assert.equal(offlineInstalledRepositoryReads, 0);
+                const offlineMachineRepositoryReads = collected.length - readsBeforeOfflineMachine;
+                assert.equal(offlineMachineRepositoryReads, 0);
                 await backup.click();
                 await page.waitForURL(url => url.pathname === backToBackups.pathname
                     && url.searchParams.get('deploymentEnvironment') === row.id
                     && url.searchParams.get('deploymentSection') === 'backups');
                 await offline.waitFor();
                 note({ result: 'offline-configured-backup-retained', environmentId: row.id,
-                    configRevision: recorded.backupTarget.configRevision, offlineInstalledRepositoryReads });
+                    configRevision: recorded.backupTarget.configRevision, offlineMachineRepositoryReads });
             } finally {
                 if (!daemon) daemon = await startTestDaemon(daemonOptions);
             }

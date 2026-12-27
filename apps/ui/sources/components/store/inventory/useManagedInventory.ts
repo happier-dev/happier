@@ -36,6 +36,7 @@ const EMPTY_NATIVE_FAMILIES = Object.freeze({
 const EMPTY_WATCHED_FAMILY = EMPTY_AVAILABLE_FAMILY as unknown as ReturnType<typeof useManagedWatchedServices>;
 const EMPTY_SETUP_FAMILY = EMPTY_AVAILABLE_FAMILY as unknown as ReturnType<typeof useManagedSetup>;
 const EMPTY_BACKUP_FAMILY = EMPTY_AVAILABLE_FAMILY as unknown as ReturnType<typeof useManagedConfiguredBackups>;
+const EMPTY_CHECK_FAMILY = EMPTY_AVAILABLE_FAMILY as unknown as ReturnType<typeof useManagedConfiguredChecks>;
 export type ManagedInventoryFamilies = Readonly<{
     [Kind in keyof typeof storeKinds as (typeof storeKinds)[Kind]['useInstalled'] extends undefined ? never : Kind]:
         ReturnType<Extract<(typeof storeKinds)[Kind]['useInstalled'], (...args: never[]) => unknown>>;
@@ -94,7 +95,7 @@ export function useManagedConfiguredCheckInventory(query: ManagedInventoryQuery)
     }), [operationalFamilies, rows, input.machine, configuredCheck]);
 }
 
-/** One Account admission; native adapters retain membership and acquisition authority. */
+/** One Account admission; native adapters retain membership and acquisition authority. Saved Checks are read above alone. */
 export function useManagedInventory(query: ManagedInventoryQuery): ManagedInventoryView {
     const input = React.useMemo<StoreInstalledInput>(() => ({ scope: query.scope, machine: query.machine,
         projectKey: query.projectKey }), [query.scope, query.machine, query.projectKey]);
@@ -106,9 +107,10 @@ export function useManagedInventory(query: ManagedInventoryQuery): ManagedInvent
     const acquiredApps = storeKinds.app.useInstalled(input, appDemand, admitted);
     const backupProjection = useManagedConfiguredBackups(acquiredApps);
     const appPresented = demand('app').presented;
-    const backupPresented = demand('configuredBackup').presented;
+    const backupRequested = requested('configuredBackup');
     const app = React.useMemo(() => appPresented ? acquiredApps : { ...acquiredApps, rows: [] }, [acquiredApps, appPresented]);
-    const configuredBackup = React.useMemo(() => backupPresented ? backupProjection : { ...backupProjection, rows: [] }, [backupProjection, backupPresented]);
+    const configuredBackup = React.useMemo(() => !backupRequested ? EMPTY_BACKUP_FAMILY
+        : query.presented ? backupProjection : { ...backupProjection, rows: [] }, [backupProjection, backupRequested, query.presented]);
     const browserExtension = storeKinds.browserExtension.useInstalled(input, demand('browserExtension'), admitted);
     const mcpServer = storeKinds.mcpServer.useInstalled(input, demand('mcpServer'), admitted);
     const skill = storeKinds.skill.useInstalled(input, demand('skill'), admitted);
@@ -120,23 +122,20 @@ export function useManagedInventory(query: ManagedInventoryQuery): ManagedInvent
     const asset = storeKinds.asset.useInstalled(input, demand('asset'), admitted);
     const watchedService = useManagedWatchedServices(input, demand('watchedService'), admitted);
     const setup = useManagedSetup(input, demand('setup'), admitted);
-    const configuredCheck = useManagedConfiguredChecks(input, demand('configuredCheck'), admitted, query.configuredCheck, query.completeConfiguredChecks);
-    const operationalFamilies = React.useMemo(() => ({ watchedService, setup, configuredCheck, configuredBackup }), [watchedService, setup, configuredCheck, configuredBackup]);
+    const operationalFamilies = React.useMemo(() => ({ watchedService, setup, configuredCheck: EMPTY_CHECK_FAMILY, configuredBackup }), [watchedService, setup, configuredBackup]);
     const families = React.useMemo(() => ({ app, browserExtension, mcpServer, skill, agent, provider, plugin, software, theme, asset }),
         [app, browserExtension, mcpServer, skill, agent, provider, plugin, software, theme, asset]);
     const rows = React.useMemo<readonly ManagedInventoryRow[]>(() => [...app.rows, ...browserExtension.rows, ...mcpServer.rows, ...agent.rows, ...skill.rows,
-        ...provider.rows, ...plugin.rows, ...software.rows, ...theme.rows, ...asset.rows, ...setup.rows, ...watchedService.rows, ...configuredCheck.rows, ...configuredBackup.rows].filter(row => query.presented && (query.kinds === undefined || query.kinds.includes(row.kind))),
-        [query.presented, query.kinds, app.rows, browserExtension.rows, mcpServer.rows, agent.rows, skill.rows, provider.rows, plugin.rows, software.rows, theme.rows, asset.rows, setup.rows, watchedService.rows, configuredCheck.rows, configuredBackup.rows]);
+        ...provider.rows, ...plugin.rows, ...software.rows, ...theme.rows, ...asset.rows, ...setup.rows, ...watchedService.rows, ...configuredBackup.rows].filter(row => query.presented && (query.kinds === undefined || query.kinds.includes(row.kind))),
+        [query.presented, query.kinds, app.rows, browserExtension.rows, mcpServer.rows, agent.rows, skill.rows, provider.rows, plugin.rows, software.rows, theme.rows, asset.rows, setup.rows, watchedService.rows, configuredBackup.rows]);
     const attentionQuery = React.useMemo(() => ({ ...input, presented: query.presented }), [input, query.presented]);
     const attention = useManagedInventoryAttention(attentionQuery, families, rows, admitted.scope);
     return React.useMemo(() => {
-        // Checks claim no Machine, so on a Machine door they neither add to nor soften that Machine's own coverage.
         const results = [...Object.entries(families).filter(([kind, family]) =>
             (!('appliesToScope' in family) || family.appliesToScope)
             && (query.kinds === undefined || query.kinds.includes(kind as keyof ManagedInventoryFamilies))).map(([, family]) => family),
             ...(requested('configuredBackup') && !requested('app') ? [configuredBackup] : []),
-            ...(requested('watchedService') ? [watchedService] : []), ...(requested('setup') ? [setup] : []),
-            ...(!input.machine && requested('configuredCheck') ? [configuredCheck] : [])];
+            ...(requested('watchedService') ? [watchedService] : []), ...(requested('setup') ? [setup] : [])];
         return { families, operationalFamilies, rows, ...summarizeInstalledFamilies(results), ...attention };
-    }, [query.kinds, families, operationalFamilies, watchedService, setup, configuredCheck, configuredBackup, input.machine, rows, attention.attention, attention.noticeSource]);
+    }, [query.kinds, families, operationalFamilies, watchedService, setup, configuredBackup, rows, attention.attention, attention.noticeSource]);
 }

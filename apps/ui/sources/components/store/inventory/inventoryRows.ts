@@ -111,12 +111,6 @@ export type InventoryMachineNames = Readonly<{
  */
 export function inventoryWhereWords(presentation: ManagedInventoryRowPresentation | undefined, input: StoreInstalledInput,
     names: InventoryMachineNames): string | null {
-    // Checks always say where the probe runs, including Home and a fleet with just one Machine.
-    if (presentation?.row.kind === 'configuredCheck' && !input.machine) {
-        if (presentation.machines?.length === 0) return t('common.home');
-        const observer = presentation.machines?.[0];
-        return observer ? names.byId.get(observer.machineId) ?? t('storeInstalled.machineFallback') : null;
-    }
     // On this Machine's page, or with one Machine in the fleet, where says nothing new: quiet.
     if (!presentation || input.machine || names.byId.size < 2) return null;
     const machines = presentation.machines;

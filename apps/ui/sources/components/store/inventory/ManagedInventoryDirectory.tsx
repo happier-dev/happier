@@ -56,7 +56,6 @@ import type {
   ManagedInventorySectionsState,
 } from './ManagedInventorySections';
 import { ManagedInventoryCoverage } from './ManagedInventoryCoverage';
-import { inventoryFamilyPageContinuation } from './inventoryCoverage';
 import { machineSetupRecipeStatusWord } from '@/components/machines/setup/machineSetupReasonText';
 import { showStoreSoftwareRemovalReview } from '../StoreSoftwareReview';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
@@ -176,7 +175,7 @@ function ManagedInventoryDirectoryContent(
       return kindSections.flatMap((entry) => {
         const rows = added.filter((row) => entry.kinds.includes(row.kind) && matches(row));
         const family = entry.kinds.length === 1 ? state.families.find((candidate) => candidate.kind === entry.kinds[0]) : undefined;
-        if (rows.length === 0 && !entry.action && !inventoryFamilyPageContinuation(family?.result)) return [];
+        if (rows.length === 0 && !entry.action) return [];
         return [{ key: entry.key, title: entry.title, ...(entry.description ? { description: entry.description } : {}),
           ...(entry.descriptionPlacement ? { descriptionPlacement: entry.descriptionPlacement } : {}),
           ...(entry.action ? { action: entry.action } : {}), rows, ...(family ? { family } : {}) }];
@@ -195,7 +194,7 @@ function ManagedInventoryDirectoryContent(
       return state.families.flatMap((family) => {
         const kind = family.kind;
         const rows = byKind.get(kind) ?? [];
-        if (rows.length === 0 && !inventoryFamilyPageContinuation(family.result)) return [];
+        if (rows.length === 0) return [];
         return [
           {
             key: kind,
@@ -208,7 +207,7 @@ function ManagedInventoryDirectoryContent(
     }
     return state.groups.flatMap((group) => {
       const rows = own(group.rows);
-      return rows.length === 0 && !group.families.some(family => inventoryFamilyPageContinuation(family.result)) ? [] : [{ ...group, rows }];
+      return rows.length === 0 ? [] : [{ ...group, rows }];
     }).map((group) =>
       group.key === 'account'
         ? {
@@ -307,7 +306,6 @@ function ManagedInventoryDirectoryContent(
           expanded={props.expandedSections.has(`section:${section.key}`)}
           setExpanded={(expanded) => props.setExpanded(`section:${section.key}`, expanded)}
           testID={`${props.testIDPrefix}.section.${section.key}`}
-          testIDPrefix={props.testIDPrefix}
           initialWidthPx={initialWidthPx}
         />
       ))}
@@ -333,7 +331,6 @@ function ManagedInventoryDirectoryContent(
           expanded={props.expandedSections.has('included')}
           setExpanded={(expanded) => props.setExpanded('included', expanded)}
           testID={`${props.testIDPrefix}.section.included`}
-          testIDPrefix={props.testIDPrefix}
           initialWidthPx={initialWidthPx}
         />
       ) : null}
@@ -471,7 +468,6 @@ function InventorySection(
     expanded: boolean;
     setExpanded: (expanded: boolean) => void;
     testID: string;
-    testIDPrefix: string;
     initialWidthPx?: number;
   }>,
 ) {
@@ -482,8 +478,6 @@ function InventorySection(
   const known = section.families
     ? section.families.every(entry => entry.result.coverage === 'available')
     : coverage === undefined || coverage === 'available';
-  const pageFamilies = (section.families ?? (section.family ? [section.family] : []))
-    .filter(entry => inventoryFamilyPageContinuation(entry.result));
   const limit = props.preview !== null && !expanded ? props.preview : Infinity;
   const shown =
     section.rows.length > limit ? section.rows.slice(0, limit) : section.rows;
@@ -491,29 +485,20 @@ function InventorySection(
   // A family read in native pages (Apps) moves by page, Previous and Next under its rows; All never fetches its next page.
   // The native page order is the producer's, so the words name no direction in time.
   const paging = family && 'navigation' in family ? family.navigation : undefined;
-  const canContinue = pageFamilies.length > 0;
   const fewer = expanded && props.preview !== null && section.rows.length > props.preview;
-  const loadMore = canContinue && !hidden
-    && (expanded || props.preview === null || section.rows.length === 0);
-  const all = hidden || (canContinue && !expanded && !loadMore) ? (
-    // All shows the rest in place and follows the family's own next page on intent (never on open).
+  const all = hidden ? (
+    // All shows the rest of the held rows in place.
     <SectionActionButton
       testID={`${props.testID}.all`}
-      title={known && !canContinue ? t('storeInstalled.all', { count: section.rows.length }) : t('storeInstalled.allUnknown')}
-      onPress={() => {
-        setExpanded(true);
-        for (const entry of pageFamilies) {
-          const next = inventoryFamilyPageContinuation(entry.result);
-          fireAndForget(Promise.resolve(next?.()), { tag: 'ManagedInventoryDirectory.all' });
-        }
-      }}
+      title={known ? t('storeInstalled.all', { count: section.rows.length }) : t('storeInstalled.allUnknown')}
+      onPress={() => setExpanded(true)}
     />
   ) : fewer ? (
     <SectionActionButton icon="caret-up" testID={`${props.testID}.fewer`} title={t('storeInstalled.fewer')} onPress={() => setExpanded(false)} />
   ) : undefined;
   // The page rail moves only from a fully open page: under the preview, Next would skip this page's unseen rows.
   const rail = paging && !hidden && (paging.hasPreviousPage || paging.hasNextPage) ? paging : undefined;
-  if (section.rows.length === 0 && !canContinue && !section.action) return null;
+  if (section.rows.length === 0 && !section.action) return null;
   // A section of names alone (Agents) is a genuinely title-only collection: compact rows, not the described floor
   // its columns would otherwise stand at; one described row keeps its peers on the catalog floor (S10 §5.2).
   const titleOnly = shown.every((row) => !state.presentations.get(row.key)?.facts.context && !props.providerReasons?.has(row.key));
@@ -554,7 +539,7 @@ function InventorySection(
       titleStyle={props.nested ? styles.nestedTitle : undefined}
       description={section.description}
       descriptionPlacement={section.descriptionPlacement}
-      titleAccessory={known && !canContinue && section.rows.length > 0 ? <Count value={section.rows.length} /> : undefined}
+      titleAccessory={known && section.rows.length > 0 ? <Count value={section.rows.length} /> : undefined}
       action={all && section.action ? <View style={styles.sectionActions}>{all}{section.action}</View> : all ?? section.action}
       // All / Fewer is a short continuation: it stays beside the title (lab ip:all), even above a description.
       actionLayout="trailing"
@@ -573,22 +558,19 @@ function InventorySection(
           }} />
       </PageDirectoryRowsContext.Provider>
       <InventoryPaging navigation={rail}
-        fewer={fewer ? () => setExpanded(false) : undefined} testID={props.testID}
-        pages={loadMore ? pageFamilies : undefined} testIDPrefix={props.testIDPrefix} />
+        fewer={fewer ? () => setExpanded(false) : undefined} testID={props.testID} />
     </ItemGroup>
   );
 }
 
-/** Native page moves and additive continuations share the directory's end-of-list rail. */
+/** Native page moves and Fewer share the directory's end-of-list rail. */
 export function InventoryPaging(props: Readonly<{
   navigation?: Extract<NonNullable<Section['family']>['result'], { navigation: unknown }>['navigation'];
-  pages?: ManagedInventorySectionsState['families'];
   fewer?: () => void;
   testID: string;
-  testIDPrefix: string;
 }>) {
   const rail = props.navigation;
-  if (!props.pages?.length && !props.fewer && !rail?.hasPreviousPage && !rail?.hasNextPage) return null;
+  if (!props.fewer && !rail?.hasPreviousPage && !rail?.hasNextPage) return null;
   return <View style={styles.paging}>
     {rail?.hasPreviousPage ? <SectionActionButton testID={`${props.testID}.previous`} title={t('projects.deployments.pagePrevious')}
       icon="caret-left" onPress={rail.previousPage} /> : null}
@@ -596,21 +578,7 @@ export function InventoryPaging(props: Readonly<{
       onPress={props.fewer} /> : null}
     {rail?.hasNextPage ? <SectionActionButton testID={`${props.testID}.next`} title={t('projects.deployments.pageNext')}
       destination onPress={() => rail.nextPage()} /> : null}
-    {props.pages?.map(family => <InventoryMore key={family.kind}
-      loadMore={inventoryFamilyPageContinuation(family.result)!} testID={`${props.testIDPrefix}.section.${family.kind}.more`} />)}
   </View>;
-}
-
-/** Progress follows the native continuation's promise, without a second paging lifecycle. */
-function InventoryMore(props: Readonly<{ loadMore: () => unknown; testID: string }>) {
-  const [loading, setLoading] = React.useState(false);
-  const next = async () => {
-    setLoading(true);
-    try { await props.loadMore(); } finally { setLoading(false); }
-  };
-  return <SectionActionButton testID={props.testID} title={t('capabilities.store.loadMore')}
-    loading={loading} disabled={loading}
-    onPress={() => fireAndForget(next(), { tag: 'ManagedInventoryDirectory.more' })} />;
 }
 
 /**

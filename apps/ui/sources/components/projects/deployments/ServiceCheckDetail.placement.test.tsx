@@ -49,7 +49,7 @@ const { ServiceCheckPage } = await import('./ServiceCheckPage');
 const { ServiceCheckList } = await import('./ServiceCheckList');
 const { renderAccountScreen } = await import('@/dev/testkit/render/renderAccountScreen');
 const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArtifactSource');
-const { useManagedInventory } = await import('@/components/store/inventory/useManagedInventory');
+const { useManagedConfiguredCheckInventory } = await import('@/components/store/inventory/useManagedInventory');
 const { renderHook } = await import('@/dev/testkit');
 const { sync } = await import('@/sync/sync');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -458,7 +458,7 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
   it('lists a moved check once, never its computer\'s switched-off source, and opens it on a fresh page', async () => {
     const view = await mount('pro', cameFromMachine);
     const query = { scope: view.scope, machine: null, projectKey: null, presented: true, kinds: ['configuredCheck'] as const };
-    const inventory = await renderHook(() => useManagedInventory(query), {
+    const inventory = await renderHook(() => useManagedConfiguredCheckInventory(query), {
       wrapper: ({ children }) => <InboxArtifactSourceBoundary>{children}</InboxArtifactSourceBoundary>,
     });
     try {

@@ -709,97 +709,69 @@ it('moves the App family by its native pages and keeps each Environment home rea
     expect(page.findByTestId('store.installed.section.app.next')).toBeNull();
 });
 
-it.each(['all', 'search', 'machine-search', 'project-search'] as const)('keeps every saved Check page reachable after All (%s)', async mode => {
+it('lists what is installed and leaves saved Checks and Backups to their own homes', async () => {
     const { AutomationDefinitionDetailSchema, HomeMonitorStoredAutomationDefinitionV1Schema } = await import('@happier-dev/protocol/automations/automationApiV3');
     const { HOME_MONITOR_EVENT_REFS_V1 } = await import('@happier-dev/protocol/deployments/healthCheckV1');
-    const check = (id: string, name: string, createdAt = 1) => AutomationDefinitionDetailSchema.parse({
-        id, name, description: null, enabled: true, targetType: null, existingSessionId: null,
+    const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
+    const { DeploymentBackupConfigurationV1Schema } = await import('@happier-dev/protocol/deployments/deploymentBackupActionsV1');
+    const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { FilteredManagedInventorySections } = await import('./ManagedInventorySections');
+    const identity = 'srv_installed_own_kinds';
+    const check = AutomationDefinitionDetailSchema.parse({
+        id: 'site-up', name: 'Site up', description: null, enabled: true, targetType: null, existingSessionId: null,
         observationOnly: { kind: 'observationOnly', templateVersion: 1 }, templateVersion: 1,
-        lastRunAt: null, createdAt, updatedAt: createdAt, assignments: [],
+        lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],
         triggers: [{ id: '33333333-3333-4333-8333-333333333333', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
             kind: 'pluginEvent', eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor,
             sourceSelectorId: '22222222-2222-4222-8222-222222222222', sourceContractVersion: 1,
             observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null,
             triggerDefinitionEnvelope: JSON.stringify(HomeMonitorStoredAutomationDefinitionV1Schema.parse({ v: 1,
-                definition: { kind: 'http', target: { endpoint: `https://${id}.example/ready`, expectStatus: 200 },
+                definition: { kind: 'http', target: { endpoint: 'https://site.example/ready', expectStatus: 200 },
                     intervalSeconds: 300, timeoutMs: 1000, consecutiveFailuresBeforeAlerting: 1 } })),
         }],
     });
-    const first = check('first', 'First Check', 7);
-    const second = check('second', 'Second Check', 2);
-    const last = check('last', 'Final Check');
-    const unrelated = { ...second, id: 'unrelated', name: 'Nightly report', triggers: [] };
-    const pages = {
-        first: { automations: [first, ...Array.from({ length: 4 }, (_, i) => check(`peer-${i}`, `Peer ${i}`, 6 - i))], nextCursor: 'second' },
-        second: { automations: [unrelated, second], nextCursor: 'last' },
-        last: { automations: [last], nextCursor: null },
-    };
-    await account.restore({ serverIdentityId: `srv_installed_check_pages_${mode}`, machines: [], httpAnswers: {
-        'POST /v3/automations/query': { select: input => {
-            const query = input as { cursor?: keyof typeof pages; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean; savedHealthWatchers?: unknown };
-            if (query.savedHealthWatchers) return { body: { savedHealthWatchers: [], nextCursor: null } };
-            return { body: query.managedTargetUnindexed || query.legacySessionLifecycleSelections
-                ? { automations: [], legacySessionLifecycleSelections: [], nextCursor: null }
-                : pages[query.cursor ?? 'first'] };
-        } },
+    const machine = createMachineFixture({ id: 'shared-machine', metadata: { ...createMachineFixture().metadata!,
+        agentInventory: { checkedAt: 1, installedAgentIds: [] },
+        setup: { version: 1, revision: 1, exclusions: [], sources: [
+            { kind: 'bundledPreset', ref: { pluginId: 'happier.machine.recipes', localId: 'web-host', revision: '1' }, setup: { items: [] } },
+            { kind: 'direct', setup: { items: [] } }] } } });
+    const home = await account.restore({ serverIdentityId: identity, machines: [machine], httpAnswers: {
+        'POST /v3/automations/query': { body: { automations: [check], nextCursor: null } },
     } });
     const scope = storage.getState().settingsScope!;
-    await act(async () => { storage.setState({ isDataReady: true }); });
-    const page = await renderScreen(<AppShellColumnContext.Provider value={{ present: true, columnVisible: true }}>
-        <PluginSurfaceFocusEligibilityProvider active><InstalledPage /></PluginSurfaceFocusEligibilityProvider>
-    </AppShellColumnContext.Provider>);
-    let section = 'configuredCheck';
-    const row = (definition: typeof first) => `store.installed.section.${section}.row.${serverAccountScopedResourceKey(scope,
-        // A definition the App has read lists its one Check, which a Home monitor names by its trigger.
-        'configured-check', definition.id, definition.triggers[0]!.id, definition.triggers[0]!.id)}`;
-    const queries = () => account.home.requests.filter(request => {
-        if (request.path.split('?')[0] !== '/v3/automations/query') return false;
-        const query = request.input as { managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean; savedHealthWatchers?: unknown };
-        return !query.managedTargetUnindexed && !query.legacySessionLifecycleSelections && !query.savedHealthWatchers
-            && !('retainedPreviewEnrollments' in query);
+    const environment = createDeploymentEnvironmentHeaderV1({ id: 'shop', serverId: scope.serverId,
+        owner: { kind: 'account', accountId: scope.accountId }, contentArtifactId: 'shop-content' });
+    const detail = createDeploymentEnvironmentDetailV1({ environment });
+    detail.content.backup = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
+        destinationRef: { pluginId: 'example.storage', localId: 'open' }, occurrenceId: 'destination', config: { bucket: 'recovery' },
+        credentialBindings: [], sources: [{ kind: 'dump', sourceId: 'database', service: 'db', consistency: 'logical' }],
+        ownership: { environmentId: 'shop', prefix: 'backups' }, retention: { kind: 'keepEverything' } });
+    const context = await captureLazyActionAccountContext(scope.serverId);
+    onTestFinished(() => context.dispose());
+    await context.createArtifactDocument({ artifactId: environment.contentArtifactId,
+        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Shop' }, body: JSON.stringify(detail.content) });
+    account.home.answer(home.serverId, '/v1/deployments/environments', { body: {
+        ok: true, items: [environment], runtimeTargetLinks: [], coverage: 'complete', nextCursor: null } });
+    // Only used, not managed: its Setup tab names no preset to this person, so Installed keeps listing it.
+    const admitted = storage.getState().machines[machine.id]!;
+    await act(async () => {
+        storage.getState().applyMachines([{ ...admitted, access: { role: 'use', custodian: { accountId: 'other-person', displayName: 'Other' },
+            resourceMode: 'plain', accessState: 'ready' } }], false, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+        storage.setState({ isDataReady: true });
     });
-    await waitForHomeGovernance(() => expect(page.findHostByTestId(row(first))).not.toBeNull());
-    expect(queries()).toHaveLength(1);
-    if (mode === 'all') {
-        expect(page.getTextContent()).not.toContain(t('storeInstalled.present', { count: 5 }));
-        expect(page.getTextContent()).toMatch(/loaded|so far/i);
-    }
-    await page.pressByTestIdAsync('store.installed.section.configuredCheck.all');
-    await waitForHomeGovernance(() => expect(page.findHostByTestId(row(second))).not.toBeNull());
-    expect(queries()).toHaveLength(2);
-    if (mode === 'machine-search' || mode === 'project-search') {
-        await page.pressByTestIdAsync(`store.installed.group.${mode === 'machine-search' ? 'machine' : 'project'}`);
-        section = 'account';
-        const heading = page.findAllByTestId(`store.installed.section.${section}`).find(node => typeof node.props.title === 'string');
-        expect(heading?.props.titleAccessory).toBeUndefined();
-        expect(page.getTextContent()).not.toContain(t('storeInstalled.all', { count: 6 }));
-    }
-    if (mode !== 'all') {
-        await act(async () => page.changeTextByTestId('store.installed.search', 'last.example/ready'));
-        expect(page.findHostByTestId(row(first))).toBeNull();
-        expect(page.findHostByTestId(row(second))).toBeNull();
-        expect(queries()).toHaveLength(2);
-        expect(page.findHostByTestId('store.installed.noMatch')).toBeNull();
-        expect(page.findHostByTestId('store.installed.searchPartial')).not.toBeNull();
-        expect(page.findHostByTestId('store.installed.section.browserExtension')).toBeNull();
-        expect(page.findHostByTestId('store.installed.section.skill')).toBeNull();
-    }
-    expect(page.findByTestId('store.installed.section.configuredCheck.more')).not.toBeNull();
-    const more = page.findAllByTestId('store.installed.section.configuredCheck.more').find(node => 'destination' in node.props);
-    expect(more?.props.destination).not.toBe(true);
-    if (mode.endsWith('-search')) {
-        const node = page.findHostByTestId('store.installed.section.configuredCheck.more');
-        let parent = node?.parent;
-        while (parent && parent.props.testID !== `store.installed.section.${section}`) parent = parent.parent;
-        expect(parent).not.toBeNull();
-    }
-    await page.pressByTestIdAsync('store.installed.section.configuredCheck.more');
-    await waitForHomeGovernance(() => expect(page.findHostByTestId(row(last))).not.toBeNull());
-    expect(queries().map(request => (request.input as { cursor?: string }).cursor)).toEqual([undefined, 'second', 'last']);
-    expect(page.findByTestId('store.installed.section.configuredCheck.more')).toBeNull();
-    if (mode === 'all') {
-        expect(page.findHostByTestId('store.installed.section.configuredCheck.paging.fewer')).not.toBeNull();
-        await page.pressByTestIdAsync('store.installed.section.configuredCheck.paging.fewer');
-        expect(page.findHostByTestId(row(last))).toBeNull();
-    }
+    const page = await renderScreen(<PluginSurfaceFocusEligibilityProvider active><InstalledPage /></PluginSurfaceFocusEligibilityProvider>);
+    await waitForHomeGovernance(() => {
+        expect(page.findHostByTestId('store.installed.section.app')).not.toBeNull();
+        expect(page.findHostByTestId('store.installed.section.setup')).not.toBeNull();
+    });
+    await flushHookEffects();
+    const inventory = page.findAllByType(FilteredManagedInventorySections)[0]!.props.inventory as ReturnType<typeof useManagedInventory>;
+    expect(inventory.families.app.rows[0]?.native.backupConfigured).toBe(true);
+    // Rows feed the groups, the header count and the filter's Kind values alike.
+    expect(inventory.rows.map(row => row.kind).sort()).toEqual(['app', 'setup']);
+    expect(page.findHostByTestId('store.installed.section.configuredBackup')).toBeNull();
+    expect(page.findHostByTestId('store.installed.section.configuredCheck')).toBeNull();
+    expect(account.home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query')).toEqual([]);
 });

@@ -663,10 +663,15 @@ Legacy responses without Source presentation yield a null name. No row requires
 another Environment, Artifact or Source request.
 
 `useManagedInventory` accepts optional `kinds`: omission retains the complete
-inventory, an empty list acquires no families, and requested families retain their
-native coverage and continuation. Configured backups borrow the App page without
-exposing unrequested App rows. Store Installed retains the complete inventory,
-including configured checks, backups and setups.
+inventory except saved checks, an empty list acquires no families, and requested
+families retain their native coverage and continuation. Configured backups borrow
+the App page without exposing unrequested App rows. Store Installed asks for
+neither checks nor backups: checks are listed in Monitoring and on the Services
+tab of the Machine they watch, backups in the Environment's Settings and under
+the Machine's Agents & tools. Check lists read through
+`useManagedConfiguredCheckInventory`. Attached setups stay in Installed, because a
+Machine's Setup tab lists them only for people who manage that Machine, while it
+is online.
 
 Configured checks expose `lastResults` from the saved health observer's existing
 encrypted Account KV checkpoint. Each result retains its check id, status and
@@ -5606,9 +5611,10 @@ Compact Environment rows expose optional `backupConfigured`, derived from that
 Environment's saved `content.backup`: a configuration is true; absence or
 `{notNeeded:true}` is false. It does not require a backup run. Unreadable content
 retains a readable header row with partial coverage and omits the fact; older
-producers also omit it, so omission is unknown rather than false. The Store
-consumes this fact through the shared Environment inventory, without settings,
-a backup-history aggregate, or a per-Environment request.
+producers also omit it, so omission is unknown rather than false. The Machine's
+backup rows and Services consume this fact through the shared Environment
+inventory, without settings, a backup-history aggregate, or a per-Environment
+request.
 The Environment list includes each row's latest receipt attempt
 (id and state), which is distinct from the serving receipt selected by the
 runtime link's `activeDeploymentId`. The visible Environment page and its current

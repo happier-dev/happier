@@ -22,7 +22,7 @@ function isConfiguredCheckOnlyQuery(query: ManagedInventoryQuery): boolean {
 
 /** A managed inventory section for one door: the Overview's routed Machine, or the Account's (Services). No Settings administration preference is read or written. */
 export function MachineManagedInventorySection(props: Props): React.ReactNode {
-    if (props.onAttentionCountChange === undefined && isConfiguredCheckOnlyQuery(props.query)) {
+    if (isConfiguredCheckOnlyQuery(props.query)) {
         return <PluginSurfaceFocusEligibilityProvider active={props.query.presented}>
             <ConfiguredCheckInventoryBody {...props} />
         </PluginSurfaceFocusEligibilityProvider>;

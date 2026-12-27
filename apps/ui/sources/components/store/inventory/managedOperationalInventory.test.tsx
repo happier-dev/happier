@@ -20,7 +20,7 @@ const account = createProviderSettingsAccountHarness();
 // Settle the real lazy Action graph before measuring inventory demand and publication.
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { storage } = await import('@/sync/domains/state/storage');
-const { useManagedInventory } = await import('./useManagedInventory');
+const { useManagedConfiguredCheckInventory, useManagedInventory } = await import('./useManagedInventory');
 const { presentInventoryRow } = await import('./inventoryRows');
 const { machinePageHref } = await import('@/components/machines/page/machinePageHref');
 const { buildServiceCheckHref } = await import('@/components/projects/deployments/deploymentNavigation');
@@ -37,7 +37,7 @@ function watchesField(serviceWatchesV1: unknown) {
 
 afterEach(async () => { standardCleanup(); await account.reset(); rpc.reset(); routerMock.resetParams(); });
 
-it('lists configured Backups through the shared App page in Installed and Machine Overview, including never-run configuration', async () => {
+it('lists configured Backups through the shared App page for the Account and Machine Overview, including never-run configuration', async () => {
     const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
     const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
@@ -140,34 +140,6 @@ it('lists configured Backups through the shared App page in Installed and Machin
     expect(account.home.requests.filter(request => request.path.includes('/backups')
         || request.path.startsWith('/v1/deployments/environments/'))).toEqual([]);
 
-    const { collectManagedInventoryAttention } = await import('./inventoryAttention');
-    const { createServiceHealthNoticeArtifactFixture } = await import('@/dev/testkit/fixtures/usageNoticeFixtures');
-    const { patchInboxArtifactOrder, readInboxArtifactEntry, projectInboxArtifactItems } = await import('@/sync/domains/artifacts/inboxArtifacts');
-    const { environment } = details[0]!;
-    const makeCondition = (id: string, environmentId: string, check: 'verify' | 'prune', recovered = false) =>
-        createServiceHealthNoticeArtifactFixture(environment.serverId, { id, ownerAccountId: scope.accountId, sourceServerId: environment.serverId,
-            header: { source: { kind: 'host', topic: 'service_health', subject: { kind: 'backup', environmentId, check } },
-                page: { kind: 'host', page: 'environment', environment: { serverId: environment.serverId,
-                    projectSourceId: environment.projectSourceId, environmentId } }, type: 'update',
-                healthPhase: recovered ? 'recovered' : 'open', resolved: false } });
-    const attention = (artifacts: readonly ReturnType<typeof makeCondition>[]) => {
-        const admitted = projectInboxArtifactItems(patchInboxArtifactOrder([], artifacts.flatMap(artifact => {
-            const next = readInboxArtifactEntry(artifact);
-            return next ? [{ next }] : [];
-        })), scope.accountId);
-        return collectManagedInventoryAttention({ query, rows: hook.getCurrent().rows,
-            notices: admitted.openAccountNotices, machines: [], capabilities: [] });
-    };
-    const verify = makeCondition('open-verify', environment.id, 'verify');
-    const prune = makeCondition('open-prune', environment.id, 'prune');
-    const other = makeCondition('other-verify', 'unconfigured', 'verify');
-    expect(attention([verify, prune, other]).map(entry => entry.key).sort()).toEqual([
-        `notice:${environment.serverId}:open-prune`, `notice:${environment.serverId}:open-verify`,
-    ]);
-    const recovered = makeCondition(verify.id, environment.id, 'verify', true);
-    expect(attention([recovered, prune, other])).toMatchObject([{ kind: 'notice',
-        row: { key: row.key }, href: expect.stringContaining(prune.id) }]);
-    expect(account.home.requests.filter(request => request.path.includes('/backups'))).toEqual([]);
     await hook.unmount();
 });
 
@@ -321,7 +293,7 @@ it('omits a settled environment notification source that has no checks', async (
     const scope = storage.getState().settingsScope!;
     await act(async () => { storage.setState({ automations: { a: healthCheckSummary('a'), b: healthCheckSummary('b') },
         isDataReady: true, automationDefinitionNextCursor: null }); });
-    const hook = await renderHook(() => useManagedInventory({ scope, machine: null, projectKey: null, presented: true, kinds: ['configuredCheck'] }),
+    const hook = await renderHook(() => useManagedConfiguredCheckInventory({ scope, machine: null, projectKey: null, presented: true, kinds: ['configuredCheck'] }),
         { wrapper: Boundary });
     await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage).toEqual({ partial: 'health_result_unavailable' }));
     expect(hook.getCurrent().operationalFamilies.configuredCheck.rows.map(row => row.automationId)).toEqual(['a']);
@@ -336,7 +308,7 @@ it('lists saved Checks from their presented definition page, keeps never-run and
     const scope = storage.getState().settingsScope!;
     await act(async () => { storage.setState({ automations: { a: healthCheckSummary('a'), b: healthCheckSummary('b', false) }, isDataReady: true, automationDefinitionNextCursor: null }); });
     let query: ManagedInventoryQuery = { scope, machine: null, projectKey: null, presented: true };
-    const hook = await renderHook(() => useManagedInventory(query), { wrapper: Boundary });
+    const hook = await renderHook(() => useManagedConfiguredCheckInventory(query), { wrapper: Boundary });
     await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows).toHaveLength(2));
     await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage).toEqual({ partial: 'health_result_unavailable' }));
     const row = hook.getCurrent().operationalFamilies.configuredCheck.rows.find(candidate => candidate.automationId === 'b')!;
@@ -373,7 +345,7 @@ it('says that no Check is saved when the catalog is replaced by another empty on
     } });
     const scope = storage.getState().settingsScope!;
     await act(async () => { storage.setState({ automations: {}, isDataReady: true, automationDefinitionNextCursor: null }); });
-    const hook = await renderHook(() => useManagedInventory({ scope, machine: null, projectKey: null, presented: true,
+    const hook = await renderHook(() => useManagedConfiguredCheckInventory({ scope, machine: null, projectKey: null, presented: true,
         kinds: ['configuredCheck'], completeConfiguredChecks: true }), { wrapper: Boundary });
     const family = () => hook.getCurrent().operationalFamilies.configuredCheck;
     await vi.waitFor(() => expect(family()).toMatchObject({ rows: [], coverage: 'available' }));
@@ -406,7 +378,7 @@ it.each(['manual', 'complete'] as const)('shares one three-page window for 205 r
     const catalogReads = () => reads().filter(request => !(request.input as { managedTargetUnindexed?: boolean }).managedTargetUnindexed
         && !(request.input as { legacySessionLifecycleSelections?: boolean }).legacySessionLifecycleSelections
         && !(request.input as { retainedPreviewEnrollments?: boolean }).retainedPreviewEnrollments);
-    const hook = await renderHook(() => useManagedInventory({ scope, machine: null, projectKey: null, presented: true,
+    const hook = await renderHook(() => useManagedConfiguredCheckInventory({ scope, machine: null, projectKey: null, presented: true,
         kinds: ['configuredCheck'], completeConfiguredChecks: coverage === 'complete' }), { wrapper: Boundary });
     if (coverage === 'manual') {
         await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows).toHaveLength(100));
@@ -482,7 +454,7 @@ it.each(['manual', 'complete'] as const)('preserves Home Checks and pages only o
         && !(request.input as { retainedPreviewEnrollments?: boolean })?.retainedPreviewEnrollments);
     const migrationReads = (key: 'managedTargetUnindexed' | 'legacySessionLifecycleSelections') => account.home.requests.filter(request =>
         isCatalogQuery(request) && (request.input as Record<string, unknown> | undefined)?.[key] === true);
-    const hook = await renderHook(() => useManagedInventory(query), { wrapper: Boundary });
+    const hook = await renderHook(() => useManagedConfiguredCheckInventory(query), { wrapper: Boundary });
     if (coverage === 'manual') {
         await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage).toEqual({ partial: 'automation_page' }));
         // Checks and a second presented Automation consumer share one Account-owned window.
@@ -530,7 +502,7 @@ it('reads an addressed Check outside the loaded Automation page without traversi
     });
     const query = { scope, machine: null, projectKey: null, presented: true, kinds: ['configuredCheck'] as const,
         configuredCheck: { automationId: selected.id, triggerId: selected.triggers[0]!.id } };
-    const hook = await renderHook(() => useManagedInventory(query), { wrapper: Boundary });
+    const hook = await renderHook(() => useManagedConfiguredCheckInventory(query), { wrapper: Boundary });
     await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows.map(row => row.automationId)).toEqual(['c']));
     expect(account.home.requests.filter(request => request.path === '/v3/automations/c')).toHaveLength(1);
     expect(account.home.requests.filter(request => isCatalogQuery(request))).toHaveLength(0);
@@ -544,7 +516,7 @@ it.each([404, 503])('keeps an addressed Check refusal distinct from unavailable 
     const scope = storage.getState().settingsScope!;
     const query = { scope, machine: null, projectKey: null, presented: true, kinds: ['configuredCheck'] as const,
         configuredCheck: { automationId: 'retained', triggerId: 'retained-trigger' } };
-    const hook = await renderHook(() => useManagedInventory(query), { wrapper: Boundary });
+    const hook = await renderHook(() => useManagedConfiguredCheckInventory(query), { wrapper: Boundary });
     await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage).toEqual(status === 404
         ? 'available' : { unavailable: { code: 'database_connection_unavailable', status: 503 } }));
     expect(hook.getCurrent().operationalFamilies.configuredCheck.rows).toEqual([]);
@@ -595,7 +567,7 @@ it('retains the exact cached Check definition during a storage refusal and repla
     await act(async () => {
         storage.getState().applyAutomations([createAutomationDefinitionFromDetail(selected)], 'unrelated-page');
     });
-    const hook = await renderHook(() => useManagedInventory({ scope, machine: null, projectKey: null, presented: true,
+    const hook = await renderHook(() => useManagedConfiguredCheckInventory({ scope, machine: null, projectKey: null, presented: true,
         kinds: ['configuredCheck'], configuredCheck: { automationId: selected.id, triggerId: selected.triggers[0]!.id } }), { wrapper: Boundary });
     await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows).toMatchObject([{ definitionFacts: { kind: 'available' } }]));
     await act(async () => {
@@ -626,7 +598,7 @@ it('removes an addressed Check cached row after its canonical read returns not f
     });
     const query = { scope, machine: null, projectKey: null, presented: true, kinds: ['configuredCheck'] as const,
         configuredCheck: { automationId: selected.id, triggerId: selected.triggers[0]!.id } };
-    const hook = await renderHook(() => useManagedInventory(query), { wrapper: Boundary });
+    const hook = await renderHook(() => useManagedConfiguredCheckInventory(query), { wrapper: Boundary });
     await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows).toHaveLength(1));
     await act(async () => {
         storage.getState().applyAutomations([createAutomationDefinitionSummary({ ...selected, templateVersion: selected.templateVersion + 1 })], null);
@@ -667,7 +639,7 @@ it.each(['plain', 'e2ee'] as const)('reads saved Check definitions through their
     await act(async () => storage.setState({ automations: { a: createAutomationDefinitionSummary(summary),
         ...Object.fromEntries(unrelated.map(row => [row.id, createAutomationDefinitionFromDetail(row)])) }, isDataReady: true }));
     let query: ManagedInventoryQuery = { scope, machine: null, projectKey: null, presented: true, kinds: ['configuredCheck'] };
-    const hook = await renderHook(() => useManagedInventory(query), { wrapper: Boundary });
+    const hook = await renderHook(() => useManagedConfiguredCheckInventory(query), { wrapper: Boundary });
     await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows[0]).toMatchObject({
         definitionFacts: { kind: 'available', checks: [{ checkId: 'readiness', targetLabel: 'shop.example/ready', periodMs: 300_000 }] },
     }));

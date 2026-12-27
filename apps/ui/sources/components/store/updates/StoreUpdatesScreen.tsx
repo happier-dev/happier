@@ -99,7 +99,7 @@ export function StoreUpdatesScreen(): React.ReactNode {
     const family = families[kind].result;
     return typeof family.coverage === 'object' ? [{ kind, family, coverage: family.coverage }] : [];
   });
-  const appPaging = <InventoryPaging navigation={app.navigation} testID="store.updates.section.app" testIDPrefix="store.updates" />;
+  const appPaging = <InventoryPaging navigation={app.navigation} testID="store.updates.section.app" />;
   const reasons = describeUncheckedSources([...check.results, ...copies.results]);
   const purpose =
     view.freshness.checkedAt !== null

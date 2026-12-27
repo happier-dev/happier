@@ -132,13 +132,9 @@ it('keeps a paused Check visibly paused, and places Home and Machine checks trut
     expect(paused.facts.fields.status).toEqual(['off']);
     expect(paused.machines).toEqual([]);
     expect(paused.projects).toEqual([]);
-    const names = { byId: new Map([['m2', 'Studio Mac']]), byKey: new Map([[inventoryMachineKey(scope,
-        { serverIdentityId: 'srv_included', machineId: 'm2' }), 'Studio Mac']]) };
-    expect(inventoryWhereWords(paused, input, names)).toBe(t('common.home'));
     // Machine placement remains unknown until its definition owner has supplied the observing Machine.
     const machine = presentInventoryRow(configuredCheck('machine'), input);
-    expect(inventoryWhereWords(machine, input, names)).toBe('Studio Mac');
+    expect(machine.machines).toEqual([{ serverIdentityId: 'srv_included', machineId: 'm2' }]);
     const unread = presentInventoryRow({ ...configuredCheck('machine'), definitionFacts: { kind: 'loading' } }, input);
     expect(unread.machines).toBeNull();
-    expect(inventoryWhereWords(unread, input, names)).toBeNull();
 });
