@@ -95,6 +95,8 @@ import { createAcpExecutionRunRuntimeContextFixture, createAcpSessionRuntimeCont
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createAcpRequestFailureLogRecord } from '@/agent/acp/withRetry';
+import { AgentRuntimeDaemonTurnContributionsResultV1Schema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
+import { transformAgentRequestThroughRuntimeRegistry } from '@/plugins/runtime/hooks/execution/dispatchAgentTurnHooks';
 import { requestAcpHistoryExtension } from '@/agent/acp/history/acpHistoryExtensionMethods';
 import { createAcpToolIdentity } from '@/agent/acp/toolCalls';
 import { SHARED_RAW_ACP_TOOL_TRANSITIONS } from '@/agent/acp/toolCalls/testing/rawTransitionFixture';
@@ -206,6 +208,7 @@ function writePublicComposerAgent(dir: string): string {
     source: `
       import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
       import { join } from 'node:path';
+      import { createHash } from 'node:crypto';
       const decoder = new TextDecoder();
       if (process.argv[2] === 'session' && process.argv[3] === 'fork') {
         const [idFlag, source, jsonFlag] = process.argv.slice(4);
@@ -536,7 +539,7 @@ function writePublicComposerAgent(dir: string): string {
                 ? { _meta: { 'cognition.ai/subagentControl': true } }
                 : scenario.startsWith('declared-steer')
                 ? { _meta: { acme: { steering: scenario !== 'declared-steer-unavailable' } } }
-                : scenario === 'media' || scenario === 'structured-steer'
+                : scenario === 'media' || scenario === 'large-media' || scenario === 'structured-steer'
                 ? { promptCapabilities: { image: true } }
                 : scenario === 'capabilities' || scenario === 'cursor-terminal-output'
                   ? {
@@ -1351,6 +1354,13 @@ function writePublicComposerAgent(dir: string): string {
             } else if (scenario === 'history-ambiguous') {
               userUpdate(sessionId, 'first coordinate', { promptIndex: 7 });
               userUpdate(sessionId, 'conflicting coordinate', { promptIndex: 42 });
+              ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario === 'large-media') {
+              const image = request.params.prompt.find(block => block.type === 'image');
+              update(sessionId, JSON.stringify({
+                mimeType: image?.mimeType ?? null,
+                sha256: image ? createHash('sha256').update(Buffer.from(image.data, 'base64')).digest('hex') : null,
+              }));
               ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario === 'media' || scenario === 'media-override') {
               update(sessionId, JSON.stringify({
@@ -8972,6 +8982,62 @@ describe('createPublicAcpSession', () => {
         });
       } finally {
         await unsupported.dispose();
+      }
+    });
+  });
+
+  it('delivers an admitted seven MiB image through the unmodified request to the ACP peer', async () => {
+    await withTempDir('happier-public-acp-large-media-', async (dir) => {
+      const uploadDir = path.join(dir, '.happier', 'uploads', 'messages', 'message-large');
+      const localPath = '.happier/uploads/messages/message-large/image.png';
+      const bytes = Buffer.alloc(7 * 1024 * 1024);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes);
+      await mkdir(uploadDir, { recursive: true });
+      await writeFile(path.join(dir, localPath), bytes);
+      const sha256 = createHash('sha256').update(bytes).digest('hex');
+      const attachment = { name: 'image.png', path: localPath, mimeType: 'image/png', sha256, sizeBytes: bytes.length };
+      const meta = {
+        happier: { kind: 'attachments.v1', payload: { attachments: [attachment] } },
+        happierStructuredInputV1: {
+          v: 1,
+          imageInputs: [{ ...attachment, type: 'localImage', kind: 'image', localPath, provenance: { kind: 'sessionAttachmentUpload' } }],
+        },
+      };
+      const input = readHappierStructuredInputV1FromMeta(meta, {
+        allowedLocalImagePaths: readAttachmentEnvelopeLocalImagePaths(meta),
+      });
+      expect(input?.imageInputs).toHaveLength(1);
+      const fixture = createFixture(dir, 'large-media');
+      let contributionResolved = false;
+      const session = await createPublicAcpSession({
+        kind: 'create', sessionId: 'host-large-media', cwd: dir,
+      }, fixture.options, {
+        ...fixture.dependencies,
+        transformAgentRequest: async (request, options) => {
+          const payload = await transformAgentRequestThroughRuntimeRegistry({ hookHandlersByHookId: new Map() }, request, options);
+          const contribution = AgentRuntimeDaemonTurnContributionsResultV1Schema.parse({ kind: 'transformAgentRequest', payload });
+          if (contribution.kind !== 'transformAgentRequest') throw new Error('Expected the request contribution');
+          contributionResolved = true;
+          return contribution.payload;
+        },
+      });
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch((event) => events.push(event));
+      try {
+        await expect(session.send({
+          inputIds: ['input-large-media'],
+          input: { text: 'look', structuredInput: AgentRuntimeJsonValueV1Schema.parse(input) },
+          delivery: { kind: 'newTurn', turnId: 'turn-large-media' },
+        })).resolves.toEqual({ status: 'admitted' });
+        await collectUntil(events, 'turn-complete');
+        expect(contributionResolved).toBe(true);
+        expect(events).toContainEqual(expect.objectContaining({
+          kind: 'message-delta',
+          text: JSON.stringify({ mimeType: 'image/png', sha256 }),
+        }));
+      } finally {
+        subscription.dispose();
+        await session.dispose();
       }
     });
   });
