@@ -40,7 +40,9 @@ function runExecutor(runNow: NonNullable<Parameters<typeof createWorkflowTrigger
   return automationExecutor(triggers, { readActionsSettings: () => settings, ...ports });
 }
 
-async function retainSessionPrWatch() {
+type PullRequestBinding = NonNullable<Parameters<typeof createAccountWorkflowTriggerActions>[0]['pullRequests']>;
+
+async function retainSessionPrWatch(binding: Partial<Pick<PullRequestBinding, 'attach' | 'removeTrigger'>> = {}) {
   const sessionId = 'session-with-pr';
   const pullRequest = { repository: 'happier-dev/happier', number: 42 };
   const definition = WorkflowDefinitionV1Schema.parse({
@@ -69,6 +71,7 @@ async function retainSessionPrWatch() {
       listLinks: async () => [{ provider: 'github', ...pullRequest }],
       attach: async () => undefined,
       removeTrigger: async () => undefined,
+      ...binding,
     },
     automations: {
       list: async () => ({ automations: row ? [row] : [], nextCursor: null }),
@@ -407,6 +410,50 @@ describe('handleAutomationCommand', () => {
       ...unreviewed, patch: { ...unreviewed.patch, actionApproval: 'automatic' },
     }, { surface: 'cli', authority: 'present_user' })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
     expect(watch.current()).toMatchObject({ templateVersion: watch.revision, triggers: [{ enabled: true }] });
+  });
+
+  it.each([
+    { command: 'pause', success: 'Paused automation', binding: 'removeTrigger', warning: 'PR detachment', errorCode: 'target_unavailable' },
+    { command: 'resume', success: 'Resumed automation', binding: 'attach', warning: 'PR attachment', errorCode: 'github_credential_unavailable' },
+  ] as const)('reports a failed PR follow-up after the selected trigger commits on $command', async ({ command, success, binding, warning, errorCode }) => {
+    let failBinding = false;
+    const watch = await retainSessionPrWatch({ [binding]: async () => {
+      if (failBinding) throw Object.assign(new Error(errorCode), { ok: false, errorCode, error: errorCode, details: { code: errorCode } });
+    } });
+    const selection = [watch.automationId, '--trigger-id', watch.triggerId, '--expected-revision'];
+    const output = captureConsoleText();
+    try {
+      if (command === 'resume') {
+        await handleAutomationCommand(['pause', ...selection, String(watch.revision)], watch.deps);
+        expect(output.text()).toContain('Paused automation');
+        expect(output.text()).not.toContain('needs attention');
+      }
+      failBinding = true;
+      const revision = watch.revision + (command === 'resume' ? 1 : 0);
+      await handleAutomationCommand([command, ...selection, String(revision)], watch.deps);
+      expect(watch.current()).toMatchObject({ templateVersion: revision + 1,
+        triggers: [{ id: watch.triggerId, enabled: command === 'resume' }] });
+      expect(output.text()).toContain(`${success} ${watch.automationId}`);
+      expect(output.text()).toContain(warning);
+      expect(output.text()).toContain(errorCode);
+    } finally { output.restore(); }
+  });
+
+  it('includes the typed PR binding failure in the successful pause JSON receipt', async () => {
+    const errorCode = 'target_unavailable';
+    const watch = await retainSessionPrWatch({ removeTrigger: async () => {
+      throw Object.assign(new Error(errorCode), { ok: false, errorCode, error: errorCode, details: { code: errorCode } });
+    } });
+    const output = captureStdout();
+    try {
+      await handleAutomationCommand(['pause', watch.automationId, '--trigger-id', watch.triggerId,
+        '--expected-revision', String(watch.revision), '--json'], watch.deps);
+      expect(JSON.parse(output.text())).toMatchObject({ ok: true, kind: 'automation_pause', data: {
+        set: { automationId: watch.automationId, revision: watch.revision + 1 },
+        triggerId: watch.triggerId,
+        postWriteFailure: { ok: false, errorCode, details: { code: errorCode } },
+      } });
+    } finally { output.restore(); }
   });
 
   it('rejects malformed pause/resume arguments before reading credentials', async () => {

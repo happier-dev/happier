@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 
 import type { AutomationDefinitionListResponse } from '@happier-dev/protocol';
+import type { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { CommandContext } from '@/cli/commandRegistry';
 import { assertCommandArguments, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
@@ -42,6 +43,16 @@ const DEFAULT_DEPS: AutomationCommandDeps = {
 };
 
 
+
+function printTriggerFollowUpWarning(
+  receipt: ReturnType<typeof WorkflowTriggerWriteResultV1Schema.parse>,
+  pullRequestWarning: string,
+): void {
+  if (!receipt.postWriteFailure) return;
+  const trigger = receipt.set.triggers.find(item => item.id === receipt.triggerId);
+  const subject = trigger?.kind === 'prComment' || trigger?.kind === 'ciFailed' ? pullRequestWarning : 'Automation follow-up';
+  console.log(chalk.yellow(`${subject} needs attention (${receipt.postWriteFailure.errorCode}).`));
+}
 
 function parseListArgs(args: readonly string[]): Readonly<{ cursor: string | null }> {
   const usage = 'Usage: happier automation list [--cursor <opaque>] [--json]';
@@ -301,7 +312,7 @@ export async function handleAutomationCommand(
     if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind: invocation.kind, data: receipt });
     else {
       console.log(chalk.green(`Saved PR watch ${receipt.triggerId ?? receipt.set.automationId}`));
-      if (receipt.postWriteFailure) console.log(chalk.yellow(`PR binding needs attention (${receipt.postWriteFailure.errorCode}).`));
+      printTriggerFollowUpWarning(receipt, 'PR binding');
     }
     return;
   }
@@ -316,6 +327,7 @@ export async function handleAutomationCommand(
         ? `Paused automation ${receipt.set.automationId}`
         : `Resumed automation ${receipt.set.automationId}`,
     ));
+    printTriggerFollowUpWarning(receipt, invocation.kind === 'automation_pause' ? 'PR detachment' : 'PR attachment');
     return;
   }
   const receipt = WorkflowActionOutputSchemasV1['workflow.trigger.run_now'].parse(outcome.result);
