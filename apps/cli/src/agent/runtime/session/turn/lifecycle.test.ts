@@ -9,7 +9,10 @@ import { SessionTurnMutationV1Schema, type SessionTurnMutationV1 } from '@happie
 import { createSessionTurnLifecycle } from './lifecycle';
 import { createRuntimeFailureTranscriptProjector } from '../transcripts/runtimeFailureTranscript';
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
-import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import {
+    matchesAutomationSessionLifecycleFilter,
+    projectAutomationSessionLifecycleLaunchProfileId,
+} from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { logger } from '@/ui/logger';
 import { SessionTurnPublicationRejectedError } from '@/api/session/client/transport/mutations/deliverSessionTurnMutation';
@@ -259,6 +262,8 @@ describe('createSessionTurnLifecycle', () => {
         ['(gh pr merge 42)', 'done', undefined],
         ['gh pr create --fill & echo ok', 'https://github.com/team/repo/pull/42', undefined],
         ['gh pr merge 42 --auto', 'done', undefined],
+        ['gh help pr merge', 'Usage: gh pr merge [flags]', undefined],
+        ['gh help pr create', 'Usage: gh pr create [flags]', undefined],
         ['gh pr merge --help', 'Usage: gh pr merge [flags]', undefined],
         ['gh pr edit 42 && gh pr merge -h', 'Usage: gh pr merge [flags]', 'updated'],
         ['gh pr create --fill && gh pr merge 42 --auto', 'done', 'opened'],
@@ -284,6 +289,10 @@ describe('createSessionTurnLifecycle', () => {
         const terminal = mutations.find(mutation => mutation.action === 'complete');
         expect(terminal).toBeDefined();
         expect(terminal?.automationLifecycleFacts?.prAction).toBe(prAction);
+        expect(matchesAutomationSessionLifecycleFilter(
+            { v: 1, all: [{ field: '/prAction', op: 'eq', value: 'merged' }] },
+            terminal?.automationLifecycleFacts,
+        )).toBe(prAction === 'merged');
     });
 
     it('reports failed tests from what the last test run of the turn printed', async () => {
@@ -311,6 +320,8 @@ describe('createSessionTurnLifecycle', () => {
         turn('passing-diagnostic', ['pytest -s', 'FAIL: expected diagnostic\n1 passed in 0.01s']);
         turn('printed text', ['false && pytest; echo "1 failed"', '1 failed']);
         turn('printed text, structured', ['false && pytest; echo "1 failed"', { stdout: '1 failed\n', exitCode: 0 }]);
+        turn('skipped branch', ['true || pnpm test; cat previous.log', '1 failed']);
+        turn('skipped rerun', ['pytest', '1 failed'], ['true || pnpm test', '']);
         turn('built first', ['pnpm build && pnpm test; echo "tests failed"', 'Tests  2 failed | 5 passed (7)\ntests failed']);
         turn('runner help', ['pytest --help | tail -5', 'For example:\n1 failed']);
         turn('script help', ['npm test --help', 'For example:\n1 failed']);
@@ -322,8 +333,14 @@ describe('createSessionTurnLifecycle', () => {
         await lifecycle.drainAcceptedLifecycle();
         lifecycle.dispose();
 
-        expect(mutations.flatMap(mutation => mutation.action === 'complete' && mutation.automationLifecycleFacts?.testsFailed
-            ? [mutation.turnId] : [])).toEqual(['piped', 'structured', 'cut off', 'built first', 'failure before help', 'refused rerun']);
+        const terminal = mutations.filter(mutation => mutation.action === 'complete');
+        const expected = ['piped', 'structured', 'cut off', 'skipped rerun', 'built first', 'failure before help', 'refused rerun'];
+        expect.soft(terminal.filter(mutation => mutation.automationLifecycleFacts?.testsFailed).map(mutation => mutation.turnId))
+            .toEqual(expected);
+        expect(terminal.filter(mutation => matchesAutomationSessionLifecycleFilter(
+            { v: 1, all: [{ field: '/testsFailed', op: 'eq', value: true }] },
+            mutation.automationLifecycleFacts,
+        )).map(mutation => mutation.turnId)).toEqual(expected);
     });
 
     it('leaves a quiet native turn active without scheduling silence diagnostics', async () => {

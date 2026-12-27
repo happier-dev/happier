@@ -17,10 +17,15 @@ function readCommandWords(command: string): string[][] {
     });
 }
 
+const shellListSeparator = /((?<![&<|])&(?![&>])|[;\n])/;
+
 function readPullRequestCommand(words: readonly string[]): PullRequestAction | null {
     if (words[0] !== 'gh' && words[0] !== 'glab') return null;
-    const noun = words.indexOf(words[0] === 'gh' ? 'pr' : 'mr');
-    if (noun < 1) return null;
+    let noun = 1;
+    while (words[noun]?.startsWith('-')) {
+        noun += words[noun] === '-R' || words[noun] === '--repo' ? 2 : 1;
+    }
+    if (words[noun] !== (words[0] === 'gh' ? 'pr' : 'mr')) return null;
     switch (words[noun + 1]) {
         case 'create': return 'opened';
         case 'merge': return 'merged';
@@ -51,7 +56,7 @@ export function readToolCallPullRequestEvidence(toolName: string, input: unknown
     const shell = maskShellArguments(command).trim().replace(/;\s*$/, '').replace(/\d*[<>]&\d+/g, '');
     // Compound shell syntax cannot identify a foreground command from the tool result alone.
     if (/[(){}]|(?:^|[;|\n&])\s*(?:if|case|for|while|until|select|function|exit|return|exec|set)\b/.test(shell)) return null;
-    const lists = shell.split(/((?<![&<|])&(?![&>])|[;\n])/);
+    const lists = shell.split(shellListSeparator);
     let action: PullRequestAction | null = null;
     // A second hosting command, such as `gh pr view`, could have printed the address instead.
     const onlyHostingCommand = shell.match(/\b(?:gh|glab)\s/g)?.length === 1;
@@ -96,8 +101,16 @@ const testScriptCommand = /^(?:npm|pnpm|yarn|bun|deno|go|cargo|dotnet|swift|mix|
 /** Whether a tool call runs a project's tests, by its command line. */
 export function isTestRunToolCall(input: unknown): boolean {
     const command = extractShellCommand(input);
-    return !!command && readCommandWords(maskShellArguments(command)).map(words => words.join(' '))
-        .some(line => testRunnerCommand.test(line) || testScriptCommand.test(line));
+    if (!command) return false;
+    // Aggregate output can't establish whether a command after `||` ran.
+    return maskShellArguments(command).split(shellListSeparator).some((list, index) => {
+        if (index % 2 !== 0) return false;
+        const beforeAlternative = list.split('||', 1)[0] ?? '';
+        return readCommandWords(beforeAlternative).some(words => {
+            const line = words.join(' ');
+            return testRunnerCommand.test(line) || testScriptCommand.test(line);
+        });
+    });
 }
 
 /**
