@@ -67,6 +67,7 @@ type ActivityReceipt = Readonly<{
   machineName: string;
   place: string | null;
   readOnly: boolean;
+  recipient: boolean;
 }>;
 
 /** Guard receipts for the bound Machine or for the fleet preview's visible rows. */
@@ -209,13 +210,15 @@ function ActivityContent(
     const all: ActivityReceipt[] = [];
     for (const machineId of props.machineIds) {
       const reading = readings[machineId];
-      for (const entry of reading?.entries ?? []) {
+      if (!reading) continue;
+      for (const entry of reading.entries ?? []) {
         all.push({
           entry,
           target: { serverId: props.serverId, machineId },
-          machineName: reading!.name,
-          place: props.target ? null : reading!.name,
-          readOnly: reading!.recipient || reading!.offline,
+          machineName: reading.name,
+          place: props.target ? null : reading.name,
+          readOnly: reading.offline,
+          recipient: reading.recipient,
         });
       }
     }
@@ -424,6 +427,7 @@ const ActivityEntryRow = React.memo(function ActivityEntryRow(
       pendingId={wayBack.pendingId}
       onWayBack={wayBack.run}
       readOnly={props.receipt.readOnly}
+      recipient={props.receipt.recipient}
       onPress={props.onOpen}
       {...(props.receipt.place ? { place: props.receipt.place } : {})}
     />

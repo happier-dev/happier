@@ -737,7 +737,7 @@ function GuardRecent(
           machineName={props.facts.name}
           pendingId={wayBack.pendingId}
           onWayBack={wayBack.run}
-          readOnly={props.facts.recipient}
+          recipient={props.facts.recipient}
           onPress={openActivity}
         />
       ))}

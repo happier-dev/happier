@@ -220,6 +220,24 @@ describe('MachineGuardWidget', () => {
       && call.payload.range === '7d' && call.payload.filter === 'all')).toBe(true);
   });
 
+  it('lets a Use guest resume their own session from Recent', async () => {
+    const stopped = MachineGuardActivityRowV1Schema.parse({
+      v: 1, id: 'guest-stop', at: Date.now(), kind: 'stopped_session', rule: 'idle_sessions',
+      subject: { kind: 'session', sessionId: 'guest-session', title: 'Guest session' },
+      outcome: 'done', attribution: { kind: 'unknown' },
+      wayBack: [{ label: 'resume', actionId: 'session.open', input: { sessionId: 'guest-session' } }],
+    });
+    const access = machine().access;
+    if (!access) throw new Error('Expected machine access fixture');
+    const { screen } = await mount({
+      size: 'full', overrides: { isShared: true, access: { ...access, role: 'use' } },
+      activity: [stopped],
+      view: createMachineGuardViewFixture({ policy: MachineGuardPolicyV1Schema.parse({ memoryGuard: { enabled: true } }) }),
+    });
+    await vi.waitFor(() => expect(screen.findByTestId('machine-activity-guest-stop')).not.toBeNull());
+    expect(screen.findByTestId('machine-activity-guest-stop-resume')).not.toBeNull();
+  });
+
   it('keeps Last action absent when Activity has no receipt, even if the operational view has one', async () => {
     const view = createMachineGuardViewFixture({ policy: MachineGuardPolicyV1Schema.parse({ memoryGuard: { enabled: true } }),
       recentActivity: [MachineGuardActivityRowV1Schema.parse({ v: 1, id: 'operational-only', at: Date.now(), kind: 'closed_browser',

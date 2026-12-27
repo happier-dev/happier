@@ -257,15 +257,16 @@ describe('MachineActivityWidget', () => {
     expect(screen.findByTestId('activity-widget.notSetUp.empty.action') !== null).toBe(role === 'manage');
   });
 
-  it('keeps shared Use activity visible without Undo controls', async () => {
+  it('lets a Use guest resume their own session without offering Start again', async () => {
     const shared = machine('m1', 'leeroy-mbp');
     const { screen } = await mount({
       bound: true,
       machines: [{ ...shared, isShared: true, access: { ...shared.access!, role: 'use' } }],
-      rpc: (method) => method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST ? list([entry({})]) : undefined,
+      rpc: (method) => method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST ? list([entry({}), stoppedService({ id: 'guest-service' })]) : undefined,
     });
-    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-activity-e1')).not.toBeNull()); });
-    expect(screen.findByTestId('machine-activity-e1-resume')).toBeNull();
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-activity-guest-service')).not.toBeNull()); });
+    expect(screen.findByTestId('machine-activity-e1-resume')).not.toBeNull();
+    expect(screen.findByTestId('machine-activity-guest-service-start_again')).toBeNull();
   });
 
   it('explains a refused Start again and keeps the original Activity receipt', async () => {
