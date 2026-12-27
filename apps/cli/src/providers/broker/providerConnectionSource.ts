@@ -163,6 +163,11 @@ function selectCredential(input: Readonly<{
 export function resolveProviderConnectionBrokerSource(
   input: ResolveProviderConnectionBrokerSourceInput,
 ): ResolveResult {
+  const result = resolveProviderConnectionSource(input);
+  return result.ok ? result : { ...result, error: sharedConnectionErrorV1(result.error) };
+}
+
+function resolveProviderConnectionSource(input: ResolveProviderConnectionBrokerSourceInput): ResolveResult {
   const resolution = resolveProviderConnectionForMachine({
     connectionId: input.source.connectionId,
     machineId: input.machineId,
@@ -182,10 +187,10 @@ export function resolveProviderConnectionBrokerSource(
       input.machineId,
     );
   }
-  return projectProviderConnectionBrokerSource(input, resolution.record);
+  return projectProviderConnectionSource(input, resolution.record);
 }
 
-function projectProviderConnectionBrokerSource(
+function projectProviderConnectionSource(
   input: Pick<ResolveProviderConnectionBrokerSourceInput,
     'source' | 'machineId' | 'endpointTemplateId' | 'protocol' | 'expectedCredentialTransport'
     | 'accountSettings' | 'providerSettings' | 'savedSecretMaterializer' | 'registry'>,
@@ -195,8 +200,7 @@ function projectProviderConnectionBrokerSource(
   const sourceFingerprint = resolveProviderConnectionSecurityFingerprintMatch(record, input.source.connectionSecurityFingerprint);
   if (!sourceFingerprint.matches) return fail('shared_connection_changed', input.source, input.machineId);
   if (!record.authorization.authorized) {
-    const refused = fail(record.authorization.errorCode, input.source, input.machineId);
-    return { ...refused, error: sharedConnectionErrorV1(refused.error) };
+    return fail(record.authorization.errorCode, input.source, input.machineId);
   }
   if (!supportsTeamProviderConnectionDeployment(record.deployment)) {
     return fail('provider_authorization_changed', input.source, input.machineId);
@@ -333,7 +337,7 @@ export function resolveProviderConnectionDirectSourceSnapshot(input: Readonly<{
     return fail('provider_credential_transport_unavailable', input.source, input.machineId);
   }
   const { endpoint } = candidate;
-  const resolved = projectProviderConnectionBrokerSource({
+  const resolved = projectProviderConnectionSource({
     ...input,
     endpointTemplateId: endpoint.endpointTemplateId,
     protocol: endpoint.protocol,
@@ -389,9 +393,20 @@ export async function resolveAdmittedProviderConnectionSourceSnapshot(
 export async function resolveAdmittedProviderConnectionSourceSnapshot(
   input: AdmittedProviderConnectionSourceInput & Readonly<{ endpoint?: SelectedProviderSourceEndpoint }>,
 ): Promise<ResolveResult> {
-  const resolveFrom = (snapshot: ActiveAccountSettingsSnapshot) => snapshot.providerConnectionsCatalog?.status !== 'ready'
-    || snapshot.scopeKey !== input.expectedScopeKey || input.signal?.aborted
-    ? fail('provider_authorization_changed', input.source, input.machineId) : (input.endpoint
+  const resolveFrom = (snapshot: ActiveAccountSettingsSnapshot) => {
+    if (snapshot.scopeKey !== input.expectedScopeKey || input.signal?.aborted) {
+      return fail('provider_authorization_changed', input.source, input.machineId);
+    }
+    const catalog = snapshot.providerConnectionsCatalog;
+    if (catalog?.status !== 'ready') {
+      return input.endpoint ? fail('provider_authorization_changed', input.source, input.machineId) : {
+        ok: false as const,
+        error: createProviderCatalogAdmissionError(catalog, {
+          connectionId: input.source.connectionId, machineId: input.machineId,
+        }),
+      };
+    }
+    return input.endpoint
       ? resolveProviderConnectionBrokerSource({
         source: input.source, machineId: input.machineId, endpointTemplateId: input.endpoint.endpointTemplateId,
         protocol: input.endpoint.protocol, expectedCredentialTransport: input.endpoint.credentialTransport,
@@ -401,16 +416,17 @@ export async function resolveAdmittedProviderConnectionSourceSnapshot(
         }), registry: input.registry,
         dnsEvidenceByEndpointUrl: input.dnsEvidenceByEndpointUrl,
       }) : resolveProviderConnectionDirectSourceSnapshot({
-    source: input.source,
-    machineId: input.machineId,
-    accountSettings: snapshot.settings,
-    providerSettings: readProviderSettingsForCli(snapshot).settings,
-    savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot, {
-      isCurrent: () => !input.signal?.aborted,
-    }),
-    registry: input.registry,
-    dnsEvidenceByEndpointUrl: input.dnsEvidenceByEndpointUrl,
-  }));
+        source: input.source,
+        machineId: input.machineId,
+        accountSettings: snapshot.settings,
+        providerSettings: readProviderSettingsForCli(snapshot).settings,
+        savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot, {
+          isCurrent: () => !input.signal?.aborted,
+        }),
+        registry: input.registry,
+        dnsEvidenceByEndpointUrl: input.dnsEvidenceByEndpointUrl,
+      });
+  };
   const catalog = await prepareProviderConnectionsCatalogForCli({ expectedScopeKey: input.expectedScopeKey,
     operationContext: input.operationContext, signal: input.signal });
   if (catalog.status !== 'ready') return { ok: false, error: createProviderCatalogAdmissionError(catalog, {
@@ -548,16 +564,15 @@ export async function materializeProviderConnectionDirectCredential(input: Reado
   getAccountSettingsSnapshot: () => ActiveAccountSettingsSnapshot | null;
 }>): Promise<ProviderCredentialPlaintextResultForSpawn> {
   const accountSnapshot = input.getAccountSettingsSnapshot();
-  if (accountSnapshot?.providerConnectionsCatalog?.status !== 'ready') {
-    return {
-      ok: false,
-      error: createProviderErrorV1('provider_authorization_changed', {
-        connectionId: input.expected.source.connectionId,
-        machineId: input.expected.machineId,
-      }),
-    };
+  if (!accountSnapshot) return fail('provider_authorization_changed', input.expected.source, input.expected.machineId);
+  const catalog = accountSnapshot.providerConnectionsCatalog;
+  if (catalog?.status !== 'ready') {
+    return { ok: false, error: createProviderCatalogAdmissionError(catalog, {
+      connectionId: input.expected.source.connectionId,
+      machineId: input.expected.machineId,
+    }) };
   }
-  const current = resolveProviderConnectionBrokerSource({
+  const current = resolveProviderConnectionSource({
     source: input.expected.source,
     machineId: input.expected.machineId,
     endpointTemplateId: input.expected.endpoint.endpointTemplateId,
@@ -791,7 +806,7 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
         transport: exactSelection?.credentialTransport ?? selectCredential({
           record: resolution.record, protocol: request.application.protocol,
         })?.transport,
-        project: (snapshot, savedSecretMaterializer) => projectProviderConnectionBrokerSource({
+        project: (snapshot, savedSecretMaterializer) => projectProviderConnectionSource({
           source: request.source, machineId: input.machineId,
           endpointTemplateId: endpoints[0]!.endpointTemplateId,
           protocol: request.application.protocol,
@@ -805,7 +820,7 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
         }, resolution.record),
       });
       if (!resolved.ok) {
-        preserveBrokerSourceHealthFailure(resolved.error);
+        preserveBrokerSourceHealthFailure(sharedConnectionErrorV1(resolved.error));
         return unavailable('source_selection_unavailable');
       }
       if (resolved.source.provider && resolved.source.activationOccurrenceId === null) {

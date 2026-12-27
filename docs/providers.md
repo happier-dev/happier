@@ -4417,7 +4417,9 @@ was. Restoring a brokered audience checks enabled limits against the saved Sessi
 policy before changing the audience or advancing the resource revision.
 Direct delivery tracks its own narrower authority set and clears stored direct source
 versions when the source, the disclosure ceiling, or the direct audience changes, or when the
-resource is disabled.
+resource is disabled. A custodian Computer with a missing or stale Machine grant, or an
+unavailable Provider catalog, leaves the current Direct publication available. Account-wide
+disablement and changing or removing the connection still withdraw its publication.
 
 After disabling an incompatible usage limit and changing the Session use policy, managers can
 still see and remove the disabled limit in Limits alongside current request limits.

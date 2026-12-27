@@ -4,7 +4,7 @@ import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/te
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import type { TeamCredentialDirectMaterialPreparationResponseV1, TeamCredentialDirectMaterialUpsertRequestV1, TeamCredentialSourceMemberV1 } from '@happier-dev/protocol/teams';
 import type { TeamCredentialDirectMaterialUpsertResponseV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
-import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
+import { ProviderErrorV1Schema, sharedConnectionErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { TeamCredentialResourceErrorV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { TeamCredentialDirectMaterialReconcileOutputV1 } from '@happier-dev/protocol/teams';
 
@@ -49,7 +49,10 @@ const NON_AUTHORITATIVE_MATERIAL_ERROR_CODES = new Set<string>([
  * does not prove the shared credential was revoked and must not withdraw an
  * existing Home publication.
  */
-function shouldWithdrawOnSourceResolutionError(error: unknown): boolean {
+function shouldWithdrawOnSourceResolutionError(error: unknown, providerCode?: ProviderErrorV1['code']): boolean {
+  if (providerCode === 'provider_not_enabled_on_machine'
+    || providerCode === 'provider_machine_grant_stale'
+    || providerCode === 'provider_catalog_unavailable') return false;
   if (error instanceof TeamCredentialShareRecordUnavailableError) return false;
   if (error instanceof QualifiedConnectedAccountMaterialError) {
     return !NON_AUTHORITATIVE_MATERIAL_ERROR_CODES.has(error.code);
@@ -140,15 +143,15 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
         });
       } catch (error) {
         if (input.signal?.aborted) return { ok: false, reason: 'cancelled', prepared };
-        if (shouldWithdrawOnSourceResolutionError(error)) {
+        const providerError = ProviderErrorV1Schema.safeParse(error);
+        if (shouldWithdrawOnSourceResolutionError(error, providerError.data?.code)) {
           await withdrawPublication();
         }
-        const providerError = ProviderErrorV1Schema.safeParse(error);
         const reason = error instanceof TeamCredentialShareRefusedError || error instanceof TeamCredentialShareRecordUnavailableError
           ? error.code
           : error instanceof QualifiedConnectedAccountMaterialError && error.code === 'access_only_expiry_unavailable'
           ? error.code
-          : providerError.success ? providerError.data.code : 'source_unavailable';
+          : providerError.success ? sharedConnectionErrorV1(providerError.data).code : 'source_unavailable';
         return { ok: false, reason, prepared };
       }
       if (!sourceSnapshot) {
