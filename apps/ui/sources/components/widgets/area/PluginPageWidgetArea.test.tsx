@@ -346,9 +346,16 @@ function projectMovementFixture() {
         readDescriptor: async () => ({ inputs: { fields }, inputSchema, sizeDeclaration }), readContext: async () => ({}), readViewerValues: async () => ({ values: {} }),
         validateValue: async () => ({ status: 'valid' }), resolveOptions: async () => [],
     });
-    const deps = createActionExecutorBoundaryFixture({ widgetAccountScope: () => scope, widgetSurfaceActions: { project: area }, widgetInputs });
+    const readInventory = vi.fn(area.read);
+    const deps = createActionExecutorBoundaryFixture({ widgetAccountScope: () => scope, widgetSurfaceActions: { project: { ...area, read: readInventory } }, widgetInputs });
     const executor = createActionExecutor(deps);
     const context = { surface: 'ui' as const, bypassApprovals: true, serverId: scope.serverId, expectedAccountId: scope.accountId };
+    const admissionContexts = new Map<string, Parameters<typeof readWidgetEntityMovementAdmission>[3]>();
+    const readAdmission = vi.fn<NonNullable<WidgetAreaPort['movement']>['readAdmission']>((source, destination, signal) => {
+        const admissionContext = { ...context, signal };
+        admissionContexts.set(buildWidgetSurfaceArtifactIdV1(destination), admissionContext);
+        return readWidgetEntityMovementAdmission(deps, source, destination, admissionContext);
+    });
     const bind = (projectId: string) => {
         const ref: WidgetSurfaceRefV1 = { ...scope, owner: { kind: 'project', projectId } };
         // Movement scenarios start from an acknowledged empty document, not first-edit defaults.
@@ -361,7 +368,7 @@ function projectMovementFixture() {
                 return PluginUiWidgetAreaResultV1Schema.parse(await executor.execute(operation.actionId, buildWidgetAreaActionInputV1(operation, ref), { ...context, signal }));
             },
             movement: {
-                readAdmission: (source, destination, signal) => readWidgetEntityMovementAdmission(deps, source, destination, { ...context, signal }),
+                readAdmission,
                 execute: async effect => {
                     if (effect.actionId !== 'widgets.item.move') throw new Error('fixture movement only admits the canonical widget move Action');
                     return projectWidgetEntityMovementResult(await executor.execute(effect.actionId, effect.input, context), effect);
@@ -370,7 +377,7 @@ function projectMovementFixture() {
         };
         return { surface: ref, port, store: createWidgetSurfaceArtifactPortV1(transport, { surface: ref, isCurrent: () => true }) };
     };
-    return { first: bind('portable-project-a'), second: bind('portable-project-b') };
+    return { first: bind('portable-project-a'), second: bind('portable-project-b'), readInventory, readAdmission, admissionContexts };
 }
 
 describe('a plugin page widget area', () => {
@@ -930,6 +937,54 @@ describe('a plugin page widget area', () => {
             standardCleanup(); restoreLoader(); await connection.dispose(); viewer.serverId = scope.serverId; storage.setState(previous, true);
         }
     });
+    it('moves a following widget into the Project group that supplies its input', async () => {
+        const fixture = projectMovementFixture();
+        await fixture.first.store.apply({ kind: 'add', instance: follow });
+        await fixture.second.store.apply({ kind: 'add', instance: pin });
+        await fixture.second.store.apply({ kind: 'add', instance: { ...pin, id: 'sibling' } });
+        await fixture.second.store.apply({ kind: 'group_create', groupId: 'with-input', instanceIds: [pin.id],
+            title: 'Configured', context: { repository: { kind: 'value', value: 'website' } } });
+        await fixture.second.store.apply({ kind: 'group_create', groupId: 'without-input', instanceIds: ['sibling'], title: 'Unconfigured' });
+
+        const screen = await renderScreen(<>
+            <ProjectWidgetArea projectName="Source" port={fixture.first.port}
+                context={{ slots: { repository: { label: 'Repository', value: { value: 'source', label: 'Source' } } } }} testID="source-project" />
+            <ProjectWidgetArea projectName="Destination" port={fixture.second.port} context={{ slots: {} }} testID="destination-project" />
+        </>);
+        await flushHookEffects({ cycles: 4 });
+        const drag = screen.root.findAllByType(SessionSurfaceEntityDragHandle)
+            .find(handle => handle.props.testID === 'source-project.widget.follow.move')!.props.drag;
+        fixture.readInventory.mockClear();
+        let carry: ReturnType<typeof drag.runtime.begin>;
+        await act(async () => { carry = drag.runtime.begin(drag.sourceId, 'keyboard'); });
+        await act(async () => { await Promise.all(fixture.readAdmission.mock.results.map(result => result.value)); });
+        const into = (groupId: string) => drag.runtime.getDestinations(drag.sourceId).find(entry => {
+            const value = entry.destination;
+            return value !== null && typeof value === 'object' && 'groupId' in value && value.groupId === groupId
+                && 'anchorId' in value && value.anchorId === null;
+        });
+        const configured = into('with-input');
+        expect(configured?.admission, JSON.stringify(configured?.admission))
+            .toMatchObject({ status: 'allowed', effect: { input: { to: { groupId: 'with-input' } } } });
+        expect(into('without-input')?.admission).toMatchObject({ status: 'refused', reason: { code: 'widget_context_missing' } });
+        const isDestination = (surface: WidgetSurfaceRefV1) => surface.owner.kind === 'project'
+            && surface.owner.projectId === 'portable-project-b';
+        const destinationReads = fixture.readAdmission.mock.calls.filter(([, surface]) => isDestination(surface));
+        expect(destinationReads).toHaveLength(1);
+        const admissionContext = fixture.admissionContexts.get(buildWidgetSurfaceArtifactIdV1(fixture.second.surface));
+        expect(fixture.readInventory.mock.calls.filter(([surface, context]) =>
+            isDestination(surface) && context === admissionContext)).toHaveLength(1);
+        if (!configured || !carry) throw new Error('Expected the mounted group and carry');
+        await act(async () => {
+            carry.choose(configured.targetId, configured.destination);
+            expect((await carry.release()).status).toBe('applied');
+        });
+        expect((await fixture.first.store.read()).items).toEqual([]);
+        expect((await fixture.second.store.read()).items).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: 'with-input', children: expect.arrayContaining([expect.objectContaining({ instance: follow })]) }),
+        ]));
+    });
+
     it('revalidates the Project-aside anchor against publication during a carry and cancellation never writes', async () => {
         const fixture = projectMovementFixture();
         const tail = { ...pin, id: 'tail' };
