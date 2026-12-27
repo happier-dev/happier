@@ -227,8 +227,10 @@ export function startHomeMonitorWorker(options: Readonly<{
                     // Placement and deletion read the current trigger after taking the Account fence.
                     await acquireAccountChangePublicationLocksInTx(tx, [accountId], { intent: 'exclusive', includeSingleAccount: true });
                     // Only a check of a production Environment the person can read asks for them now. Any other is an update.
-                    const environment = state.subject?.environmentId ? await loadDeploymentEnvironmentInTx(tx, accountId,
-                        await readCurrentServerIdentityId(process.env, tx), state.subject.environmentId) : null;
+                    const environmentId = state.subject?.environmentId;
+                    const serverId = environmentId ? await readCurrentServerIdentityId(process.env, tx) : null;
+                    const environment = environmentId && serverId
+                        ? await loadDeploymentEnvironmentInTx(tx, accountId, serverId, environmentId) : null;
                     const openNoticeId = await publishHomeMonitorNotice({ ...notice, body: reason }, 'open', tx,
                         environment?.ok === true && environment.row.protection === 'production');
                     if (!openNoticeId) return;
