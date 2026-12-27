@@ -208,10 +208,12 @@ export async function readDiscussionAttention(input: Readonly<{
         const sender = scopes?.some(scope => scope.kind === 'sender_session') ? discussionAttentionSenderSql() : sql.sql`NULL`;
         const fields = sql.sql`m.${name('id')} AS id, m.${name('discussionId')} AS ${name('discussionId')},
             m.${name('createdAt')} AS ${name('createdAt')}, c.${name('lastReadSeq')} AS ${name('lastReadSeq')},
-            ${sender} AS ${name('senderSessionId')}`;
+            ${sender} AS ${name('senderSessionId')}, ${discussionUnreadMessageAuthorSql(input.actorAccountId)} AS ${name('byOther')}`;
         type Candidate = { id: string; discussionId: string; createdAt: Date | bigint | number;
-            lastReadSeq: number | bigint | null; senderSessionId: string | null; openProposal: boolean | number | bigint };
-        const mutedOpenProposals = new Set<string>();
+            lastReadSeq: number | bigint | null; senderSessionId: string | null;
+            byOther: boolean | number | bigint; openProposal: boolean | number | bigint };
+        // Open proposals that may ask for a decision but are no news: muted ones, and the viewer's own.
+        const decisionOnlyProposals = new Set<string>();
         const rows: Candidate[] = [];
         const discussionOrder = new Set<string>();
         let frontier = cursor;
@@ -254,9 +256,10 @@ export async function readDiscussionAttention(input: Readonly<{
                 ${matching} ${order}`);
             if (!candidates.length) break;
             const unmutedOrOpen = candidates.filter(row => {
-                if (!isDiscussionDeliveryMuted(scopes, row.discussionId, row.senderSessionId)) return true;
+                const muted = isDiscussionDeliveryMuted(scopes, row.discussionId, row.senderSessionId);
+                if (!muted && row.byOther) return true;
                 if (!row.openProposal) return false;
-                mutedOpenProposals.add(row.id);
+                decisionOnlyProposals.add(row.id);
                 return true;
             });
             const ids = new Set(unmutedOrOpen.map(row => row.discussionId));
@@ -338,7 +341,7 @@ export async function readDiscussionAttention(input: Readonly<{
                     decision = await admitted;
                 }
                 const lastRead = discussion.lastReadSeq;
-                if (!decision && (mutedOpenProposals.has(message.id) || lastRead === null || message.seq <= lastRead)) continue;
+                if (!decision && (decisionOnlyProposals.has(message.id) || lastRead === null || message.seq <= lastRead)) continue;
                 occurrences.push({ message, type: decision ? 'decision' : message.mentionedAccountIds.includes(input.actorAccountId) ? 'mention' : 'update' });
             }
             if (occurrences.length) entries.push({ discussion, occurrences });

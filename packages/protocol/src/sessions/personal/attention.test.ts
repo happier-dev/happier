@@ -55,6 +55,13 @@ describe('resolveSessionPersonalAttentionV1', () => {
       currentRequestIds: ['request-a'],
     }).primary).toBe('user_action_required');
   });
+  it('keeps a due reminder beside an accepted one-shot answer', () => {
+    const due = { ...TRACKED_CAUGHT_UP, tracked: false, reminderDue: true };
+    expect(resolveSessionPersonalAttentionV1({ ...due,
+      onceDelivery: { event: 'ready', turnId: 'turn-a', agentStateVersion: 3 },
+    })).toMatchObject({ needsAttention: true, primary: 'ready_after_read', reasons: ['ready_after_read', 'reminder_due'] });
+    expect(resolveSessionPersonalAttentionV1(due)).toMatchObject({ primary: 'reminder_due', reasons: ['reminder_due'] });
+  });
   it('uses authorized external-session unread facts without bypassing personal tracking', () => {
     const external = { ...TRACKED_CAUGHT_UP, externalSessionHasUnread: true };
     expect(resolveSessionPersonalAttentionV1(external).reasons).toEqual(['unread']);

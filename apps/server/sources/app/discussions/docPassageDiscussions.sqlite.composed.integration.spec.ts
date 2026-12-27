@@ -665,6 +665,38 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         expect(await decisions()).toEqual([]);
     });
 
+    it('never calls a person\'s own replaced suggestion unread, while another reader still sees it', async () => {
+        const { owner, reader, doc, passage, request } = await fixture();
+        expect(await inTx(tx => setArtifactAccessGrantInTx(tx, { actorAccountId: owner.id, authentication,
+            artifactId: doc.ref.artifactId, principal: { kind: 'account', accountId: reader.id }, accessLevel: 'view' })))
+            .toMatchObject({ ok: true });
+        const created = await createDiscussion({ authentication, actorAccountId: owner.id, request });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        for (const actorAccountId of [owner.id, reader.id]) {
+            expect(await setDiscussionReadCursor({ authentication, actorAccountId, discussionId, lastReadSeq: 1 })).toMatchObject({ ok: true });
+        }
+        const suggested: string[] = [];
+        for (const after of ['once more', 'one more time']) {
+            const posted = await postDiscussionMessage({ authentication, actorAccountId: owner.id, discussionId, request: {
+                localId: randomUUID(), mentionedAccountIds: [],
+                replyTarget: { kind: 'message', messageId: created.value.firstMessage.id },
+                content: { t: 'plain', v: { kind: 'doc_edit_proposal', proposal: {
+                    target: passage, baseRevision: passage.revision, before: passage.quote, after, reason: 'Clarify',
+                } } } } });
+            if (!posted.ok) throw new Error(posted.error);
+            suggested.push(posted.value.message.id);
+        }
+        const occurrences = async (actorAccountId: string) => {
+            const read = await readDiscussionAttention({ authentication, actorAccountId });
+            if (!read.ok) throw new Error(read.error);
+            return read.value.discussions.flatMap(entry => entry.occurrences)
+                .map(occurrence => `${occurrence.type}:${suggested.indexOf(occurrence.message.id)}`).sort();
+        };
+        expect(await occurrences(owner.id)).toEqual(['decision:1']);
+        expect(await occurrences(reader.id)).toEqual(['update:0', 'update:1']);
+    });
+
     it('keeps asking about a suggestion when a later one is about another Doc', async () => {
         const { owner, passage, request } = await fixture();
         const other = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(),
