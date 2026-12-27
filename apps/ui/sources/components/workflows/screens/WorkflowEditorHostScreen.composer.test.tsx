@@ -1804,11 +1804,27 @@ describe('editor workflow composer', () => {
             createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
         });
         try {
+            const { WorkflowRunComposer } = await import('../run/WorkflowRunComposer');
+            const { AgentInput } = await import('@/components/sessions/agentInput');
+            const dismissReview = async () => {
+                await act(async () => screen.root.findByType(WorkflowRunComposer).props.onCancel());
+                await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowRunComposer)).toHaveLength(0));
+            };
+            const openRunNow = async () => {
+                await screen.pressByTestIdAsync('workflow-editor-run-now');
+                await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+            };
             if (!useDebug) {
                 const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
                 await act(async () => screen.root.findByType(WorkflowEditorBody).props.onChangeProjectTarget?.({
                     machineId: machine.id, directory: project.directory,
                 }));
+                if (scenario === 'Last run inputs') {
+                    await openRunNow();
+                    const input = screen.root.findByType(WorkflowRunComposer).findByType(AgentInput);
+                    await act(async () => invokeTestInstanceHandler(input, 'onChangeText', 'my-next-branch'));
+                    await dismissReview();
+                }
                 if (scenario === 'compact Result fields') {
                     await screen.pressByTestIdAsync('workflow-editor-wait-review-open');
                 } else {
@@ -1860,8 +1876,6 @@ describe('editor workflow composer', () => {
                 await screen.pressByTestIdAsync('workflow-editor-step-io-test-step');
                 await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
                 if (!useDebug || scenario === 'Earlier run with Debug open') {
-                    const { WorkflowRunComposer } = await import('../run/WorkflowRunComposer');
-                    const { AgentInput } = await import('@/components/sessions/agentInput');
                     const input = screen.root.findByType(WorkflowRunComposer).findByType(AgentInput);
                     expect(input.props.value).toBe(scenario === 'Last run inputs' ? 'release' : 'maintenance');
                     if (nested) await act(async () => invokeTestInstanceHandler(input, 'onChangeText', 'manual'));
@@ -1876,6 +1890,13 @@ describe('editor workflow composer', () => {
                 expect(first.inputs).toEqual({ branch: nested ? 'manual' : branchForRun(recordedRunId) });
                 expect(first.source).toMatchObject({ kind: 'inline', testStep: { fromOccurrencePath: occurrencePath,
                     seed: { seededFromRunId: recordedRunId, sourceAttemptId: `test-review-${recordedRunId}` } } });
+                if (scenario === 'Last run inputs') {
+                    await screen.pressByTestIdAsync('workflow-editor-step-io-close');
+                    await openRunNow();
+                    await screen.pressByTestIdAsync('workflow-run-inputs-run');
+                    await vi.waitFor(() => expect(startRequests()).toHaveLength(2));
+                    expect(startRequests()[1]?.inputs).toEqual({ branch: 'my-next-branch' });
+                }
                 return;
             }
             expect(runStart.mock.calls[0]?.[1]).toMatchObject(project);
@@ -1895,12 +1916,9 @@ describe('editor workflow composer', () => {
 
             await screen.pressByTestIdAsync('workflow-editor-step-io-test-step');
             await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
-            const { WorkflowRunComposer } = await import('../run/WorkflowRunComposer');
-            await act(async () => screen.root.findByType(WorkflowRunComposer).props.onCancel());
-            await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowRunComposer)).toHaveLength(0));
+            await dismissReview();
             await screen.pressByTestIdAsync('workflow-editor-step-io-close');
-            await screen.pressByTestIdAsync('workflow-editor-run-now');
-            await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+            await openRunNow();
             await screen.pressByTestIdAsync('workflow-run-inputs-run');
             await vi.waitFor(() => expect(startRequests()).toHaveLength(3));
             expect(startRequests()[2]?.inputs).toEqual({ branch: 'main' });
