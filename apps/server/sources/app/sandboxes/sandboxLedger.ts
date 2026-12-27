@@ -92,7 +92,7 @@ function nextUtcDay(date: Date): Date {
 
 type SandboxWalletEntryRow = Readonly<{ bucket: string; credits: number; createdAt: Date }>;
 const activeHoldSelect = { reservedCredits: true, includedReservedCredits: true, purchasedHolds: true, createdAt: true, startedAt: true, resourceTier: true } as const;
-type ActiveSandboxLeaseHoldRow = Readonly<{ reservedCredits: number; includedReservedCredits: number; purchasedHolds: Prisma.JsonValue; createdAt: Date; startedAt: Date | null; resourceTier: string }>;
+type ActiveSandboxLeaseHoldRow = Readonly<{ reservedCredits: number; includedReservedCredits: number; purchasedHolds: unknown; createdAt: Date; startedAt: Date | null; resourceTier: string }>;
 
 /** What a stay used of its hold until then. */
 function usedOfHold(lease: Pick<ActiveSandboxLeaseHoldRow, 'startedAt' | 'resourceTier' | 'reservedCredits'>, until: Date): number {
@@ -480,7 +480,7 @@ export type LoadedHostedSandboxLeaseForSettlement = Readonly<{
     resourceTier: string;
     reservedCredits: number;
     includedReservedCredits: number;
-    purchasedHolds: Prisma.JsonValue;
+    purchasedHolds: unknown;
     settledCredits: number;
     fenceToken: string;
     status: string;
