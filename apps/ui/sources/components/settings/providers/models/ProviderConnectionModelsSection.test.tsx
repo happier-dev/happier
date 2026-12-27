@@ -30,7 +30,7 @@ import type { HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarne
 const connectionId = ProviderConnectionIdSchema.parse('pc_a');
 
 const state = vi.hoisted(() => ({
-    manualModelPolicy: 'allowed' as 'allowed' | 'catalog-only',
+    connectionManualModelPolicy: 'allowed' as 'allowed' | 'catalog-only',
     connectionRevision: 7,
     error: null as null | ReturnType<typeof createProviderErrorV1>,
     models: [{ id: 'manual-a', name: 'Manual A', source: 'manual', stale: false, loadState: 'unknown', visibility: 'visible' }] as DaemonProviderModelRowV1[],
@@ -265,7 +265,7 @@ describe('ProviderConnectionModelsSection', () => {
         accountLifetimeController.reset();
         nextCatalogWriteReply = undefined;
         modelsRequestCount = 0;
-        state.manualModelPolicy = 'allowed';
+        state.connectionManualModelPolicy = 'allowed';
         state.connectionRevision = 7;
         state.error = null;
         state.models = [{ id: 'manual-a', name: 'Manual A', source: 'manual', stale: false, loadState: 'unknown', visibility: 'visible' }];
@@ -285,6 +285,7 @@ describe('ProviderConnectionModelsSection', () => {
                     displayName: 'Acme',
                     providerName: 'Acme',
                     revision: state.connectionRevision,
+                    manualModelPolicy: state.connectionManualModelPolicy,
                 })],
             })
         ));
@@ -296,7 +297,7 @@ describe('ProviderConnectionModelsSection', () => {
                 connectionId: 'pc_a',
                 connectionRevision: state.connectionRevision,
                 models: state.models,
-                manualModelPolicy: state.manualModelPolicy,
+                manualModelPolicy: 'allowed',
                 modelLoadAction: 'available',
             });
         });
@@ -499,7 +500,7 @@ describe('ProviderConnectionModelsSection', () => {
     });
 
     it('explains catalog-managed providers without offering manual model entry', async () => {
-        state.manualModelPolicy = 'catalog-only';
+        state.connectionManualModelPolicy = 'catalog-only';
         const screen = await renderScreen(<ModelsSectionHost connectionId="pc_a" />);
 
         expect(screen.findAllByType(InlineAddExpander)).toHaveLength(0);
@@ -696,7 +697,7 @@ describe('ProviderConnectionModelsSection', () => {
             providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODELS, async () => {
                 modelsRequestCount += 1;
                 return createProviderModelsFixture({ connectionId: 'pc_a', connectionRevision: stored.catalog.connections[0].revision,
-                    models: state.models, manualModelPolicy: state.manualModelPolicy, modelLoadAction: 'available' });
+                    models: state.models, manualModelPolicy: 'allowed', modelLoadAction: 'available' });
             });
             const screen = await renderScreen(<ModelsSectionHost connectionId="pc_a" />);
             await act(async () => { await vi.waitFor(() => expect(renderedModelRowCount(screen)).toBe(state.models.length)); });
