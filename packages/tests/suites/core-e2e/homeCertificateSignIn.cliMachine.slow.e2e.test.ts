@@ -26,7 +26,8 @@ async function selectCertificateEnrollment(launch: CliTestLaunchSpec, env: NodeJ
   const { spawn } = await import('@homebridge/node-pty-prebuilt-multiarch');
   signal.throwIfAborted();
   // The pseudoterminal stringifies undefined entries. Omit them to preserve the saved Home selection.
-  const terminalEnv = Object.fromEntries(Object.entries({ ...env, ...launch.env }).filter(([, value]) => value !== undefined));
+  // Under CI the terminal interface draws nothing before it ends, so the choice would never appear.
+  const terminalEnv = Object.fromEntries(Object.entries({ ...env, ...launch.env, CI: 'false', CONTINUOUS_INTEGRATION: 'false' }).filter(([, value]) => value !== undefined));
   const terminal = spawn(launch.command, [
     ...launch.args, 'auth', 'login', '--no-daemon-start', '--no-open',
   ], { cwd: launch.cwd ?? repoRootDir(), env: terminalEnv, name: 'xterm-256color', cols: 120, rows: 40 });
