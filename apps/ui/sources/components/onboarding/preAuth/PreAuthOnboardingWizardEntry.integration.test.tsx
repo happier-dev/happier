@@ -763,7 +763,9 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
         }));
         try {
             const fixture = createDirectoryHttpFixture();
-            const actions = projectAuthEntryMethodCapabilities(emailPasswordHomeLoginEntryFixture()).authenticationActions;
+            const entry = emailPasswordHomeLoginEntryFixture();
+            if (entry.state !== 'ready') throw new Error('Expected a ready sign-in entry');
+            const actions = projectAuthEntryMethodCapabilities(entry).authenticationActions;
             const fabric = createFabricHostFixture();
             const screen = await renderScreen(<StepMotionStage>
                 <HomeAuthenticationFlow

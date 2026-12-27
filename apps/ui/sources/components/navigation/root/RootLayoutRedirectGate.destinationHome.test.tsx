@@ -289,7 +289,7 @@ describe('cold destination Home through boot and root redirect admission', () =>
         } finally { await screen.unmount(); }
     });
 
-    it.each([
+    it.each<{ label: string; params: Record<string, string>; options: { switchHome?: boolean } }>([
         { label: 'another Home', params: {}, options: { switchHome: true } },
         { label: 'another Account', params: { accountId: 'account-b' }, options: {} },
     ])('settles at Home after $label', async ({ params, options }) => {
