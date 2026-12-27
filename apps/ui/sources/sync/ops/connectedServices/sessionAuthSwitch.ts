@@ -8,6 +8,8 @@ import {
     type SessionConnectedServiceAuthSwitchReceipt,
     type SessionConnectedServiceAuthSwitchRpcParams,
 } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 
 export const SESSION_CONNECTED_SERVICE_AUTH_SWITCH_MACHINE_RPC_METHOD =
@@ -48,14 +50,21 @@ export async function readSessionConnectedServiceAuthOptions(
 export async function setSessionConnectedServiceAuthBinding({ machineId, serverId, ...params }: Readonly<SessionConnectedServiceAuthSwitchRpcParams & {
     machineId: string;
     serverId?: string | null;
-}>): Promise<SessionConnectedServiceAuthSwitchReceipt> {
-    const accountSettingsPreparation = await prepareAccountSettingsForDaemonSpawnIfNeeded(params.accountSettingsVersionHint);
+}>, accountScope?: ServerAccountScope): Promise<SessionConnectedServiceAuthSwitchReceipt> {
+    const activeScope = getActiveServerAccountScope();
+    const canPrepareFocusedSettings = accountScope
+        ? areServerAccountScopesEqual(accountScope, activeScope)
+        : !serverId || selectActiveServerAccountScopeForServer(activeScope, serverId) !== null;
+    const accountSettingsPreparation = canPrepareFocusedSettings
+        ? await prepareAccountSettingsForDaemonSpawnIfNeeded(params.accountSettingsVersionHint)
+        : undefined;
     const accountSettingsVersionHint = typeof params.accountSettingsVersionHint === 'number'
         ? params.accountSettingsVersionHint
-        : accountSettingsPreparation.accountSettingsVersionHint;
+        : accountSettingsPreparation?.accountSettingsVersionHint;
     return await machineRpcWithServerScope<SessionConnectedServiceAuthSwitchReceipt, SessionConnectedServiceAuthSwitchRpcParams>({
         machineId,
-        serverId: serverId ?? null,
+        serverId: serverId ?? accountScope?.serverId ?? null,
+        ...(accountScope ? { accountId: accountScope.accountId } : {}),
         method: SESSION_CONNECTED_SERVICE_AUTH_SWITCH_MACHINE_RPC_METHOD,
         authorization: { kind: 'session.write', sessionId: params.sessionId },
         // This is a non-idempotent session mutation. Once emitted, the scoped
