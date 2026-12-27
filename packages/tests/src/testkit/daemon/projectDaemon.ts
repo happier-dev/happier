@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
@@ -98,7 +99,8 @@ export async function startProjectDaemonFixture(params: Readonly<{
     const host = typeof params.guestReachableHome === 'object' ? params.guestReachableHome.host
       : Object.values(networkInterfaces()).flat().find(address => address?.family === 'IPv4' && !address.internal)?.address;
     if (!host) throw new Error('Guest Home fixture requires a non-loopback IPv4 interface');
-    tls = await createEphemeralTlsServerFixture({ additionalIpAddresses: [host] });
+    tls = await createEphemeralTlsServerFixture(isIP(host)
+      ? { additionalIpAddresses: [host] } : { additionalDnsNames: [host] });
     try {
       ingress = await startHttpRequestRecordingProxy({ ...params.requestObservation,
         targetBaseUrl: homeTarget, listenHost: host,

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { hostname } from 'node:os';
 
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 
@@ -206,7 +207,7 @@ async function runWebhookRecovery(mode: 'plain' | 'e2ee', name: string) {
   };
   console.info('[webhook-recovery] start Home');
   const fixture = await startProjectDaemonFixture({ testDir: run.testDir(name), dbProvider: 'sqlite',
-    ...(mode === 'plain' ? { daemonAuthentication: 'existing-terminal' as const } : {}), personActionSurface: 'coreAction', daemonEnv: features, guestReachableHome: true,
+    ...(mode === 'plain' ? { daemonAuthentication: 'existing-terminal' as const } : {}), personActionSurface: 'coreAction', daemonEnv: features, guestReachableHome: { host: hostname() },
     serverEnv: { ...features,
       HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
       HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: mode,

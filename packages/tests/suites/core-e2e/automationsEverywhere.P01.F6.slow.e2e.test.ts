@@ -348,6 +348,8 @@ it('Storage reviews squash and rewritten worktrees as Safe and restores the exac
     ]),
   });
 
+  const measured = await executeReviewed('machines.storage.size.refresh', { ...machine.target, categoryId: 'worktrees' });
+  if (!measured.ok) throw new Error(`Storage worktree measurement refused (${measured.errorCode})`);
   const listed = await execute('machines.storage.worktrees.list', machine.target);
   if (!listed.ok) throw new Error(`Storage worktree list refused (${listed.errorCode})`);
   const inventory = MachineStorageItemsListResultV1Schema.parse(listed.result).items;
