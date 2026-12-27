@@ -1,3 +1,4 @@
+import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 import * as cliHappierRuntime from '@happier-dev/cli-common/happierRuntime';
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
@@ -6,6 +7,7 @@ import type { SupportWarning } from '../types.js';
 export type SupportMaintenanceContext = Readonly<{
     preferredCliCommand: 'happier' | 'hprev' | 'hdev' | null;
     currentReleaseChannel: PublicReleaseRingId;
+    happierHomeDir?: string;
     installations?: cliHappierRuntime.HappierInstallationInventory;
     selectedInstallation?: cliHappierRuntime.HappierInstallation | null;
     services?: readonly cliHappierRuntime.HappierService[];
@@ -60,9 +62,11 @@ export async function collectSupportMaintenanceContext(input: Readonly<{
     });
     const warnings = cliHappierRuntime.buildHappierRuntimeWarnings({ installations, services });
     const preferredCliCommand = resolvePreferredCliCommand(installations);
+    const currentReleaseChannel = resolveCurrentReleaseChannel(preferredCliCommand);
     return {
         preferredCliCommand,
-        currentReleaseChannel: resolveCurrentReleaseChannel(preferredCliCommand),
+        currentReleaseChannel,
+        happierHomeDir: resolveHappyHomeDirFromEnvironment(processEnv, currentReleaseChannel),
         installations,
         selectedInstallation: cliHappierRuntime.resolvePreferredHappierCliInstallation({
             inventory: installations,

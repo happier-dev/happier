@@ -2,6 +2,7 @@ import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRi
 import { resolvePublicReleaseRingIdForLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import type { HappierService, HappierServiceBackend, HappierServicePlatform, HappierServiceTargetMode } from '../types.js';
+import { happierHomeDirsMatch } from '../daemonInstallConflict.js';
 import { isDesktopManagedDaemonPin } from '../services/isDesktopManagedDaemonPin.js';
 
 export type BackgroundServiceRepairMode = 'user' | 'system';
@@ -17,7 +18,7 @@ export type BackgroundServiceRepairAction =
             scope: BackgroundServiceRepairMode;
             releaseChannel: PublicReleaseRingId;
             targetMode: HappierServiceTargetMode;
-            instanceId: string;
+            instanceId: string | null;
             definitionPath: string;
         }>;
     }>
@@ -63,6 +64,7 @@ function isCompatibleDefaultService(params: Readonly<{
 export function buildBackgroundServiceRepairPlan(params: Readonly<{
     currentReleaseChannel: PublicReleaseRingId;
     preferredMode: BackgroundServiceRepairMode;
+    happierHomeDir?: string;
     services: readonly HappierService[];
 }>): BackgroundServiceRepairPlan {
     const unverifiedServices = params.services.filter((service) => service.serviceType === 'daemon' && service.installed && service.verification !== 'verified');
@@ -74,7 +76,10 @@ export function buildBackgroundServiceRepairPlan(params: Readonly<{
             manualWarnings: [`Background service ownership could not be verified (${unverifiedServices.map((service) => service.label).join(', ')}). Automatic repair will not replace or remove these services; repair their definitions first.`],
         };
     }
-    const repairableServices = toRepairableDaemonServices(params.services);
+    const repairableServices = toRepairableDaemonServices(params.services).filter((service) => (
+        !params.happierHomeDir || !service.happierHomeDir
+        || happierHomeDirsMatch(service.happierHomeDir, params.happierHomeDir, service.platform)
+    ));
     const missingHomeServices = repairableServices.filter((service) => (
         service.targetMode === 'default-following'
         && !service.happierHomeDir
@@ -100,14 +105,15 @@ export function buildBackgroundServiceRepairPlan(params: Readonly<{
 
     const actions: BackgroundServiceRepairAction[] = [];
     const removableServices = repairableServices.filter((service) => (
-        service.id !== compatibleDefaultService?.id
+        (!compatibleDefaultService || service.scope !== compatibleDefaultService.scope || service.definitionPath !== compatibleDefaultService.definitionPath)
         && !isDesktopManagedDaemonPin(service)
-        && Boolean(service.instanceId?.trim())
+        // Support discovery leaves default IDs unset and can only suggest a replacement.
+        && (compatibleDefaultService !== null || Boolean(service.instanceId?.trim()))
     ));
 
     for (const service of removableServices) {
         const releaseChannel = normalizeServiceReleaseChannel(service);
-        if (!releaseChannel || !service.targetMode || !service.instanceId) {
+        if (!releaseChannel || !service.targetMode) {
             continue;
         }
         actions.push({

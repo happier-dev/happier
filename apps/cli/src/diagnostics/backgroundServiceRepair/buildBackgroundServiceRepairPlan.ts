@@ -384,7 +384,7 @@ export function buildBackgroundServiceRepairPlan(params: Readonly<{
         mode: action.service.scope,
         releaseChannel: action.service.releaseChannel,
         targetMode: action.service.targetMode,
-        instanceId: action.service.instanceId,
+        instanceId: action.service.instanceId ?? 'default',
         ...readServicePreservedInstallOptionsByPath({
           uid: params.uid,
           services: orderedRepairableServices,

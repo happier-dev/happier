@@ -118,6 +118,7 @@ function buildBackgroundServiceCleanupPlan(context: SupportMaintenanceContext): 
     return cliHappierRuntime.buildBackgroundServiceRepairPlan({
         currentReleaseChannel: context.currentReleaseChannel,
         preferredMode: 'user',
+        happierHomeDir: context.happierHomeDir,
         services,
     });
 }
