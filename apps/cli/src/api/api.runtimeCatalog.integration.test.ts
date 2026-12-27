@@ -929,6 +929,21 @@ describe('Api server error handling', () => {
             output.restore();
         });
 
+        it('names the Home limit and where to free a place when the Account has no Machine place left', async () => {
+            mockPost.mockRejectedValue({
+                response: { status: 403, data: { error: 'registered_persistent_machines_limit', limit: 15, current: 15 } },
+                isAxiosError: true,
+            });
+
+            const refusal = await api.getOrCreateMachine({ machineId: 'test-machine', metadata: testMachineMetadata })
+                .catch((error: unknown) => error);
+            expect(refusal).toMatchObject({ code: 'registered_persistent_machines_limit', response: { status: 403 } });
+            const { message } = refusal as Error;
+            expect(message).toContain('15');
+            expect(message).toContain('Machines');
+            expect(message).toContain('happier auth login');
+        });
+
         it('throws a stable error on 410 machine revoked (do not enter offline mode)', async () => {
             connectionState.reset();
             const output = captureConsoleText();
