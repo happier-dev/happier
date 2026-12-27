@@ -1,13 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import axios from 'axios';
 import { DeploymentActionOutputSchemasV1, MachineServicesListResultV1Schema } from '@happier-dev/protocol';
-import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -21,6 +18,7 @@ import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowInvocationListResultV1Schema,
   WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { connectUiPersonActionClient, mountUiInboxJourney } from '@happier-tests/ui-action-client';
+import { prepareAutomationsEverywhereDeployment } from '../../src/testkit/automationsEverywhereDeployment';
 import { startFinJourneyFixture } from '../../src/testkit/finJourney';
 import { waitFor } from '../../src/testkit/timing';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -112,41 +110,14 @@ it('J7 a stopped native service produces a mounted Inbox notice with working Res
     serverId: fixture.serverId, name: 'Native Inbox service', requestKey: randomUUID(),
   }));
   if (!source.ok) throw new Error(source.error);
-  const image = await docker.registerImage('app', 'inbox-native-service');
-  const document = JSON.stringify({ services: { app: { image: image.registryReference } } });
-  const content = DeploymentEnvironmentContentV1Schema.parse({ name: 'Native Inbox service', retainPreviousDeployments: 1,
-    definition: { kind: 'stored', document, contentRevision: 1,
-      composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: ['app'] },
-    bindings: [], ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true } });
-  const store = runWithServerHttpBaseUrl(fixture.server.baseUrl, () => createCredentialedAccountArtifactStore(actor.credentials));
-  const artifact = async (kind: typeof DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 | typeof DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, body: string) => {
-    const created = await runWithServerHttpBaseUrl(fixture!.server.baseUrl,
-      () => store.create({ header: { kind, title: content.name }, body }));
-    return { contentArtifactId: created.artifactId, contentHeaderVersion: created.revision.headerVersion,
-      contentBodyVersion: created.revision.bodyVersion };
-  };
-  const environment = DeploymentActionOutputSchemasV1['deployments.environments.create'].parse(await invoke('deployments.environments.create', {
-    serverId: fixture.serverId, projectSourceId: source.source.id, requestKey: randomUUID(),
-    protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
-    controllerMachineId: machine.target.machineId, buildMachineId: machine.target.machineId,
-    ...await artifact(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, JSON.stringify(content)),
-  }));
-  if (!('ok' in environment) || !environment.ok) throw new Error('Environment creation did not persist');
-  const identity = MachineInstallationIdentityV1Schema.parse(JSON.parse(await readFile(join(machine.homeDir, 'installation-identity.json'), 'utf8')));
-  const target = DeploymentActionOutputSchemasV1['deployments.targets.link'].parse(await invoke('deployments.targets.link', {
-    serverId: fixture.serverId, environmentId: environment.environmentId, expectedRevision: environment.revision,
-    requestKey: randomUUID(), targetId: 'own-server', role: 'runtime',
-    machines: [{ machineId: machine.target.machineId, installationId: identity.installationId }],
-    ...await artifact(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, '{}'),
-  }));
-  if (!target.ok) throw new Error(target.error);
-  const deployed = DeploymentActionOutputSchemasV1['deployments.deploy'].parse(await invoke('deployments.deploy', {
-    serverId: fixture.serverId, environmentId: environment.environmentId, targetLinkId: target.targetLinkId,
-  }));
+  // The product authors the Environment, so its content carries the Account's own proof.
+  const deployInput = await prepareAutomationsEverywhereDeployment({ serverId: fixture.serverId,
+    projectSourceId: source.source.id, name: 'Native Inbox service', machine, docker, invoke });
+  const deployed = DeploymentActionOutputSchemasV1['deployments.deploy'].parse(await invoke('deployments.deploy', deployInput));
   expect(deployed.ok).toBe(true);
   const services = async () => {
     const value = MachineServicesListResultV1Schema.parse(await invoke('machines.services.list', {
-      serverId: fixture!.serverId, machineId: machine.target.machineId, environmentId: environment.environmentId,
+      serverId: fixture!.serverId, machineId: machine.target.machineId, environmentId: deployInput.environmentId,
     }));
     if (value.kind !== 'snapshot') throw new Error(`Native service inventory unavailable: ${value.reason}`);
     return value.services;
@@ -160,8 +131,8 @@ it('J7 a stopped native service produces a mounted Inbox notice with working Res
   try {
     inbox = await mountUiInboxJourney();
     const notice = () => inbox?.getCurrent()?.openAccountNotices.find(entry => entry.header.source.kind === 'host'
-      && entry.header.source.topic === 'service_health' && entry.header.source.subject.kind === 'deployment'
-      && entry.header.source.subject.environmentId === environment.environmentId);
+      && entry.header.source.topic === 'service_health' && entry.header.source.subject.kind === 'environment'
+      && entry.header.source.subject.environmentId === deployInput.environmentId);
     await docker.stopCurrentContainers();
     await waitFor(async () => (await services()).some(service => service.serviceId === running!.serviceId && service.native?.phase === 'stopped'),
       { context: 'Native stop is observed by the canonical service owner' });
