@@ -4366,6 +4366,7 @@ export const zhHans: TranslationStructure = {
     lostAccessConfirmBody:
       "这将创建一个新账户并重新绑定你的身份。旧的加密历史无法恢复。",
     lostAccessConfirmButton: "重置并继续",
+    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `将无法读取的团队加密项目：${count} 项。`,
     secretKeyPlaceholder: "XXXXX-XXXXX-XXXXX...",
     secretKeyInputLabel: "恢复密钥",
     pasteFromClipboard: "从剪贴板粘贴",

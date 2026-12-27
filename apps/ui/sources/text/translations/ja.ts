@@ -4920,6 +4920,7 @@ export const ja: TranslationStructure = {
     lostAccessConfirmBody:
       "新しいアカウントを作成し、プロバイダーのIDを再リンクします。以前の暗号化された履歴は復元できません。",
     lostAccessConfirmButton: "リセットして続行",
+    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `読み取れなくなるチームの暗号化済みアイテム：${count} 件。`,
     secretKeyPlaceholder: "XXXXX-XXXXX-XXXXX...",
     secretKeyInputLabel: "復旧キー",
     pasteFromClipboard: "クリップボードから貼り付け",

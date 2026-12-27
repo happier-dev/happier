@@ -190,7 +190,7 @@ describe("OAuth pending finalization mutation boundary", () => {
         apps.push(app);
         await app.ready();
         if (options.freshKeyed) await db.account.delete({ where: { id: account.id } });
-        const submit = async () => app.inject({ method: "POST",
+        const submit = async (resetConfirmation?: "preview" | number) => app.inject({ method: "POST",
             url: mode === "connect"
                 ? `/v1/connect/external/${providerId}/finalize`
                 : mode === "keyed"
@@ -201,9 +201,10 @@ describe("OAuth pending finalization mutation boundary", () => {
                 ...(options.omitUsername ? {} : { username: options.username ?? "octocat" }),
                 ...(mode === "connect" ? {} : { proof }),
                 ...(options.providerReset ? { reset: true } : {}),
+                ...(resetConfirmation === undefined ? {} : { resetConfirmation }),
                 ...(mode === "keyed" ? await signExternalOAuthFinalize({ providerId, pending, signingKeyPair: keyPair,
                     ...(options.omitUsername ? {} : { username: options.username ?? "octocat" }),
-                    ...(options.providerReset ? { reset: true as const } : {}) }) : {}),
+                    ...(options.providerReset ? { reset: true as const } : {}), resetConfirmation }) : {}),
             },
         });
         return { account, pending, submit };
@@ -403,6 +404,21 @@ describe("OAuth pending finalization mutation boundary", () => {
             cursor: expect.any(Number),
             hint: { homeGovernance: { v: 1, facet: "roster", sessionVisibilityChangedAtCursor: null } },
         });
+    });
+
+    it("keeps the verified provider return usable while reset confirmation is open", async () => {
+        const { account, pending, submit } = await fixture("keyed", { providerReset: true });
+        vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
+
+        const preview = await submit("preview");
+        expect(preview.statusCode, preview.body).toBe(409);
+        expect(preview.json()).toEqual({ error: "provider_reset_confirmation_required", teamArtifactCustodyLossCount: 0 });
+        expect(await db.repeatKey.findUnique({ where: { key: pending } })).not.toBeNull();
+        expect(await db.accountIdentity.findFirst({ where: { accountId: account.id } })).not.toBeNull();
+
+        const confirmed = await submit(0);
+        expect(confirmed.statusCode, confirmed.body).toBe(200);
+        expect(await db.repeatKey.findUnique({ where: { key: pending } })).toBeNull();
     });
 
     it("refuses a provider reset of a suspended Account after complete proof", async () => {

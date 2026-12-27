@@ -3870,6 +3870,7 @@ const enConnect = {
   lostAccessConfirmBody:
     'This will create a new account and re-link your provider identity. Your old encrypted history cannot be recovered.',
   lostAccessConfirmButton: 'Reset and continue',
+  lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Encrypted Team items that will become unreadable: ${count}.`,
   secretKeyPlaceholder: 'XXXXX-XXXXX-XXXXX...',
   secretKeyInputLabel: 'Recovery key',
   pasteFromClipboard: "Paste from clipboard",

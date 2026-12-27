@@ -4760,6 +4760,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     lostAccessConfirmBody:
       "Questo creerà un nuovo account e ricollegherà la tua identità del provider. La vecchia cronologia cifrata non può essere recuperata.",
     lostAccessConfirmButton: "Reimposta e continua",
+    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Elementi crittografati del team che diventeranno illeggibili: ${count}.`,
     secretKeyPlaceholder: "XXXXX-XXXXX-XXXXX...",
     secretKeyInputLabel: "Chiave di recupero",
     pasteFromClipboard: "Incolla dagli appunti",

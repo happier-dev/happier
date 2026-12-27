@@ -28,6 +28,7 @@ import {
 } from '@/auth/storage/tokenStorage';
 import { createAccountServiceReturn } from '@/auth/accountDirectory/accountDirectoryNavigation';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { ProviderResetConfirmationRequiredSchema, type ProviderResetConfirmation } from '@happier-dev/protocol/auth/externalOAuth';
 import { finalizeKeyedExternalOAuth } from '@/auth/flows/finalizeKeyedExternalOAuth';
 import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
 import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -443,7 +444,7 @@ function OAuthProviderReturnBody() {
             setBusy(true);
             let closeTransport = async () => {};
             let continuationPending = ctx.continuationCustody?.pending;
-            const ownsContinuation = async () => (!ctx.accountContinuation && !ctx.teamContinuation) || Boolean(
+            const ownsContinuation = async () => (!ctx.accountContinuation && !ctx.teamContinuation && ctx.intent !== 'reset') || Boolean(
                 continuationPending && ctx.continuationCustody && !ctx.continuationCustody.signal.aborted
                 && await TokenStorage.isPendingExternalAuthContinuationCurrent(continuationPending),
             );
@@ -594,13 +595,35 @@ function OAuthProviderReturnBody() {
                         };
                         const supportsSharing = await isSessionSharingSupported({ ...(ctx.serverId ? { serverId: ctx.serverId } : {}) });
                         const binding = supportsSharing ? await buildContentKeyBinding(secretBytes) : {};
-                        response = await finalizeKeyedExternalOAuth({
+                        const finalize = (resetConfirmation?: ProviderResetConfirmation) => finalizeKeyedExternalOAuth({
                             providerId: ctx.providerId,
-                            pending: { ...pending, ...binding, ...(reset ? { reset: true } : {}) },
+                            pending: { ...pending, ...binding, ...(reset ? { reset: true, resetConfirmation } : {}) },
                             secret: secretBytes, expectedAudience: { origin, serverIdentityId },
                             credentialKind: 'account', bootstrapping: reset || ctx.intent === 'signup' || !ctx.secret,
                             request, ownsCustody: ownsContinuation, signal,
                         });
+                        response = await finalize(reset ? 'preview' : undefined);
+                        if (reset && response.status === 409) {
+                            const preview = ProviderResetConfirmationRequiredSchema.safeParse(await response.clone().json().catch(() => null));
+                            if (preview.success) {
+                                if (!await ownsContinuation()) return;
+                                const count = preview.data.teamArtifactCustodyLossCount;
+                                const body = t('connect.lostAccessConfirmBody');
+                                const confirmed = await Modal.confirm(
+                                    t('connect.lostAccessConfirmTitle'),
+                                    count > 0 ? [body, t('connect.lostAccessTeamItemsWarning', { count })].join('\n\n') : body,
+                                    { confirmText: t('connect.lostAccessConfirmButton'), destructive: true },
+                                );
+                                if (!await ownsContinuation()) return;
+                                if (!confirmed) {
+                                    await clearTeamContinuationCustody();
+                                    pendingAuthContextRef.current = null;
+                                    replaceAdmitted(admitInternalRouteHref(admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/'));
+                                    return;
+                                }
+                                response = await finalize(count);
+                            }
+                        }
                     } finally {
                         secretBytes.fill(0);
                     }
@@ -1603,7 +1626,7 @@ function OAuthProviderReturnBody() {
                         intent: (state.intent as any) ?? null,
                         ...(state.accountContinuation ? { accountContinuation: state.accountContinuation } : {}),
                         ...(state.teamContinuation ? { teamContinuation: state.teamContinuation } : {}),
-                        ...(state.accountContinuation || state.teamContinuation
+                        ...(state.accountContinuation || state.teamContinuation || state.intent === 'reset'
                             ? { continuationCustody: { pending: state, signal: controller.signal } }
                             : {}),
                         returnTo,

@@ -4282,6 +4282,7 @@ export const ru: TranslationStructure = {
     lostAccessConfirmBody:
       "Будет создан новый аккаунт и повторно привязан провайдер. Старую зашифрованную историю восстановить нельзя.",
     lostAccessConfirmButton: "Сбросить и продолжить",
+    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Зашифрованные элементы команды, которые станут недоступны для чтения: ${count}.`,
     secretKeyPlaceholder: "XXXXX-XXXXX-XXXXX...",
     secretKeyInputLabel: "Ключ восстановления",
     pasteFromClipboard: "Вставить из буфера обмена",

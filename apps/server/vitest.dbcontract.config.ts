@@ -54,6 +54,7 @@ export default defineConfig({
             "sources/app/session/pending/pendingRequesterBootstrap.sqlite.integration.spec.ts",
             "sources/app/auth/providers/accountIdentityChange.sqlite.integration.spec.ts",
             "sources/app/artifacts/artifactGrantedListCost.sqlite.integration.spec.ts",
+            "sources/app/artifacts/artifactTeamCustody.sqlite.integration.spec.ts",
             "sources/app/plugins/webhooks/sep3415WebhookIngress.integration.spec.ts",
             "sources/app/api/routes/machines/machinesRoutes.legacyRegistration.sqlite.composed.integration.spec.ts",
             resolve(__dirname, '../../packages/tests/suites/db-contract/**/*.dbcontract.spec.{ts,mjs}'),

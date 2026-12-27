@@ -4409,6 +4409,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     lostAccessConfirmBody:
       "Zostanie utworzone nowe konto i ponownie powiązana tożsamość. Nie da się odzyskać starej zaszyfrowanej historii.",
     lostAccessConfirmButton: "Zresetuj i kontynuuj",
+    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Zaszyfrowane elementy zespołu, których nie będzie można odczytać: ${count}.`,
     secretKeyPlaceholder: "XXXXX-XXXXX-XXXXX...",
     secretKeyInputLabel: "Klucz odzyskiwania",
     pasteFromClipboard: "Wklej ze schowka",

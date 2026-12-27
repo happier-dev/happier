@@ -4571,6 +4571,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     lostAccessConfirmBody:
       "Esto creará una nueva cuenta y volverá a vincular tu identidad del proveedor. No se puede recuperar tu historial cifrado anterior.",
     lostAccessConfirmButton: "Restablecer y continuar",
+    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Elementos cifrados del equipo que dejarán de poder leerse: ${count}.`,
     secretKeyPlaceholder: "XXXXX-XXXXX-XXXXX...",
     secretKeyInputLabel: "Clave de recuperación",
     pasteFromClipboard: "Pegar del portapapeles",

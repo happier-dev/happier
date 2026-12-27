@@ -4693,6 +4693,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         enterUrlManually: '手動輸入 URL',
         usePairingLinkTitle: '使用配對連結',
         lostAccessBody: "如果你為此帳號設定過密碼，請先嘗試用密碼登入。如果你已沒有任何裝置與此帳號連結，並且遺失了復原金鑰，你可以透過身分提供者重設帳號。這會建立一個新的 Happier 帳號。舊的加密歷史記錄無法復原。",
+        lostAccessTeamItemsWarning: ({ count }: { count: number }) => `將無法讀取的團隊加密項目：${count} 項。`,
         lostAccessNoResetBody: "此 Home 不提供帳號重設。你仍可以透過已登入此帳號的裝置、復原金鑰或你設定過的密碼重新登入。",
         scanComputerQrUnavailableTitle: '無法掃描電腦端 QR 碼',
         scanComputerQrUnavailableBody: '此Home已停用此登入方式。請使用下方其他選項來還原帳號。',

@@ -13,10 +13,12 @@ export async function signExternalOAuthFinalize(input: Readonly<{
     credentialKind?: "account" | "account_directory";
     username?: string;
     reset?: true;
+    resetConfirmation?: "preview" | number;
 }>) {
-    const { providerId, pending, signingKeyPair, credentialKind = "account", username, reset } = input;
+    const { providerId, pending, signingKeyPair, credentialKind = "account", username, reset, resetConfirmation } = input;
     const operation = createExternalOAuthFinalizeContinuationV1({
         providerId, pending, ...(username === undefined ? {} : { username }), ...(reset ? { reset } : {}),
+        ...(resetConfirmation === undefined ? {} : { resetConfirmation }),
     });
     const challenge = await issueKeyChallengeV2({ purpose: "account", continuation: operation,
         env: process.env });

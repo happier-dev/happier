@@ -4233,6 +4233,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         lostAccessConfirmBody:
             'Damit entsteht ein neues Konto und deine Provider-Identität wird neu verknüpft. Dein alter verschlüsselter Verlauf lässt sich nicht wiederherstellen.',
         lostAccessConfirmButton: 'Zurücksetzen und fortfahren',
+        lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Verschlüsselte Team-Elemente, die unlesbar werden: ${count}.`,
         secretKeyPlaceholder: 'XXXXX-XXXXX-XXXXX...',
         secretKeyInputLabel: 'Wiederherstellungsschlüssel',
         pasteFromClipboard: "Aus der Zwischenablage einfügen",

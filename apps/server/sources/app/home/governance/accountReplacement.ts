@@ -1,5 +1,6 @@
 import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
-import { readTeamArtifactCustodyRefusalInTx } from '@/app/artifacts/artifactTeamCustody';
+import type { ProviderResetConfirmation } from '@happier-dev/protocol/auth/externalOAuth';
+import { readTeamArtifactCustodyLossInTx } from '@/app/artifacts/artifactTeamCustody';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
 
 import type { Tx } from "@/storage/inTx";
@@ -35,6 +36,7 @@ export type ProviderResetAccountReplacementInput = Readonly<{
     oldAccountId: string;
     replacement: ProviderResetReplacementAccount;
     desiredUsername: string | null;
+    resetConfirmation?: ProviderResetConfirmation;
     usernamePolicyEnv?: NodeJS.ProcessEnv;
     /**
      * The canonical Account-lifecycle transition that retires the replaced
@@ -50,6 +52,7 @@ export type ProviderResetAccountReplacementInput = Readonly<{
  */
 export type ProviderResetAccountReplacementResult =
     | Readonly<{ status: "replaced"; replacementAccountId: string; transferredTeamMembershipCount: number }>
+    | Readonly<{ status: "rejected"; code: "provider_reset_confirmation_required"; teamArtifactCustodyLossCount: number }>
     | Readonly<{
         status: "rejected";
         code: "home_account_not_found" | "home_account_inactive" | "team_membership_transfer_conflict" | typeof ARTIFACT_KEY_HANDOFF_REQUIRED_V1;
@@ -151,10 +154,14 @@ export async function replaceAccountForProviderResetInTx(
         throw new Error("Provider Account replacement conflict preflight returned no conflicting Team");
     }
 
-    const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, {
+    const custodyLoss = await readTeamArtifactCustodyLossInTx(tx, {
         accountId: replaced.id, fence: "account-mutation",
     });
-    if (custodyRefusal) return { status: "rejected", code: custodyRefusal.error };
+    if (input.resetConfirmation === undefined) {
+        if (custodyLoss.length > 0) return { status: "rejected", code: ARTIFACT_KEY_HANDOFF_REQUIRED_V1 };
+    } else if (input.resetConfirmation !== custodyLoss.length) {
+        return { status: "rejected", code: "provider_reset_confirmation_required", teamArtifactCustodyLossCount: custodyLoss.length };
+    }
 
     await tx.account.create({
         data: {

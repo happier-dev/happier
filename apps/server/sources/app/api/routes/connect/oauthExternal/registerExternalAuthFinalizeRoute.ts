@@ -31,7 +31,7 @@ import {
     RECOVERY_DISABLED_ERROR,
 } from "./oauthExternalErrors";
 import { authPendingSchema, hasInvalidOAuthSecurityBinding } from "./oauthExternalSchemas";
-import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthRequestSchema, ExternalOAuthFinalizeAuthSuccessResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
+import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthRequestSchema, ExternalOAuthFinalizeAuthSuccessResponseSchema, ProviderResetConfirmationRequiredSchema } from '@happier-dev/protocol/auth/externalOAuth';
 import { AccountDirectoryRouteErrorResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { shouldDenyPublicSignupProvisioningAction } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 import {
@@ -101,6 +101,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                     z.object({ error: z.literal("auth_provider_configuration_changed") }),
                     AccountDirectoryRouteErrorResponseV1Schema,
                     z.object({ error: z.literal("username-taken") }),
+                    ProviderResetConfirmationRequiredSchema,
                     z.object({ error: z.literal(PROVIDER_ALREADY_LINKED_ERROR), provider: z.string() }),
                     z.object({ error: z.literal("content_public_key_mismatch") }),
                     z.object({ error: z.literal("home_owner_transfer_required") }),
@@ -204,10 +205,11 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
             return reply.code(400).send({ error: "invalid-pending" });
         }
         const resetRequested = request.body.reset === true;
+        const resetConfirmation = request.body.resetConfirmation;
         if (isAccountDirectory && resetRequested) return reply.code(403).send({ error: "forbidden" });
         const proof = await readAccountContinuationProof({
             challengeId: request.body.challengeId,
-            operation: createExternalOAuthFinalizeContinuationV1({ providerId, pending: pendingKey, reset: resetRequested, username: request.body.username }),
+            operation: createExternalOAuthFinalizeContinuationV1({ providerId, pending: pendingKey, reset: resetRequested, resetConfirmation, username: request.body.username }),
             credentialKind: isAccountDirectory ? "account_directory" : "account",
             proofSuite: request.body.proofSuite,
             locator: publicKeyBytes,
@@ -467,6 +469,11 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
         }
         const desiredUsername = availability.username;
 
+        if (!alreadyLinked && resetConfirmation === "preview") {
+            if (!await proof.verify(null)) throw new ExternalOAuthAccountProofRejected();
+            return reply.code(409).send({ error: "provider_reset_confirmation_required", teamArtifactCustodyLossCount: 0 });
+        }
+
         if (alreadyLinked && resetRequested && oldAccountForReset) {
             const oldAccountId = oldAccountForReset.id;
             const oldUsernameForReset = oldAccountForReset.username;
@@ -524,6 +531,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                             contentPublicKeySignature: contentKeyBinding?.contentPublicKeySignature ?? null,
                         },
                         desiredUsername,
+                        resetConfirmation,
                         usernamePolicyEnv: requestHomeEnv,
                         retireReplacedAccountInTx: async (retireTx) => {
                             const retired = await setAccountStatusInTx(retireTx, {
@@ -585,6 +593,12 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
             }
 
             if (replacementOutcome.status === "rejected") {
+                if (replacementOutcome.code === "provider_reset_confirmation_required") {
+                    return reply.code(409).send({
+                        error: replacementOutcome.code,
+                        teamArtifactCustodyLossCount: replacementOutcome.teamArtifactCustodyLossCount,
+                    });
+                }
                 // The Home's hold on the replaced Account, answered only after
                 // complete proof of a verified provider identity, in the same
                 // shape every other inactive-Account refusal on this route

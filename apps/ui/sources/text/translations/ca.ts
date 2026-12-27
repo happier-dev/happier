@@ -4389,6 +4389,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         lostAccessConfirmBody:
             'Això crearà un nou compte i tornarà a enllaçar la teva identitat. No es pot recuperar l’historial xifrat anterior.',
         lostAccessConfirmButton: 'Restablir i continuar',
+        lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Elements xifrats de l’equip que deixaran de ser llegibles: ${count}.`,
         secretKeyPlaceholder: 'XXXXX-XXXXX-XXXXX...',
         secretKeyInputLabel: 'Clau de recuperació',
         pasteFromClipboard: "Enganxa del porta-retalls",

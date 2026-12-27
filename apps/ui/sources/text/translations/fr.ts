@@ -4397,6 +4397,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     lostAccessConfirmBody:
       "Cela crée un nouveau compte et relie ton identité provider. Ton ancien historique chiffré est irrécupérable.",
     lostAccessConfirmButton: "Réinitialiser et continuer",
+    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Éléments chiffrés de l’équipe qui deviendront illisibles : ${count}.`,
     secretKeyPlaceholder: "XXXXX-XXXXX-XXXXX...",
     secretKeyInputLabel: "Clé de récupération",
     pasteFromClipboard: "Coller depuis le presse-papiers",

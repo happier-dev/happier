@@ -4604,6 +4604,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     lostAccessConfirmBody:
       "Isso criará uma nova conta e vinculará novamente sua identidade do provedor. O histórico criptografado antigo não pode ser recuperado.",
     lostAccessConfirmButton: "Redefinir e continuar",
+    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Itens criptografados da equipe que ficarão ilegíveis: ${count}.`,
     secretKeyPlaceholder: "XXXXX-XXXXX-XXXXX...",
     secretKeyInputLabel: "Chave de recuperação",
     pasteFromClipboard: "Colar da área de transferência",

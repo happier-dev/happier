@@ -77,7 +77,7 @@ describe('LostAccessView custody', () => {
         await vi.waitFor(() => expect(screen.findByTestId('lost-access-provider-github')).not.toBeNull());
         await screen.pressByTestIdAsync('lost-access-provider-github');
 
-        expect(Modal.confirm).toHaveBeenCalledOnce();
+        expect(Modal.confirm).not.toHaveBeenCalled();
         expect(Modal.show).toHaveBeenCalledOnce();
         expect(await TokenStorage.readPendingExternalAuthState()).toEqual({ value: pending, serverMismatch: false });
         expect((await guardAccountEncryptionFirstKeyCredentialMutation()).kind).toBe('finish_encryption_setup');

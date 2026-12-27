@@ -403,10 +403,14 @@ sealed to their current key.
 **Last managing keyholder.** `readTeamArtifactCustodyLossInTx` decides whether a
 change would leave an encrypted item with no active Team manager who holds a
 usable key. Leaving, removal, suspension within the Team, demotion, Account
-erasure, Account replacement, and an Account key or mode change are refused with
+erasure, and an Account key or mode change are refused with
 `artifact_key_handoff_required` in that case. The person first opens the item
 while another manager is in the Team, so that manager receives a key, or deletes
 the item, and then tries again. The refusal names the affected items.
+When a recovery key is lost, the person can reset it after proving their identity
+with a linked provider. The reset confirmation names how many encrypted Team items
+will lose their last managing keyholder. Resetting leaves those items in the Team,
+where they appear locked to people without a usable key.
 Erasing an Account does not wait for a Team that has no other active person: nobody
 is left to receive a key. That Team's items stay stored; only somebody who already has
 their own key can still open them (a suspended member who is restored, a direct share).

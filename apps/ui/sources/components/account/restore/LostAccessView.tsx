@@ -10,7 +10,6 @@ import { StepQuietAction } from '@/components/onboarding/unauthShell/StepFormPar
 import { StepPrimaryButton } from '@/components/onboarding/unauthShell/stepBack';
 import { StepActions, UnauthenticatedStepHeading } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
 import { t } from '@/text';
-import { Modal } from '@/modal';
 import { describeSignInError, type AccountServiceFailurePresentation } from '@/components/account/auth/accountServiceFailurePresentation';
 import { getRandomBytesAsync } from '@/platform/cryptoRandom';
 import { encodeBase64 } from '@/encryption/base64';
@@ -81,19 +80,12 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
 
     const startReset = React.useCallback(async (providerIdRaw: string) => {
         // Bind reset OAuth to the Home selected when the user initiates it,
-        // before confirmation or lifecycle guards can yield to a focus change.
+        // before lifecycle guards can yield to a focus change.
         const target = captureHomeExternalAuthTarget(getActiveServerSnapshot());
         const requestContext = createHomeOAuthRequestContext(target);
         const providerId = providerIdRaw.trim().toLowerCase();
         const provider = getAuthProvider(providerId);
         setStartFailure(null);
-
-        const ok = await Modal.confirm(
-            t('connect.lostAccessConfirmTitle'),
-            t('connect.lostAccessConfirmBody'),
-            { confirmText: t('connect.lostAccessConfirmButton'), destructive: true },
-        );
-        if (!ok) return;
 
         try {
             if (!provider || !requestContext) {
