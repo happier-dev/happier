@@ -155,14 +155,15 @@ describe('resolveWorkStatusTone', () => {
         } } }).bucket).toBe('idle');
     });
     it('uses operation settlement facts and never presents lost active observation as completed', () => {
-        const status = (state: 'accepted' | 'running' | 'succeeded' | 'failed' | 'cancelled', observation: 'available' | 'unavailable' = 'available') =>
+        const status = (state: 'accepted' | 'running' | 'succeeded' | 'failed' | 'cancelled', observation: 'available' | 'reconnecting' | 'unavailable' = 'available') =>
             resolveWorkStatusTone({ kind: 'action_operation', facts: { state, observation, word: state } });
         expect(status('accepted')).toMatchObject({ bucket: 'working', tone: 'neutral', word: 'accepted' });
         expect(resolveWorkStatusTone({ kind: 'action_operation', facts: {
             state: 'accepted', observation: 'available', word: 'Needs you',
             setupReview: { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'reviewed', reviewedEffect: {} },
         } })).toMatchObject({ bucket: 'needs_you', tone: 'attention', word: 'Needs you' });
-        expect(status('running', 'unavailable')).toMatchObject({ bucket: 'working', tone: 'attention', word: 'running' });
+        expect(status('running', 'unavailable')).toMatchObject({ bucket: 'offline', tone: 'attention', word: 'running' });
+        expect(status('running', 'reconnecting')).toMatchObject({ bucket: 'offline', tone: 'attention', word: 'running' });
         expect(status('succeeded', 'unavailable')).toMatchObject({ bucket: 'finished', tone: 'neutral', word: 'succeeded' });
         expect(status('failed')).toMatchObject({ bucket: 'finished', tone: 'danger', word: 'failed' });
         expect(status('cancelled')).toMatchObject({ bucket: 'finished', tone: 'neutral', word: 'cancelled' });

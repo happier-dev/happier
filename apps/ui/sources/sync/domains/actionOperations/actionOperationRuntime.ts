@@ -356,28 +356,29 @@ function createActionOperationMachineObserver(params: Readonly<{
 export function createActionOperationRuntimeCoordinator(params?: Readonly<{
     createObserver?: (scope: ActionOperationMachineRuntimeScope) => ActionOperationMachineObserver;
 }>) {
-    const observers = new Map<string, ActionOperationMachineObserver>();
+    const observers = new Map<string, { scope: ActionOperationMachineRuntimeScope; observer: ActionOperationMachineObserver }>();
     const createObserver = params?.createObserver ?? ((scope) => createActionOperationMachineObserver({ scope }));
 
     return {
-        reconcile(scopes: readonly ActionOperationMachineRuntimeScope[]): void {
+        reconcile(scopes: readonly ActionOperationMachineRuntimeScope[], homeConnected: boolean): void {
             const nextScopes = new Map<string, ActionOperationMachineRuntimeScope>();
             for (const scope of scopes) nextScopes.set(runtimeScopeKey(scope), scope);
 
-            for (const [key, observer] of observers) {
+            for (const [key, { scope, observer }] of observers) {
                 if (nextScopes.has(key)) continue;
                 observer.stop();
                 observers.delete(key);
+                if (homeConnected) actionOperationStore.setMachineObservation(scope, 'unavailable');
             }
             for (const [key, scope] of nextScopes) {
                 if (observers.has(key)) continue;
                 const observer = createObserver(scope);
-                observers.set(key, observer);
+                observers.set(key, { scope, observer });
                 observer.start();
             }
         },
         stopAll(): void {
-            for (const observer of observers.values()) observer.stop();
+            for (const { observer } of observers.values()) observer.stop();
             observers.clear();
         },
     };
@@ -474,9 +475,9 @@ export const ActionOperationRuntime = React.memo(function ActionOperationRuntime
         }
         accountLifetimeRef.current = lifetime;
         const retirement = bindActionOperationRuntimeToAccountLifetime({ lifetime, coordinator });
-        coordinator.reconcile(scopes);
+        coordinator.reconcile(scopes, socket.status === 'connected');
         return () => retirement.dispose();
-    }, [accountId, coordinator, scopes, serverId]);
+    }, [accountId, coordinator, scopes, serverId, socket.status]);
 
     React.useEffect(() => {
         // A lost connection ends the held reads; each new connection starts them again.

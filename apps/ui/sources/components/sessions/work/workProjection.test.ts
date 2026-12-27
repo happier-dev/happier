@@ -266,9 +266,9 @@ describe('projectWork', () => {
                 observation: { kind, code: 'owner_not_observed' } }] });
             projection = read();
             // A lost acknowledgement is named as such; an unconfirmed stop is the owner being unavailable.
-            expect(projection.projectCommands[0].status).toMatchObject({ bucket: 'working', tone: 'attention',
+            expect(projection.projectCommands[0].status).toMatchObject({ bucket: 'offline', tone: 'attention',
                 word: kind === 'outcome_uncertain' ? 'outcome_uncertain' : 'unavailable' });
-            expect(projection.summary.outstanding).toBe(1);
+            expect(projection.summary).toMatchObject({ outstanding: 1, stalled: 1 });
             expect(projection.projectCommands[0].operation?.snapshot.state).toBe('running');
             expect(resolveWorkItemContextActions(projection.projectCommands[0]).stop)
                 .toEqual(kind === 'stop_unconfirmed' ? { serverId: 'home', machineId: 'machine', operationId: 'command' } : null);
@@ -276,7 +276,7 @@ describe('projectWork', () => {
                 .toBe('unavailable');
         }
         store.setMachineObservation({ serverId: 'home', machineId: 'machine' }, 'unavailable');
-        expect(read().projectCommands[0].status).toMatchObject({ bucket: 'working', tone: 'attention' });
+        expect(read().projectCommands[0].status).toMatchObject({ bucket: 'offline', tone: 'attention' });
         for (const [revision, state] of [[2, 'failed'], [3, 'cancelled']] as const) {
             const terminal = { ...snapshot, revision, state, startedAt: 2, settledAt: 3,
                 ...(state === 'failed' ? { error: { errorCode: 'exit', error: 'Exit 1' } } : {}),

@@ -377,7 +377,9 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
                 return workStatus(state, { bucket: 'finished', tone: state === 'failed' ? 'danger' : 'neutral' }, word);
             }
             if (setupReview || reviewRequired) return workStatus(state, { bucket: 'needs_you', tone: 'attention' }, word, 'approval');
-            return workStatus(state, { bucket: 'working', tone: observation === 'available' ? 'neutral' : 'attention' }, word);
+            return observation === 'available'
+                ? workStatus(state, { bucket: 'working', tone: 'neutral' }, word)
+                : workStatus(state, { bucket: 'offline', tone: 'attention' }, word);
         }
         case 'health_notice': return workStatus('failing', { bucket: 'finished', tone: 'danger' }, input.facts.word);
         case 'deployment': {
