@@ -114,7 +114,7 @@ When you send a bug report from the app (Settings > Report an issue) or with `ha
 - your description;
 - diagnostics, if the "include diagnostics" option is on (it is on by default, and you can turn it off per report): app and CLI versions, platform, recent logs with secrets and tokens redacted, and recent request addresses with sensitive parts removed.
 
-Bug reports go to our report service at `reports.happier.dev`. Nothing is sent unless you send a report.
+Bug reports go to our report service at `reports.happier.dev`, and a report is sent only when you send it. While you write one, the text you have entered so far (title, summary and what happened) also goes there, with recognized secrets removed, to look for similar issues that are already known. A report opened from a crash does not do this on its own. In the CLI, `--no-similar-issues` skips the search.
 
 ### Push notifications
 
@@ -217,14 +217,14 @@ All of these are under **Settings > Account > Privacy** in the app, and they fol
 - **Analytics.** Turn it off and the app stops sending usage events and settings. It sends nothing at the moment you switch it off.
 - **Crash reports.** Turn them off and the app stops sending crash reports, and does not start them again on later launches.
 
-Before you sign in, the app sends no analytics. Notification text from your computer can be limited in the app's notification settings. Bug reports are only ever sent by you.
+Before you sign in, the app sends no analytics. Notification text from your computer can be limited in the app's notification settings. A bug report is only ever sent by you, but its text is compared with known issues [while you write it](#bug-reports).
 
 ## Self-hosting
 
 - **Our apps report to us whichever server you use.** If you use an app we publish (from an app store, our desktop downloads, or our web app address) with a self-hosted server, the analytics and crash reports described above still come to us, with `server_kind` set to `self_hosted`. Your settings in the app turn them off the same way. We never receive the server's address in analytics events. Your content stays on that server.
 - **Self-hosted servers.** By default, a self-hosted Happier server sends **nothing** to Happier Cloud or PostHog. Operators who want to help us count versions can opt in with `HAPPIER_INSTANCE_PING=1` (overridden by `DO_NOT_TRACK=1`), which sends one anonymous daily heartbeat to PostHog (EU) containing only a random instance ID, server version, flavor (full or light), database type, OS, and CPU architecture — no user counts, accounts, hostnames, URLs, content, IP retention, or GeoIP lookup. The server sends no crash reports unless its operator configures Sentry.
 - **The generic web app image** (the `happierdev/webapp` Docker image) sends no analytics and no crash reports unless its operator sets their own PostHog key or Sentry DSN.
-- **Bug reports from a self-hosted setup** go to `reports.happier.dev` unless the operator points them elsewhere, and only when someone sends one.
+- **Bug reports from a self-hosted setup** go to `reports.happier.dev` unless the operator points them elsewhere. That includes the search for similar issues while someone writes one.
 
 ## Who processes data for us
 
