@@ -677,6 +677,7 @@
   "plugins.design.ui.allFrames": "Все фреймы",
   "plugins.design.ui.noConnectedMachineCanRender": "Сейчас ни одна подключённая машина не может создать PDF. PNG, JPEG и .zip по-прежнему работают здесь.",
   "plugins.design.ui.pdfIsRenderedOnA": "PDF создаётся на подключённой машине с управляемым Chromium.",
+  "plugins.design.ui.socialImagesNeedAMachine": "Изображения для Social создаются на подключённой машине. Скачать PNG можно здесь.",
   "plugins.design.ui.1Page": "1 страница",
   "plugins.design.ui.pages2": "Страницы: {count}",
   "plugins.design.ui.imagesInThisExport": "Изображения в этом экспорте",

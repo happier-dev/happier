@@ -677,6 +677,7 @@
   "plugins.design.ui.allFrames": "Tots els marcs",
   "plugins.design.ui.noConnectedMachineCanRender": "Ara mateix cap màquina connectada pot generar PDF. PNG, JPEG i .zip continuen funcionant aquí.",
   "plugins.design.ui.pdfIsRenderedOnA": "El PDF es genera en una màquina connectada amb Chromium gestionat.",
+  "plugins.design.ui.socialImagesNeedAMachine": "Les imatges per a Social es creen en una màquina connectada. Els PNG es poden baixar aquí.",
   "plugins.design.ui.1Page": "1 pàgina",
   "plugins.design.ui.pages2": "{count} pàgines",
   "plugins.design.ui.imagesInThisExport": "Imatges d’aquesta exportació",

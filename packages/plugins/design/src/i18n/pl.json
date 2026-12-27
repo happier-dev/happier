@@ -677,6 +677,7 @@
   "plugins.design.ui.allFrames": "Wszystkie ramki",
   "plugins.design.ui.noConnectedMachineCanRender": "Żadna połączona maszyna nie może teraz renderować PDF. PNG, JPEG i .zip nadal działają tutaj.",
   "plugins.design.ui.pdfIsRenderedOnA": "PDF jest renderowany na połączonej maszynie z zarządzanym Chromium.",
+  "plugins.design.ui.socialImagesNeedAMachine": "Obrazy do Social powstają na połączonej maszynie. Pliki PNG możesz pobrać tutaj.",
   "plugins.design.ui.1Page": "1 strona",
   "plugins.design.ui.pages2": "Strony: {count}",
   "plugins.design.ui.imagesInThisExport": "Obrazy w tym eksporcie",

@@ -2001,7 +2001,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             </button>
           ) : null}
         </DesignSheet> : null}
-        {sheet === 'export' ? <DesignSheet label={say('plugins.design.ui.export', 'Export')} detent="large" onClose={() => setSheet(null)}>
+        {sheet === 'export' ? <DesignSheet label={say('plugins.design.ui.export', 'Export')} title={say('plugins.design.ui.export', 'Export')} detent="large" onClose={() => setSheet(null)}>
           {exportBody(() => setSheet(null))}
         </DesignSheet> : null}
         {sheet === 'work' && props.place ? <DesignWorkSheet title={props.title} place={props.place} onClose={() => setSheet(null)}

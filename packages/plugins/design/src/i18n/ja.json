@@ -677,6 +677,7 @@
   "plugins.design.ui.allFrames": "すべてのフレーム",
   "plugins.design.ui.noConnectedMachineCanRender": "今は PDF を作成できる接続済みマシンがありません。PNG、JPEG、.zip はここで使えます。",
   "plugins.design.ui.pdfIsRenderedOnA": "PDF は、管理された Chromium がある接続済みマシンで作成されます。",
+  "plugins.design.ui.socialImagesNeedAMachine": "Social 用の画像は接続中のマシンで作成されます。PNG のダウンロードはここでできます。",
   "plugins.design.ui.1Page": "1 ページ",
   "plugins.design.ui.pages2": "{count} ページ",
   "plugins.design.ui.imagesInThisExport": "この書き出しに含まれる画像",

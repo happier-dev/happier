@@ -677,6 +677,7 @@
   "plugins.design.ui.allFrames": "All frames",
   "plugins.design.ui.noConnectedMachineCanRender": "No connected Machine can render PDF right now. PNG, JPEG and .zip still work here.",
   "plugins.design.ui.pdfIsRenderedOnA": "PDF is rendered on a connected Machine with managed Chromium.",
+  "plugins.design.ui.socialImagesNeedAMachine": "Images for Social are made on a connected Machine. Downloading PNGs works here.",
   "plugins.design.ui.1Page": "1 page",
   "plugins.design.ui.pages2": "{count} pages",
   "plugins.design.ui.imagesInThisExport": "Images in this export",

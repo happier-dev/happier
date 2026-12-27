@@ -665,6 +665,8 @@ describe('DesignCanvasEditor', () => {
       ]);
       expect(tiles().every(tile => tile.querySelector('.dpc-preview'))).toBe(true);
       expect(tiles().filter(tile => tile.getAttribute('aria-checked') === 'true')).toHaveLength(1);
+      // Said before the press: the draft's images are made on a Machine, the PNGs here.
+      expect(editor.container.querySelector('.dce-xnote')?.textContent).toContain('connected Machine');
       await act(async () => tiles().find(tile => tile.dataset.exportPlacement === 'checkout:mobile')!.click());
       expect(editor.container.querySelector('.dce-xlist')?.textContent).toContain('2 PNGs · 2 sizes');
       const action = (label: string) => [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-xacts button')]

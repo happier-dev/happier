@@ -677,6 +677,7 @@
   "plugins.design.ui.allFrames": "所有画框",
   "plugins.design.ui.noConnectedMachineCanRender": "目前没有已连接的机器可以渲染 PDF。PNG、JPEG 和 .zip 在此仍可使用。",
   "plugins.design.ui.pdfIsRenderedOnA": "PDF 会在带有托管 Chromium 的已连接机器上渲染。",
+  "plugins.design.ui.socialImagesNeedAMachine": "Social 的图片在已连接的机器上生成。PNG 可以直接在这里下载。",
   "plugins.design.ui.1Page": "1 个页面",
   "plugins.design.ui.pages2": "{count} 个页面",
   "plugins.design.ui.imagesInThisExport": "此次导出中的图片",

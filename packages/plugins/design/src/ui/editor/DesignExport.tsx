@@ -105,6 +105,10 @@ export const DESIGN_EXPORT_CSS = `
 .dce-xr.tg > :last-child{justify-self:end}
 .dce-xr .dce-slider{min-width:0}
 .dce-xr .dce-seg button{min-width:0;padding:0 6px}
+/* Three worded choices size to their words, beside a label of its own width; on a phone they take the whole line. */
+.dce-xr.words{grid-template-columns:auto minmax(232px,max-content);justify-content:space-between}
+.dce-xr.words .dce-seg button{flex:1 1 auto;padding:0 8px}
+.dce-sheet .dce-xr.words{grid-template-columns:minmax(0,1fr);gap:6px}
 .dce-xpv{display:flex;flex-direction:column;gap:6px;margin:0}
 .dce-xpv .img{display:grid;place-items:center;min-height:120px;padding:8px;border-radius:8px;background:var(--dce-field);overflow:hidden}
 .dce-xpv .img img{display:block;max-width:100%;max-height:220px;object-fit:contain}
@@ -118,6 +122,7 @@ export const DESIGN_EXPORT_CSS = `
 .dce-xfacts li .dce-btn.ghost{margin-inline-start:-10px}
 .dce-xnote{display:flex;gap:8px;align-items:flex-start;margin:0;padding:8px 10px;border-radius:8px;background:var(--dce-field);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
 .dce-xnote > svg{flex:none;margin-top:2px}
+.dce-xacts .dce-xnote{flex:1;min-width:0;padding:0;background:none}
 .dce-xnote.warn{color:var(--dce-text)}
 .dce-xnote.warn > svg{color:var(--happier-plugin-color-orange,#E0890B)}
 .dce-xtiles{display:flex;gap:10px;overflow-x:auto;scrollbar-width:thin;padding:2px 2px 4px;margin:-2px}
@@ -147,9 +152,11 @@ export const DESIGN_EXPORT_CSS = `
 /* Phone: one tall sheet: choices, the chosen pane, then the actions pinned at the sheet's foot. */
 .dce-sheet .dce-xp{display:flex;flex-direction:column;flex:1;min-height:0;max-height:none;overflow-y:auto;margin:0 -16px;padding:0 16px}
 .dce-sheet .dce-xp > .fm{padding:0 0 8px;border:0}
-.dce-sheet .dce-xp > .pv{overflow:visible;padding:4px 0 16px}
+.dce-sheet .dce-xp > .pv{flex:none;overflow:visible;padding:4px 0 16px}
 .dce-sheet .dce-xp > .acts{position:sticky;bottom:0;margin:auto -16px 0;padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px));background:var(--dce-float);border-top:1px solid var(--dce-divider)}
 .dce-sheet .dce-xp > .acts .dim,.dce-sheet .dce-xp > .acts .sp{display:none}
+.dce-sheet .dce-xp > .acts:has(.dce-xnote){flex-wrap:wrap}
+.dce-sheet .dce-xp > .acts .dce-xnote{flex:1 0 100%}
 .dce-sheet .dce-xp > .acts .dce-btn{flex:1;height:44px;justify-content:center}
 .dce-sheet .dce-xp > .acts .dce-btn.icon{flex:none;width:44px;padding:0}
 .dce-sheet .dce-xp > .acts .dce-btn.icon .t{display:none}
@@ -639,7 +646,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
           <DesignSwitch name={say('plugins.design.ui.transparentBackground', 'Transparent background')} on={transparent} disabled={imageFormat !== 'png'}
             onFlip={() => setTransparent(value => !value)} />
         </div>
-        <div className="dce-xr">
+        <div className="dce-xr words">
           <span className="l">{imageFormat === 'pdf' ? say('plugins.design.ui.pages', 'Pages') : say('plugins.design.ui.frames3', 'Frames')}</span>
           <Segmented name={say('plugins.design.ui.framesToExport', 'Frames to export')} value={imageScope} onPick={setImageScope}
             options={[['size', say('plugins.design.ui.thisSize', 'This size')], ['sizes', say('plugins.design.ui.allSizes', 'All sizes')], ['frames', say('plugins.design.ui.allFrames', 'All frames')]]} />
@@ -733,9 +740,9 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
       <ChecksStrip checks={checks} run={runChecks} busy={checking} />
     </>,
     <>
-      <span className="dim">{say('plugins.design.ui.pngsKeepTheWorksFrame', 'PNGs keep the design’s frame order')}</span>
-      <span className="sp" />
-      <button type="button" className="dce-btn secondary sm icon" aria-label={say('plugins.design.ui.downloadPngs', 'Download PNGs')} disabled={checking || !selected.length}
+      <p className="dce-xnote"><DesignIcon name="info" size={14} />
+        <span>{say('plugins.design.ui.socialImagesNeedAMachine', 'Images for Social are made on a connected Machine. Downloading PNGs works here.')}</span></p>
+      <button type="button" className="dce-btn secondary sm icon" title={say('plugins.design.ui.pngsKeepTheWorksFrame', 'PNGs keep the design’s frame order')} aria-label={say('plugins.design.ui.downloadPngs', 'Download PNGs')} disabled={checking || !selected.length}
         onClick={() => void downloadSocialPngs()}><DesignIcon name="drop" size={14} /><span className="t">{say('plugins.design.ui.downloadPngs', 'Download PNGs')}</span></button>
       <button type="button" className="dce-btn primary sm" disabled={checking || !selected.length}
         onClick={() => void run(say('plugins.design.ui.preparingSocialAttachments', 'Preparing Social attachments…'),

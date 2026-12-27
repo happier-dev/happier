@@ -677,6 +677,7 @@
   "plugins.design.ui.allFrames": "所有畫框",
   "plugins.design.ui.noConnectedMachineCanRender": "目前沒有已連線的機器可以轉譯 PDF。PNG、JPEG 和 .zip 在此仍可使用。",
   "plugins.design.ui.pdfIsRenderedOnA": "PDF 會在具有受管理 Chromium 的已連線機器上轉譯。",
+  "plugins.design.ui.socialImagesNeedAMachine": "Social 的圖片在已連線的機器上產生。PNG 可以直接在這裡下載。",
   "plugins.design.ui.1Page": "1 個頁面",
   "plugins.design.ui.pages2": "{count} 個頁面",
   "plugins.design.ui.imagesInThisExport": "此次匯出中的圖片",

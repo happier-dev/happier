@@ -677,6 +677,7 @@
   "plugins.design.ui.allFrames": "Tutti i frame",
   "plugins.design.ui.noConnectedMachineCanRender": "Nessuna macchina connessa può generare PDF in questo momento. PNG, JPEG e .zip funzionano comunque qui.",
   "plugins.design.ui.pdfIsRenderedOnA": "Il PDF viene generato su una macchina connessa con Chromium gestito.",
+  "plugins.design.ui.socialImagesNeedAMachine": "Le immagini per Social vengono create su una macchina connessa. I PNG si possono scaricare qui.",
   "plugins.design.ui.1Page": "1 pagina",
   "plugins.design.ui.pages2": "{count} pagine",
   "plugins.design.ui.imagesInThisExport": "Immagini in questa esportazione",
