@@ -175,11 +175,12 @@ describe('Unscoped useStorage sweep Wave 1 cost contracts', () => {
             serverId: serverA,
             active: true,
         });
+        const targetListRowMetadata = { path: '/repo/target', host: 'devbox', name: 'Target Row' };
         const targetListRow = createSessionListRenderableSessionFixture({
             id: TARGET_SESSION,
             active: true,
             activeAt: 100,
-            metadata: { path: '/repo/target', host: 'devbox', name: 'Target Row' },
+            metadata: targetListRowMetadata,
         });
         const otherHomeRow = createSessionListRenderableSessionFixture({
             id: OTHER_SESSION,
@@ -600,7 +601,7 @@ describe('Unscoped useStorage sweep Wave 1 cost contracts', () => {
                         [serverA]: {
                             [TARGET_SESSION]: {
                                 ...targetListRow,
-                                metadata: { ...targetListRow.metadata, name: 'Target Row Renamed' },
+                                metadata: { ...targetListRowMetadata, name: 'Target Row Renamed' },
                             },
                         },
                     },

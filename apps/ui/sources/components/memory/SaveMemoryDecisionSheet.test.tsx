@@ -22,7 +22,7 @@ const seedWithReason = (source: CoordinationMessageRefV1) => ({
   reason: 'Backoff ran out too early.',
 });
 
-async function mount(fixture: Awaited<ReturnType<typeof createMemoryDecisionHomeFixture>>, onSaved = vi.fn(), createNodeMock?: (element: React.ReactElement) => unknown) {
+async function mount(fixture: Awaited<ReturnType<typeof createMemoryDecisionHomeFixture>>, onSaved = vi.fn(), createNodeMock?: NonNullable<Parameters<typeof renderScreen>[1]>['createNodeMock']) {
   const source: CoordinationMessageRefV1 = { kind: 'discussion',
     discussion: { serverId: fixture.serverId, discussionId: 'discussion-1' }, messageId: 'committed-source' };
   const seed = seedWithReason(source);
@@ -64,12 +64,13 @@ describe('Save as decision from a Discussion message', () => {
       expect(screen.findByTestId('save-memory-decision.duplicate')).toBeTruthy();
       const row = f.home.boundary.list()[0];
       if (!row) throw new Error('Missing saved memory');
-      const bodyVersion = row.bodyVersion;
+      const { ownerAccountId, bodyVersion } = row;
+      if (!ownerAccountId) throw new Error('Missing saved memory owner');
       if (bodyVersion === undefined) throw new Error('Missing saved memory body revision');
       const body = MemoryDocBodyV1Schema.parse(JSON.parse(f.home.boundary.readPlainBody(row.id)!));
       f.home.boundary.beforeNextUpdate(async () => {
         expect(await memoryDocumentActions.update({ ref: { kind: 'doc', serverId: f.serverId, artifactId: row.id },
-          serverId: f.serverId, accountId: row.ownerAccountId, isCurrent: () => true,
+          serverId: f.serverId, accountId: ownerAccountId, isCurrent: () => true,
           expectedRevision: { headerVersion: row.headerVersion, bodyVersion } },
         { factId: body.index[0]!.id, text: 'Concurrent decision' })).toMatchObject({ ok: true });
       });
@@ -205,7 +206,7 @@ describe('Save as decision from a Discussion message', () => {
     try {
       await save(first.screen);
       const saved = f.home.boundary.list()[0];
-      if (!saved || saved.bodyVersion === undefined) throw new Error('Missing saved decision');
+      if (!saved?.ownerAccountId || saved.bodyVersion === undefined) throw new Error('Missing saved decision owner or body revision');
       savedArtifactId = saved.id;
       const before = MemoryDocBodyV1Schema.parse(JSON.parse(f.home.boundary.readPlainBody(saved.id)!));
       const existing = before.index[0]!;

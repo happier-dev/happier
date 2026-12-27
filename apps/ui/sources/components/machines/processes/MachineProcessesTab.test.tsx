@@ -1269,10 +1269,12 @@ describe('MachineProcessesTab', () => {
         return { status: 'ended', outcomes: [{ ref: 'runner', outcome: 'ended', freedBytes: 1 }] };
       },
     });
-    const menu = await act(async () => chooseMenuItem(screen, 'o:session:refactor', 'stop'));
-    // Only its own person can write to it: the owner of the computer has no next message there.
-    expect(menu.props.items.find((item: { id: string }) => item.id === 'stop').subtitle)
-      .not.toBe(t('machineProcesses.menu.stopSessionHint'));
+    await act(async () => {
+      const menu = chooseMenuItem(screen, 'o:session:refactor', 'stop');
+      // Only its own person can write to it: the owner of the computer has no next message there.
+      expect(menu.props.items.find((item: { id: string }) => item.id === 'stop').subtitle)
+        .not.toBe(t('machineProcesses.menu.stopSessionHint'));
+    });
     await act(async () => { await vi.waitFor(() => expect(stops).toHaveLength(1)); });
     expect(screen.findByTestId('machine-processes-stop-guest-confirm')).toBeNull();
 

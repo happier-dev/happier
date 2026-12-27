@@ -1437,6 +1437,7 @@ describe('WorkflowStartPicker plugin workflows', () => {
     const { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } = await import('@happier-dev/agents/agent-ids');
     const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
     const { DEFAULT_SESSION_PRESET_ID } = await import('@happier-dev/protocol/profiles/visibilityV1');
+    const { SessionModelSelectionV2Schema } = await import('@happier-dev/protocol/providers/selection/v2');
     const lifetime = captureActiveServerAccountScopeLifetime()!;
     resetAcpCatalogEngineForTests();
     resetAcpCatalogSnapshotsForTests();
@@ -1444,8 +1445,8 @@ describe('WorkflowStartPicker plugin workflows', () => {
     storage.setState({ settingsScope: lifetime.scope });
     const agentTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude } as const;
     const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
-    const modelSelection = { v: 2 as const, updatedAt: 1,
-      ref: { source: 'account_provider_connection' as const, agentTargetKey, providerConnectionId: 'private-zai', modelId: 'GLM-4.7' } };
+    const modelSelection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1,
+      ref: { source: 'account_provider_connection', agentTargetKey, providerConnectionId: 'private-zai', modelId: 'GLM-4.7' } });
     const modeId = 'plan';
     const overrides = { v: 1 as const, updatedAt: 1, overrides: { verbosity: { value: 'low', updatedAt: 1 } } };
     applyAcpCatalogSnapshot(lifetime.scope, { status: 'ready', revision: 1,
