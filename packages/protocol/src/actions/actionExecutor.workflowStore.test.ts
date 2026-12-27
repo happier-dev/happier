@@ -208,6 +208,21 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
   expect(await executor.execute(ids.adopt, { source }, { ...context, runtimeAccountId: 'other-person' }))
     .toMatchObject({ ok: false, errorCode: 'permission_denied', details: { reason: 'requester_not_allowed' } });
   expect(stored.size).toBe(2);
+  const acceptedVersion = structuredClone(stored.get(definitionId)!);
+  expect(await executor.execute(ids.check, { kind: 'workflow', definitionId }, context))
+    .toMatchObject({ ok: true, result: { state: 'up_to_date', currentVersion: '2', locallyModified: false } });
+  expect(await applyApproved({ definitionId, expectedRevision: acceptedVersion.revision,
+    latestVersion: '1', mode: 'replace_unedited' }, 'store-older-version-request'))
+    .toMatchObject({ ok: true, result: { execution: { ok: true, result: { kind: 'needs_choice' } } } });
+  expect(stored.get(definitionId)).toEqual(acceptedVersion);
+  expect(stored.size).toBe(2);
+  expect(requestedVersions).toEqual(['1', '2', '2', '2']);
+  latestVersion = '3';
+  expect(await applyApproved({ definitionId, expectedRevision: acceptedVersion.revision,
+    latestVersion, mode: 'replace_unedited' }, 'store-offered-version-request'))
+    .toMatchObject({ ok: true, result: { execution: { ok: true, result: { kind: 'replaced', version: '3' } } } });
+  expect(WorkflowDefinitionArtifactHeaderV1Schema.parse(stored.get(definitionId)!.header).metadata.storeCopy?.lineage.source.version).toBe('3');
+  latestVersion = '2';
   const editedDefinitionId = randomUUID();
   const editedDefinition = { ...v1, blocks: [{ ...v1.blocks[0]!,
     document: { ...v1.blocks[0]!.document, text: 'My saved local edits' } }] };
