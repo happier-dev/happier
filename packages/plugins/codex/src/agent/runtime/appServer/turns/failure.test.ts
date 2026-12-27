@@ -98,6 +98,25 @@ describe('createCodexAppServerTurnFailure', () => {
     expect(JSON.stringify(issue)).not.toContain('private-turn-token');
   });
 
+  it.each(['error', 'turn/completed'] as const)('retains the picture refusal from the native %s frame', method => {
+    const error = {
+      message: '{"error":{"type":"invalid_request_error","message":"This model does not support image inputs.","code":"image_unsupported"}}',
+      codexErrorInfo: 'other',
+      additionalDetails: null,
+      misalignment: null,
+    };
+    const value = method === 'error'
+      ? { error, willRetry: false }
+      : { turn: { status: 'failed', error } };
+
+    const failure = createCodexAppServerTurnFailure({ value });
+    expect(readCodexAppServerFailureCause(failure)).toMatchObject({
+      phase: 'turn',
+      failureReason: 'unclassified_provider_error',
+      providerErrorMessage: 'This model does not support image inputs.',
+    });
+  });
+
   it('retains a native HTTP throttle without publishing its response text', () => {
     const failure = createCodexAppServerTurnFailure({ value: { turn: { error: {
       message: 'exceeded retry limit, last status: 429 Too Many Requests; Bearer private-turn-token',

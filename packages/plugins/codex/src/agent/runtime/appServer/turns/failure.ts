@@ -259,11 +259,14 @@ function projectCodexAppServerFailureCause(
   startupDetails: AgentStartupFailureDetails | null,
   vendorMessage?: string | null,
   structuredTurnResponse = false,
+  providerResponseMessage?: string | null,
 ): CodexFailureCause {
   const httpTurnResponse = cause.phase === 'turn' && cause.httpStatus !== undefined;
   const typedTurnResponse = structuredTurnResponse || (cause.phase === 'turn' && cause.failureReason === 'usage_limit');
-  const vendorPreview = vendorMessage
-    ? projectPluginFailureText(new Error(vendorMessage)).slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH)
+  const turnResponseMessage = cause.phase === 'turn' ? providerResponseMessage : undefined;
+  const message = turnResponseMessage ?? vendorMessage;
+  const vendorPreview = message
+    ? projectPluginFailureText(new Error(message)).slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH)
     : undefined;
   if (!isCodexAppServerStartupPhase(cause.phase) && !applicationRejection && !startupDetails && !httpTurnResponse && !typedTurnResponse) {
     return vendorPreview ? { ...cause, providerErrorMessage: vendorPreview } : cause;
@@ -286,7 +289,7 @@ function projectCodexAppServerFailureCause(
   const preview = startupDetails ? STARTUP_AUTHENTICATION_FAILURES[startupDetails.reason].preview
     : rpcRefusal ? (isCodexAppServerStartupPhase(cause.phase) && vendorPreview)
       || `Codex rejected ${request}${rpcCode === undefined ? '' : ` (JSON-RPC ${rpcCode})`}.`
-      : undefined;
+      : turnResponseMessage ? vendorPreview : undefined;
   return {
     ...facts,
     ...(typedTurnResponse && !httpTurnResponse && !applicationRejection && !startupDetails && requestId
@@ -916,7 +919,7 @@ export function createCodexAppServerTurnFailure(
         ...retainedCause,
         ...(payload?.requestId ? { requestId: payload.requestId } : {}),
         ...(preparationCause ? { preparationCause } : {}),
-      }, applicationRejection, startupDetails, vendorMessage, structuredTurnResponse),
+      }, applicationRejection, startupDetails, vendorMessage, structuredTurnResponse, payload?.providerResponseMessage),
         ...(refusedModelId ? { providerErrorMessage: `The connected account cannot use model '${refusedModelId}'.` } : {}) },
       ...(providerError ? { providerError } : {}),
     },
