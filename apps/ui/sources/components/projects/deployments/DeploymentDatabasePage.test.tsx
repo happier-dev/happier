@@ -158,6 +158,7 @@ type InventoryRefusal = 'effect_in_progress' | 'repository_password_incorrect';
 type Answers = Readonly<{
   history?: unknown;
   backupConfigRevision?: () => number;
+  backupRunBusy?: boolean;
   restoreSafetyCopy?: () => boolean;
   bindingRefusal?: string;
   missedSchedule?: boolean;
@@ -619,7 +620,9 @@ async function renderDatabase(
       actionId,
       tokenEpoch: 0,
       failure: result => result === 'effect_in_progress' || result === 'repository_password_incorrect' || result === 'stale_input' ? {
-        errorCode: result, error: result, details: projectDeploymentFailureRecoveryV1({}, result),
+        errorCode: result, error: result,
+        details: projectDeploymentFailureRecoveryV1(input.answers?.backupRunBusy && actionId === 'deployments.backups.run'
+          ? { blockingOperationKind: 'deployments.backups.restore' } : {}, result),
       } : null,
       execute: async (operand, context) => {
         effects.push({
@@ -627,6 +630,7 @@ async function renderDatabase(
           input: DeploymentBackupActionInputSchemasV1[actionId].parse(operand),
         });
         if (actionId === 'deployments.backups.run') {
+          if (input.answers?.backupRunBusy) return 'effect_in_progress';
           if (input.answers?.backupConfigRevision && operand.configRevision !== input.answers.backupConfigRevision()) return 'stale_input';
         }
         if (actionId === 'deployments.backups.inventory') {
@@ -2668,6 +2672,17 @@ describe('Environment → Data → Database page (P9)', () => {
         .map(effect => effect.input.configRevision), view.screen.getTextContent()).toEqual([2]));
       expect(await view.settle(`${page}.result`)).not.toBeNull();
       expect(view.screen.getTextContent()).toContain('Backup complete · 1 snapshot saved');
+    } finally { await view.dispose(); }
+  });
+
+  it('names the other database operation when Back up now is busy', async () => {
+    const view = await renderDatabase({ answers: { backupRunBusy: true } });
+    try {
+      expect(await view.settle(`${page}.run`)).not.toBeNull();
+      await view.screen.pressByTestIdAsync(`${page}.run`);
+      await vi.waitFor(() => {
+        expect(view.screen.getTextContent()).toContain('Restore deployment backup is running. Try again when it finishes.');
+      });
     } finally { await view.dispose(); }
   });
 
