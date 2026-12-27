@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
@@ -22,6 +22,11 @@ import { prepareProjectCheckoutRemoval } from './projectCheckoutRemoval';
 import { prepareProjectLaunchEnvironment } from './projectLaunchEnvironment';
 import { resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { logger } from '@/ui/logger';
+import { createProcessCustodyFixture } from '@/testkit/processCustodyFixture';
+import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
+import { createNativeSessionDeleteAction } from '@/daemon/sessions/sessionDeleteAction';
+import { readAgentIsolationMemberRequesterForWorkspacePath } from '@/daemon/agentIsolation/memberBindings';
+import { sessionFolders } from '@/storage/categories/sessionFolders';
 
 const isolated = vi.hoisted(() => {
     const { mkdtempSync } = require('node:fs') as typeof import('node:fs');
@@ -38,6 +43,84 @@ afterAll(async () => {
     else process.env.HAPPIER_HOME_DIR = isolated.previousHome;
 });
 afterEach(() => { vi.restoreAllMocks(); withdrawActiveProjectAccountRowsSnapshot(); });
+
+it.skipIf(process.platform !== 'linux').each(['storage-delete', 'storage-trash', 'session-delete'] as const)(
+    'removes only the shared-Agent allocation through %s',
+    async entry => {
+        const disposeNative = await createProcessCustodyFixture();
+        const plugin = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
+        const terminalSessions = createTerminalPtySessionManager({
+            ptyProvider: { spawn() { throw new Error('Unexpected cleanup process'); } },
+            config: readDaemonTerminalPtyConfig({}).sessionManager,
+        });
+        try {
+            const activeServerDir = configuration.activeServerDir;
+            const workspace = await mkdtemp(join(isolated.home, 'shared-agent-'));
+            const bindingScope = { activeServerDir, homeServerIdentityId: 'home', machineId: 'machine', installationId: 'installation' };
+            const nativeOperationRuntime = {
+                readMemberFolderOwner: (directory: string) => readAgentIsolationMemberRequesterForWorkspacePath(bindingScope, directory),
+                prepareNativeOperation: async () => { throw new Error('Unexpected member process'); },
+            };
+            const operationRuntime = createHostActionOperationRuntime({ machineId: 'machine', resolveAccountId: async () => 'account' });
+            const environmentIo: ProjectNativeToolchainIoForHost = { resolveTool: async () => null,
+                run: async () => { throw new Error('Unexpected toolchain process'); }, createInvocation: () => environmentIo };
+            const runtime: ProjectFiniteActionRuntime = {
+                credentials: { token: 'requester', encryption: null }, serverId: 'home',
+                serverHttpBaseUrl: 'https://home.test', machineId: 'machine', accountId: 'account', operationRuntime,
+                workerAdmission: createProjectWorkerAdmission({ machineId: 'machine', admissionDrain: createDaemonAdmissionDrain(),
+                    readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: 1 }, source: 'default', metadataVersion: 1 }) }),
+                resolveWorkspaceExecutionConfig: async () => null, nativeIo: { resolveTool: async () => null }, environmentIo, terminalSessions,
+            };
+            mockProjectAccountRowsHttpBoundary([]);
+            const owner = createManagedSessionDirectories({ activeServerDir, payloadPlacement: { root: workspace, agentUid: process.getuid!() },
+                resolveProjectRuntime: async () => runtime, nativeOperationRuntime });
+            const allocation = await owner.materializeForFreshSpawn({ sessionCreationTag: entry });
+            await owner.bind({ allocationId: allocation.allocationId, sessionId: entry });
+            await writeFile(join(allocation.directory, 'data'), 'selected bytes');
+            await writeFile(join(workspace, 'keep'), 'other bytes');
+            const scope = { accountId: 'account', machineId: 'machine' };
+            const signal = new AbortController().signal;
+            const ingress = { signal };
+            const payloadPath = join(isolated.home, 'shared-trash');
+            if (entry === 'session-delete') {
+                const deleteSession = createNativeSessionDeleteAction({ machineId: scope.machineId, ingress,
+                    resolveRuntime: async () => runtime, nativeOperationRuntime,
+                    isSessionActive: async () => false, retireRequesterCustody: async () => true });
+                let result: unknown;
+                await operationRuntime.observeExecution({ actionId: 'session.delete', input: { sessionId: entry },
+                    actionRequestId: entry, response: 'admission', execute: async context => {
+                        const deletion = await deleteSession({ input: { sessionId: entry }, context,
+                            deleteFromHome: async beforeDelete => await beforeDelete?.() ?? { ok: true, result: { success: true } } });
+                        result = deletion;
+                        return deletion;
+                    } });
+                const op = operationRuntime.store.list(scope).items[0]!;
+                await operationRuntime.runner.waitForTerminal(scope, op.operationId);
+                expect(result).toEqual({ ok: true, result: { success: true } });
+            } else {
+                const adapter = await sessionFolders.adapterForEntry!({ kind: 'allocation', allocationId: allocation.allocationId },
+                    { happyHomeDir: isolated.home, activeServerDir, managedSessionDirectories: owner });
+                const removalContext = { ingress, context: {}, operation: { signal,
+                    operationProgress: { update() {} }, operationOwnerUpdate: { update() {} },
+                    operationAcceptance: { operationId: entry, actionId: 'machines.storage.trash.empty' as const, accept() {} } } };
+                if (entry === 'storage-trash') {
+                    await adapter.retire({ payloadPath, removalContext });
+                    expect(await readFile(join(payloadPath, 'data'), 'utf8')).toBe('selected bytes');
+                    await adapter.discard({ payloadPath, removalContext });
+                } else await adapter.discard({ removalContext });
+            }
+            await expect(access(allocation.directory)).rejects.toMatchObject({ code: 'ENOENT' });
+            if (entry === 'storage-trash') await expect(access(payloadPath)).rejects.toMatchObject({ code: 'ENOENT' });
+            expect((await owner.listRecords({ includeTrashed: true })).some(record => record.allocationId === allocation.allocationId)).toBe(false);
+            expect(await readFile(join(workspace, 'keep'), 'utf8')).toBe('other bytes');
+        } finally {
+            await terminalSessions.dispose();
+            await plugin.dispose();
+            await disposeNative();
+        }
+    },
+);
 
 it.each([
     { associated: true, externallyRemoved: false, publisherFails: false, registeredRoot: 'physical' },
