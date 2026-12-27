@@ -1177,7 +1177,9 @@ it('preserves both View failure causes and keeps the accepted BigQuery bill only
               expect(pending).toMatchObject({ id: 'bigquery:' + providerJob, cursor: expect.any(String) });
               expect(failure).toMatchObject({ cost: { billingPending: pending } });
               expect(failure).toHaveProperty('sourceBillingOperand', {
-                operation: 'statement.run', mode: 'read', savedQuery: query.ref, parameters, range,
+                operation: 'statement.run', mode: 'read', savedQuery: query.ref, parameters,
+                // Only the series read lets the query decide whether it takes a period.
+                range: localId === ANALYTICS_VIEW_ACTION_IDS.read ? range : { ...range, binding: 'if-declared' },
               });
             } else {
               expect(failure).not.toHaveProperty('cost');
