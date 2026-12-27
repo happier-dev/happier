@@ -25,8 +25,8 @@ export type MachineManagedPresence = Readonly<{
 
 /** Retain native status words, rather than the protected managed inventory row, in rendered rows. */
 export function projectMachineManagedPresence(
-    machine: Pick<MachinePresenceV1, 'revokedAt'> & Readonly<{ id?: string }>
-        & Partial<Pick<MachineDisplayRenderable, 'active' | 'activeAt' | 'activity' | 'metadata' | 'managedMachineRef' | 'availability' | 'managedInputRuntime' | 'replacedByMachineId'>>,
+    machine: Pick<MachinePresenceV1, 'revokedAt'> & Partial<Pick<MachinePresenceV1, 'active' | 'activeAt'>> & Readonly<{ id?: string }>
+        & Partial<Pick<MachineDisplayRenderable, 'activity' | 'metadata' | 'managedMachineRef' | 'availability' | 'managedInputRuntime' | 'replacedByMachineId'>>,
     managedMachine?: ManagedMachineV1 | null,
     displayedName?: string | null,
     managedOperation?: Parameters<typeof resolveManagedMachineWorkStatus>[0]['managedOperation'],
