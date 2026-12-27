@@ -7,7 +7,7 @@ import { runScmCommand, type ScmExecResult } from './runtime.js';
 import { createGitWorktreeBranchConfigReader, inspectGitCheckoutIdentity, type GitCheckoutIdentity } from './checkoutIdentity.js';
 import { parseGitStatusPorcelainV2Z } from './statusParser.js';
 import { countGitStatusChanges, GIT_WORKTREE_OWN_CHANGES_STATUS_ARGS, listUntrackedParentDirectories } from './worktreeChangeCount.js';
-import { resolveGitDefaultRef } from './statusSnapshot.js';
+import { readGitWorktreeDefaultRefResolver } from './worktreeDefaultRef.js';
 import { buildScmNonInteractiveEnv } from './providers/shared/nonInteractiveEnv.js';
 import { observeGitBranchIntegrations, readGitCommitReach, type GitBranchIntegrationObservations } from './operations/branchIntegration.js';
 
@@ -282,19 +282,10 @@ async function readBranchFacts(
     }));
     const readIntegration = async (): Promise<void> => {
         if (!remoteHeads.success) return;
-        const defaultInput = (read: IdentifiedWorktreeRead) => ({ remoteHeadRefsOutput: remoteHeads.stdout, remotes: [], upstreamRef: read.facts.upstream });
-        let localDefaultRef: string | null = null;
-        if (!resolveGitDefaultRef(defaultInput(reads[0]!))) {
-            // A repository-local choice is evidence; ambient init defaults or the main
-            // checkout's current branch do not establish this repository's default.
-            const configured = await run(cwd, ['config', '--local', '--get', 'init.defaultBranch'], timeoutMs);
-            const branch = configured.success ? configured.stdout.trim() : '';
-            const candidateRef = `refs/heads/${branch}`;
-            if (branch && (await run(cwd, ['show-ref', '--verify', '--quiet', candidateRef], timeoutMs)).success) localDefaultRef = candidateRef;
-        }
+        const resolveDefaultRef = await readGitWorktreeDefaultRefResolver(cwd, remoteHeads.stdout, timeoutMs);
         const readsByDefaultRef = new Map<string, IdentifiedWorktreeRead[]>();
         for (const read of reads) {
-            const defaultRef = resolveGitDefaultRef({ ...defaultInput(read), localDefaultRef });
+            const defaultRef = resolveDefaultRef(read.facts.upstream);
             if (defaultRef && read.identity.headRevision) {
                 readsByDefaultRef.set(defaultRef, [...readsByDefaultRef.get(defaultRef) ?? [], read]);
             }

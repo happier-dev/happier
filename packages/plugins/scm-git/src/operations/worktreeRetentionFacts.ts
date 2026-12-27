@@ -9,7 +9,7 @@ import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv
 import { GIT_WORKTREE_CHANGES_STATUS_ARGS } from '@happier-dev/plugin-sdk/scm/git';
 import { parseGitStatusPorcelainV2Z } from '../statusParser.js';
 import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
-import { resolveGitDefaultRef } from '../statusSnapshot.js';
+import { readGitWorktreeDefaultRefResolver } from '../worktreeDefaultRef.js';
 import { observeGitBranchIntegrations, readGitCommitReach, type GitBranchIntegrationObservations } from './branchIntegration.js';
 
 type Retention = NonNullable<ScmWorktreeEnrichmentEntry['retention']>;
@@ -184,9 +184,6 @@ export async function readGitRetentionFacts(
             }
         }
     }
-    const defaultRemoteRef = remoteHeadLines.length > 0
-        ? resolveGitDefaultRef({ remoteHeadRefsOutput: remoteHeadLines.join('\n'), remotes: [], upstreamRef: null })
-        : null;
     const parsedBranches: { ref: string; oid: string; upstream: string; track?: string }[] = [];
     for (const line of branches.stdout.split('\n')) {
         if (!line) continue;
@@ -242,7 +239,10 @@ export async function readGitRetentionFacts(
             unpushedCandidates.push({ name: branch.ref.slice('refs/heads/'.length), oid: branch.oid, ahead: count });
         }
     }
-    const integrations = defaultRemoteRef ? await observeGitBranchIntegrations({ cwd: path, baseRef: defaultRemoteRef,
+    const defaultRef = unpushedCandidates.length > 0
+        ? (await readGitWorktreeDefaultRefResolver(path, remoteHeadLines.join('\n')))()
+        : null;
+    const integrations = defaultRef ? await observeGitBranchIntegrations({ cwd: path, baseRef: defaultRef,
         heads: unpushedCandidates.map(({ oid }) => oid), observations: preResolved?.integrations }) : null;
     for (const { name, oid, ahead } of unpushedCandidates) {
         losses.unpushedBranches.push(integrations?.get(oid)?.mergeStatus === 'merged_patch_id'

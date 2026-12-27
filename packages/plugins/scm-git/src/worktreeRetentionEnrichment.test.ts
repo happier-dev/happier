@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { readWorktreeStatusEnrichmentForPaths } from './worktreeStatusEnricher.js';
 import { readGitRetentionFacts } from './operations/worktreeRetentionFacts.js';
+import { gitWorktreeRemoveArchivedClean } from './operations/archivedCleanWorktree.js';
 import { runWithRealGitScmRuntime } from './testkit/scmRuntime.test-support.js';
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
@@ -74,4 +75,56 @@ it('SCM-01: keeps patch-ID-matched unpushed branches visible in retention losses
         { name: 'branch-unmerged', ahead: 1 },
     ]));
     expect(retention?.losses?.unpushedBranches).toHaveLength(2);
+});
+
+it('agrees on squash merges with a local default and no remote HEAD, and retains unsafe worktrees', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-worktree-local-retention-')));
+    roots.push(root);
+    const repo = join(root, 'repo');
+    const squashed = join(root, 'squashed');
+    const unmerged = join(root, 'unmerged');
+    const remoteUrl = 'https://example.invalid/fixture.git';
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+    git(root, 'init', '-b', 'main', repo);
+    git(repo, 'config', 'user.name', 'Fixture');
+    git(repo, 'config', 'user.email', 'fixture@example.invalid');
+    git(repo, 'commit', '--allow-empty', '-m', 'initial');
+    git(repo, 'remote', 'add', 'origin', remoteUrl);
+    for (const [path, branch] of [[squashed, 'squashed'], [unmerged, 'unmerged']] as const) {
+        git(repo, 'worktree', 'add', '-b', branch, path);
+        await writeFile(join(path, branch), branch + '\n');
+        git(path, 'add', branch);
+        git(path, 'commit', '-m', branch);
+    }
+    git(repo, 'merge', '--squash', 'squashed');
+    git(repo, 'commit', '-m', 'integrate squashed');
+    git(repo, 'update-ref', 'refs/remotes/origin/main', 'main');
+    expect(git(repo, 'for-each-ref', 'refs/remotes/origin/HEAD')).toBe('');
+
+    await runWithRealGitScmRuntime(async () => {
+        const enrich = () => readWorktreeStatusEnrichmentForPaths({ worktreePaths: [squashed, unmerged] });
+        const readBranches = async () => (await readGitRetentionFacts(repo, repo))?.losses?.unpushedBranches;
+        const refusedBranches = [{ name: 'squashed', ahead: 1 }, { name: 'unmerged', ahead: 1 }];
+        expect((await enrich())[0]?.mergedIntoDefault).toBeUndefined();
+        expect(await readBranches()).toEqual(refusedBranches);
+
+        git(repo, 'config', '--local', 'init.defaultBranch', 'main');
+        expect(await enrich()).toMatchObject([
+            { path: squashed, mergeStatus: 'merged_patch_id', mergedIntoDefault: true, mergedByPatchId: true },
+            { path: unmerged, mergeStatus: 'unmerged', mergedIntoDefault: false, mergedByPatchId: false },
+        ]);
+        expect(await readBranches()).toEqual([
+            { name: 'squashed', ahead: 1, mergedByPatchId: true },
+            { name: 'unmerged', ahead: 1 },
+        ]);
+
+        const removeArchived = (path: string, branch: string) => gitWorktreeRemoveArchivedClean({
+            context: { cwd: repo, projectKey: repo, detection: { isRepo: true, rootPath: repo, mode: '.git' },
+                beforeFilesystemMutation: async () => {} },
+            request: { worktreePath: path, expectedBranchName: branch, expectedRemoteUrl: remoteUrl },
+        });
+        expect(await removeArchived(unmerged, 'unmerged')).toEqual({ status: 'retained', reason: 'unpublished_commits' });
+        await writeFile(join(squashed, 'squashed'), 'uncommitted\n');
+        expect(await removeArchived(squashed, 'squashed')).toEqual({ status: 'retained', reason: 'changed_files' });
+    });
 });
