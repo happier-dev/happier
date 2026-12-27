@@ -204,6 +204,7 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
         },
         recordRuntimeTurnCompleted: async () => {},
         getRunRuntimeTarget: runKey => registry.getRunTargetByRunKey(runKey),
+        isRunRecoveryTargetCurrent: (runKey, target, serviceId) => registry.isRunRecoveryTargetCurrent(runKey, target, serviceId),
         registerRunTargets: registration => { registry.registerRunTarget({ ...registration, pid: registration.runnerPid }); },
         unregisterRunTargets: runKey => { registry.unregisterRunKey(runKey); },
         resolveRunMaterializedRoot: () => null, createAdoptedRootCleanup: () => null,

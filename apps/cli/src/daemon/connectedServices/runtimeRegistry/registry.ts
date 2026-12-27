@@ -627,6 +627,24 @@ export class ConnectedServiceRuntimeRegistry {
     return current ? this.matchExactCredentialRevisionTarget(current, input) : null;
   }
 
+  public isRunRecoveryTargetCurrent(
+    runKey: string,
+    target: ConnectedServiceRuntimeTarget,
+    serviceId: ConnectedAccountServiceKey,
+  ): boolean {
+    const indexed = this.runTargetsByRunKey.get(runKey);
+    if (!indexed || !this.isInRequesterScope(indexed.target)) return false;
+    const current = indexed.target;
+    if (current === target) return true;
+    if (current.revision <= target.revision) return false;
+    if (indexed.fingerprint === buildTargetFingerprint(omitRevision(target))) return true;
+    const expectedCredentialRevision = target.connectedServiceSelections.find(selection => selection.serviceId === serviceId)?.credentialRevision;
+    const credentialRevision = current.connectedServiceSelections.find(selection => selection.serviceId === serviceId)?.credentialRevision;
+    if (!expectedCredentialRevision || !credentialRevision) return false;
+    const expected = this.buildExactCredentialRevisionTarget({ target, serviceId, expectedCredentialRevision, credentialRevision });
+    return expected?.fingerprint === indexed.fingerprint;
+  }
+
   private matchExactCredentialRevisionTarget(current: ConnectedServiceRuntimeTarget, input: Readonly<{
     target: ConnectedServiceRuntimeTarget;
     serviceId: ConnectedAccountServiceKey;

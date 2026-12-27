@@ -200,6 +200,7 @@ export type CreateExecutionRunConnectedServicesBridgeDeps = Readonly<{
         onRecoveryWaiting?: Parameters<ConnectedServiceRunRuntimeFailureRecoveryHandler>[2];
     }>) => ReturnType<ConnectedServiceRunRuntimeFailureRecoveryHandler>;
     getRunRuntimeTarget?: (runKey: string) => ConnectedServiceRuntimeTarget | null;
+    isRunRecoveryTargetCurrent?: ConnectedServiceRuntimeRegistry['isRunRecoveryTargetCurrent'];
     adoptRunCredentialRevision?: ConnectedServiceRuntimeRegistry['adoptExactCredentialRevisionForRun'];
     resolveRunCredentialRevisionTarget?: ConnectedServiceRuntimeRegistry['resolveExactRunCredentialRevisionTarget'];
     resolveDaemonAuthBridge?: (serviceId: Parameters<ResolveDaemonAuthBridge>[0],
@@ -1456,12 +1457,12 @@ export function createExecutionRunConnectedServicesBridge(
         if (runner && 'failureCause' in runner) return { status: 'failed', reason: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable };
         // A Home that can't be reached says nothing about the access.
         if (!runner && entry?.requester && !await entry.requester.isCurrent().catch(() => true)) return { status: 'failed', reason: 'requester_session_not_current' };
-        let target = deps.getRunRuntimeTarget?.(input.runId);
-        const isCurrent = () => Boolean(!signal.aborted && entry && target && entry.authorityActive && !entry.retiring
+        const target = deps.getRunRuntimeTarget?.(input.runId);
+        const hasCurrentAuthority = () => Boolean(!signal.aborted && entry && entry.authorityActive && !entry.retiring
             && retainedCleanupByRunKey.get(input.runId) === entry && entry.activationId === input.activationId
             && entry.runnerPid === input.runnerPid && runner?.identity === entry.runnerIdentity
-            && runner.isCurrent() && entry.isCurrent() && deps.getRunRuntimeTarget?.(input.runId) === target);
-        if (!entry || !runner || !target || !isCurrent()) return { status: 'failed', reason: 'runtime_recovery_stale' };
+            && runner.isCurrent() && entry.isCurrent());
+        if (!entry || !runner || !target || !hasCurrentAuthority()) return { status: 'failed', reason: 'runtime_recovery_stale' };
         try {
             let failure = input.classification ?? (deps.classifyRuntimeFailure
                 ? await deps.classifyRuntimeFailure({ target, diagnostic: input.diagnostic }) : null);
@@ -1478,28 +1479,23 @@ export function createExecutionRunConnectedServicesBridge(
                 || failure.groupId !== (selection.kind === 'group' ? selection.groupId : null)
                 || (failure.groupGeneration != null && (selection.kind !== 'group' || failure.groupGeneration !== selection.generation))
                 || (failure.expectedCredentialRevision != null && failure.expectedCredentialRevision !== selection.credentialRevision)
-                || !deps.recoverRuntimeFailure || !isCurrent()) return { status: 'failed', reason: 'runtime_recovery_source_unavailable' };
+                || !deps.recoverRuntimeFailure) return { status: 'failed', reason: 'runtime_recovery_source_unavailable' };
+            const isCurrent = () => hasCurrentAuthority()
+                && deps.isRunRecoveryTargetCurrent?.(input.runId, target, selection.serviceId) === true;
+            if (!isCurrent()) return { status: 'failed', reason: 'runtime_recovery_source_unavailable' };
             const result = await deps.recoverRuntimeFailure({ runId: input.runId, parentSessionId: runner.parentSessionId,
                 requesterSessionBootstrap: runner.requesterSessionBootstrap,
                 nativeResumeId: input.nativeResumeId, interruptedOriginId: input.interruptedOriginId, selection,
                 onRecoveryWaiting,
                 classification: binding ? applyConnectedServiceRuntimeAuthFailureSourceBinding(failure, binding) : failure, isCurrent, signal,
                 refreshCredential: async () => {
-                    if (!isCurrent() || !target || !binding?.credentialRevision) return { status: 'unavailable', reason: 'runtime_recovery_stale' };
+                    if (!isCurrent() || !binding?.credentialRevision) return { status: 'unavailable', reason: 'runtime_recovery_stale' };
                     const current = resolveCurrentRefreshSelection({ target, serviceId: selection.serviceId });
                     if (!current) return { status: 'unavailable', reason: 'runtime_recovery_stale' };
-                    const refreshed = await refreshRuntimeAuth({ runId: input.runId, runnerPid: input.runnerPid, activationId: input.activationId,
+                    return await refreshRuntimeAuth({ runId: input.runId, runnerPid: input.runnerPid, activationId: input.activationId,
                         serviceId: selection.serviceId, selection: current.selection, expectedCredentialRevision: binding.credentialRevision,
                         refreshAttemptId: `runtime-auth-failure:${input.interruptedOriginId}`, reason: 'runtime_auth_failure',
                     });
-                    if (refreshed.status === 'refreshed') {
-                        const revision = ConnectedServiceCredentialRevisionV1Schema.safeParse(refreshed.result.credentialRevision);
-                        const accepted = revision.success ? deps.resolveRunCredentialRevisionTarget?.({ runKey: input.runId, target,
-                            serviceId: selection.serviceId, expectedCredentialRevision: binding.credentialRevision, credentialRevision: revision.data }) : null;
-                        if (!accepted) return { status: 'unavailable', reason: 'runtime_recovery_stale' };
-                        target = accepted;
-                    }
-                    return refreshed;
                 } });
             return isCurrent() ? result : { status: 'failed', reason: 'runtime_recovery_stale' };
         } catch (error) {

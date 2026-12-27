@@ -11012,6 +11012,8 @@ export async function startDaemonSessionControlRuntime(
       },
       getRunRuntimeTarget: (runKey) =>
         connectedServiceRuntimeRegistry.getRunTargetByRunKey(runKey),
+      isRunRecoveryTargetCurrent: (runKey, target, serviceId) =>
+        connectedServiceRuntimeRegistry.isRunRecoveryTargetCurrent(runKey, target, serviceId),
       adoptRunCredentialRevision: (input) =>
         connectedServiceRuntimeRegistry.adoptExactCredentialRevisionForRun(
           input,

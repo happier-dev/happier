@@ -806,6 +806,8 @@ async function createScenario() {
     },
     getRunRuntimeTarget: (runKey) =>
       runtimeTargetRegistry.getRunTargetByRunKey(runKey),
+    isRunRecoveryTargetCurrent: (runKey, target, serviceId) =>
+      runtimeTargetRegistry.isRunRecoveryTargetCurrent(runKey, target, serviceId),
     adoptRunCredentialRevision: (input) =>
       runtimeTargetRegistry.adoptExactCredentialRevisionForRun(input),
     resolveRunCredentialRevisionTarget: (input) =>
@@ -2040,6 +2042,52 @@ describe('composed finite Run model recovery', () => {
       await app.close();
     }
   });
+
+  it.each(['launch material', 'credential revision', 'pool selection'] as const)(
+    'settles a waiting Run after its %s changes',
+    async (change) => {
+      const materialized = await scenario.materialize();
+      const registry = scenario.runtimeTargetRegistry;
+      const material = { runtimeHome: '/run/agent', environment: { SELECTED: 'first' }, selectedMaterials: [] };
+      const initial = registry.getRunTargetByRunKey(runId)!;
+      const target = registry.replaceAgentLaunchMaterials(initial, material)!;
+      const armed = scenario.nextRecoveryArmed();
+      const recovery = scenario.bridge.recoverRuntimeFailure({
+        runId, runnerPid, activationId: materialized.activationId,
+        nativeResumeId: 'native-partial', interruptedOriginId: 'failed-turn',
+        classification: {
+          ...scenario.classification(materialized),
+          kind: 'capacity', limitCategory: 'capacity', quotaScope: 'provider', providerLimitId: null, retryAfterMs: 10_000,
+        },
+      }, new AbortController().signal);
+      expect(await Promise.race([armed.then(() => 'waiting'), recovery.then(() => 'terminal')])).toBe('waiting');
+      if (change === 'launch material') {
+        expect(registry.replaceAgentLaunchMaterials(target, { ...material, environment: { SELECTED: 'refreshed' } }))
+          .not.toBeNull();
+      } else if (change === 'credential revision') {
+        expect(registry.adoptExactCredentialRevisionForRun({
+          runKey: runId, target, serviceId, expectedCredentialRevision: revision, credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb',
+        })).not.toBeNull();
+      } else {
+        registry.registerRunTarget({
+          runKey: runId, pid: runnerPid,
+          connectedServiceSelectionsEnv: {
+            ...target.connectedServiceSelectionsEnv,
+            [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeConnectedServiceChildSelectionValues(
+              target.connectedServiceSelections.map(selection => selection.kind === 'group'
+                ? { ...selection, activeProfileId: 'second', generation: selection.generation + 1 } : selection),
+            )!,
+          },
+        });
+      }
+      expect(registry.getRunTargetByRunKey(runId)).not.toBe(target);
+      scenario.setRecoveryClock(11_000);
+      await scenario.recoveryScheduler.wake({ sessionId: connectedServiceRecoveryScopeKey({ kind: 'run', runId }), reason: 'timer' });
+      expect(await recovery).toMatchObject(change === 'pool selection'
+        ? { status: 'failed', reason: 'runtime_recovery_stale' }
+        : { status: 'continue' });
+    },
+  );
 
   it('waits at exhausted pool reset and cancels only the exact Run recovery', async () => {
     const materialized = await scenario.materialize();
