@@ -1,6 +1,7 @@
 import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ToolCall } from '../../messages/messageTypes.js';
+import { asRecord } from '../../tools/normalization/normalize/_shared.js';
 import { normalizeTranscriptSeq } from '../../messages/transcriptOrdering.js';
 import { drainAndApplyOrphanToolResultsToMessage } from '../helpers/drainAndApplyOrphanToolResultsToMessage.js';
 import { insertSidechainMessageInChronology } from '../helpers/sidechainChronology.js';
@@ -61,7 +62,7 @@ function applyLinkedPermission(
                 changed.add(message.id);
             }
         } else if ((!current || current.id === id)
-            && applyTranscriptPermission(message.tool, details, { toolId: id, createdAt, hasCall: message.realID !== null })) {
+            && applyTranscriptPermission(message.tool, details, { toolId: id, createdAt, hasCall: message.realID !== null, input: link.input })) {
             changed.add(message.id);
         }
         if (message.tool.permission?.id === id) {
@@ -119,12 +120,15 @@ function applyLinkedPermission(
 }
 
 /** Returns whether the row changed the tool. A fuller record from the Agent's own state is never replaced. */
-function applyTranscriptPermission(tool: ToolCall, permission: TranscriptPermission, options: Readonly<{ toolId: string; createdAt: number; hasCall: boolean }>): boolean {
+function applyTranscriptPermission(tool: ToolCall, permission: TranscriptPermission, options: Readonly<{ toolId: string; createdAt: number; hasCall: boolean; input: unknown }>): boolean {
     if (tool.permission && tool.permission.status !== 'pending') return false;
     if (permission.status === 'pending') {
         // A call that already has its outcome is no longer waiting for anybody.
         if (tool.permission || tool.state !== 'running') return false;
         tool.permission = { id: options.toolId, ...permission };
+        // A call can arrive before its command is known; whoever answers must see what the request asks for.
+        const requested = asRecord(options.input);
+        if (requested) tool.input = { ...asRecord(tool.input), ...requested };
         tool.startedAt = null;
         return true;
     }
@@ -178,6 +182,7 @@ export function runTranscriptPermissionsPhase(params: Readonly<{
                     toolId: c.id,
                     createdAt: msg.createdAt,
                     hasCall: message.realID !== null,
+                    input: c.input,
                 });
                 if (!applied) continue;
                 changed.add(messageId);

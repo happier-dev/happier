@@ -53,6 +53,19 @@ describe('permission rows in the transcript', () => {
         expect(apply([[pending(1)], [settled(2)]])).toMatchObject([{ tool: { id: 'write', state: 'completed', permission: { status: 'approved' } } }]);
     });
 
+    it.each([[[1], [2]], [[1, 2]]])('say what a call that came without its command wants to run (%j)', (...batches) => {
+        const rows = [
+            row(1, { type: 'tool-call', callId: 'bash', id: 'bash', name: 'Bash', input: { description: 'Print' } }),
+            row(2, { type: 'tool-call', callId: 'bash', id: 'asked', name: 'Bash', input: { command: 'printf hello' },
+                permission: { id: 'bash', status: 'pending', nativeChoices } }),
+        ];
+        const answered = apply([...batches.map(seqs => seqs.map(seq => rows[seq - 1]!)),
+            [row(3, { type: 'tool-call', callId: 'bash', id: 'settled', name: 'Bash', input: {}, permission: { id: 'bash', status: 'approved' } })]]);
+        expect(answered).toMatchObject([{ tool: { input: { description: 'Print', command: 'printf hello' }, permission: { status: 'approved' } } }]);
+        expect(apply(batches.map(seqs => seqs.map(seq => rows[seq - 1]!)))).toMatchObject([
+            { tool: { id: 'bash', input: { description: 'Print', command: 'printf hello' }, permission: { status: 'pending' } } }]);
+    });
+
     it('do not reopen a call that already has its result', () => {
         const rootCall = row(1, { type: 'tool-call', callId: 'write', id: 'write', name: 'Write', input: { file_path: 'a.txt' } });
         const result = row(3, { type: 'tool-result', callId: 'write', id: 'result', output: 'done' }, { source: 'runtime', runtimeEventKind: 'tool-result' });
