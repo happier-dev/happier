@@ -9748,6 +9748,10 @@ admits one computer for it, however often it is asked. Other acquisition failure
 replay. The App offers this Retry
 only while it still holds the exact Start: after a reload the person starts a new
 Session on the computer instead.
+In this development source, when a Team Preset's computer signs in without an
+encrypted member's Account key, the member's App sends the first Session Start
+after enrollment. If the App closes while the computer is being made, reopening
+the draft and sending it again continues with the same computer.
 In this development source, a host creation rejoin reconciles its first input
 with the original Pending or transcript admission. Identical authored text,
 structured input and review payload return `alreadyAccepted` across CLI and

@@ -663,7 +663,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
     if (!deletes && machine.creationState !== 'active' || machine.allocation === 'confirmed-absent') {
         return fail(operationError?.errorCode ?? homeCreationFailure(machine, input.scope.serverId) ?? 'enrollment_retired');
     }
-    // The Home makes this one itself and the computer starts the Session, so this app only follows the row.
+    // The App follows the row while the Home finishes creation.
     if (machine.homeCreation?.pending && !deletes) {
         machine = await followHomeWork(machine, isManagedHomeCreationPending, managedHomeEnrollmentProgress);
         if (!current()) return fail('continuation_retired');

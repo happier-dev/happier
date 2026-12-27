@@ -225,6 +225,7 @@ import { flushSessionDraftLocally, getSessionDraftSnapshot, readSessionDraftLaun
 import type { NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
 import { isManagedMachineGone } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { managedCreationThrownFailure, matchesManagedCreationRequest, readManagedHomeCreationProgress, runManagedMachineCreation, settleEarlierManagedCreation, usesManagedHomeCreationRow, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
+import { readStartsWithoutAccountKey } from '@/components/settings/machines/managed/cloudMachineDefaultAccess';
 import { confirmManagedMachineDeleteReview, presentDeletedManagedMachine } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { prepareNewSessionSpaceMembership } from '../organization/prepareNewSessionSpaceMembership';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
@@ -1243,7 +1244,11 @@ export function useCreateNewSession(params: Readonly<{
                 const asksAgain = !createsMachineOnly && !acquisition.managedId && lastSent?.requestId === acquisition.requestId;
                 // The person makes this computer for this Agent, so making it is the yes to installing it there.
                 if (!createsMachineOnly && readVendorRecipeAgent()) agentInstallConsent = { vendorRecipe: true };
-                const preparesStart = !cancels && !createsMachineOnly && !acquisition.managedId && !asksAgain;
+                const canPrepareStart = !cancels && !createsMachineOnly && !acquisition.managedId && !asksAgain;
+                // The member's App sends Start after this computer signs in without the Account key.
+                const appStartsAfterEnrollment = canPrepareStart && managedDraft.presetOrigin !== undefined
+                    && await readStartsWithoutAccountKey(scope, managedDraft.presetOrigin, cancellation.signal);
+                const preparesStart = canPrepareStart && !appStartsAfterEnrollment;
                 const preparedOrganizationPlacement = preparesStart ? await prepareNewSessionSpaceMembership({
                     spaceMembership: submitted.spaceMembership,
                     organizationPlacement: submitted.authoringDraft?.organizationPlacement ?? { folderId: null, tagIds: [] },
@@ -1290,15 +1295,17 @@ export function useCreateNewSession(params: Readonly<{
                 const agentStart = !acquisition.managedId && sentAgentStart?.requestId === acquisition.requestId
                     ? sentAgentStart.agentStart : undefined;
                 keepsEditedDraft = agentStart !== undefined && sentAgentStart?.signature !== signature;
-                // The work goes on without this app, so the draft notes what it sent before the request goes out.
-                if (agentStart && !keepsEditedDraft && submitted.draftScope && submitted.draftId) {
+                // Creation can outlive the App. Save the draft and acquisition before sending the request.
+                if ((agentStart || appStartsAfterEnrollment) && !keepsEditedDraft && submitted.draftScope && submitted.draftId) {
                     submitted.flushComposerInput?.();
                     submitted.flushAuthoringDraft?.();
-                    // A Start built now under a kept id sends what the draft holds now.
-                    if (preparesStart) releaseNewSessionDraftLaunchAttempt({ scope: submitted.draftScope, draftId: submitted.draftId,
-                        launchUserAttemptId: acquisition.requestId });
-                    captureNewSessionDraftLaunchCurrentness({ scope: submitted.draftScope, draftId: submitted.draftId,
-                        launchUserAttemptId: acquisition.requestId, configurationUpdatedAtMs });
+                    if (agentStart) {
+                        // A Start built now under a kept id sends what the draft holds now.
+                        if (preparesStart) releaseNewSessionDraftLaunchAttempt({ scope: submitted.draftScope, draftId: submitted.draftId,
+                            launchUserAttemptId: acquisition.requestId });
+                        captureNewSessionDraftLaunchCurrentness({ scope: submitted.draftScope, draftId: submitted.draftId,
+                            launchUserAttemptId: acquisition.requestId, configurationUpdatedAtMs });
+                    }
                     // Await local custody before admitting work that can outlive this page.
                     // The repository reports a failed save on the draft. The requested start still proceeds.
                     await flushSessionDraftLocally({ scope: submitted.draftScope,
@@ -2525,7 +2532,7 @@ export function useCreateNewSession(params: Readonly<{
                 const birthOrigin = current.authoringOrigin && supportsMachineOperationProtocolCapabilityV1(
                     current.selectedMachine?.operationProtocolCapabilities, 'sessionSpawnAuthoringOrigin',
                 ) ? current.authoringOrigin : undefined;
-                // The same Start the controller sends to a computer it has just made.
+                // Bind the ordinary Start to the managed computer that enrolled.
                 const boundSpawnInput = managedCreation ? { ...authoredSpawnInput, ...bindManagedAgentStartV1(authoredSpawnInput, {
                     executionTarget: authoredSpawnInput.executionTarget, managedCreation, projectFiles: managedProjectFiles,
                 }) } : authoredSpawnInput;

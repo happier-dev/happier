@@ -42,6 +42,13 @@ it('presents the typed acquire cause instead of its generic Action wrapper', () 
       errorCode: 'credential_scope_denied', httpStatus: null } }, undefined)).toBe(t('errors.permissionDenied'));
 });
 
+it('describes a refused first Session as a Session start failure', () => {
+  expect(describeManagedInstallationFailure({ errorCode: 'requester_account_context_unavailable',
+    error: 'requester_account_context_unavailable', failureCause: { phase: 'session.spawn_new',
+      errorClass: 'ManagedMachineControllerError', errorCode: null, httpStatus: null } }, undefined))
+    .toBe(t('newSession.failedToStart'));
+});
+
 it('says an expired sign-in approval in the app\'s words, with the retry it needs', () => {
   expect(describeManagedInstallationFailure({ errorCode: 'auth_request_expired', error: 'auth_request_expired',
     failureCause: { phase: 'ssh.auth.wait', errorClass: 'Error', errorCode: 'auth_request_expired', httpStatus: null } },

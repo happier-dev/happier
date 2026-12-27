@@ -1,4 +1,5 @@
 import { classifyManagedMachineAllocationV1, isManagedHomeOwnedControlV1, readManagedBootstrapRetryRefusalV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/managedResourceDependencyV1';
 import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { resolveProviderDeletionNoticeV1, type RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -95,6 +96,7 @@ export function describeManagedInstallationFailure(
     if (errorCode === 'provider_unavailable' && receipt && progress?.kind === 'phase'
         && progress.phase === 'ssh.auth.wait') return t('managedMachines.creation.enrollmentUnavailable');
     if (errorCode === 'auth_request_expired') return t('machineSignIn.expired');
+    if (errorCode === 'requester_account_context_unavailable' && receipt?.failureCause?.phase === SESSION_SPAWN_NEW_ACTION_ID_V1) return t('newSession.failedToStart');
     // The raw installer message stays behind Details.
     const code = observedCode ?? operationCode;
     return resolveActionExecutionFailureMessage({ ok: false, errorCode, details, failureCause: receipt?.failureCause },
