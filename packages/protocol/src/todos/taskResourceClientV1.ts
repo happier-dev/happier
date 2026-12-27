@@ -23,8 +23,6 @@ export type TaskResourceClientOptionsV1 = Readonly<{
   requireCurrent: () => void;
   signal?: AbortSignal;
   request: (request: Readonly<{ method: 'GET' | 'PUT' | 'POST' | 'DELETE'; path: string; body?: unknown }>) => Promise<Readonly<{ status: number; body: unknown }>>;
-  /** Existing raw Account-KV owner handles legacy re-sealing without re-reading this admitted row. */
-  openAccountRow?: (row: Readonly<{ key: string; value: string; version: number }>) => Promise<Readonly<{ value: unknown; version: number }>>;
   crypto: Readonly<{
     randomBytes: (length: number) => Uint8Array;
     openAccount: (ciphertext: string) => Promise<Readonly<{ value: unknown }>>;
@@ -98,16 +96,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     }
     return response.body;
   };
-  const open = async (resource: TaskResourceV1): Promise<OpenedTaskResourceV1> => {
-    if (resource.encryptionMode !== 'e2ee' || resource.content.t !== 'encrypted' || 'k' in resource.content)
-      return openTaskResourceContentV1(resource, options);
-    if (resource.ownerAccountId !== options.accountId || resource.encryptedDataKey !== null) fail('task_encryption_mode_mismatch');
-    if (!options.openAccountRow) return openTaskResourceContentV1(resource, options);
-    const opened = await options.openAccountRow({ key: `todo.${resource.taskId}`, value: resource.content.c, version: resource.version });
-    const parsed = TodoItemV1StoredSchema.safeParse(opened.value);
-    if (!parsed.success || parsed.data.id !== resource.taskId) fail('task_content_invalid');
-    return { resource: { ...resource, version: opened.version }, todo: parsed.data, dataKey: null };
-  };
+  const open = (resource: TaskResourceV1) => openTaskResourceContentV1(resource, options);
   const read = async (address: TaskResourceAddressV1) => {
     const resource = TaskResourceV1Schema.parse(await request('GET', bindTaskResourcePathV1(address)));
     if (resource.ownerAccountId !== address.ownerAccountId || resource.taskId !== address.taskId) fail('task_content_invalid');

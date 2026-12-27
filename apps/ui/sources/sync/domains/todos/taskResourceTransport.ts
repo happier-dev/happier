@@ -8,7 +8,7 @@ import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { resolveTodoAccountStorageContext } from './todoOps';
 import { readItemShareAdmissions } from '@/sync/ops/teams/shareRecordTransport';
-import { createUiAccountKvCipherForStorageContext, openUiAccountKvJsonRow } from '@/sync/ops/account/accountKvJsonTransport';
+import { createUiAccountKvCipherForStorageContext } from '@/sync/ops/account/accountKvJsonTransport';
 
 export function createUiTaskResourceOptions(args: Readonly<{
   credentials: AuthCredentials; accountId: string; serverId: string; request: ServerFetch; requireCurrent: () => void; signal?: AbortSignal;
@@ -34,8 +34,6 @@ export function createUiTaskResourceOptions(args: Readonly<{
   return {
     accountId: args.accountId, requireCurrent: args.requireCurrent, signal: args.signal,
     readHomeId: () => resolvePortableServerIdentityForRoutingId(args.serverId),
-    openAccountRow: async row => openUiAccountKvJsonRow({ credentials: args.credentials, row,
-      context: await accountCipher('identity'), requireCurrent: args.requireCurrent }),
     crypto: { ...crypto,
       openAccount: async ciphertext => {
         const cipher = createUiAccountKvCipherForStorageContext(args.credentials, await accountCipher('identity'));
