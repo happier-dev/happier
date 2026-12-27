@@ -9,6 +9,15 @@ export type PluginAppPageMachineQualifier = Readonly<{
     installationId: string;
 }>;
 
+/** The plugin's path has its own length budget. The Machine in front of it is the host's and doesn't count against it. */
+export function normalizePluginPageRouteSubPath(value: string): string | null {
+    const segments = value.split('/').filter(segment => segment.length > 0);
+    const qualifierLength = segments[0] === APP_PAGE_MACHINE_SEGMENT ? 4 : 0;
+    const qualifier = normalizePluginUiSubPathV1(segments.slice(0, qualifierLength).join('/'));
+    const subPath = normalizePluginUiSubPathV1(segments.slice(qualifierLength).join('/'));
+    return qualifier === null || subPath === null ? null : [qualifier, subPath].filter(Boolean).join('/');
+}
+
 /** The host owns the prefix and encodes each plugin-local identity/location segment. */
 export function buildPluginAppPageRoutePath(input: Readonly<{
     pluginId: string; localId: string; subPath?: string;

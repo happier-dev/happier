@@ -3,7 +3,6 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getPreferredLanguage } from '@/text';
 import {
-    normalizePluginUiSubPathV1,
     type PluginUiDestinationReferenceV1,
 } from '@happier-dev/protocol/plugins/ui';
 import {
@@ -26,6 +25,7 @@ import { selectPluginSurfacePlacementsForBinding } from '@/sync/domains/plugins/
 import { reconcilePluginUiProjectionValue } from '@/sync/domains/plugins/ui/projection';
 import { readPluginUiProjectionEntryOrPackageExecutionOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { resolvePluginUiProjectionContributionId } from '@/sync/domains/plugins/ui/projectionRefs';
+import { normalizePluginPageRouteSubPath } from './pluginAppPageRoutePath';
 import { buildPluginPageRoutePath, pluginPageTargetKey, type PluginPageTarget } from './pluginPageRoute';
 export type { PluginPageTarget } from './pluginPageRoute';
 export { buildPluginAppPageRoutePath, PLUGIN_APP_PAGE_ROUTE_PREFIX } from './pluginPageRoute';
@@ -116,7 +116,7 @@ export function readPluginPageSubPathFromPathname(page: PluginPage, pathname: st
 export function readPluginPageSubPath(value: string | readonly string[] | undefined): string | null {
     if (value === undefined) return '';
     const joined = Array.isArray(value) ? value.join('/') : String(value);
-    return normalizePluginUiSubPathV1(joined);
+    return normalizePluginPageRouteSubPath(joined);
 }
 
 export function selectPluginPagePlacements(

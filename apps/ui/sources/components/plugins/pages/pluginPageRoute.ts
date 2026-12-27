@@ -10,6 +10,7 @@ import { getSavedHomeConnectionAddress, type ServerProfile } from '@/sync/domain
 import { resolveWebappUrlFromServerUrl } from '@/sync/domains/server/url/resolveWebappUrlFromServerUrl';
 import {
     APP_PAGE_MACHINE_SEGMENT,
+    normalizePluginPageRouteSubPath,
     buildPluginAppPageRoutePath,
     PLUGIN_APP_PAGE_ROUTE_PREFIX,
     type PluginAppPageMachineQualifier,
@@ -96,7 +97,7 @@ export function parsePluginAppPageRoutePath(href: string): Readonly<{
         if ([pluginId, localId].some(value => /[/\\]/u.test(value) || value === '.' || value === '..')) return null;
         const decoded = (match[3] ?? '').replace(/\/$/, '').split('/').map(segment => decodeURIComponent(segment));
         if (decoded.some(segment => /[/\\]/u.test(segment))) return null;
-        const subPath = normalizePluginUiSubPathV1(decoded.join('/'));
+        const subPath = normalizePluginPageRouteSubPath(decoded.join('/'));
         return subPath === null ? null : { pluginId, localId, subPath };
     } catch { return null; }
 }
