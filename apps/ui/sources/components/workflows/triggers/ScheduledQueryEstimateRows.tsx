@@ -34,7 +34,7 @@ function parseEstimateResult(value: unknown): ScheduledEstimate {
     const view = AnalyticsViewSourceEstimateV1Schema.safeParse(value);
     if (view.success) return readCostEstimate(view.data.cost);
     const result = DatabaseOperationResultV1Schema.parse(value);
-    if (!result.ok) return { kind: 'refused', reason: 'reason' in result && result.reason ? result.reason : result.code };
+    if (!result.ok) return { kind: 'refused', reason: 'reason' in result && typeof result.reason === 'string' && result.reason ? result.reason : result.code };
     return result.operation === 'statement.run' ? readCostEstimate(result.cost) : { kind: 'unavailable' };
 }
 
