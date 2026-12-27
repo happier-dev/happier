@@ -1094,6 +1094,8 @@ describe('Project Open RPC', () => {
     { mode: 'plain', action: 'attach', fault: 'none' }, { mode: 'e2ee', action: 'attach', fault: 'none' },
     { mode: 'plain', action: 'attach', fault: 'folder_attach' },
     { mode: 'plain', action: 'attach', fault: 'clone_source' },
+    { mode: 'plain', action: 'attach', fault: 'saved_subdir' },
+    { mode: 'plain', action: 'attach', fault: 'overridden_subdir' },
     { mode: 'plain', action: 'copy_once', fault: 'none' }, { mode: 'plain', action: 'create_relationship', fault: 'none' },
     { mode: 'plain', action: 'create_relationship', fault: 'endpoint_write_failure' },
     { mode: 'plain', action: 'create_relationship', fault: 'enabled_graph_ack' },
@@ -1183,6 +1185,7 @@ describe('Project Open RPC', () => {
     const source = { id: 'bob-source', revision: 1, name: 'Bob Source', owner: { kind: 'account' as const, accountId: 'bob' }, createdByAccountId: 'bob', audience: [],
       repository: { provider: { id: 'forge', kind: 'github', displayName: 'Forge', baseUrl: 'https://forge.example' },
         repository: { nameWithOwner: 'group/repo' }, protocol: 'https' } } satisfies ProjectSourceV1;
+    const capturedSubdir = fault === 'saved_subdir' || fault === 'overridden_subdir' ? 'saved-folder' : undefined;
     let current = true;
     // Private ports represent admitted host custody. Only HTTP/crypto system boundaries are supplied here.
     let authorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'admitted-requester-fixture',
@@ -1325,7 +1328,9 @@ describe('Project Open RPC', () => {
     const productionSync = syncing ? await createProductionDaemonWorkspaceSyncRuntime(productionSyncInput, nativeSyncBoundary.factories) : null;
     let recoveredSync: Awaited<ReturnType<typeof createProductionDaemonWorkspaceSyncRuntime>> | undefined;
     if (productionSync) { runtime = { ...runtime, workspaceSyncAdapter: productionSync.handoffAdapter }; onTestFinished(() => productionSync.stop()); }
-    const input = { serverId: homeId, machineId: 'machine', ...(cloneSource ? { cloneSource: true as const } : {}), source: fault === 'folder_attach' ? { kind: 'folder' as const, path: root } : { kind: 'source' as const, id: source.id, revision: 1, selector: source.repository,
+    const input = { serverId: homeId, machineId: 'machine', ...(cloneSource ? { cloneSource: true as const } : {}),
+      ...(fault === 'overridden_subdir' ? { subdir: 'explicit-folder' } : {}), source: fault === 'folder_attach' ? { kind: 'folder' as const, path: root } : { kind: 'source' as const, id: source.id, revision: 1, selector: source.repository,
+      ...(capturedSubdir === undefined ? {} : { subdir: capturedSubdir }),
       checkout: { serverId: homeId, workspaceId: key.id, machineId: workspace.machineId, rootPath: root } }, materialization: action === 'attach'
       ? { kind: 'attach' as const }
       : { kind: 'sync' as const, targetPath: targetRoot, workspaceAction: action === 'copy_once'
@@ -1450,6 +1455,10 @@ describe('Project Open RPC', () => {
       await mkdir(join(root, '.happier'), { recursive: true });
       await writeFile(join(root, '.happier/project.json'), JSON.stringify({ version: 1, workspace: { setup: [{ kind: 'command', command: 'touch not-executed' }] } }));
       await writeFile(join(root, 'payload.txt'), 'member seed');
+      if (fault === 'saved_subdir' || fault === 'overridden_subdir') {
+        await mkdir(join(root, 'saved-folder'));
+        await mkdir(join(root, 'explicit-folder'));
+      }
       if (cloneSource) {
         const git = promisify(execFile);
         const cwd = join(backingWorkspace, 'bob-checkout');
@@ -1458,6 +1467,12 @@ describe('Project Open RPC', () => {
         await git('git', ['remote', 'add', 'origin', 'https://github.com/owner/private-source.git'], { cwd });
       }
       post.mockClear();
+      if (fault === 'saved_subdir' || fault === 'overridden_subdir') {
+        vi.mocked(axios.request).mockImplementation(async request => {
+          assertBobHeaders(request.headers);
+          return { status: 200, data: { ok: true, source: { ...source, subdir: capturedSubdir }, canManage: true } };
+        });
+      }
       const foreignHomeAuthorization = { ...authorization,
         binding: { ...authorization.binding, serverIdentityId: 'foreign-home' } };
       // Preserve the real host-only ports while changing only the wire Home binding.
@@ -1470,7 +1485,7 @@ describe('Project Open RPC', () => {
         .toMatchObject({ kind: 'refused', code: 'requester_authority_unavailable', effectAttempted: false });
       expect(post).not.toHaveBeenCalled();
       expect(nativeBoundary.runAsUsers).toEqual([]);
-      if (!syncing && mode === 'plain' && !cloneSource) {
+      if (!syncing && mode === 'plain' && !cloneSource && fault !== 'saved_subdir' && fault !== 'overridden_subdir') {
         const sharedSource = { ...source, owner: { kind: 'account' as const, accountId: 'requester' }, createdByAccountId: 'requester', audience: [{ principal: { kind: 'team' as const, teamId: 'team-source' }, level: 'view' as const }] };
         vi.mocked(axios.request).mockImplementation(async request => {
           assertBobHeaders(request.headers);
@@ -1589,6 +1604,11 @@ describe('Project Open RPC', () => {
         && config?.headers?.Authorization === `Bearer ${token}`).length;
       const initialMachineReads = machineReads();
       const opened = await register(RPC_METHODS.PROJECTS_OPEN, runtime)(input, context);
+      if (fault === 'saved_subdir' || fault === 'overridden_subdir') {
+        expect(opened, JSON.stringify(opened)).toMatchObject({ kind: 'opened', workspace: { rootPath: root },
+          directory: join(root, fault === 'saved_subdir' ? 'saved-folder' : 'explicit-folder') });
+        return;
+      }
       if (fault === 'remote_source_refusal') {
         expect(opened).toMatchObject({ kind: 'refused', code: 'RPC_FORBIDDEN', failureCause: sourceRefusalCause });
         return;
