@@ -25,6 +25,9 @@ import { createManagedMachineAcquisitionDriver } from './acquire';
 import { createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from '@/daemon/startup/managedMachinePolicyRuntime';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { executeManagedMachinePolicyAction } from '@/daemon/startup/managedMachinePolicyAction';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -41,6 +44,81 @@ beforeAll(async () => {
     await initializeServerIdentityCache();
 }, 120_000);
 afterAll(async () => { if (database) await database.close(); });
+
+it.each([
+    { name: 'standard retention', choices: ['standard'], reviewed: 'standard' },
+    { name: 'Stop', choices: ['standard', 'stop'], reviewed: 'stop' },
+    { name: 'Delete', choices: ['standard', 'delete'], reviewed: 'delete' },
+    { name: 'Keep', choices: ['standard', 'delete', 'keep'], reviewed: 'keep' },
+] as const)('reviews and saves $name through the person’s confirmation', async ({ choices, reviewed }) => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const homeId = await getOrCreateServerIdentityId();
+    const { manifest } = fixture({ supportedIntents: ['start', 'stop', 'delete'] });
+    const provisioner = manifest.contributes.machineProvisioners[0]!;
+    const provider = { pluginId: manifest.id, localId: provisioner.id };
+    const launch = { provider, schemaVersion: provisioner.schemaVersion, name: 'Guest', choices: {} };
+    const initialPolicy = { retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+    const machine = await db.managedMachine.create({ data: {
+        homeId, custodianAccountId: owner.id, admittedActionRequestId: randomUUID(),
+        admittedInput: { enrollmentAccountId: owner.id }, allocation: 'bound', creationState: 'active', desired: 'start',
+        launch, resource: { contributionRef: provider, schemaVersion: provisioner.schemaVersion, value: {} },
+        reviewedFacts: { launch, provisioner, optionStatus: 'current', billing: provisioner.billing,
+            prerequisites: [], retentionCapabilities: provisioner.retention, ...initialPolicy },
+        ...initialPolicy,
+    } });
+    const session = await db.session.create({ data: { accountId: owner.id, managedCreationId: machine.id,
+        tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+    const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+    const app = createAuthenticatedTestApp({ authentication: 'real' });
+    registerManagedMachineRoutes(app);
+    await app.ready();
+    const serverUrl = 'https://retention-approval.example';
+    const restore = installAxiosFastifyAdapter({ app, origin: serverUrl });
+    const actionId = 'machines.managed.retention.update';
+    const account = createAccountServerActionDeps({ token, serverId: homeId, serverHttpBaseUrl: serverUrl, serverIdentityId: homeId });
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        serverId: homeId, serverIdentityId: homeId, runtimeAccountId: owner.id } as const;
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } });
+    const standard = { retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true };
+    const readMachine = async () => projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } }));
+    const cases = {
+        standard: [standard, [{ path: 'retention' }, { path: 'wakeOnAcceptedMessage', value: 'true' }]],
+        stop: [{ creationScopeRetention: { effect: 'stop' } }, [{ path: 'creationScopeRetention', title: 'When the session ends', value: 'Stop' }]],
+        delete: [{ creationScopeRetention: { effect: 'delete' } }, [{ path: 'creationScopeRetention', title: 'When the session ends', value: 'Delete' }]],
+        keep: [{ creationScopeRetention: null }, [{ path: 'creationScopeRetention', title: 'When the session ends', value: 'Keep' }]],
+    } as const;
+    try {
+        for (const choice of choices) {
+            const [change] = cases[choice];
+            const before = await readMachine();
+            const input = { homeId, managedId: machine.id, expectedIntentRevision: before.intentRevision, ...change };
+            const reviews: { input: unknown; presentation: ReturnType<typeof describeApprovalActionFields>; machine: ManagedMachineV1 }[] = [];
+            const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+                managedMachineAction: account.managedMachineAction,
+                presentUserActionConfirmation: async ({ actionId, input: actionArgs, preview }) => {
+                    const presentation = describeApprovalActionFields({ actionId, actionArgs, preview });
+                    reviews.push({ input: actionArgs, presentation, machine: await readMachine() });
+                    return presentation.unrepresentable === null;
+                },
+            });
+            const approved = await executor.execute(actionId, input, { ...context, actionRequestId: randomUUID(), actionsSettings: settings });
+            expect(reviews, JSON.stringify(approved)).toMatchObject([{ input, machine: before, presentation: { unrepresentable: null } }]);
+            if (choice === reviewed) {
+                const { rows } = reviews[0]!.presentation;
+                const visibleRows = rows.filter(row => row.kind === 'value' && !row.technical);
+                expect(visibleRows, JSON.stringify(rows)).toEqual(expect.arrayContaining(
+                    cases[choice][1].map(row => expect.objectContaining(row)),
+                ));
+                expect(visibleRows.some(row => row.path === 'creationScopeRetention')).toBe(choice !== 'standard');
+            }
+            expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true });
+            const after = await readMachine();
+            expect(after).toMatchObject({ ...standard, intentRevision: before.intentRevision + 1 });
+            const scope = 'creationScopeRetention' in change ? change.creationScopeRetention : null;
+            expect(after.creationScopeRetention).toEqual(scope ? { ...scope, source: { kind: 'session', sessionId: session.id } } : undefined);
+        }
+    } finally { restore(); await app.close(); }
+});
 
 it.each([{ reopened: false, bound: false }, { reopened: true, bound: false },
     { reopened: false, bound: true }, { reopened: true, bound: true }])(

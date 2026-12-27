@@ -15,6 +15,19 @@ const name = { path: 'name', title: 'Name', widget: 'text', required: true } as 
 const controller = { path: 'controller', title: 'Controller', widget: 'json', required: true } as const;
 const retention = { path: 'retention', title: 'Retention policy', widget: 'json', required: true } as const;
 const wake = { path: 'wakeOnAcceptedMessage', title: 'Wake on accepted message', widget: 'boolean', required: true } as const;
+const managedRetentionUpdateFields = [home, managed, intentRevision,
+  { ...retention, required: false }, { ...wake, required: false }] satisfies ActionInputFieldHint[];
+const managedRetentionScopeField = {
+  path: 'creationScopeRetention', title: 'When the session ends', widget: 'select',
+  options: [
+    { value: 'stop', label: 'Stop', labelKey: 'actionPresentation.options.stop' },
+    { value: 'delete', label: 'Delete', labelKey: 'actionPresentation.options.delete' },
+    { value: 'keep', label: 'Keep', labelKey: 'common.keep' },
+  ],
+} satisfies ActionInputFieldHint;
+export const MANAGED_RETENTION_UPDATE_APPROVAL_INPUT_HINTS = {
+  fields: [...managedRetentionUpdateFields, managedRetentionScopeField],
+};
 const owner = { path: 'owner', title: 'Owner', widget: 'json' } as const;
 const contribution = { path: 'contribution', title: 'Provisioner', widget: 'json', required: true } as const;
 const credentials = { path: 'credentials', title: 'Credential selections', widget: 'json' } as const;
@@ -162,7 +175,12 @@ export const MANAGED_MACHINE_INPUT_FIELDS = {
     { path: 'managedMachineId', title: 'Managed machine id', widget: 'text', required: true }, revision,
     { path: 'kind', title: 'Requested effect', widget: 'text', required: true },
     { path: 'reviewedEffectDigest', title: 'Reviewed effect digest', widget: 'text', required: true }],
-  'machines.managed.retention.update': [home, managed, intentRevision, retention, wake],
+  'machines.managed.retention.update': [...managedRetentionUpdateFields, {
+    ...managedRetentionScopeField,
+    options: managedRetentionScopeField.options.map(({ value, ...option }) => ({
+      ...option, value: value === 'keep' ? null : { effect: value },
+    })),
+  }],
   'machines.managed.resize': [home, managed,
     { path: 'size.cpuCores', title: 'CPU cores', widget: 'number' },
     { path: 'size.memoryBytes', title: 'Memory (bytes)', widget: 'integer' },

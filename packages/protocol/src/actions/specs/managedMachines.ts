@@ -1,6 +1,6 @@
 import { formatGovernanceApprovalSummary } from './definition.js';
 import { lazyActionSpecArray , type ActionSpecArrayConcat } from '../lazyActionSpecValue.js';
-import { MACHINE_PRESET_INPUT_FIELDS, MACHINE_POOL_INPUT_FIELDS } from './machineInputHints.js';
+import { MACHINE_PRESET_INPUT_FIELDS, MACHINE_POOL_INPUT_FIELDS, MANAGED_MACHINE_INPUT_FIELDS, MANAGED_RETENTION_UPDATE_APPROVAL_INPUT_HINTS } from './machineInputHints.js';
 import { declareDeploymentPreparationScopeV1 } from './deploymentPreparationScope.js';
 import { ActionOperationCompletionOutputV1Schema, type ActionCompletionDeclaration } from '../actionCompletion.js';
 import { MachineSetupApplyResultV1Schema } from '../../machines/setup/machineSetupOperationV1.js';
@@ -16,6 +16,7 @@ import {
   MANAGED_MACHINE_ACTION_IDS_V1,
   ManagedMachineActionInputSchemasV1,
   ManagedMachineActionResultSchemasV1,
+  ManagedRetentionUpdateInputV1Schema,
   managedMachineActionEndpointPathV1,
   type ManagedAcquireInputV1,
   type ManagedMachineActionIdV1,
@@ -24,7 +25,6 @@ import { readManagedAcquireSessionStartV1 } from '../../machines/managed/agentSt
 import { resolveManagedMachineEnrollmentAdminAccessV1, resolveManagedMachineEnrollmentAgentIsolationV1 } from '../../machines/managed/enrollmentIdentityV1.js';
 import { readMachineProvisionerActionRolesV1 } from '../../plugins/contributions/machineProvisioners.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
-import { MANAGED_MACHINE_INPUT_FIELDS } from './machineInputHints.js';
 import { managedAcquireApprovalPresentation } from './managedAcquireApproval.js';
 import { sessionProjectFilesOpenChildrenV1 } from '../../sessions/creation/sessionProjectFilesOpenV1.js';
 import {
@@ -51,6 +51,7 @@ import {
   MANAGED_GET_ACTION_ID_V1,
   MANAGED_INSPECT_ACTION_ID_V1,
   MANAGED_POWER_SET_ACTION_ID_V1,
+  MANAGED_RETENTION_UPDATE_ACTION_ID_V1,
 } from '../../machines/managed/actionIdsV1.js';
 
 /** The existing Home result can be replayed without the requester's local opening. */
@@ -173,6 +174,17 @@ function createManagedMachineActionSpecs() {
       : effect ? { approvalPolicy: { uiConfirmation: 'policy' as const } } : {}),
     title: managedMachineCopy[actionId][0], ...managedMachineCopy[actionId][2],
     ...(actionId === MANAGED_ACQUIRE_ACTION_ID_V1 ? { approvalPresentation: managedAcquireApprovalPresentation } : {}),
+    ...(actionId === MANAGED_RETENTION_UPDATE_ACTION_ID_V1 ? {
+      approvalPresentation: {
+        inputHints: MANAGED_RETENTION_UPDATE_APPROVAL_INPUT_HINTS,
+        projectInput: (raw: unknown) => {
+          const input = ManagedRetentionUpdateInputV1Schema.parse(raw);
+          return 'creationScopeRetention' in input
+            ? { ...input, creationScopeRetention: input.creationScopeRetention?.effect ?? 'keep' }
+            : input;
+        },
+      },
+    } : {}),
     ...(isMachineSetupOperationActionIdV1(actionId) ? { approvalScope: 'machine' as const } : {}),
     ...({
       'machines.managed.bootstrap.retry': { confirmVerb: { key: 'common.retry', fallback: 'Retry' } },
