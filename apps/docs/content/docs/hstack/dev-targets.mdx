@@ -901,8 +901,8 @@ In current 0.3 development source, controller loss also closes the remote browse
 existing lifetime pipe. `stack stop <qa>` retires that Stack's browsers on configured POSIX targets
 even when the Stack has no runtime state. Cleanup waits for the browser worker to close its session;
 an unreachable target reports `browser_cleanup_unconfirmed:<target>` and allows stop to proceed
-without claiming the browser was retired. A reachable target reporting browser cleanup failure
-still leaves stop incomplete.
+without claiming the browser was retired. A browser cleanup failure on a
+reachable target is a warning with its cause, and the next stop or start tries it again.
 An unavailable selected host or unusable pool fails closed: QA never launches a controller-local
 browser as fallback. No user Agent credentials are
 copied by provisioning; the paired daemon materializes its Account's connected services.
