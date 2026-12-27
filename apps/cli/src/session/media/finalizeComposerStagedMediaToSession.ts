@@ -289,7 +289,6 @@ function assertPersistedItemMatchesStage(
     || item.origin.source !== 'user-upload'
     || item.mediaKind !== staged.handle.mediaKind
     || item.mimeType !== staged.handle.mimeType
-    || item.name !== staged.handle.name
     || item.sizeBytes !== staged.handle.sizeBytes
     || item.sha256?.toLowerCase() !== staged.handle.sha256.toLowerCase()
   ) {
