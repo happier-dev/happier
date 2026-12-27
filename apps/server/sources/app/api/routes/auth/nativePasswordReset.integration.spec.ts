@@ -2,7 +2,7 @@ import { passwordSignInFixture, passwordSignInFixtureBytes } from "@/testkit/pas
 import Fastify from "fastify";
 import { type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, parseAccountPasswordCredentialV1, createPasswordCredentialMutationDigestV1, createPasswordCredentialTargetDigestV1 } from "@happier-dev/protocol";
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, encodePasswordCredentialFieldV1, parseAccountPasswordCredentialV1, createPasswordCredentialMutationDigestV1, createPasswordCredentialTargetDigestV1 } from "@happier-dev/protocol";
 import { createHash } from "node:crypto";
 import { createMtlsClaimCode } from "@/app/auth/providers/mtls/mtlsClaimCode";
 import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
@@ -14,6 +14,7 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { auth } from "@/app/auth/auth";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
+import type { AuthEmailMessage } from "@/app/auth/email/authEmailDelivery";
 import type { AuthMethodRouteContext } from "@/app/auth/methods/types";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
@@ -86,6 +87,53 @@ describe("native Plain password reset", () => {
             expect(known.json()).toEqual({ accepted: true });
             expect((await request("unknown-request@example.test")).json()).toEqual(known.json());
             expect(await db.repeatKey.count()).toBe(count);
+        } finally { await prepared.app.close(); }
+    });
+
+    it.each(["plain", "e2ee"] as const)("sends reset mail for a %s Account to its stored address", async (mode) => {
+        const delivered: AuthEmailMessage[] = [];
+        const signIn = `mike.${mode}@example.test`;
+        const prepared = await fixture(signIn, {
+            isEmailDeliveryReady: () => true,
+            authEmailDelivery: { isReady: async () => true, deliver: async (message) => {
+                delivered.push(message);
+                return { status: "sent" as const };
+            } },
+            resolveApplicationLinkTarget: async () => ({
+                applicationOrigin: "https://app.example.test", homeTarget: "portable-home-target", serverId: "home",
+            }),
+        });
+        try {
+            if (mode === "e2ee") {
+                const field = (bytes: number) => encodePasswordCredentialFieldV1(new Uint8Array(bytes).fill(7));
+                await db.account.update({ where: { id: prepared.account.id }, data: { encryptionMode: "e2ee", publicKey: `reset-${mode}` } });
+                await db.accountPasswordCredential.update({ where: { accountId: prepared.account.id }, data: { credential: {
+                    v: 1, kind: "e2ee_password_envelope",
+                    envelope: { v: 1, accountSigningPublicKey: field(32), kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: field(16) },
+                        cipher: { algorithm: "aes256gcm", nonce: field(12), ciphertext: field(48) } },
+                    authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(original)) },
+                } } });
+            }
+            const typed = [signIn, signIn.replace("mike", "MIKE"), signIn.replace("mike", "mi\u212Ae")];
+            const request = async (email: string) => {
+                const response = await prepared.app.inject({ method: "POST", url: "/v1/auth/password/reset/request", payload: { v: 1, email } });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toEqual({ accepted: true });
+            };
+            const kind = mode === "plain" ? "plain_password_reset" : "e2ee_password_recovery_guidance";
+            const sentTo = () => delivered.splice(0).map((message) => ({ kind: message.kind, to: message.to.address }));
+
+            // An Account whose sign-in address has no saved mailbox row.
+            for (const email of typed) await request(email);
+            expect(sentTo()).toEqual(typed.map(() => ({ kind, to: signIn })));
+
+            const stored = signIn.replace("mike", "Mike");
+            await db.accountEmail.create({ data: { accountId: prepared.account.id, normalizedEmail: signIn, address: stored } });
+            for (const email of typed) await request(email);
+            expect(sentTo()).toEqual(typed.map(() => ({ kind, to: stored })));
+
+            await request(`unknown.${mode}@example.test`);
+            expect(delivered).toEqual([]);
         } finally { await prepared.app.close(); }
     });
 

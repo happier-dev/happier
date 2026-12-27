@@ -63,4 +63,21 @@ describe("native bearer email readiness", () => {
         }
         expect(await db.repeatKey.count()).toBe(2);
     });
+
+    it("mails the proof to the exact mailbox the operation proves", async () => {
+        const sentTo: string[] = [];
+        await requestNativeEmailVerification({
+            resolveApplicationLinkTarget: async () => ({
+                applicationOrigin: "https://app.example.test", homeTarget: "home-target", serverId: "home-a",
+            }),
+            delivery: { isReady: async () => true, async deliver(message: AuthEmailMessage) {
+                sentTo.push(message.to.address);
+                return { status: "sent" as const };
+            } },
+        }, {
+            recipient: { address: "mi\u212Ae@example.test", normalizedEmail: "mike@example.test" },
+            consumer: { kind: "fresh_account", continuationId: null },
+        });
+        expect(sentTo).toEqual(["mike@example.test"]);
+    });
 });

@@ -131,6 +131,10 @@ export function registerNativeAuthEmailOperationRoutes(
                                 status: true,
                                 encryptionMode: true,
                                 AccountPasswordCredential: { select: { revision: true, credential: true } },
+                                AccountEmail: {
+                                    where: { normalizedEmail: recipient.normalizedEmail },
+                                    select: { address: true, normalizedEmail: true },
+                                },
                             },
                         },
                     },
@@ -146,18 +150,21 @@ export function registerNativeAuthEmailOperationRoutes(
                     nativeIdentityId: identity.id,
                     revision: identity.account.AccountPasswordCredential.revision,
                     mode: identity.account.encryptionMode,
+                    // Different spellings find the same Account; only its stored address receives mail.
+                    recipient: identity.account.AccountEmail[0]
+                        ?? { address: identity.providerUserId, normalizedEmail: identity.providerUserId },
                 } as const;
             });
             if (eligible?.mode === "plain") {
                 await requestPlainPasswordReset({ delivery: deps.delivery, resolveApplicationLinkTarget: deps.resolveApplicationLinkTarget }, {
-                    recipient,
+                    recipient: eligible.recipient,
                     accountId: eligible.accountId,
                     credentialRevision: eligible.revision,
                     nativeIdentityId: eligible.nativeIdentityId,
                     expectedNativeIdentity: eligible.identity,
                 });
             } else if (eligible?.mode === "e2ee") {
-                await sendE2eePasswordRecoveryGuidance({ delivery: deps.delivery, resolveApplicationLinkTarget: deps.resolveApplicationLinkTarget }, { recipient });
+                await sendE2eePasswordRecoveryGuidance({ delivery: deps.delivery, resolveApplicationLinkTarget: deps.resolveApplicationLinkTarget }, { recipient: eligible.recipient });
             }
         }
         return reply.send({ accepted: true });

@@ -152,7 +152,8 @@ export async function requestNativeEmailVerification(
 
     const delivery = await deliverAuthEmail(deps.delivery, {
         kind: "native_email_verification",
-        to: params.recipient,
+        // The operation proves this normalized mailbox, so its link goes nowhere else.
+        to: { address: params.recipient.normalizedEmail, normalizedEmail: params.recipient.normalizedEmail },
         verifyUrl,
         expiresAt: issued.expiresAt,
     });
