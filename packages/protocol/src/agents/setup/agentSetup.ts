@@ -41,6 +41,13 @@ function resolveDependencyPlatform(
     if (source.kind === 'system') return { supported: true };
     if (source.kind === 'pinnedArchive' || source.kind === 'githubReleaseArchive') return resolveAssetPlatform(source.assetsByPlatform, platform, arch);
     if (source.kind === 'managedPypiWheelAsset') return resolveAssetPlatform(source.assetPathByPlatform, platform, arch);
+    if (source.kind === 'managedJavaScriptPackage' || source.kind === 'githubReleaseBinary') {
+      if (arch !== 'arm64' && arch !== 'x64') return { supported: false, reason: 'arch' };
+      if (source.kind === 'managedJavaScriptPackage' || !source.assetNamePrefix || !source.targetByPlatform) return { supported: true };
+      // Linux targets also name a C library; the CLI that installs the file knows which one its host has.
+      return resolveAssetPlatform(Object.fromEntries(Object.entries(source.targetByPlatform)
+        .map(([key, target]) => [key.replace(/-(?:gnu|musl)$/, ''), target])), platform, arch);
+    }
     // Manual declarations have no runtime executable source adapter.
     return { supported: false, reason: 'os' };
   });

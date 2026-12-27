@@ -7,7 +7,7 @@ import { mkdtemp, readdir, rm, access, readFile, writeFile, mkdir, chmod } from 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, test, vi } from 'vitest';
-import { resolveAgentCliManagedCommandPathForRuntime, type AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
+import { resolveAgentCliManagedCommandPathForRuntime, resolvePypiWheelAssetHostCompatibility, type AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 import { execFileWithDeadline, isPidPresent, ExecFileTerminationError } from '@happier-dev/cli-common/process';
 import { create as createTar } from 'tar';
 import type { AgentInstallJobOutcome } from '@happier-dev/protocol';
@@ -111,6 +111,14 @@ async function stopFixture(owner: AgentInstallJobOwner | undefined, allowTermina
 }
 
 const httpsFixture = vi.hoisted(() => ({ origin: '' }));
+const releaseFixture = vi.hoisted(() => {
+  const state: { release: unknown } = { release: null };
+  const network = globalThis.fetch;
+  // The release adapter keeps the fetch it finds when it loads. Only this repository's answer is substituted.
+  globalThis.fetch = async (input, init) => String(input) === 'https://api.github.com/repos/fixture/companion/releases/latest'
+    ? Response.json(state.release) : network(input, init);
+  return state;
+});
 vi.mock('node:https', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:https')>();
   const http = await import('node:http');
@@ -785,6 +793,82 @@ test.skipIf(process.platform === 'win32')('only the plugin that owns a shared in
   } finally {
     await stopFixture(owner);
     httpsFixture.origin = '';
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform !== 'linux').each(['managedJavaScriptPackage', 'githubReleaseBinary', 'excluded release target'] as const)('installs a required tool from a source the setup accepts: %s', async (kind) => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-job-source-kind-'));
+  let owner: AgentInstallJobOwner | undefined;
+  const binary = Buffer.from('#!/bin/sh\nprintf "fixture-kinds 1.2.3\\n"\n');
+  await writeFile(join(root, 'companion'), '#!/bin/sh\nprintf "companion 2.0.0\\n"\n', { mode: 0o755 });
+  await createTar({ cwd: root, gzip: true, file: join(root, 'companion.tar.gz') }, ['companion']);
+  const archive = await readFile(join(root, 'companion.tar.gz'));
+  const requested: string[] = [];
+  const server = createServer((req, res) => {
+    requested.push(req.url ?? '');
+    const bytes = req.url === '/companion.tar.gz' ? archive : binary;
+    res.writeHead(200, { 'content-length': bytes.length });
+    res.end(bytes);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing HTTP address');
+    const origin = `http://127.0.0.1:${address.port}`;
+    httpsFixture.origin = origin;
+    const libc = resolvePypiWheelAssetHostCompatibility().linuxLibc === 'glibc' ? ['gnu', 'musl'] : ['musl', 'gnu'];
+    const target = `linux-${process.arch}-${libc[kind === 'excluded release target' ? 1 : 0]}`;
+    releaseFixture.release = { tag_name: 'v2.0.0', assets: [{ name: `companion-2.0.0-${target}.tar.gz`,
+      browser_download_url: 'https://agent-job-fixture.invalid/companion.tar.gz', digest: `sha256:${createHash('sha256').update(archive).digest('hex')}` }] };
+    const pnpm = join(root, 'pnpm');
+    // Only the package manager's process is substituted; it writes what pnpm would have installed.
+    await writeFile(pnpm, `#!/bin/sh
+package="$2/node_modules/@acme/companion"
+/bin/mkdir -p "$package" "$2/node_modules/.bin"
+printf '{"name":"@acme/companion","version":"2.0.0","bin":{"companion":"cli.js"}}' > "$package/package.json"
+printf 'process.exit(0);' > "$package/cli.js"
+printf '#!/bin/sh\\nexit 0\\n' > "$2/node_modules/.bin/companion"
+/bin/chmod 755 "$2/node_modules/.bin/companion"
+`, { mode: 0o755 });
+    const spec: AgentCliRuntimeDescriptor = { id: 'fixture-kinds', title: 'Fixture kinds', binaryName: 'fixture-kinds',
+      sourcePreferenceDefault: 'system-first', manualInstallKind: 'none', manualInstallRecipes: null, acceptsJavaScriptFileOverride: false,
+      managedInstall: { kind: 'github_release_binary', githubRepo: 'fixture/kinds', binaryName: 'fixture-kinds' } };
+    owner = createAgentInstallJobOwner({
+      readRegistry: () => ({
+        agents: [{ ...registryWith(spec).agents[0], richDefinition: { provenance: 'external', definition: PluginAgentContributionV2Schema.parse({
+          ...acpAgentDeclaration, runtime: { ...acpAgentDeclaration.runtime, transport: { kind: 'stdio', executable: { kind: 'managedDependency', id: 'companion' } } },
+        }) } }],
+        managedDependencies: [{
+          provenance: 'external', source: { kind: 'path' }, pluginId: 'fixture.plugin', manifestPath: join(root, 'plugin.json'),
+          definition: { id: 'companion', title: 'Fixture companion', executable: 'companion', sources: [kind === 'managedJavaScriptPackage'
+            ? { kind, installId: 'dep.fixture-kind', packageName: '@acme/companion', version: '2.0.0' }
+            : { kind: 'githubReleaseBinary', installId: 'dep.fixture-kind', repo: 'fixture/companion', archiveLayout: 'single_executable',
+              assetNamePrefix: 'companion', targetByPlatform: { [target]: target } }] },
+        }],
+      }),
+      env: { NODE_ENV: process.env.NODE_ENV, HOME: root, HAPPIER_HOME_DIR: root, PATH: '', HAPPIER_PNPM_BIN: pnpm, HAPPIER_JS_RUNTIME_PATH: process.execPath },
+      installerDeps: { fetchGitHubLatestRelease: async () => ({ assets: [{ name: `fixture-kinds-${process.platform}-${process.arch}`,
+        browser_download_url: `${origin}/cli`, digest: `sha256:${createHash('sha256').update(binary).digest('hex')}` }] }) },
+    });
+    const start = owner.start({ agentId: spec.id, intent: 'install', consent: { vendorRecipe: false } });
+    if (!start.ok) throw new Error('Expected install admission');
+    const result = await outcome(owner, start.jobId);
+    if (kind === 'excluded release target') {
+      expect(result).toMatchObject({ kind: 'failed', code: 'install_not_available' });
+      expect(requested).toEqual([]);
+    } else {
+      expect(result).toEqual({ kind: 'succeeded', version: '1.2.3' });
+      expect(owner.read({ jobId: start.jobId, cursor: 0 })).toMatchObject({ steps: expect.arrayContaining([
+        { stepId: 'dep.fixture-kind', label: 'Fixture companion', state: 'done' },
+      ]) });
+    }
+  } finally {
+    await stopFixture(owner);
+    httpsFixture.origin = '';
+    releaseFixture.release = null;
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(root, { recursive: true, force: true });

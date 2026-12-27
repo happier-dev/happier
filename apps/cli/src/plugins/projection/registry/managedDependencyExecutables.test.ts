@@ -97,6 +97,20 @@ describe('selectExecutableManagedDependencies', () => {
             },
         }]);
     });
+    it('leaves a GitHub release out on a host its targets do not cover', () => {
+        const project = (targetByPlatform: Record<string, string>, platform: NodeJS.Platform) => resolveExecutableManagedDependenciesRegistry([{
+            provenance: 'external', source: { kind: 'path' }, pluginId: 'acme.release', manifestPath: '/plugins/acme.release/plugin.json',
+            definition: PluginManagedDependencyContributionV2Schema.parse({ id: 'agent', title: 'Release agent', executable: 'release-agent',
+                sources: [{ kind: 'githubReleaseBinary', installId: 'dep.release-agent', repo: 'acme/release-agent', assetNamePrefix: 'release-agent', targetByPlatform }] }),
+        }], { platform, architecture: 'x64' }).descriptors.length;
+        expect(project({ 'darwin-arm64': 'mac' }, 'darwin')).toBe(0);
+        expect(project({ 'win32-x64': 'windows' }, 'win32')).toBe(1);
+        expect(project({ 'win32-x64': 'windows' }, 'linux')).toBe(0);
+        // A Linux host runs one of the two C libraries, so exactly one of these fits it.
+        expect(project({ 'linux-x64-gnu': 'gnu', 'linux-x64-musl': 'musl' }, 'linux')).toBe(1);
+        expect(project({ 'linux-x64-gnu': 'gnu' }, 'linux') + project({ 'linux-x64-musl': 'musl' }, 'linux')).toBe(1);
+    });
+
     it('projects a retained structural generation without a copied manifest digest', () => {
         const retained = {
             provenance: 'external',

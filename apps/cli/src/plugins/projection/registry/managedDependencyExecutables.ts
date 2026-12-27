@@ -5,6 +5,7 @@ import { PluginManagedDependencyContributionV2Schema, supportsManagedDependencyA
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { PluginManagedDependencyContributionV2 } from '@happier-dev/protocol';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { supportsManagedDependencyReleaseHost } from '@happier-dev/cli-common/agents/managedDependencyRelease';
 import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import type { ResolvedAgentContribution, ResolvedInstallableContribution } from './types';
@@ -86,6 +87,10 @@ export function projectGitHubReleaseBinaryInstallableDescriptor(
     const gate = resolveManagedDependencyProjectionGate(input);
     if (!gate) return null;
     const { kind: _kind, installId, ...source } = input.source;
+    // Without named targets the installer picks a file by the names in the release.
+    if (source.assetNamePrefix && source.targetByPlatform && !supportsManagedDependencyReleaseHost(
+        source.targetByPlatform, input.host && { platform: input.host.platform, arch: input.host.architecture },
+    )) return null;
     const key = installId.slice('dep.'.length);
     const parsed = InstallableDependencyDescriptorSchema.safeParse({
         id: key, key, kind: 'dep', version: '1', capabilityId: installId,

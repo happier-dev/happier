@@ -16,6 +16,29 @@ export type ManagedDependencyReleaseAsset = Readonly<{
   version: string | null;
 }>;
 
+type ManagedDependencyReleaseHost = Readonly<{ platform: NodeJS.Platform; arch: string }>;
+
+const currentReleaseHost = (): ManagedDependencyReleaseHost => ({ platform: process.platform, arch: process.arch });
+
+function resolveReleaseTarget(targets: Readonly<Record<string, string>>, host: ManagedDependencyReleaseHost): string | undefined {
+  if (host.platform !== 'linux') return targets[`${host.platform}-${host.arch}`];
+  const { linuxLibc } = resolvePypiWheelAssetHostCompatibility({ platform: 'linux', arch: host.arch as NodeJS.Architecture });
+  return targets[`linux-${host.arch}-${linuxLibc === 'glibc' ? 'gnu' : 'musl'}`];
+}
+
+/** Whether a release declaration covers this host, by the same rule that later picks its file. */
+export function supportsManagedDependencyReleaseHost(
+  targets: Readonly<Record<string, string>>,
+  host: ManagedDependencyReleaseHost = currentReleaseHost(),
+): boolean {
+  if (host.platform === 'linux') {
+    const gnu = Boolean(targets[`linux-${host.arch}-gnu`]);
+    // Reading the host's C library takes about 20 ms; it matters only when just one of the two is declared.
+    if (gnu === Boolean(targets[`linux-${host.arch}-musl`])) return gnu;
+  }
+  return Boolean(resolveReleaseTarget(targets, host));
+}
+
 function releaseAssetPlatformAliases(): readonly string[] {
   if (process.platform === 'darwin') return ['macOS', 'darwin'];
   if (process.platform === 'linux') return ['linux'];
@@ -77,10 +100,7 @@ export function selectManagedDependencyReleaseAsset(
   declaration?: ManagedDependencyReleaseDeclaration,
 ): ManagedDependencyReleaseAsset {
   if (!declaration) return selectGenericReleaseAsset(release);
-  const platformKey = process.platform === 'linux'
-    ? `${process.platform}-${process.arch}-${resolvePypiWheelAssetHostCompatibility().linuxLibc === 'glibc' ? 'gnu' : 'musl'}`
-    : `${process.platform}-${process.arch}`;
-  const target = declaration.targetByPlatform[platformKey];
+  const target = resolveReleaseTarget(declaration.targetByPlatform, currentReleaseHost());
   if (!target) throw new Error(`Unsupported ${declaration.assetNamePrefix} platform: ${process.platform}/${process.arch}`);
   const tag = readRuntimeGitHubReleaseTag(release);
   const version = tag ? /^v?(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)$/.exec(tag)?.[1] ?? null : null;

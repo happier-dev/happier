@@ -456,4 +456,30 @@ export function activate(api) { api.agents.register('novel-native-agent', create
             await home.cleanup();
         }
     });
+
+    it.each([
+        ['a JavaScript package', { kind: 'managedJavaScriptPackage', installId: 'dep.acme.kind', packageName: '@acme/companion', version: '1.2.3' }, true],
+        ['a release for this computer', { kind: 'githubReleaseBinary', installId: 'dep.acme.kind', repo: 'acme/companion', assetNamePrefix: 'companion',
+            targetByPlatform: Object.fromEntries(['', '-gnu', '-musl'].map(libc => [`${process.platform}-${process.arch}${libc}`, 'here'])) }, true],
+        ['a release for other computers', { kind: 'githubReleaseBinary', installId: 'dep.acme.kind', repo: 'acme/companion', assetNamePrefix: 'companion',
+            targetByPlatform: { 'freebsd-x64': 'elsewhere' } }, false],
+    ] as const)('offers setup when the required tool comes from %s', async (_label, source, available) => {
+        const home = await createProbeTempDir('happier-agent-inventory-source-kind');
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+            controller: pluginReloadController,
+            plugins: [{ files: { 'daemon.mjs': 'export function activate() {}' }, manifest: managedDependencyAgentManifest('acme.kind', [source]) }],
+            runtimeOptions: { pluginIds: ['acme.kind'] },
+        });
+        runtimeFixtures.push(fixture);
+        try {
+            vi.stubEnv('HAPPIER_HOME_DIR', home.dir);
+            vi.stubEnv('HOME', home.dir);
+            vi.stubEnv('PATH', '');
+            const { clis } = await detectCliSnapshotOnDaemonPath({ requestedCliNames: ['acme.kind/agent'], includeVersion: false });
+            expect(clis['acme.kind/agent']).toMatchObject({ platform: { supported: available }, install: { available } });
+        } finally {
+            await fixture.lease.release();
+            await home.cleanup();
+        }
+    });
 });

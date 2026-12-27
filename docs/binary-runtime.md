@@ -64,7 +64,8 @@ The generic release adapter uses the selected descriptor for status, launch,
 installation and updates; it does not select a built-in Agent implicitly.
 Machine tools and update views use that declaration's capability and display metadata.
 Release asset targeting remains optional; status and installation share the
-same release selector. Explicit overrides retain priority, followed by the
+same release selector. A release with declared targets is offered only on a host
+that one of them covers, including the C library on Linux. Explicit overrides retain priority, followed by the
 requested system or managed preference. Existing install consent and dependency-keyed install state remain
 with the runtime installable owner.
 

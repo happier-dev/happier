@@ -541,6 +541,12 @@
       "import": "./dist/service/discovery/index.js",
       "default": "./dist/service/discovery/index.js"
     },
+    "./agents/managedDependencyRelease": {
+      "happier-source": "./src/agents/managedDependencyRelease.ts",
+      "types": "./dist/agents/managedDependencyRelease.d.ts",
+      "import": "./dist/agents/managedDependencyRelease.js",
+      "default": "./dist/agents/managedDependencyRelease.js"
+    },
     "./agents/managedToolsRoot": {
       "happier-source": "./src/agents/managedToolsRoot.ts",
       "types": "./dist/agents/managedToolsRoot.d.ts",
