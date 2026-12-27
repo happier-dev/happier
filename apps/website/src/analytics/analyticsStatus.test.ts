@@ -8,16 +8,19 @@ const posthog = {
 
 vi.mock('posthog-js/dist/module.slim.no-external', () => ({ default: posthog }));
 
-function installBrowser({ gpc = false, optedOut = false } = {}) {
+function installBrowser({ gpc = false, optedOut = false, search = '', refusesStorage = false } = {}) {
     const storage = new Map<string, string>();
     if (optedOut) storage.set('happier:analytics', 'off');
 
     vi.stubGlobal('window', {
-        location: { pathname: '/', search: '' },
-        localStorage: {
-            getItem: (key: string) => storage.get(key) ?? null,
-            setItem: (key: string, value: string) => storage.set(key, value),
-            removeItem: (key: string) => storage.delete(key),
+        location: { pathname: '/', search },
+        get localStorage() {
+            if (refusesStorage) throw new DOMException('The operation is insecure.', 'SecurityError');
+            return {
+                getItem: (key: string) => storage.get(key) ?? null,
+                setItem: (key: string, value: string) => storage.set(key, value),
+                removeItem: (key: string) => storage.delete(key),
+            };
         },
     });
     vi.stubGlobal('navigator', { globalPrivacyControl: gpc });
@@ -55,6 +58,48 @@ describe('analytics status', () => {
         const analytics = await import('./analytics');
 
         analytics.initAnalytics();
+
+        expect(analytics.getAnalyticsStatus()).toBe('browser-refused');
+        expect(posthog.init).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { refusal: 'the address', search: '?analytics=off' },
+        { refusal: 'the footer', search: '' },
+    ])('keeps a refusal from $refusal when the browser refuses storage', async ({ search }) => {
+        installBrowser({ search, refusesStorage: true });
+        const analytics = await import('./analytics');
+
+        analytics.initAnalytics();
+        // The footer can say no while the client is still loading.
+        if (!search) analytics.optOut();
+        await vi.dynamicImportSettled();
+
+        expect(analytics.getAnalyticsStatus()).toBe('opted-out');
+        expect(posthog.init).not.toHaveBeenCalled();
+
+        // The visitor's own later yes on the same page counts more than the address.
+        analytics.optIn();
+        await vi.waitFor(() => expect(analytics.getAnalyticsStatus()).toBe('active'));
+    });
+
+    it.each([false, true])('starts once from ?analytics=on (storage refused: %s)', async refusesStorage => {
+        installBrowser({ search: '?analytics=on', optedOut: true, refusesStorage });
+        const analytics = await import('./analytics');
+
+        analytics.initAnalytics();
+        await vi.waitFor(() => expect(analytics.getAnalyticsStatus()).toBe('active'));
+        await vi.dynamicImportSettled();
+
+        expect(posthog.init).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets Global Privacy Control win over ?analytics=on', async () => {
+        installBrowser({ search: '?analytics=on', gpc: true });
+        const analytics = await import('./analytics');
+
+        analytics.initAnalytics();
+        await vi.dynamicImportSettled();
 
         expect(analytics.getAnalyticsStatus()).toBe('browser-refused');
         expect(posthog.init).not.toHaveBeenCalled();

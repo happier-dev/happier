@@ -67,6 +67,9 @@ import {
 let started = false;
 let loading = false;
 let client: PostHog | null = null;
+/** What the visitor chose on this open page. It holds even when the browser refuses to store it. */
+let pageChoice: 'on' | 'off' | null = null;
+let addressRead = false;
 
 export type AnalyticsStatus =
     | 'loading'
@@ -143,12 +146,24 @@ export function shouldCapture(): boolean {
     return captureBlockStatus() === null;
 }
 
-/** Reads the visitor's stored refusal. Storage failures mean "not opted out". */
+/** The visitor's refusal: the choice made on this page, else the one stored by an earlier visit. */
 export function readOptOut(): boolean {
+    if (pageChoice) return pageChoice === 'off';
     try {
         return window.localStorage.getItem(OPT_OUT_STORAGE_KEY) === 'off';
     } catch {
         return false;
+    }
+}
+
+/** Keeps a choice for this page, and for future visits when the browser allows it. */
+function remember(choice: 'on' | 'off'): void {
+    pageChoice = choice;
+    try {
+        if (choice === 'off') window.localStorage.setItem(OPT_OUT_STORAGE_KEY, 'off');
+        else window.localStorage.removeItem(OPT_OUT_STORAGE_KEY);
+    } catch {
+        /* storage refused: the choice holds until this page closes */
     }
 }
 
@@ -167,22 +182,14 @@ export function readOptOut(): boolean {
  * that you said no.
  */
 export function optOut(): void {
-    try {
-        window.localStorage.setItem(OPT_OUT_STORAGE_KEY, 'off');
-    } catch {
-        /* private mode: the in-page kill switch below still applies */
-    }
+    remember('off');
     client?.set_config({ before_send: () => null });
     setAnalyticsStatus('opted-out');
 }
 
 /** Re-enable analytics immediately when the browser permits it. */
 export function optIn(): void {
-    try {
-        window.localStorage.removeItem(OPT_OUT_STORAGE_KEY);
-    } catch {
-        /* nothing to clear */
-    }
+    remember('on');
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
     const blocked = captureBlockStatus();
     if (blocked) {
@@ -205,11 +212,13 @@ export function optIn(): void {
  * the privacy policy, pasted into an issue, and used by someone who does not
  * want to click a widget on the page they are avoiding.
  */
-function applyUrlOptOut(): void {
+function readAddressChoice(): void {
+    // Once per page: a later choice in the footer counts more than the address.
+    if (addressRead) return;
+    addressRead = true;
     try {
         const value = new URLSearchParams(window.location.search).get('analytics');
-        if (value === 'off') optOut();
-        else if (value === 'on') optIn();
+        if (value === 'off' || value === 'on') remember(value);
     } catch {
         /* malformed query string */
     }
@@ -227,7 +236,7 @@ function applyUrlOptOut(): void {
 export function initAnalytics(): void {
     if (started || loading) return;
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
-    applyUrlOptOut();
+    readAddressChoice();
     const blocked = captureBlockStatus();
     if (blocked) {
         setAnalyticsStatus(blocked);
