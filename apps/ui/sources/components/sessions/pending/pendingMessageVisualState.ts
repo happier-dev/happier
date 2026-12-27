@@ -844,8 +844,8 @@ type HeldDeliverySession = Pick<Session, 'active' | 'access' | 'archivedAt' | 'm
     | 'ownerMetadataView' | 'pendingActivationAuthorization'> & Readonly<{ metadata: object | null }>;
 
 /**
- * On a Session a person stopped, a held original is delivered by resuming the Session for it (the composer's
- * Resume owner takes the exact original), so "Send now" is not a second way to do the same thing.
+ * On a Session a person stopped, Deliver and resume acts on the exact held input, so the row offers that
+ * action in place of Send now.
  */
 export function sessionDeliversHeldInputByResume(session: HeldDeliverySession | null | undefined): boolean {
     return session != null && session.active !== true && isSessionHeldByPersonStop(session);

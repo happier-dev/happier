@@ -38,7 +38,7 @@ import { standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { PendingResetStartSetResultV1Schema, PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -133,6 +133,7 @@ const pendingWrites: Array<{ home: string; accountId: string | null; method: str
 
 let actionPolicy = createAllowedActionPolicy();
 let pendingProtocolVersion = 3;
+let waitingInputMachine: ReturnType<typeof createPlainSharedMachineRowFixture> | null = null;
 function createAllowedActionPolicy() {
     return normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
         'session.pending.sendNow': ['ui'], 'session.pending.requeue': ['ui'],
@@ -331,6 +332,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         navigation.pushes.length = 0;
         actionPolicy = createAllowedActionPolicy();
         pendingProtocolVersion = 3;
+        waitingInputMachine = null;
         installDisconnectedServerSocketBoundary((socket, serverUrl) => {
             socket.connect = vi.fn(() => { socket.connected = true;
                 for (const listener of socket.listeners('connect')) listener(); return socket; });
@@ -362,8 +364,13 @@ describe('PendingMessagesTranscriptBlock', () => {
                     return Response.json(features);
                 }
                 const targetHome = home?.homes[request.home]?.id;
+                const waitingMachine = request.home === 'a' ? waitingInputMachine : null;
+                if (request.method === 'GET' && request.path === '/v1/machines' && waitingMachine) {
+                    return Response.json([waitingMachine]);
+                }
                 if (request.method === 'POST' && request.path === '/v1/machines/read-batch') {
                     return createMachineReadBatchResponseFixture(request.body, machineId => {
+                        if (waitingMachine?.id === machineId) return waitingMachine;
                         const session = [...servedSessions.values()].find(session => session.serverId === targetHome
                             && session.metadata?.machineId === machineId);
                         return session && request.accountId ? createPlainMachineRowFixture({ id: machineId, accountId: request.accountId }) : null;
@@ -773,8 +780,8 @@ describe('PendingMessagesTranscriptBlock', () => {
                 metadata: writeSessionExplicitStopV1ToMetadata({ path: '/repo' },
                     { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 1 }) };
         }
-        async function renderHeld(resume: (...args: unknown[]) => Promise<boolean>, message: Partial<typeof heldOriginal> & Readonly<{ displayText?: string }> = {},
-            discarded?: Readonly<Record<string, unknown>>) {
+        async function renderHeld(resume: (...args: unknown[]) => Promise<boolean>, message: Partial<PendingMessage> = {},
+            discarded?: Readonly<Record<string, unknown>>, otherPending: readonly PendingMessage[] = []) {
             const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
             function ComposerResumeOwner() {
                 useSessionResumeRequestListener('s1', resume as never, homeA);
@@ -784,7 +791,7 @@ describe('PendingMessagesTranscriptBlock', () => {
                 React.createElement(ComposerResumeOwner),
                 wrapWithSessionTranscriptSource(React.createElement(PendingMessagesTranscriptBlock, { sessionId: 's1',
                     ...(discarded ? { pendingMessages: [], discardedMessages: [{ ...heldOriginal, discardedAt: 1, discardedReason: 'resume_failed' as const, ...discarded }] }
-                        : { pendingMessages: [{ ...heldOriginal, ...message }], discardedMessages: [] }) } as never))));
+                        : { pendingMessages: [{ ...heldOriginal, ...message }, ...otherPending], discardedMessages: [] }) } as never))));
         }
 
         it.each([
@@ -823,48 +830,35 @@ describe('PendingMessagesTranscriptBlock', () => {
             }
         });
 
-        it.each([
-            { who: 'the owner', access: createSessionAccessFixture('owner') },
-            { who: 'a guest with send access', access: createSessionAccessFixture('edit') },
-        ])('offers Deliver and resume to $who and asks the resume owner once for the exact original', async ({ access }) => {
-            sessionValue = personStoppedSession(access);
-            const resume = vi.fn(async () => true);
-            const screen = await renderHeld(resume);
-            await hoverPendingMessageRow(screen, 'pending-held');
-            expect(screen.findByTestId('pendingMessages.sendNow:pending-held')).toBeNull();
-            await screen.pressByTestIdAsync('pendingMessages.deliverAndResume:pending-held');
-            expect(resume).toHaveBeenCalledOnce();
-            expect(resume).toHaveBeenCalledWith(undefined, { heldOriginalLocalId: 'held-original' });
-            expect(pendingWrites).toEqual([]);
-            expect(pendingWrites.filter(request => request.method === 'POST' && request.path.endsWith('/pending'))).toEqual([]);
-            await screen.unmount();
-        });
-
-        it.each([
-            { access: 'owner' as const, unblocks: true }, { access: 'edit' as const, unblocks: true }, { access: 'owner' as const, unblocks: false },
-        ])('delivers a blocked original with one press for $access access: takes the block off, then resumes ($unblocks)', async ({ access, unblocks }) => {
-            sessionValue = personStoppedSession(createSessionAccessFixture(access));
-            pendingResponse = unblocks ? null : () => Response.json({ error: 'action-conflict' }, { status: 409 });
-            const writesBeforeResume: unknown[] = [];
-            const resume = vi.fn(async () => {
-                writesBeforeResume.push(...pendingWrites.map(({ method, path, body }) => ({ method, path, body })));
-                return true;
+        it.each(['server_queued', 'blocked'] as const)('delivers the exact %s original and resumes for its owner', async status => {
+            const machineId = 'waiting-input-machine';
+            const stopped = personStoppedSession(createSessionAccessFixture('owner'));
+            sessionValue = { ...stopped, metadata: { ...stopped.metadata, machineId, host: 'machine', flavor: 'claude' } };
+            waitingInputMachine = createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId: 'machine-owner',
+                machine: createMachineFixture({ id: machineId, active: true, activeAt: Date.now(), access: {
+                    custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+                    role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped',
+                } }),
             });
-            const screen = await renderHeld(resume, { pendingDeliveryStatus: 'blocked' as const,
-                pendingDeliveryBlockedReason: 'encryption_material_unavailable' as const } as never);
+            const resume = vi.fn(async () => true);
+            const screen = await renderHeld(resume, {
+                pendingDeliveryStatus: status,
+                deliveryStatus: 'accepted',
+                pendingOutboxScope: { serverId: homeA, accountId: 'account-a' },
+                rawRecord: { role: 'user', content: { type: 'text', text: heldOriginal.text }, meta: {} },
+                ...(status === 'blocked' ? { pendingDeliveryBlockedReason: 'encryption_material_unavailable' } : {}),
+            }, undefined, [{ ...heldOriginal, id: 'another-pending-row', localId: 'another-original', text: 'Leave queued' }]);
             try {
                 await hoverPendingMessageRow(screen, 'pending-held');
+                expect(screen.findByTestId('pendingMessages.sendNow:pending-held')).toBeNull();
                 await screen.pressByTestIdAsync('pendingMessages.deliverAndResume:pending-held');
-                if (unblocks) {
-                    await vi.waitFor(() => expect(resume).toHaveBeenCalledExactlyOnceWith(undefined, { heldOriginalLocalId: 'held-original' }));
-                    // The person's press starts the Session: the computer is not asked to start it by itself as well.
-                    expect(writesBeforeResume).toEqual([{ method: 'PATCH', path: `${pendingPath('held-original')}/action`,
-                        body: { requestedAction: { v: 1, kind: 'send_now' }, resumeWhenAvailable: false } }]);
-                    expect(modalAlert).not.toHaveBeenCalled();
-                } else {
-                    await vi.waitFor(() => expect(modalAlert).toHaveBeenCalledOnce());
-                    expect(resume).not.toHaveBeenCalled();
-                }
+                await vi.waitFor(() => expect(pendingWrites.map(({ home, accountId, method, path, body }) => ({ home, accountId, method, path, body })),
+                    JSON.stringify({ alerts: modalAlert.mock.calls, requests: home.requests.map(({ home, accountId, method, path }) => ({ home, accountId, method, path })) })).toEqual([{
+                    home: 'a', accountId: 'account-a', method: 'PATCH', path: `${pendingPath('held-original')}/action`,
+                    body: { requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true },
+                }]));
+                expect(modalAlert).not.toHaveBeenCalled();
+                expect(resume).not.toHaveBeenCalled();
             } finally { await screen.unmount(); }
         });
 
@@ -995,14 +989,24 @@ describe('PendingMessagesTranscriptBlock', () => {
             await screen.unmount();
         });
 
-        it('says why when no resume owner can take the request', async () => {
-            sessionValue = personStoppedSession(createSessionAccessFixture('edit'));
-            const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
-            const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
-                sessionId: 's1', pendingMessages: [heldOriginal], discardedMessages: [] }));
+        it('keeps the original blocked when its placement is unavailable', async () => {
+            sessionValue = { ...personStoppedSession(createSessionAccessFixture('owner')), runtimePlacement: null,
+                metadata: writeSessionExplicitStopV1ToMetadata({ path: '/repo', machineId: undefined },
+                    { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 1 }) };
+            const resume = vi.fn(async () => true);
+            const blocked: PendingMessage = { ...heldOriginal, pendingDeliveryStatus: 'blocked',
+                pendingDeliveryBlockedReason: 'encryption_material_unavailable' };
+            const screen = await renderHeld(resume, blocked);
             await hoverPendingMessageRow(screen, 'pending-held');
             await screen.pressByTestIdAsync('pendingMessages.deliverAndResume:pending-held');
-            expect(modalAlert).toHaveBeenCalledOnce();
+            await vi.waitFor(() => expect(modalAlert,
+                JSON.stringify(home.requests.map(({ home, accountId, method, path }) => ({ home, accountId, method, path }))))
+                .toHaveBeenCalledExactlyOnceWith(t('common.error'), t('errors.actionTargetUnavailable')));
+            expect(pendingWrites).toEqual([]);
+            expect(resume).not.toHaveBeenCalled();
+            expect(storage.getState().sessionPending.s1?.messages).toContainEqual(expect.objectContaining({
+                localId: 'held-original', pendingDeliveryStatus: 'blocked',
+            }));
             await screen.unmount();
         });
     });
