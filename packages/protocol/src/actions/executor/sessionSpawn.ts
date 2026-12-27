@@ -11,7 +11,7 @@ import { isApiTokenGrantRestrictedV1 } from '../../auth/apiTokenGrantSchemaV1.js
 import { normalizeId, assignIfDefined } from './inputReading.js';
 import { isAgentCaller } from './callerContext.js';
 import { snapshotSessionRolesAtSpawnV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
-import { SessionCreationDirectoryApprovalV1Schema, type SessionCreationDirectoryApprovalV1 } from '../../sessions/creation/sessionCreationTargetPreparationV1.js';
+import type { SessionCreationDirectoryApprovalV1 } from '../../sessions/creation/sessionCreationTargetPreparationV1.js';
 import {
   resolveInheritedApprovalProfileIdV1,
 } from '../approvalProfiles.js';
@@ -285,11 +285,8 @@ export function buildSessionSpawnNewArgs(
     if (ctx.actionCaller?.kind === 'workflowRun') args.originRunId = ctx.actionCaller.runId;
     if (ctx.defaultSessionId) args.originSessionId = ctx.defaultSessionId;
   }
-  const directoryApproval = SessionCreationDirectoryApprovalV1Schema.safeParse(
-    ctx.sessionCreationDirectoryApproval,
-  );
-  if (directoryApproval.success) {
-    assignIfDefined(args, 'sessionCreationDirectoryApproval', directoryApproval.data);
+  if (ctx.sessionCreationDirectoryApproval) {
+    assignIfDefined(args, 'sessionCreationDirectoryApproval', ctx.sessionCreationDirectoryApproval);
   }
   if (ctx.surface) {
     assignIfDefined(args, 'callerSurface', ctx.surface);

@@ -36,7 +36,7 @@ import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/pr
 import { withSessionNativeSandbox } from '@/session/shared/sessionCreationCorrespondence';
 import type { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
-import { readSessionCreationTargetPreparationResultV1, projectSessionCreationTargetPreparationRpcFailureV1, SessionCreationDirectoryApprovalV1Schema, needsSessionCreationDirectoryApprovalPreflightV1, projectSessionCreationDirectoryApprovalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
+import { readSessionCreationTargetPreparationResultV1, projectSessionCreationTargetPreparationRpcFailureV1, needsSessionCreationDirectoryApprovalPreflightV1, projectSessionCreationDirectoryApprovalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { SessionAuthoringTerminalV1Schema } from '@happier-dev/protocol/sessions/authoring/creationFieldsV1';
 import { projectSessionAuthoringTerminalForSpawn, projectSessionAuthoringWindowsForSpawn } from '@/terminal/runtime/terminalConfig';
 import { normalizeSpawnSessionErrorDetail, SessionCreationTerminalSpawnErrorDetailSchema, SPAWN_SESSION_ERROR_DETAIL_KINDS, isSessionCreationCorrespondenceConflictSpawnErrorDetail, isSessionCreationOrganizationInvalidSpawnErrorDetail } from '@happier-dev/protocol/spawnSession';
@@ -1329,16 +1329,13 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       if (signal?.aborted) {
         return { type: 'error', code: 'cancelled', retryable: true };
       }
-      const directoryApproval = SessionCreationDirectoryApprovalV1Schema.safeParse(
-        sessionCreationDirectoryApproval,
-      );
       if (
         preparedTarget.directoryCreationRequired
         && (
-          !directoryApproval.success
-          || directoryApproval.data.executionTarget.serverId !== executionTarget.serverId
-          || directoryApproval.data.executionTarget.machineId !== executionTarget.machineId
-          || directoryApproval.data.directory !== preparedTarget.directory
+          !sessionCreationDirectoryApproval
+          || sessionCreationDirectoryApproval.executionTarget.serverId !== executionTarget.serverId
+          || sessionCreationDirectoryApproval.executionTarget.machineId !== executionTarget.machineId
+          || sessionCreationDirectoryApproval.directory !== preparedTarget.directory
         )
       ) {
         return { type: 'error', code: 'permission_denied', retryable: false };
