@@ -23,6 +23,7 @@ export const en = {
     needed: ({ count }: { count: number }) => `Inputs · ${count} needed`,
     neededNamed: ({ name }: { name: string }) => `Inputs · ${name} needed`,
     inputNeeded: ({ name }: { name: string }) => `${name} needed`,
+    minimumItems: ({ name, count }: { name: string; count: number }) => `${name} (at least ${count})`,
     addToStart: ({ name }: { name: string }) => `${name} needed to start`,
     required: 'Required to start', preview: 'What it will do', unsaved: 'Includes unsaved edits',
     remove: 'Return to a plain session', search: 'Find a pattern', builtin: 'Built-in', library: 'Your library',

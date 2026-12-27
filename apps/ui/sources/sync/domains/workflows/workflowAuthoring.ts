@@ -502,6 +502,7 @@ export type WorkflowRunInputFieldState = Readonly<{
   /** Blocking means Run stays unavailable until it is repaired. */
   blocking: boolean;
   errorCode: 'missing_required_input' | 'invalid_input' | null;
+  minimumItemsNeeded?: number;
   /** The start fills this Session in when it happens; a chosen one still wins. */
   filledByOriginSession?: true;
   /** A step works somewhere else with this choice, so an existing Session can't be it. */
@@ -543,6 +544,8 @@ export function projectWorkflowRunInputFields(params: Readonly<{
         value,
         blocking: definition.required && !filledByOriginSession,
         errorCode: definition.required && !filledByOriginSession ? 'missing_required_input' : null,
+        ...(definition.required && !filledByOriginSession && definition.minItems !== undefined
+          ? { minimumItemsNeeded: definition.minItems } : {}),
         ...filled,
       };
     }
@@ -553,11 +556,15 @@ export function projectWorkflowRunInputFields(params: Readonly<{
     const matches = matchesValueType
       && !(needsNewAgent && [value].flat().some(choice => normalizeAuthoredExecutableParticipantSelectionV1(choice)?.kind === 'session')) && (!definition.inputType || !('hostType' in definition.inputType)
       || validateInputFieldSchema({ field: workflowInputToFieldHint(definition), value }).status === 'valid');
+    const minimumItemsNeeded = matches && definition.minItems !== undefined
+      && (!Array.isArray(value) || value.length < definition.minItems) ? definition.minItems : undefined;
+    const blocking = !matches || minimumItemsNeeded !== undefined;
     return {
       definition,
       value,
-      blocking: !matches,
-      errorCode: matches ? null : 'invalid_input',
+      blocking,
+      errorCode: blocking ? 'invalid_input' : null,
+      ...(minimumItemsNeeded === undefined ? {} : { minimumItemsNeeded }),
       ...filled,
     };
   });

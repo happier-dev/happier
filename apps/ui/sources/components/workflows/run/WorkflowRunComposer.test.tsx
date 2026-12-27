@@ -70,8 +70,11 @@ vi.mock('react-native-unistyles', async () => {
 });
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key, params) => (key.startsWith('machineRequester.') || key === 'workflows.start.addToStart') && params
-        ? `${key}:${JSON.stringify(params)}` : key });
+    return createTextModuleMock({ translate: (key, params) => {
+        if (key === 'workflows.start.minimumItems' && params) return `${params.name} (at least ${params.count})`;
+        return (key.startsWith('machineRequester.') || key === 'workflows.start.addToStart') && params
+            ? `${key}:${JSON.stringify(params)}` : key;
+    } });
 });
 
 const inputs: readonly WorkflowInputDefinition[] = [
@@ -384,6 +387,23 @@ describe('workflow composer admission', () => {
         expect(screen.findAllByTestId('workflow-run-inputs-synthesizer-picker')).toHaveLength(0);
         expect(screen.findAllByTestId('workflow-run-inputs-synthesis:yes')).toHaveLength(0);
     });
+    it('keeps Fresh opinions from starting until the authored minimum is met', async () => {
+        const { definition } = resolveBuiltinWorkflowDefinitionV1('fresh-opinions')!;
+        const first = { kind: 'session', session: { serverId: appliedHome.serverId, sessionId: 'first' } };
+        const second = { kind: 'session', session: { serverId: appliedHome.serverId, sessionId: 'second' } };
+        async function renderParticipants(participants: typeof first[]) {
+            return renderScreen(<WorkflowRunComposer definition={definition} inputs={definition.inputs}
+                serverId={appliedHome.serverId} values={{ question: 'What should we do?', participants }}
+                onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);
+        }
+        const incomplete = await renderParticipants([first]);
+        expect(incomplete.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
+        expect(incomplete.getTextContent()).toContain('workflows.start.addToStart:{"name":"Participants (at least 2)"}');
+        await incomplete.unmount();
+        const ready = await renderParticipants([first, second]);
+        expect(ready.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
+    });
+
     it('reads a built-in\'s inputs in its own words wherever the form opens, without each caller passing them', async () => {
         const screen = await renderScreen(<WorkflowRunComposer inputs={resolveBuiltinWorkflowDefinitionV1('plan-with-a-panel')!.definition.inputs}
             values={{}} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);

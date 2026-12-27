@@ -24,6 +24,7 @@ import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogPr
 import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { isWorkflowOperationErrorCode, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { t } from '@/text';
+import { formatWorkflowFieldLabel } from './workflowValuePresentation';
 import { resolveRequesterAccountMaterialCauseCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
@@ -472,6 +473,16 @@ function resolveWorkflowProblemCopy(
         const copy = readWorkflowOperationProblemCopyV1(failure.errorCode, failure.details);
         if (copy.key !== WORKFLOW_OPERATION_PROBLEM_COPY_V1[failure.errorCode].key) {
             return present(code, { ...workflowProblemShape(failure.errorCode), messageKey: copy.key, repair: 'none' });
+        }
+    }
+    if (failure?.errorCode === 'invalid_input') {
+        for (const issue of failure.details?.issues ?? []) {
+            if (issue.code !== 'invalid_input' && issue.code !== 'missing_reference') continue;
+            const name = typeof issue.path === 'string' ? /^\/inputs\/([^/]+)$/.exec(issue.path)?.[1] : undefined;
+            if (name === undefined) continue;
+            const field = formatWorkflowFieldLabel(name.replace(/~1/g, '/').replace(/~0/g, '~'));
+            return { ...present(code, { ...workflowProblemShape('invalid_input'), repair: 'none' }),
+                message: t(issue.code === 'missing_reference' ? 'workflows.issue.fieldMissing' : 'workflows.issue.fieldInvalid', { field }) };
         }
     }
     const exactTurn = formatExactTurnAutomationError(error);

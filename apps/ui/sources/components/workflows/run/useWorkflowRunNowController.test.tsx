@@ -58,7 +58,8 @@ vi.mock('@/utils/web/radixCjs', async () =>
 );
 vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-  return createTextModuleMock({ translate: (key: string) => key });
+  return createTextModuleMock({ translate: (key, params) =>
+    key === 'workflows.issue.fieldInvalid' ? `${key}:${params?.field}` : key });
 });
 
 const homes = createHomeGovernanceHarness();
@@ -1112,6 +1113,19 @@ describe('useWorkflowRunNowController', () => {
       await hook.getCurrent().runNow({ runId: RUN_ID, source });
     });
     expect(startInput(2).runId).toBe(RUN_ID);
+  });
+
+  it('names the input in a typed Start refusal', async () => {
+    const { workflowInputErrorV1 } = await import('@happier-dev/protocol/workflows/workflowStartPreparationV1');
+    const error = workflowInputErrorV1('participants', 'invalid_input');
+    executeMock.mockResolvedValue({ ok: false, errorCode: error.code, error: error.message, details: error.details });
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+    await act(async () => {
+      await hook.getCurrent().runNow({ source, refusal: 'inline', project: { machineId: 'machine-1', directory: '/repo' } });
+    });
+    expect(executeMock).toHaveBeenCalledOnce();
+    expect(hook.getCurrent().refusal).toMatchObject({ code: 'invalid_input', message: 'workflows.issue.fieldInvalid:Participants' });
   });
 
   it('names the selected project Machine in a refused Start', async () => {

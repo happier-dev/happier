@@ -23,6 +23,20 @@ describe('workflow run raw input drafts', () => {
         expect(fields[0].blocking).toBe(true);
         expect(buildWorkflowRunStartInputs(fields)).toBeUndefined();
     });
+    it('keeps an optional authored participant list optional and checks its minimum when supplied', () => {
+        const input = { name: 'reviewers', valueType: 'json', required: false, multiple: true,
+            minItems: 3, inputType: { hostType: 'agentParticipant' } } as const;
+        const pick = (sessionId: string) => ({ kind: 'session', session: { serverId: 'home', sessionId } });
+        const first = pick('first');
+        const second = pick('second');
+        const third = pick('third');
+        const read = (reviewers?: typeof first | typeof first[]) =>
+            projectWorkflowRunInputFields({ inputs: [input], values: { reviewers } })[0];
+        expect(read()).toMatchObject({ blocking: false });
+        expect(read(first)).toMatchObject({ blocking: true, minimumItemsNeeded: 3 });
+        expect(read([first, second])).toMatchObject({ blocking: true, minimumItemsNeeded: 3 });
+        expect(read([first, second, third])).toMatchObject({ blocking: false });
+    });
     it('rejects non-JSON numbers even when JSON.parse accepts their overflow', () => {
         const fields = projectWorkflowRunInputFields({
             inputs: [{ name: 'config', valueType: 'json', required: true }],

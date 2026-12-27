@@ -659,7 +659,9 @@ export function WorkflowRunComposer(
     ...(retained === null && props.startNeedsFolder === true ? [t('newSession.wizardSection.folder')] : []),
     ...(teamTitle === null ? [] : [teamTitle]),
   ];
-  const missingInput = blocked?.errorCode === 'missing_required_input' ? resolveWorkflowInputTitle(blocked.definition) : null;
+  const missingInput = blocked?.minimumItemsNeeded !== undefined
+    ? t('workflows.start.minimumItems', { name: resolveWorkflowInputTitle(blocked.definition), count: blocked.minimumItemsNeeded })
+    : blocked?.errorCode === 'missing_required_input' ? resolveWorkflowInputTitle(blocked.definition) : null;
   const neededToStart = missingInput !== null ? joinList([missingInput, ...placeTitles]) : null;
   const earlierReason =
     !acceptedRepeat && roleDraft.status !== 'ready'
