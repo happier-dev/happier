@@ -548,8 +548,8 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
       costDelta: { mine: estimateSkillCostV1(opened.content.skillMd), theirs: next.cost } };
   }
   function candidatePreview(opened: Awaited<ReturnType<typeof read>>, candidate: NonNullable<SkillLibraryActionInputByIdV1['skills.updates.diff']['candidate']>) {
-    validateFiles(candidate.baseFiles, nowMs());
-    // An absent release skill is reviewable; actual skill writes still require a valid SKILL.md.
+    // The Skill can be absent from either release. Actual writes still require a valid SKILL.md.
+    if (candidate.baseFiles.length) validateFiles(candidate.baseFiles, nowMs());
     if (candidate.files.length) validateFiles(candidate.files, nowMs());
     return diffPreview(opened, { files: candidate.files, cost: estimateSkillCostV1(candidate.files.length ? skillMarkdown(candidate.files) : ''), provenance: opened.lock.provenance }, candidate.baseFiles);
   }

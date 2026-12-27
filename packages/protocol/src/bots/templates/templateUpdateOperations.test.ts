@@ -504,6 +504,49 @@ describe('template update composition', () => {
     expect(f.docs.get(skillId)).toEqual(before);
     expect(f.state().instance.skillIds.guide).toBeUndefined();
   });
+  it('reviews a restored upstream skill against the recipient copy kept at removal', async () => {
+    const f = await fixture();
+    const skill = (instructions: string) => ({
+      key: 'guide', title: 'Guide', bundleSchemaId: 'skills.skill_md_v1' as const,
+      entries: [skillFileFromBytesV1('SKILL.md', new TextEncoder().encode(
+        `---\nname: guide\ndescription: Review\n---\n${instructions}\n`))],
+    });
+    const original = skill('Original checklist');
+    const skillId = await f.seedSkill('guide', { name: 'guide', files: original.entries });
+    f.accepted({ ...base, content: { ...base.content, startsAs: { ...base.content.startsAs, skills: [original] } } });
+    const removal = await f.diff();
+    expect(removal.skills[0]).toMatchObject({ key: 'guide', skillId, status: 'removed' });
+    expect(await f.apply(removal, { skills: { guide: { choice: 'keep' } } }))
+      .toMatchObject({ ok: true, result: { acceptedVersion: '1.1.0' } });
+    expect(f.state().instance.skillIds.guide).toBe(skillId);
+    expect(readSessionCapabilityOverrideV1(readSessionCapabilitySelectionFromMetadataV1(f.metadata()), 'skill', skillId)).toBe('on');
+
+    const restored = skill('Restored checklist');
+    f.release({ ...upstream, version: '1.2.0', content: { ...upstream.content, startsAs: {
+      ...upstream.content.startsAs, skills: [restored],
+      role: { ...upstream.content.startsAs.role, instructions: roleInstructionsFromTextV1('author\ntwo\nnew three\nAdded review step\n') },
+    } } });
+    const review = await f.diff();
+    expect(review.skills[0]).toMatchObject({
+      key: 'guide', skillId, status: 'existing', canTake: true,
+      files: [{ path: 'SKILL.md', base: null, changed: true }],
+    });
+    expect(await f.apply(review, { skills: { guide: {
+      choice: 'take', expectedRevision: review.skills[0].revision, choices: { 'SKILL.md': 'theirs' },
+    } } })).toMatchObject({
+      ok: true, result: { acceptedVersion: '1.2.0', applied: expect.arrayContaining(['role', 'skill:guide']) },
+    });
+    expect(f.state().instance.skillIds.guide).toBe(skillId);
+    expect(f.docs.size).toBe(2);
+    expect(f.role()).toMatchObject({
+      instructions: roleInstructionsFromTextV1('mine\ntwo\nnew three\nAdded review step\n'),
+    });
+    const stored = await f.executor.execute('skills.updates.diff', {
+      skillId, candidate: { baseFiles: restored.entries, files: restored.entries },
+    }, f.context);
+    expect(stored).toMatchObject({ ok: true, result: { files: [{ path: 'SKILL.md', changed: false }] } });
+  });
+
   it('refuses unavailable skill choices before changing any bound content', async () => {
     const f = await fixture();
     const entries = [skillFileFromBytesV1('SKILL.md', new TextEncoder().encode('---\nname: guide\ndescription: Review\n---\nGuide\n'))];
