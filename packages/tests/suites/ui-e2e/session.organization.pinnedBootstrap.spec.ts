@@ -2,6 +2,7 @@ import { test, expect, type Page, type Response } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
+import { upsertPlainAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { createTestAuthMtls } from '../../src/testkit/auth';
 import { registerMachineIdentity } from '../../src/testkit/machineIdentity';
 import { repoRootDir } from '../../src/testkit/paths';
@@ -192,6 +193,12 @@ test.describe('ui e2e: session organization pinned bootstrap', () => {
       fingerprint: IDENTITY_HEADERS.fingerprint,
     });
     token = auth.token;
+    // These sessions are inactive, and those are grouped by date unless the person chooses projects.
+    await upsertPlainAccountSettingsV2({
+      baseUrl: server.baseUrl,
+      token,
+      settings: { sessionListInactiveGroupingV1: 'project' },
+    });
     await registerMachineIdentity({
       baseUrl: server.baseUrl,
       token,
