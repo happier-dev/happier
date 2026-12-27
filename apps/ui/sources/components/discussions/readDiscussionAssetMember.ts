@@ -12,6 +12,7 @@ import { readLoadedInstalledAssetPacks } from '@/components/store/catalog/storeA
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureServerCredentialAccountScopeLifetime, readCurrentServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
@@ -116,21 +117,13 @@ export async function readDiscussionAssetMembers(scope: ServerAccountScope, refe
     const cancellation = mergeAbortSignals([signal, retired.signal]);
     const options = { scope: lifetime, signal: cancellation.signal };
     try {
-        const publishedPackIds = new Set(references.map(reference => reference.packId)
-            .filter(packId => !ArtifactCreateIdV1Schema.safeParse(packId).success));
-        const installed = readLoadedInstalledAssetPacks(lifetime, publishedPackIds);
+        let installed: ReturnType<typeof readLoadedInstalledAssetPacks> | undefined;
         return await Promise.all(references.map(async reference => {
             try {
                 if (ArtifactCreateIdV1Schema.safeParse(reference.packId).success) {
                     const pack = await privatePacks.run(JSON.stringify([reference.packId, reference.version]),
                         shared => readPrivatePack(scope, reference.packId, reference.version, shared), options);
                     return readRegistryAssetMemberBytesV1(pack, reference);
-                }
-                // An installed copy is part of this Account's inventory and remains readable without the listing.
-                for (const entry of installed) {
-                    if (entry.publishedPackId !== reference.packId) continue;
-                    const member = readRegistryAssetMemberBytesV1(entry.pack, reference);
-                    if (member) return member;
                 }
                 const key = JSON.stringify([reference.packId, reference.version, reference.assetId]);
                 return await publicMembers.run(key, shared => readPublicMember(scope, reference,
@@ -140,7 +133,17 @@ export async function readDiscussionAssetMembers(scope: ServerAccountScope, refe
                         const http = createUiRegistryHttpV1((input, init) => runtimeFetch(input, { ...init, redirect: 'error' }), catalogSignal);
                         const result = await http.getJson(url);
                         return result.ok ? { catalog: parseHappierCatalogV1(result.value), fetchedAt: result.fetchedAt } : null;
-                    }, { scope: lifetime, signal: shared }), shared), options);
+                    }, { scope: lifetime, signal: shared }), shared), options).catch(error => {
+                    // A publication answer always wins. The Account's copy is only an offline fallback.
+                    if (cancellation.signal.aborted || !readServerUnreachableFetchCode(error)) return null;
+                    installed ??= readLoadedInstalledAssetPacks(lifetime, new Set(references.map(item => item.packId)));
+                    for (const entry of installed) {
+                        if (entry.publishedPackId !== reference.packId) continue;
+                        const member = readRegistryAssetMemberBytesV1(entry.pack, reference);
+                        if (member) return member;
+                    }
+                    return null;
+                });
             } catch {
                 // The authored label stays readable when this exact member cannot be opened.
                 return null;

@@ -195,6 +195,38 @@ describe('public share guest review client', () => {
         expect(await reviews.list()).toEqual({ ok: false, failure: 'network_error' });
     });
 
+    it('keeps the posted sticker label when a guest reopens the review after a purge', async () => {
+        const review = encryptedReview();
+        const c = encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, parts: [{
+            t: 'expression',
+            attachment: {
+                v: 1, instanceId: 'sticker', attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1, key: 'wave',
+                value: { kind: 'pack_asset', packId: 'sunset', assetId: 'wave', version: '1', label: 'wave' },
+                presentation: { label: 'wave', typeLabel: 'Sticker' },
+            },
+        }], publicReview: { name: 'Owner' } }, reviewKey));
+        let purged = false;
+        const fetch = vi.fn<BrowserFetch>(async target => {
+            if (new URL(String(target)).pathname.endsWith('/assets/sunset/versions/1/wave')) {
+                return purged ? new Response(null, { status: 404 })
+                    : new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), { headers: { 'content-type': 'image/png' } });
+            }
+            return json({ ...review, comments: [{ id: 'reply', author: 'owner', mine: false,
+                createdAt: 1, content: { t: 'encrypted', c } }], nextBeforeSeq: null });
+        });
+        const reviewClient = client(review, fetch);
+        const reopen = async () => {
+            const result = await reviewClient.list();
+            if (!result.ok) throw new Error(result.failure);
+            const sticker = result.value.comments[0]?.opened?.parts[0];
+            if (!sticker || typeof sticker === 'string') throw new Error('Expected a published sticker');
+            return { fallback: sticker.fallback, image: await sticker.readImage(new AbortController().signal) };
+        };
+        expect(await reopen()).toEqual({ fallback: ':wave:', image: 'data:image/png;base64,iVBORw==' });
+        purged = true;
+        expect(await reopen()).toEqual({ fallback: ':wave:', image: null });
+    });
+
     it('cannot comment on an encrypted link whose review key does not open with this fragment', async () => {
         const fetch = vi.fn<BrowserFetch>();
         const reviews = createPublicShareReviewClient({ origin: 'https://share.example.test', lookupId: 'lookup', guestSecret,

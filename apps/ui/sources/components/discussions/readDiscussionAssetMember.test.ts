@@ -83,7 +83,7 @@ it.each(['private', 'public'] as const)('shares the exact %s pack read across se
     expect(exactReads()).toBe(2);
 });
 
-it('renders an installed exact public sticker without a Home read, scoped to the Account with the copy', async () => {
+it('obeys the publication on reopen and uses an exact installed copy only when unreachable', async () => {
     const accountId = 'installed-pack-reader';
     const otherAccountId = 'without-installed-pack';
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
@@ -121,18 +121,34 @@ it('renders an installed exact public sticker without a Home read, scoped to the
     const { APP_HAPPIER_COMMUNITY_SOURCE } = await import('@/registries/appRegistrySources');
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
     const publicReads: string[] = [];
+    let publication: 'available' | 'purged' | 'offline' = 'available';
     setRuntimeFetch((input, init) => {
         const url = new URL(String(input));
         if (url.origin !== new URL(APP_HAPPIER_COMMUNITY_SOURCE.url).origin) return homes.fetch(input, init);
         publicReads.push(url.pathname);
-        return Promise.resolve(new Response(null, { status: 404 }));
+        if (publication === 'offline') return Promise.reject(new TypeError('Failed to fetch'));
+        if (publication === 'purged' || url.pathname !== publicMemberPath) {
+            return Promise.resolve(new Response(null, { status: 404 }));
+        }
+        return Promise.resolve(new Response(Uint8Array.from(Buffer.from(pngPrefix, 'base64')), {
+            headers: { 'content-type': 'image/png' },
+        }));
     });
     const sticker = { kind: 'pack_asset' as const, packId, assetId: 'shared', version: '1', label: 'Shared' };
-    const [opened, wrongVersion] = await readDiscussionAssetMembers(scope, [sticker, { ...sticker, version: '2' }]);
-    const [other] = await readDiscussionAssetMembers({ serverId: homes.homes.other!.id, accountId: otherAccountId }, [sticker]);
-    expect(Buffer.from(opened?.bytes ?? []).toString('base64')).toBe(pngPrefix);
-    expect([wrongVersion, other]).toEqual([null, null]);
-    expect(publicReads).toEqual([publicMemberPath.replace('/versions/1/', '/versions/2/'), publicMemberPath]);
+    const otherScope = { serverId: homes.homes.other!.id, accountId: otherAccountId };
+    const exactMember = { mediaType: 'image/png', bytes: Uint8Array.from(Buffer.from(pngPrefix, 'base64')) };
+    await expect(readDiscussionAssetMembers(scope, [sticker, sticker])).resolves.toEqual([exactMember, exactMember]);
+    await expect(readDiscussionAssetMembers(otherScope, [sticker])).resolves.toEqual([exactMember]);
+    publication = 'offline';
+    await expect(readDiscussionAssetMembers(scope, [sticker, { ...sticker, version: '2' }])).resolves.toEqual([exactMember, null]);
+    await expect(readDiscussionAssetMembers(otherScope, [sticker])).resolves.toEqual([null]);
+    publication = 'purged';
+    await expect(readDiscussionAssetMembers(scope, [sticker])).resolves.toEqual([null]);
+    await expect(readDiscussionAssetMembers(otherScope, [sticker])).resolves.toEqual([null]);
+    expect(publicReads).toEqual([
+        publicMemberPath, publicMemberPath, publicMemberPath, publicMemberPath.replace('/versions/1/', '/versions/2/'),
+        publicMemberPath, publicMemberPath, publicMemberPath,
+    ]);
 });
 
 // Design saves pack bodies inline. The exact read already opened that body at the

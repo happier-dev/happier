@@ -35,7 +35,8 @@ type ListingProjection = Readonly<{ includeCreatorProfile?: boolean; includeList
 
 function availability(listing: { status: string; restrictionReason: string | null } | null, allowRetained = false): Unavailable | null {
     if (listing?.status === 'restricted') return { status: 'restricted', reason: listing.restrictionReason ?? '' };
-    if (listing?.status === liveListing.status || allowRetained && listing?.status === 'erased') return null;
+    if (listing?.status === liveListing.status) return null;
+    if (allowRetained && (listing?.status === 'erased' || listing?.status === 'withdrawn' && listing.restrictionReason === null)) return null;
     return notFound;
 }
 

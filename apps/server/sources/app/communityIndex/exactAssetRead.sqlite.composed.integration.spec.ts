@@ -349,9 +349,22 @@ describe('exact pack assets through the server API', () => {
             expect((await db.communityIndexReport.findUniqueOrThrow({ where: { id: remainingReport.json().id } })).status).toBe('open');
             const withdrawn = await app.inject({ method: 'DELETE', url: `${listings}/${sibling.slug}/withdraw`, headers });
             expect(withdrawn.statusCode, withdrawn.body).toBe(200);
-            for (const refused of [storeAsset(sibling.slug, sibling.version, 'other'), messageAsset(sibling.slug, sibling.version, 'other')]) {
-                expectUnavailable(await app.inject({ url: refused, headers: validators }));
-            }
+            expectUnavailable(await app.inject({ url: storeAsset(sibling.slug, sibling.version, 'other'), headers: validators }));
+            const retained = await app.inject(messageAsset(sibling.slug, sibling.version, 'other'));
+            expect(retained.statusCode, retained.body).toBe(200);
+            expect(retained.rawPayload.equals(wave)).toBe(true);
+            const purgedAfterWithdrawal = await app.inject({ method: 'POST',
+                url: `${COMMUNITY_INDEX_HTTP_PATH_V1}/operator/listings/${sibling.slug}/purge`, headers,
+                payload: { reason: 'legal removal of the withdrawn publication' } });
+            expect(purgedAfterWithdrawal.statusCode, purgedAfterWithdrawal.body).toBe(200);
+            expectUnavailable(await app.inject(messageAsset(sibling.slug, sibling.version, 'other')));
+            expectUnavailable(await app.inject(messageAsset(pinned.slug, pinned.version, 'wave')));
+            const restrictedAgain = await app.inject({ method: 'POST', url: `${moderation}/restrict`, headers,
+                payload: { reason: 'safety review for version 2' } });
+            expect(restrictedAgain.statusCode, restrictedAgain.body).toBe(200);
+            const withdrawnWhileRestricted = await app.inject({ method: 'DELETE', url: `${listings}/${pinned.slug}/withdraw`, headers });
+            expect(withdrawnWhileRestricted.statusCode, withdrawnWhileRestricted.body).toBe(200);
+            expectUnavailable(await app.inject(messageAsset(pinned.slug, next.version, 'only-in-v2')));
         }, { authentication: 'real' });
     });
 
