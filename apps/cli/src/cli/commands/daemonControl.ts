@@ -1,11 +1,12 @@
 import { printDaemonHelp, shouldPrintDaemonHelp } from './daemonHelp';
 import type { RestartSessionRunnerResultV1 } from '@happier-dev/protocol';
-import type { DaemonRunningInspection, DaemonSessionRunnerRestartMode, RestartAllDaemonSessionRunnersResult } from '@/daemon/controlClient';
+import type { DaemonRunningInspection, RestartAllDaemonSessionRunnersResult } from '@/daemon/controlClient';
 import type { RestartDaemonAndWaitFailure } from '@/daemon/restartDaemonAndWait';
 
 import type { CommandContext } from '@/cli/commandRegistry';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { createStepPrinter, errorFrame, kv, neutral, ok, sectionTitle, warn } from '@happier-dev/cli-common/output';
+import { argvBeforeOptionTerminator, hasFlagValue, readFlagValueUnlessFlagToken } from './shared/argvFlags';
 
 const forcedDaemonStopMessage = 'Daemon did not respond and was force-stopped';
 const pendingMachineControlMessage = 'This computer isn’t connected for Sessions yet. Its Home hasn’t confirmed Session controls are ready.';
@@ -29,29 +30,6 @@ async function exitIfDaemonStartupOwnerUnverified(status: 'starting' | 'running'
 
 function flattenDaemonMessage(title: string, lines: readonly string[]): string {
   return [title, ...lines].join(' ').trim();
-}
-
-type DaemonSessionIdOption =
-  | Readonly<{ kind: 'absent' }>
-  | Readonly<{ kind: 'present'; sessionId: string }>
-  | Readonly<{ kind: 'invalid'; message: string }>;
-
-function parseDaemonSessionIdOption(args: readonly string[]): DaemonSessionIdOption {
-  const index = args.indexOf('--session-id');
-  if (index < 0) return { kind: 'absent' };
-  const value = args[index + 1];
-  if (typeof value !== 'string' || !value.trim() || value.trim().startsWith('-')) {
-    return {
-      kind: 'invalid',
-      message: 'Session id is required after --session-id.',
-    };
-  }
-  return { kind: 'present', sessionId: value.trim() };
-}
-
-function parseDaemonSessionRunnerRestartMode(args: readonly string[]): DaemonSessionRunnerRestartMode {
-  if (args.includes('--force-current-cli')) return 'force_current_cli';
-  return 'if_stale';
 }
 
 function printRestartAllSessionRunnersText(result: RestartAllDaemonSessionRunnersResult): void {
@@ -94,7 +72,8 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     return;
   }
 
-  if (shouldPrintDaemonHelp(args)) {
+  const optionArgs = argvBeforeOptionTerminator(args);
+  if (shouldPrintDaemonHelp(optionArgs)) {
     printDaemonHelp();
     return;
   }
@@ -547,11 +526,12 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
   }
 
   if (daemonSubcommand === 'restart-session-runners') {
-    const jsonRequested = args.includes('--json');
-    const onUpdateIndex = args.indexOf('--on-update');
-    if (onUpdateIndex >= 0) {
-      const value = args[onUpdateIndex + 1]?.trim().toLowerCase();
-      const conflict = ['--session-id', '--dry-run', '--force-current-cli'].find(flag => args.includes(flag));
+    const jsonRequested = optionArgs.includes('--json');
+    const hasSessionId = hasFlagValue(optionArgs, '--session-id');
+    if (hasFlagValue(optionArgs, '--on-update')) {
+      const value = readFlagValueUnlessFlagToken(optionArgs, '--on-update')?.toLowerCase();
+      const conflict = hasSessionId ? '--session-id'
+        : ['--dry-run', '--force-current-cli'].find(flag => optionArgs.includes(flag));
       let failure: { error: string; message: string } | null = null;
       if (value !== 'on' && value !== 'off') {
         failure = { error: 'invalid_on_update_value', message: '`--on-update` requires `on` or `off`.' };
@@ -574,22 +554,15 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       else console.log(ok(`Automatic session runner restart after updates: ${value}${value === 'on' ? ' (takes effect the next time the daemon starts)' : ''}`));
       process.exit(0);
     }
-    const dryRun = args.includes('--dry-run');
-    const mode = parseDaemonSessionRunnerRestartMode(args);
-    const sessionIdOption = parseDaemonSessionIdOption(args);
-    if (sessionIdOption.kind === 'invalid') {
-      if (jsonRequested) {
-        await printDaemonJson({
-          ok: false,
-          error: 'session_id_required',
-          message: sessionIdOption.message,
-        });
-      } else {
-        console.error(errorFrame('Missing session id', [sessionIdOption.message]));
-      }
+    const dryRun = optionArgs.includes('--dry-run');
+    const mode = optionArgs.includes('--force-current-cli') ? 'force_current_cli' : 'if_stale';
+    const sessionId = readFlagValueUnlessFlagToken(optionArgs, '--session-id');
+    if (hasSessionId && sessionId === null) {
+      const message = 'Session id is required after --session-id.';
+      if (jsonRequested) await printDaemonJson({ ok: false, error: 'session_id_required', message });
+      else console.error(errorFrame('Missing session id', [message]));
       process.exit(1);
     }
-    const sessionId = sessionIdOption.kind === 'present' ? sessionIdOption.sessionId : null;
 
     const failureMessage = 'Failed to restart session runners';
     let succeeded: boolean;
