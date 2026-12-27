@@ -1,13 +1,15 @@
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 
 import { readActiveRetainedSessionListReferenceCorpus } from '@/components/sessions/shell/sessionListPaneRetention';
+import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
 import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import {
     fetchSessionListQueryPageForHome,
     isSessionListQueryHomeOnline,
     resolveOrdinarySessionListHomeOwner,
 } from '@/sync/domains/session/listing/sessionListQueryRuntime';
-import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { SessionListPageSource } from '@/sync/engine/sessions/sessionHttpCompat';
 import {
     advanceOrdinarySessionListFrontier,
     EMPTY_ORDINARY_SESSION_LIST_FRONTIER,
@@ -50,12 +52,21 @@ async function readWholeSessionList(serverId: string, signal: AbortSignal) {
     let frontier = EMPTY_ORDINARY_SESSION_LIST_FRONTIER;
     let continuation: OrdinarySessionListContinuation | null = null;
     try {
+        const supportsQuery = await isRuntimeFeatureEnabled({
+            featureId: 'sessions.filteredListing', scope: { scopeKind: 'spawn', serverId }, signal,
+        });
+        const source: SessionListPageSource = supportsQuery
+            ? { kind: 'query', allowV1Fallback: false, body: {
+                v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible', attention: 'any',
+                audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, includeAttention: false,
+            } }
+            : { kind: 'ordinary', path: '/v2/sessions', allowV1Fallback: true };
         do {
             const page = await fetchSessionListQueryPageForHome(serverId, {
                 membership: 'rowOnly',
                 // A spoken reference is resolved by title, so every row of the corpus must be named.
                 hydration: 'required',
-                source: { kind: 'ordinary', path: '/v2/sessions', allowV1Fallback: true },
+                source,
                 limit: SESSION_LIST_PAGE_MAX_LIMIT,
                 ...(continuation?.kind === 'ordinary' ? { cursor: continuation.cursor } : {}),
                 ...(continuation?.kind === 'attention' ? { attentionCursor: continuation.cursor } : {}),
@@ -130,13 +141,17 @@ export async function acquireAdmittedSessionReferenceCorpusOptions(
         .filter((list) => list.read);
     if (lists.length === 0) return paneCorpus;
 
+    const addresses = new Map<string, SessionAddress>();
+    for (const list of lists) {
+        for (const address of list.addresses) addresses.set(sessionAddressKey(address), address);
+    }
+    for (const address of paneCorpus?.addresses ?? []) {
+        const key = sessionAddressKey(address);
+        if (!addresses.has(key)) addresses.set(key, address);
+    }
     return {
         knownServerIds: serverIds,
         coverage: lists.length === serverIds.length && lists.every((list) => list.complete) ? 'complete' : 'incomplete',
-        addresses: [
-            ...lists.flatMap((list) => list.addresses),
-            // A Home that could not be read keeps what the pane already shows of it.
-            ...(paneCorpus?.addresses ?? []).filter((address) => !lists.some((list) => list.serverId === address.serverId)),
-        ],
+        addresses: [...addresses.values()],
     };
 }

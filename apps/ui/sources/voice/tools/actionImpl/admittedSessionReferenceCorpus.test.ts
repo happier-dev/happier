@@ -1,5 +1,9 @@
 import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import 'fake-indexeddb/auto';
+import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
+import { encodeV2SessionListCursorV2 } from '@happier-dev/protocol/sessions/listing/cursor';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -12,6 +16,7 @@ vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
 await loadSyncSingletonForTests();
+const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { storage } = await import('@/sync/domains/state/storage');
 const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
 const { isSessionListQueryHomeOnline, resolveOrdinarySessionListHomeOwner } = await import('@/sync/domains/session/listing/sessionListQueryRuntime');
@@ -146,6 +151,41 @@ describe('acquireAdmittedSessionReferenceCorpusOptions', () => {
         expect(storage.getState().sessionListRowsByServerId[b]?.['s-beta']).toBeDefined();
         expect(storage.getState().ordinarySessionListMembershipByServerId).toEqual(ordinaryMembershipBefore);
     });
+    it.each([false, true])('searches Team-only Sessions on a query-enabled Home (same-title personal Session: %s)', async (collision) => {
+        const { a } = await arrangeHomes(false);
+        const title = 'Release notes';
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, filteredListing: { enabled: true } } } });
+        for (const path of ['/v1/features', '/v1/features/authenticated']) home.answer(a, path, { body: features });
+        await getServerFeaturesSnapshot({ serverId: a, force: true });
+        const personal = collision ? [{ id: 'outside-team', title }] : [];
+        answerPages(a, [personal]);
+        const pageCursor = encodeV2SessionListCursorV2({ sessionId: 'earlier-session', meaningfulActivityAt: 2 });
+        home.answer(a, '/v2/sessions/query', { select: input => {
+            const query = SessionListQueryV1Schema.parse(input);
+            const rows = query.cursor ? [{ id: 'team-only', title }]
+                : [{ id: 'earlier-session', title: 'Planning' }, ...personal];
+            return { body: createSessionListSourceFixture({
+                sessions: (query.scope === 'all_accessible' ? rows : personal).map(({ id, title }) => ({
+                    ...createPlainSessionCurrentProjectionRecordFixture({ id, active: true, activeAt: 2,
+                        metadata: { path: '/repo', host: 'test', summary: { text: title, updatedAt: 1 } } }),
+                    viewer: createSessionViewerFixture(),
+                })),
+                hasNext: !query.cursor, nextCursor: query.cursor ? null : pageCursor,
+                attentionNextCursor: null, attentionHasNext: false,
+            }) };
+        } });
+
+        const baseline = home.requests.length;
+        const result = await resolveReference({ sessionTitle: title });
+        const requestPaths = home.requests.slice(baseline).map(request => request.path.split('?')[0]);
+        expect(result).toEqual(collision ? { kind: 'ambiguous', candidates: ['outside-team', 'team-only'].map(sessionId =>
+            expect.objectContaining({ serverId: a, sessionId, title })) }
+            : { kind: 'unique', address: { serverId: a, sessionId: 'team-only' } });
+        expect(requestPaths.filter(path => path === '/v2/sessions/query' || path === '/v2/sessions')).toEqual([
+            '/v2/sessions/query', '/v2/sessions/query',
+        ]);
+    });
+
     it.each([
         ['an id', { sessionId: 's-2' }, 's-2'],
         ['a name on page two', { sessionTitle: 'Release notes' }, 's-2'],
