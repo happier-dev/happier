@@ -58,7 +58,7 @@ vi.mock('@/components/settings/externalSessions/ExternalSessionsSettingsView', a
 }));
 
 vi.mock('@/sync/domains/machines/administration/useTargetSelection', () => ({
-    useMachineAdministrationTargetSelection: () => {
+    useMachineAdministrationTargetSelection: (_key: string, options: { initialTarget?: typeof administrationTargetState.selectedTarget }) => {
         const candidates = [
             {
                 target: { serverIdentityId: 'srv_saved', machineId: 'machine-shared' },
@@ -77,12 +77,15 @@ vi.mock('@/sync/domains/machines/administration/useTargetSelection', () => ({
                 observedAt: 1,
             },
         ];
-        const { selectedTarget } = administrationTargetState;
+        const selectedTarget = options.initialTarget ?? administrationTargetState.selectedTarget;
         const machine = candidates.find(({ target }) => target.serverIdentityId === selectedTarget?.serverIdentityId
             && target.machineId === selectedTarget.machineId);
         return {
             selectedTarget,
-            state: selectedTarget && machine ? { kind: 'online', target: selectedTarget, machine } : { kind: 'unselected' },
+            initialTarget: options.initialTarget ?? undefined,
+            state: !selectedTarget || !machine ? { kind: 'unselected' }
+                : machine.availability === 'online' ? { kind: 'online', target: selectedTarget, machine }
+                : { kind: 'offline', target: selectedTarget, snapshot: machine },
             candidates,
             pickerRows: [],
             selectTarget: selectTargetSpy,
@@ -214,19 +217,11 @@ describe('External Sessions settings route feature gate', () => {
             React.createElement(ExternalSessionsSettingsRoute),
         );
 
-        expect(selectTargetSpy).toHaveBeenCalledWith({
-            serverIdentityId: 'srv_requested',
-            machineId: 'machine-shared',
-        });
-        expect(settingsViewRenderSpy).not.toHaveBeenCalled();
-
-        administrationTargetState.selectedTarget = {
-            serverIdentityId: 'srv_requested',
-            machineId: 'machine-shared',
-        };
-        await screen.update(React.createElement(ExternalSessionsSettingsRoute, { key: 'admitted' }));
-
+        expect(selectTargetSpy).not.toHaveBeenCalled();
         expect(screen.tree.findByType('ExternalSessionsSettingsView' as never).props)
-            .toMatchObject({ integrationInventoryEnabled: true });
+            .toMatchObject({
+                integrationInventoryEnabled: true,
+                administrationTargetSelection: { selectedTarget: { serverIdentityId: 'srv_requested', machineId: 'machine-shared' } },
+            });
     });
 });

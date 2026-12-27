@@ -39,6 +39,7 @@ import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { t } from '@/text';
+import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 
 import { buildLocalModelRows, type LocalModelRow } from './buildLocalModelRows';
 import { useDeviceLocalModelCatalogState } from './useDeviceLocalModelCatalogState';
@@ -121,14 +122,19 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
     const activeCatalog = usingDevice ? deviceCatalog : daemonCatalog;
     const hasTarget = usingDevice || target !== null;
     const targetOnline = usingDevice || online;
+    const destinationTarget = target?.target ?? selection.selectedTarget;
+    const destinationMachineLabel = useServerScopedMachineLabel(
+        usingDevice ? null : destinationTarget?.serverIdentityId,
+        usingDevice ? null : destinationTarget?.machineId,
+    );
     const destination = React.useMemo(() => {
         if (usingDevice) return t('localModels.thisDevice');
         const labels = resolveMachineAdministrationTargetLabel({
-            target: target?.target ?? selection.selectedTarget,
+            target: destinationTarget,
             candidates: selection.candidates,
         });
-        return labels ? joinHappierFacts(labels.machine, labels.server) : null;
-    }, [selection.candidates, selection.selectedTarget, target?.target, usingDevice]);
+        return labels ? joinHappierFacts(destinationMachineLabel ?? labels.machine, labels.server) : null;
+    }, [selection.candidates, destinationTarget, destinationMachineLabel, usingDevice]);
     const confirmation = React.useCallback((model: LocalModelRow) => {
         if (destination === null) return undefined;
         return {

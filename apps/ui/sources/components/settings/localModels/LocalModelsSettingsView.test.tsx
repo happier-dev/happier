@@ -85,22 +85,24 @@ function reply(models: readonly DaemonVoiceInferenceModelStatus[], install?: Pro
     };
 }
 
-async function restore(machineB: Readonly<{ online: boolean }> = { online: true }, voiceEnabled = true) {
+async function restore(machineB: Readonly<{ online: boolean }> = { online: true }, voiceEnabled = true, duplicateNames = false) {
+    const metadata = (machineId: string) => machineId === 'machine-b' || duplicateNames
+        ? createMachineMetadataFixture({ displayName: 'Rendering Studio', host: machineId })
+        : createMachineMetadataFixture();
     const scope = await account.restore({
         serverIdentityId,
         settings: { experiments: true, featureToggles: { 'voice.daemonInference': voiceEnabled },
             voice: { executionMachine: { mode: 'fixed', machineId: 'machine-a' } } },
         machines: [
-            createMachineFixture({ id: 'machine-a', activeAt: Date.now() }),
+            createMachineFixture({ id: 'machine-a', activeAt: Date.now(), metadata: metadata('machine-a') }),
             createMachineFixture({ id: 'machine-b', active: machineB.online, activeAt: machineB.online ? Date.now() : 1,
-                metadata: createMachineMetadataFixture({ displayName: 'Rendering Studio' }) }),
+                metadata: metadata('machine-b') }),
         ],
         features: createRootLayoutFeaturesResponse({ features: { voice: { enabled: voiceEnabled } } }),
     });
     for (const machineId of ['machine-a', 'machine-b']) {
         const machine = createPlainMachineRowFixture({ id: machineId, accountId: scope.accountId,
-            ...(machineId === 'machine-b' ? { machine: createMachineFixture({ id: machineId,
-                metadata: createMachineMetadataFixture({ displayName: 'Rendering Studio' }) }) } : {}),
+            machine: createMachineFixture({ id: machineId, metadata: metadata(machineId) }),
         });
         account.home.answer(scope.serverId, `/v1/machines/${machineId}`, { body: { machine } });
     }
@@ -236,9 +238,9 @@ describe('LocalModelsSettingsView', () => {
         expect(catalogReads().map(request => request.method)).toEqual(['machine-b:daemon.inference.models.status']);
     });
 
-    it('confirms the model footprint and leaves the exact Machine untouched if removal is cancelled', async () => {
-        const { serverId } = await restore();
-        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+    it.each(['machine-a', 'machine-b'])('confirms the model footprint and disambiguates %s', async (machineId) => {
+        const { serverId } = await restore({ online: true }, true, true);
+        await account.selectMachine(serverId, machineId, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
         const packId = BIREFNET_LITE_MODEL_PACK_ID;
         const pack = getModelPackCatalogEntry(packId)!;
         if (!('manifest' in pack)) throw new Error('Expected the pinned model manifest');
@@ -254,14 +256,24 @@ describe('LocalModelsSettingsView', () => {
             }
             return answerInventory(request, context);
         };
+        const picker = await renderScreen(<LocalModelsSettingsView />, { wrapper: ModalProvider });
+        await settle();
+        await picker.pressByTestIdAsync('local-models-target.chip');
+        await act(async () => { reportPopoverContentLayout(picker.tree, { width: 320, height: 400 }); });
+        const optionId = `local-models-target.picker-option:${machineId}`;
+        await vi.waitFor(() => expect(picker.findHostByTestId(optionId)).not.toBeNull());
+        const pickerLabel = `Rendering Studio · ${machineId}`;
+        expect(picker.findHostByTestId(optionId)?.findAll(node => node.props.children === pickerLabel).length).toBeGreaterThan(0);
+        await picker.unmount();
         const screen = await renderScreen(<LocalModelsSettingsView />, { wrapper: ModalProvider });
         await settle();
         const reviewRemoval = async () => {
             await screen.pressByTestIdAsync(`local-model-${packId}-more`);
+            await vi.waitFor(() => expect(screen.findHostByTestId('remove')).not.toBeNull());
             await screen.pressByTestIdAsync('remove');
             await settle();
-            expect(screen.findHostByTestId('web-modal-cancel')).not.toBeNull();
-            expect(dialogText(screen.tree)).toContain('Rendering Studio');
+            await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-cancel')).not.toBeNull());
+            expect(dialogText(screen.tree)).toContain(pickerLabel);
             expect(dialogText(screen.tree)).toContain(formatHappierDataBytes(manifestBytes, { kind: 'storage' }));
         };
         await reviewRemoval();
@@ -270,7 +282,7 @@ describe('LocalModelsSettingsView', () => {
         expect(removals).toEqual([]);
         await reviewRemoval();
         await screen.pressByTestIdAsync('web-modal-confirm');
-        await vi.waitFor(() => expect(removals).toEqual(['machine-b:daemon.inference.models.remove']));
+        await vi.waitFor(() => expect(removals).toEqual([`${machineId}:daemon.inference.models.remove`]));
     });
 
     it.each(['transformers_onnx', null] as const)('removes a retained public pack with runtime kind %s from the chosen Machine', async kind => {

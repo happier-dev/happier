@@ -8,7 +8,9 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 
 import { renderSettingsView as renderSettingsScreen } from '@/dev/testkit/harness/settingsViewHarness';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createDeferred, createModalModuleMock, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -23,6 +25,8 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 
 const modalMock = createModalModuleMock();
+const routeParams = vi.hoisted(() => ({ value: {} as Record<string, string> }));
+vi.mock('expo-router', () => createExpoRouterMock({ params: () => routeParams.value }).module);
 const virtualizedBoundary = vi.hoisted(() => ({
     props: null as Record<string, any> | null,
     mountLimit: Number.POSITIVE_INFINITY,
@@ -283,7 +287,8 @@ async function renderSettingsView(element: React.ReactElement, loadedSessions?: 
     const settings = { ...effectBoundary.accountSettings, externalSessionsSettingsV1: effectBoundary.settings,
         ...(effectBoundary.contextSelections ? { contextSelectionsV1: effectBoundary.contextSelections } : {}) };
     await account.restore({ accountId: 'account-1', serverIdentityId: 'srv_external_settings',
-        machines: effectBoundary.machines, settings });
+        machines: effectBoundary.machines, settings,
+        features: createRootLayoutFeaturesResponse({ features: { sessions: { direct: { enabled: true } } } }), });
     installSettingsBoundary('account-1', settings);
     if (loadedSessions) {
         const { storage } = await import('@/sync/domains/state/storage');
@@ -369,6 +374,7 @@ describe('ExternalSessionsSettingsView passive shell', () => {
                 pluginProjectionV2: createFollowCapabilityProjection(),
             },
         };
+        routeParams.value = {};
         administrationTargetState.machineId = 'machine-1';
         administrationTargetState.peerHome = false;
         peerServerId = null;
@@ -703,6 +709,39 @@ describe('ExternalSessionsSettingsView passive shell', () => {
             'settings-external-sessions-integration-machine-1\u0000com.example.external-agent\u0000assistant\u0000installation:installation-2',
         )).toBeTruthy());
         await screen.unmount();
+    });
+
+    it('opens the routed Machine and keeps the next picker choice while the URL stays open', async () => {
+        effectBoundary.sessions = [];
+        effectBoundary.machines = [
+            createMachineFixture({ id: 'machine-1', activeAt: Date.now(),
+                metadata: createMachineMetadataFixture({ displayName: 'Route Studio' }) }),
+            createMachineFixture({ id: 'machine-2', activeAt: Date.now(),
+                metadata: createMachineMetadataFixture({ displayName: 'Saved Studio' }) }),
+        ];
+        administrationTargetState.machineId = 'machine-2';
+        routeParams.value = { serverIdentityId: 'srv_external_settings', machineId: 'machine-1' };
+        const { WorkspaceRouteBody } = await import('@/app/(app)/settings/external-sessions');
+        const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
+        const { readMachineAdministrationTargetPreferenceFromDevice } = await import('@/sync/domains/state/machineAdministrationUiState');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const screen = await renderSettingsView(<WorkspaceRouteBody />);
+        const preference = () => readMachineAdministrationTargetPreferenceFromDevice(
+            storage.getState().settingsScope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.externalSessions,
+        )?.machineId;
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Route Studio'));
+        expect(preference()).toBe('machine-2');
+        const { reportPopoverContentLayout, withPopoverWebGlobals } = await import('@/dev/testkit');
+        await withPopoverWebGlobals(async () => {
+            await screen.pressByTestIdAsync('settings-external-sessions-target.chip');
+            await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+            const option = 'settings-external-sessions-target.picker-option:machine-2';
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(option)).not.toBeNull());
+            await screen.pressByTestIdAsync(option);
+        });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Saved Studio'));
+        expect(preference()).toBe('machine-2');
+        expect(routeParams.value.machineId).toBe('machine-1');
     });
 
     it('uses the exact Administration target rather than the legacy context machine for integration RPCs', async () => {
