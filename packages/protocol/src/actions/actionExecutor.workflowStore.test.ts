@@ -355,7 +355,15 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
 
   stored.delete(invocation.workflowRef);
   expect(await executor.execute(ids.version, { definitionId: bundleId, latestVersion: '2' }, context))
-    .toMatchObject({ ok: false, errorCode: expect.any(String) });
+    .toMatchObject({ ok: true, result: { comparison: { members: [] } } });
+  bundlePublication = publication('2', v2, 1800100000000);
+  const missingLocal = await executor.execute(ids.version, { definitionId: bundleId, latestVersion: '2' }, context);
+  expect(missingLocal).toMatchObject({ ok: true, result: { comparison: { members: [{ key: memberKey,
+    current: { title: 'Release checklist', definition: v2 },
+  }] } } });
+  if (!missingLocal.ok) throw new Error('bundle_compare_failed');
+  expect(WorkflowActionOutputSchemasV1[ids.version].parse(missingLocal.result).comparison?.members[0])
+    .not.toHaveProperty('local');
 });
 
 
@@ -771,4 +779,7 @@ it('stops replace_unedited on the first edited member without opening later sibl
   releaseRegistry!();
   const compared = await comparePromise;
   expect(compared).toMatchObject({ ok: false, errorCode: 'listing_unavailable', error: 'Pinned Registry version is gone.' });
+  registryFailure = undefined;
+  expect(await executor.execute(ids.version, { definitionId: rootId, latestVersion: '1' }, context))
+    .toMatchObject({ ok: false, errorCode: 'content_unavailable' });
 });

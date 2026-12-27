@@ -20955,7 +20955,9 @@ record the accepted member content. Prompt and child Workflow keys survive
 reference ordering changes across publications. A child's accepted
 content includes its name. The closed `workflow.store.version` comparison
 can include Prompt differences, so App and host builds using that comparison
-need matching Protocol sources. The public bundle format and released 0.2
+need matching Protocol sources. A published child that was deleted locally
+appears only in the newer version. Other child read failures
+still stop the comparison. The public bundle format and released 0.2
 contracts keep their shapes.
 
 ## Registries on http addresses (unreleased 0.3)

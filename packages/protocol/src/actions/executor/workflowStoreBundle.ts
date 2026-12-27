@@ -1,6 +1,7 @@
 import { parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowDefinitionGetResultV1 } from '../../workflows/actionsV1.js';
+import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import type { WorkflowStorePorts } from './workflowStoreActions.js';
 
 /**
@@ -61,7 +62,14 @@ export async function* readWorkflowBundleMembers(input: Readonly<{
     });
     frontier = [];
     for (const read of pending) {
-      const member = await read;
+      const member = await read.catch((error: unknown) => {
+        const failure = readActionFailureEnvelope(error);
+        const details = failure?.details;
+        if (failure?.errorCode === 'not_found' || (failure?.errorCode === 'content_unavailable'
+          && details && typeof details === 'object' && 'reason' in details && details.reason === 'not_found')) return null;
+        throw error;
+      });
+      if (!member) continue;
       yield member;
       frontier.push(member.definition);
     }

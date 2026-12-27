@@ -1906,7 +1906,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         ]);
     });
 
-    it.each(['unedited', 'keep', 'replace', 'cancel'] as const)('compares a Store Workflow with the pinned upstream version and chooses %s', async (choice) => {
+    it.each(['unedited', 'keep', 'replace', 'cancel', 'deleted-child'] as const)('compares a Store Workflow with the pinned upstream version and chooses %s', async (choice) => {
         const { freezeRegistryWorkflowV1, hashRegistryCopyContentV1 } = await import('@happier-dev/protocol/registries');
         const v1Definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
             kind: 'wait', id: 'review', document: { text: 'Review version one', references: [], attachments: [] },
@@ -1919,10 +1919,22 @@ describe('WorkflowEditorHostScreen composition', () => {
         }] });
         const catalogUrl = 'https://workflow-mcp.test/v1/community-index/catalog.json';
         const source = { sourceId: deriveMarketplaceSourceId(catalogUrl), itemId: 'weekly-review', version: '1' };
-        const publication = freezeRegistryWorkflowV1({ version: '2', definition: v2Definition });
+        const memberId = 'c0d9392b-44fe-4fdc-bc35-023c8ba34989';
+        const memberKey = '1c1777a5-05f0-49d5-ad88-a7d8fbb350ed';
+        const deletedId = '9a4537d2-8a83-4c44-8da8-89cbb8fb4c53';
+        const withChild = (definition: typeof v2Definition, workflowRef: string) => ({
+            ...definition, blocks: [...definition.blocks, { kind: 'workflow' as const, id: 'checklist', name: 'Checklist', workflowRef }],
+        });
+        const publication = freezeRegistryWorkflowV1(choice === 'deleted-child'
+            ? { version: '2', definition: withChild(v2Definition, memberId), members: [{
+                key: memberKey, sourceRef: memberId, title: 'Release checklist', definition: v2Definition,
+            }] }
+            : { version: '2', definition: v2Definition });
         if (!publication) throw new Error('Expected a valid Store Workflow fixture');
         const registryPaths: string[] = [];
-        const boundary = await serveMountedDraftActionHome(choice === 'unedited' ? v1Definition : localDefinition, true, undefined, undefined, 'plain', [], [], undefined,
+        const storedDefinition = choice === 'unedited' ? v1Definition
+            : choice === 'deleted-child' ? withChild(localDefinition, deletedId) : localDefinition;
+        const boundary = await serveMountedDraftActionHome(storedDefinition, true, undefined, undefined, 'plain', [], [], undefined,
             undefined, undefined, { source: { id: source.sourceId, title: 'Store', url: catalogUrl, format: 'happier-catalog',
                 kinds: ['workflow'], enabled: true, addedAt: 1 }, handleRequest: serveWeeklyReviewListing(source, publication, registryPaths) });
         boundary.artifact.header = encodePlainArtifactStoredContent(WorkflowDefinitionArtifactHeaderV1Schema.parse({
@@ -1949,6 +1961,11 @@ describe('WorkflowEditorHostScreen composition', () => {
         ]);
         expect(screen.findHostByTestId('workflow-editor-store-update-comparison-keep') !== null).toBe(choice !== 'unedited');
         expect(screen.findHostByTestId('workflow-editor-store-update-comparison-update')).not.toBeNull();
+        if (choice === 'deleted-child') {
+            expect(screen.getTextContent()).toContain('Release checklist');
+            expect(screen.getTextContent()).toContain(t('workflows.page.saveStatus.compareOnlyNewer'));
+            return;
+        }
         if (choice === 'unedited') {
             await screen.pressByTestIdAsync('workflow-editor-store-update-comparison-update');
             await vi.waitFor(() => expect(boundary.updates).toHaveLength(1));
