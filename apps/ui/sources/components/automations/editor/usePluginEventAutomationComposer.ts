@@ -317,6 +317,7 @@ const selectAutomationWatcherMachineFacts: MachineInventoryFactsSelector = (mach
     readMachineInventoryRowReadiness(machine),
     availability,
     machine.availability?.kind ?? null,
+    machine.isShared === true,
 ];
 
 export function usePluginEventAutomationComposer(params: Readonly<{
@@ -353,6 +354,12 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const initialEventRef = params.initialEventRef ?? initialSetupSeed?.eventRef
         ?? (movingSavedSource ? initialEditSeed?.eventRef : null) ?? null;
     const [selectedEvent, setSelectedEvent] = React.useState<DaemonContributionRegistryProjectionAutomationEligibleEventV1 | null>(null);
+    const setupEventRef = selectedEvent?.event.identity ?? initialEventRef;
+    const serviceCheckSubject = React.useMemo(() => setupEventRef && initialSetupSeed
+        && arePluginContributionIdentitiesEqual(setupEventRef, HEALTH_CHECK_EVENT_REFS_V1.status)
+        && arePluginContributionIdentitiesEqual(initialSetupSeed.eventRef, setupEventRef)
+        ? MachineServiceHealthCheckSubjectV1Schema.safeParse(initialSetupSeed.setupInput?.subject).data
+        : undefined, [initialSetupSeed, setupEventRef]);
     const selectedEventRef = React.useRef(selectedEvent);
     selectedEventRef.current = selectedEvent;
     const watcherPluginId = selectedEvent?.event.identity.pluginId ?? initialEditSeed?.eventRef.pluginId ?? initialEventRef?.pluginId ?? '';
@@ -560,22 +567,28 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const subscribeWatcherFacts = React.useCallback((listener: () => void) => watcherPluginId
         ? subscribeCommittedAppShellPluginUiExecutionOriginCandidates(watcherPluginId, listener) : () => {}, [watcherPluginId]);
     const suppliedWatcherFacts = React.useSyncExternalStore(subscribeWatcherFacts, readWatcherFacts, readWatcherFacts);
-    const executionOriginCandidates = React.useMemo(() => combinePluginMachineExecutionOriginCandidates(buildPluginMachineExecutionOriginCandidates({
-        pluginId: watcherPluginId,
-        materializations: materializationAdmission?.kind === 'available'
-            ? materializationAdmission.materializations
-            : [],
-        machineSnapshots,
+    const executionOriginCandidates = React.useMemo(() => {
+        const candidates = combinePluginMachineExecutionOriginCandidates(buildPluginMachineExecutionOriginCandidates({
+            pluginId: watcherPluginId,
+            materializations: materializationAdmission?.kind === 'available' ? materializationAdmission.materializations : [],
+            machineSnapshots,
+            classifyRelease,
+            machineRejections: suppliedWatcherFacts.machineRejections,
+        }), buildPluginMachineSourceExecutionOriginCandidates({ pluginId: watcherPluginId,
+            sources: suppliedWatcherFacts.sourceCandidates, machineSnapshots }));
+        // A service-scoped check is saved to the person's Account and needs a watcher they own.
+        if (!serviceCheckSubject) return candidates;
+        return candidates.filter(candidate => {
+            const origin = getPluginExecutionOriginCandidateOrigin(candidate);
+            const { machineId } = getPluginMachineExecutionOriginRef(origin);
+            return machineSnapshots.some(snapshot => snapshot.kind === 'resolved' && snapshot.serverIdentityId === origin.serverIdentityId
+                && snapshot.machines.some(machine => machine.id === machineId && !machine.isShared));
+        });
+    }, [
         classifyRelease,
-        machineRejections: suppliedWatcherFacts.machineRejections,
-    }), buildPluginMachineSourceExecutionOriginCandidates({ pluginId: watcherPluginId,
-        sources: suppliedWatcherFacts.sourceCandidates, machineSnapshots })), [
-        classifyRelease,
-        initialEditSeed?.eventRef.pluginId,
-        initialEventRef?.pluginId,
         machineSnapshots,
         materializationAdmission,
-        selectedEvent?.event.identity.pluginId,
+        serviceCheckSubject,
         suppliedWatcherFacts,
         watcherPluginId,
     ]);
@@ -813,25 +826,22 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         const currentSeed = seed && arePluginContributionIdentitiesEqual(seed.eventRef, eventRef) ? seed : undefined;
         const machineId = (candidate: PluginExecutionOriginCandidateV1) =>
             getPluginMachineExecutionOriginRef(getPluginExecutionOriginCandidateOrigin(candidate)).machineId;
-        if (currentSeed && !currentSeed.monitoringMachineId && arePluginContributionIdentitiesEqual(eventRef, HEALTH_CHECK_EVENT_REFS_V1.status)) {
-            const subject = MachineServiceHealthCheckSubjectV1Schema.safeParse(currentSeed.setupInput?.subject);
-            if (subject.success) {
-                const serverId = params.serverId ?? accountLifetime?.scope.serverId;
-                const isOnHome = (identity: string) => Boolean(serverId && areServerProfileIdentifiersEquivalent(identity, serverId));
-                if (suppliedWatcherFacts.establishingTargets.some(target => isOnHome(target.serverIdentityId))) return;
-                const onHome = selectableWatchers.filter(candidate => isOnHome(getPluginExecutionOriginCandidateOrigin(candidate).serverIdentityId));
-                const peers = onHome.filter(candidate => machineId(candidate) !== subject.data.machineId);
-                const candidates = peers.length > 0 ? peers : onHome;
-                if (candidates.length === 1) selectWatcher(candidates[0]!);
-                return;
-            }
+        if (serviceCheckSubject && !currentSeed?.monitoringMachineId) {
+            const serverId = params.serverId ?? accountLifetime?.scope.serverId;
+            const isOnHome = (identity: string) => Boolean(serverId && areServerProfileIdentifiersEquivalent(identity, serverId));
+            if (suppliedWatcherFacts.establishingTargets.some(target => isOnHome(target.serverIdentityId))) return;
+            const onHome = selectableWatchers.filter(candidate => isOnHome(getPluginExecutionOriginCandidateOrigin(candidate).serverIdentityId));
+            const peers = onHome.filter(candidate => machineId(candidate) !== serviceCheckSubject.machineId);
+            const candidates = peers.length > 0 ? peers : onHome;
+            if (candidates.length === 1) selectWatcher(candidates[0]!);
+            return;
         }
         const preferredMachineId = currentSeed?.monitoringMachineId ?? defaultWatcherMachineId;
         if (!preferredMachineId) return;
         const candidates = selectableWatchers.filter(candidate => machineId(candidate) === preferredMachineId);
         if (candidates.length === 1) selectWatcher(candidates[0]!);
     }, [accountLifetime?.scope.serverId, defaultWatcherMachineId, initialEditSeed, initialEventRef, initialSetupSeed,
-        movingSavedSource, params.serverId, selectedEvent, selectedWatcherOrigin, selectWatcher, selectableWatchers,
+        movingSavedSource, params.serverId, selectedEvent, selectedWatcherOrigin, selectWatcher, selectableWatchers, serviceCheckSubject,
         suppliedWatcherFacts.establishingTargets]);
 
     const resolveExecutionOrigin = React.useCallback(() => {

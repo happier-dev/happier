@@ -1317,10 +1317,11 @@ it.each([
 });
 
 it.each([
-    { peers: [], expected: 'service-machine' },
-    { peers: ['observer-one'], expected: 'observer-one' },
-    { peers: ['observer-one', 'observer-two'], expected: null },
-])('chooses a default for a watched-service check only when its placement is unambiguous ($peers)', async ({ peers, expected }) => {
+    { peers: [], shared: false, allowed: ['service-machine'], expected: 'service-machine' },
+    { peers: ['observer-one'], shared: false, allowed: ['service-machine', 'observer-one'], expected: 'observer-one' },
+    { peers: ['observer-one', 'observer-two'], shared: false, allowed: ['service-machine', 'observer-one', 'observer-two'], expected: null },
+    { peers: ['observer-one'], shared: true, allowed: ['observer-one'], expected: 'observer-one' },
+])('offers owned watchers and chooses an unambiguous default for a watched-service check ($peers, shared service Machine: $shared)', async ({ peers, shared, allowed, expected }) => {
     const { PluginEventAutomationEditor, InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
     const { storage } = await import('@/sync/domains/state/storage');
     const { subjectStarterEventSeed } = await import('@/components/workflows/triggers/subjectTriggerStarters');
@@ -1329,6 +1330,7 @@ it.each([
     const { readPluginUiExecutionOriginCandidates } = await import('@/sync/domains/plugins/ui/projectionUnion');
     const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
     const { getPluginMachineExecutionOriginRef } = await import('@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1');
+    const { getPluginExecutionOriginCandidateOrigin } = await import('@/sync/domains/machines/administration/pluginExecutionOrigin');
     const { resolveFreshMachineAdministrationExecutionTarget } = await import('@/sync/domains/machines/administration/executionTarget');
     const serverIdentityId = 'srv_watched_check_default';
     const accountId = 'watched-check-default';
@@ -1359,7 +1361,8 @@ it.each([
     try {
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const activeAt = Date.now();
-        await publishMachineInventoryForTest(lifetime.scope, machines.map(row => ({ ...row.fresh.machineTarget.machine, activeAt })));
+        await publishMachineInventoryForTest(lifetime.scope, machines.map(row => ({ ...row.fresh.machineTarget.machine, activeAt,
+            ...(shared && row.machineId === subject.machineId ? { isShared: true } : {}) })));
         for (const { machineId } of machines) {
             expect(resolveFreshMachineAdministrationExecutionTarget({ serverIdentityId, machineId }), machineId).not.toBeNull();
         }
@@ -1369,7 +1372,9 @@ it.each([
             serverId={connection.serverId} authoringMachineId={null} initialSetupSeed={seed} onComplete={vi.fn()} onCancel={vi.fn()} />);
         await waitForHomeGovernance(() => {
             const model = screen!.findByType(InlinePluginEventEditor).props.model;
-            expect(model.watcherCandidates).toHaveLength(machines.length);
+            expect(model.watcherCandidates.map((candidate: Parameters<typeof getPluginExecutionOriginCandidateOrigin>[0]) =>
+                getPluginMachineExecutionOriginRef(getPluginExecutionOriginCandidateOrigin(candidate)).machineId).sort())
+                .toEqual([...allowed].sort());
             expect(model.selectedWatcherOrigin ? getPluginMachineExecutionOriginRef(model.selectedWatcherOrigin).machineId : null).toBe(expected);
         });
         if (expected === null) expect(screen.findByTestId('automation-event-watcher-picker')).not.toBeNull();
