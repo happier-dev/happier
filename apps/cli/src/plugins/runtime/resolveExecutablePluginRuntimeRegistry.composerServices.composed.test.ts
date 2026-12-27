@@ -1,3 +1,4 @@
+import { buildComposerReferenceMentionPayloadV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -679,9 +680,11 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                 expect(readSessionInputForgeEvidenceV1(retained.meta)).toEqual(forgeEvidence);
             } else expect(readSessionInputForgeEvidenceV1(admission.meta)).toBeNull();
             const structuredInput = HappierStructuredInputV1Schema.parse(selectedOccurrence ? { v: 1, mentions: [{
-                kind: 'happier.composerReference', ref: `composerReference:${encodeURIComponent(selectedOccurrence.candidate.id)}`,
-                composerReference: { pluginId: sourceIdentity.pluginId, localId: 'occurrence' },
-                label: 'Occurrence', token: 'Occurrence',
+                ...buildComposerReferenceMentionPayloadV1({
+                    reference: { pluginId: sourceIdentity.pluginId, localId: 'occurrence' },
+                    candidate: { ...selectedOccurrence.candidate, label: 'Occurrence' },
+                }),
+                token: 'Occurrence',
             }] } : { v: 1, composerAttachments: admission.attachments });
             expect(JSON.stringify(structuredInput)).not.toContain(source.getResult.snapshot.title);
             const preparation = dispatchAccountReads.run(account.reads, () => prepareSessionInputForProviderDispatch({

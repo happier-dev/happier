@@ -1,3 +1,4 @@
+import { buildComposerReferenceMentionPayloadV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { captureDocPassageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -480,9 +481,9 @@ it.each([false, true])('projects Discussion Session participants through compose
 });
 
 it.each([false, true])('admits a human-addressed original into existing Machine Pending without inventing a causal Session or steering a busy turn (reference: %s)', async withReference => {
-  const reference = { kind: 'happier.composerReference', ref: 'composerReference:issue-42', label: 'Issue 42',
-    token: '[Issue 42](happier-ref:composerReference:issue-42)',
-    composerReference: { pluginId: 'acme.issues', localId: 'issues' }, composerReferenceTrigger: '@' };
+  const payload = buildComposerReferenceMentionPayloadV1({ reference: { pluginId: 'acme.issues', localId: 'issues' },
+    candidate: { id: 'issue-42', label: 'Issue 42' }, trigger: '@' });
+  const reference = { ...payload, token: `[Issue 42](happier-ref:${payload.ref})` };
   const entry = { source: { pluginId: 'happier.triage', localId: 'internal' },
     kindId: 'task', collisionScope: 'account:requester', entryId: 'task-42' };
   if (withReference) {

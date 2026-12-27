@@ -11,7 +11,7 @@ describe('composer reference persisted identity', () => {
 
     expect(payload).toEqual({
       kind: 'happier.composerReference',
-      ref: 'composerReference:issue:42',
+      ref: 'composerReferenceQualified:acme.issues/issues:issue:42',
       composerReference: REFERENCE,
       label: 'Issue 42',
     });
@@ -29,9 +29,13 @@ describe('composer reference persisted identity', () => {
       token: '@issue-42',
     })).toBeNull();
     expect(readComposerReferenceMentionV1({
-      kind: 'happier.composerReference',
+      ...payload,
       ref: 'composerReference:issue:42',
-      composerReferenceProvider: REFERENCE,
+      token: '@issue-42',
+    })).toBeNull();
+    expect(readComposerReferenceMentionV1({
+      ...payload,
+      composerReference: { ...REFERENCE, localId: 'other-issues' },
       token: '@issue-42',
     })).toBeNull();
   });

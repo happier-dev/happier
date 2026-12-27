@@ -1,3 +1,4 @@
+import { buildComposerReferenceMentionPayloadV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';
 import { describe, expect, it } from 'vitest';
 
 import { DiscussionMessageContentV1Schema, readDiscussionMentionedParticipantIdsV1, readDiscussionMessageExpressionV1 } from '@happier-dev/protocol/discussions/content';
@@ -58,9 +59,12 @@ describe('discussion composer document', () => {
         expect(buildDiscussionContent('', [], undefined, [attachment]).parts).toEqual([{ t: 'attachment', attachment }]);
     });
     it('retains a selected declared plugin reference through send and read without addressing its Session-shaped label', () => {
-        const payload = { kind: 'happier.composerReference', ref: 'composerReference:issue-42', label: 'Reviewer',
-            composerReference: { pluginId: 'acme.issues', localId: 'issues' }, composerReferenceTrigger: '@' as const };
-        const selected = mention(payload);
+        const payload = buildComposerReferenceMentionPayloadV1({
+            reference: { pluginId: 'acme.issues', localId: 'issues' },
+            candidate: { id: 'issue-42', label: 'Reviewer' },
+            trigger: '@',
+        });
+        const selected = mention({ ...payload, label: 'Reviewer' });
         const reference = { ...payload, token: selected.tokenText };
         const content = buildDiscussionContent(`Review ${selected.tokenText}`, [{ ...selected, ...payload, start: 7, end: 7 + selected.end }]);
         expect(DiscussionMessageContentV1Schema.parse(content)).toEqual({ v: 1, parts: [

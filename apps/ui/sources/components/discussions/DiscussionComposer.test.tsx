@@ -33,6 +33,7 @@ import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/j
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-triage/manifest';
 
+import { buildComposerReferenceMentionPayloadV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 
 import { groupWebDroppedEntries } from '@/components/sessions/attachments/droppedAttachmentSources';
@@ -369,10 +370,13 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
             const reference = { kind: MENTION_KIND_V1.session, ref: buildMentionRefForKindV1(MENTION_KIND_V1.session, 'reviewer-session'),
                 label: 'Reviewer', token: '@Reviewer', start: 0, end: 9 };
             const participantQuestion = createDiscussionParticipantQuestion('reviewer-session');
-            const pluginReference = { kind: 'happier.composerReference', ref: 'composerReference:issue-42', label: 'Issue 42',
-                composerReference: { pluginId: 'acme.issues', localId: 'issues' }, composerReferenceTrigger: '@' as const,
-                token: '[Issue 42](happier-ref:composerReference:issue-42)', start: 0,
-                end: '[Issue 42](happier-ref:composerReference:issue-42)'.length };
+            const payload = buildComposerReferenceMentionPayloadV1({
+                reference: { pluginId: 'acme.issues', localId: 'issues' },
+                candidate: { id: 'issue-42', label: 'Issue 42' },
+                trigger: '@',
+            });
+            const token = formatInlineReferenceTokenV1({ label: 'Issue 42', ref: payload.ref });
+            const pluginReference = { ...payload, token, start: 0, end: token.length };
             const question = kind === 'participant' ? { ...participantQuestion, reference } : {
                 draft: { text: `${pluginReference.token} Check this` }, reference: pluginReference,
                 content: { v: 1, parts: [{ t: 'reference', reference: { kind: pluginReference.kind, ref: pluginReference.ref,

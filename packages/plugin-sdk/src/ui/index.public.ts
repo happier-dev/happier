@@ -1,3 +1,4 @@
+export { buildComposerReferenceMentionPayloadV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';
 export { classifyAccountActorLabelV1 } from './accountDisplay.js';
 export {
     compositeThemeColor,

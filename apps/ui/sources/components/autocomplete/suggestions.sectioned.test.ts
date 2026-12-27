@@ -325,7 +325,7 @@ describe('sectioned composer suggestions (EU-3)', () => {
                 expect.objectContaining({
                     kind: 'composerReference',
                     key: 'composer-reference-["acme.issues","issues","issue-42"]',
-                    text: '[Issue 42](happier-ref:composerReference:issue-42)',
+                    text: '[Issue 42](happier-ref:composerReferenceQualified:acme.issues/issues:issue-42)',
                     structuredInput: expect.objectContaining({ composerReferenceTrigger: '$' }),
                     label: 'Issue 42',
                     group: 'Issue tracker',
@@ -399,7 +399,7 @@ describe('sectioned composer suggestions (EU-3)', () => {
                 {
                     kind: 'composerReference',
                     key: 'composer-reference-["acme.issues","issues","issue-42"]',
-                    text: '[Issue 42](happier-ref:composerReference:issue-42)',
+                    text: '[Issue 42](happier-ref:composerReferenceQualified:acme.issues/issues:issue-42)',
                     label: 'Issue 42',
                     group: 'Issues',
                     icon: expect.objectContaining({
@@ -408,7 +408,7 @@ describe('sectioned composer suggestions (EU-3)', () => {
                     description: 'Current sprint issue · acme.issues/issues',
                     structuredInput: {
                         kind: 'happier.composerReference',
-                        ref: 'composerReference:issue-42',
+                        ref: 'composerReferenceQualified:acme.issues/issues:issue-42',
                         composerReference: { pluginId: 'acme.issues', localId: 'issues' },
                         composerReferenceTrigger: '@',
                         label: 'Issue 42',

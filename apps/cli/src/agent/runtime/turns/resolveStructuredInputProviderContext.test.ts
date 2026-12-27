@@ -1,3 +1,4 @@
+import { sanitizeMentionRefsV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { definePlugin } from '@happier-dev/plugin-sdk';
@@ -821,6 +822,33 @@ describe('resolveStructuredInputProviderContext', () => {
     });
     // workflowInput is an identity-only, inert kind in the dispatch owner.
     expect(prepared.requiredPrompt).not.toContain('further reference(s) omitted');
+  });
+
+  it('dispatches both providers with the same candidate id and deduplicates a repeated pick', async () => {
+    const references = [COMPOSER_REFERENCE, { pluginId: 'other.issues', localId: 'issues' }];
+    const labels = ['Open ticket', 'Closed ticket'];
+    const mentions = references.map((reference, index) => {
+      const label = labels[index]!;
+      const payload = buildComposerReferenceMentionPayloadV1({ reference, candidate: { id: 'issue:42', label } });
+      return { ...payload, token: `[${label}](happier-ref:${payload.ref})` };
+    });
+    const text = [...mentions, mentions[0]!].map(mention => mention.token).join(' ');
+    const prepared = await prepareSessionInputForProviderDispatch({
+      prompt: { text, localId: 'two-providers', structuredInput: envelope({
+        mentions: sanitizeMentionRefsV1([...mentions, mentions[0]]),
+      }) },
+      transformedUserText: text,
+      providerNativeCommand: false,
+      signal: new AbortController().signal,
+      localId: 'two-providers',
+      services: { resolveComposerReference: async ({ reference, candidateId }) => ({
+        id: candidateId, label: `Current ${reference.pluginId}`, context: `Context from ${reference.pluginId}`,
+      }) },
+    });
+    for (const reference of references) {
+      expect(prepared.requiredPrompt.split(`Context from ${reference.pluginId}`)).toHaveLength(2);
+    }
+    expect(prepared.requiredPrompt).toContain('@"Current acme.issues" @"Current other.issues" @"Current acme.issues"');
   });
 
   it('resolves a qualified composer reference only into the ephemeral prompt block', async () => {

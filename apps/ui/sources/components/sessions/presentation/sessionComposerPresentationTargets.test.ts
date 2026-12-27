@@ -1272,9 +1272,9 @@ describe('composer presentation targets', () => {
         if (admission.status !== 'allowed') return;
         expect(applyComposerPresentationTransaction(admission.effect.input as Parameters<typeof applyComposerPresentationTransaction>[0]).status).toBe('applied');
         expect(target.readCurrent()).toMatchObject({ selection: { start: 1, end: 2 }, references: [{
-            kind: 'happier.composerReference', ref: 'composerReference:pr:42', composerReference: { pluginId: 'acme.issues', localId: 'pull-requests' },
+            kind: 'happier.composerReference', ref: 'composerReferenceQualified:acme.issues/pull-requests:pr:42', composerReference: { pluginId: 'acme.issues', localId: 'pull-requests' },
         }] });
-        expect(target.readCurrent().text).toBe('R [PR 42](happier-ref:composerReference:pr:42) iew');
+        expect(target.readCurrent().text).toBe('R [PR 42](happier-ref:composerReferenceQualified:acme.issues/pull-requests:pr:42) iew');
         expect(resolveComposerEntityDrop(item, { ...context, referenceHost: { ...context.referenceHost!, isCurrent: () => false } }).status).toBe('refused');
         expect(resolveComposerEntityDrop(item, { ...context, referenceHost: { ...context.referenceHost!, projection: { ...projection, contributionIntrospection: undefined } } }).status).toBe('refused');
         expect(resolveComposerEntityDrop({ ...item, reference: { actionId: 'session.send', input: { text: 'transport' } } }, context).status).toBe('refused');

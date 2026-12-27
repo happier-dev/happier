@@ -149,7 +149,7 @@ describe('useTriageTierBEvidenceInsertion', () => {
                     kind: 'reference.insert',
                     reference: {
                         kind: 'happier.composerReference',
-                        ref: 'composerReference:event-42',
+                        ref: 'composerReferenceQualified:happier.sentry/sentry-evidence:event-42',
                         token: 'Sentry event 42',
                         start: 12,
                         end: 27,

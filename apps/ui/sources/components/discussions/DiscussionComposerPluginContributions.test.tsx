@@ -439,7 +439,7 @@ describe('Discussion Composer installed-plugin contributions', () => {
             && node.findAll(child => child.props.children === 'Issue 42').length > 0).at(-1);
         if (!candidate) throw new Error('The native picker must offer the declared reference as a pressable row');
         await act(async () => { candidate.props.onPress(); });
-        const token = '[Issue 42](happier-ref:composerReference:issue-42)';
+        const token = '[Issue 42](happier-ref:composerReferenceQualified:acme.discussion/issues:issue-42)';
         await flushHookEffects();
         expect(input().props.value).toBe(`${token} `);
         await act(async () => {
@@ -447,7 +447,7 @@ describe('Discussion Composer installed-plugin contributions', () => {
                 && typeof node.props.onPress === 'function')[0]!.props.onPress();
         });
         expect(onSend).toHaveBeenCalledWith({ v: 1, parts: [{ t: 'reference', reference: {
-            kind: 'happier.composerReference', ref: 'composerReference:issue-42', label: 'Issue 42', token,
+            kind: 'happier.composerReference', ref: 'composerReferenceQualified:acme.discussion/issues:issue-42', label: 'Issue 42', token,
             composerReference: { pluginId: PLUGIN_ID, localId: 'issues' }, composerReferenceTrigger: '@',
         } }, { t: 'text', text: ' ' }] });
         await rendered.update(renderContributions(EMPTY_PLUGIN_UI_PROJECTION, true, composer));

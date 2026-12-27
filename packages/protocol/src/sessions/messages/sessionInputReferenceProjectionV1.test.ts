@@ -3,11 +3,18 @@ import { describe, expect, it } from 'vitest';
 import { renderSessionInputContextPromptV1 } from './sessionInputPromptContextV1.js';
 import { buildMentionRefV1, MENTION_KIND_V1, type MentionRefV1 } from '../../runtime/input/mentionRefV1.js';
 import { formatInlineReferenceTokenV1 } from '../../runtime/input/inlineReferenceTokenV1.js';
+import { buildComposerReferenceMentionPayloadV1 } from '../../runtime/input/composerReferenceProviderV1.js';
 import { projectSessionInputReferencesV1 } from './sessionInputReferenceProjectionV1.js';
 
 function mention(kind: string, scheme: string, opaque: string, label: string): MentionRefV1 {
   const ref = buildMentionRefV1(scheme, opaque);
   return { kind, ref, label, token: formatInlineReferenceTokenV1({ label, ref }) };
+}
+
+function issueMention(trigger?: '@' | '$') {
+  const payload = buildComposerReferenceMentionPayloadV1({ reference: { pluginId: 'acme.issues', localId: 'issues' },
+    candidate: { id: 'issue:42', label: 'Issue 42' }, trigger });
+  return { ...payload, token: formatInlineReferenceTokenV1({ label: 'Issue 42', ref: payload.ref }) };
 }
 
 describe('session input inline reference projection', () => {
@@ -17,8 +24,7 @@ describe('session input inline reference projection', () => {
       .toContain('@"src/a,b.ts"');
   });
   it('keeps the selected contributed trigger and quotes its current label', () => {
-    const selected = { ...mention('happier.composerReference', 'composerReference', 'issue:42', 'Issue 42'),
-      composerReference: { pluginId: 'acme.issues', localId: 'issues' }, composerReferenceTrigger: '$' };
+    const selected = issueMention('$');
     const projected = projectSessionInputReferencesV1({ text: selected.token, references: { mentions: [selected] } });
     expect(projected.text).toBe('$"Issue 42"');
   });
@@ -66,8 +72,7 @@ describe('session input inline reference projection', () => {
       mention(MENTION_KIND_V1.vendorPlugin, 'vendorPlugin', 'market:notes', 'Notes'),
       mention('happier.workflow', 'workflow', 'workflow-1', 'Review'),
       mention('happier.widget', 'widget', 'qualified-widget-1', 'Status'),
-      { ...mention('happier.composerReference', 'composerReference', 'issue:42', 'Issue 42'),
-        composerReference: { pluginId: 'acme.issues', localId: 'issues' } },
+      issueMention(),
     ];
     const attachment = (id: string, label: string) => formatInlineReferenceTokenV1({ label, ref: buildMentionRefV1('attachment', id) });
     const rendered = renderSessionInputContextPromptV1({
