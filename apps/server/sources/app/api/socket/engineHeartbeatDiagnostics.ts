@@ -1,4 +1,7 @@
+import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import type { Server, Socket } from 'socket.io';
+
+import { SERVER_CONFIG_REGISTRY } from '@/config/serverConfigRegistry';
 
 export interface EngineHeartbeatDiagnostic {
     event: 'engine_connected' | 'namespace_connected' | 'upgrading' | 'upgrade' | 'ping_created' | 'ping_flushed' | 'pong_received' | 'transport_drained' | 'closed';
@@ -21,7 +24,7 @@ export function registerEngineHeartbeatDiagnostics(
 ): void {
     // Temporary incident observation, explicitly off by default. Do not enable
     // engine:* debug instead: that upstream logger includes application packets.
-    if (env.HAPPIER_SOCKET_HEARTBEAT_DIAGNOSTICS !== '1') return;
+    if (!readServerConfig(env, SERVER_CONFIG_REGISTRY.HAPPIER_SOCKET_HEARTBEAT_DIAGNOSTICS)) return;
 
     type RecordEvent = (event: EngineHeartbeatDiagnostic['event'], details?: Pick<EngineHeartbeatDiagnostic, 'socketId' | 'purpose' | 'closeReason'>) => void;
     const connections = new WeakMap<Socket['conn'], RecordEvent>();

@@ -72,8 +72,8 @@ export type ServerConfigEntryInput = Readonly<{
     normalizeEnumValue?: (raw: string) => string | null;
     /** Domain-owned string admission/canonicalization, shared by env reads and Home writes. Never projected. */
     normalizeStringValue?: (raw: string) => string | null;
-    /** Historical env flags enabled by any nonempty value, including `false`; Off serializes as empty. */
-    booleanEnvEncoding?: 'presence';
+    /** Legacy boolean encodings: any nonempty value, or exactly `1`. */
+    booleanEnvEncoding?: 'presence' | 'one';
     description: string;
     docs?: string;
     /** Constraint class of a read-only key; required for (and only for) `bootstrap` entries. */
@@ -125,7 +125,7 @@ export function assertServerConfigEntry(key: string, entry: ServerConfigEntryInp
     if (entry.normalizeEnumValue && entry.type !== 'enum') fail(key, 'enum normalization applies only to enum entries');
     if (entry.normalizeStringValue && entry.type !== 'string') fail(key, 'string normalization applies only to string entries');
     if (entry.booleanEnvEncoding && (entry.type !== 'boolean' || entry.default !== false)) {
-        fail(key, 'presence encoding requires a boolean entry with default false');
+        fail(key, 'boolean env encoding requires a boolean entry with default false');
     }
     if (entry.bounds?.values && entry.type !== 'enum' && entry.type !== 'list') {
         fail(key, 'bounds.values applies only to enum and list entries');
