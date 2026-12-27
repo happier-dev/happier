@@ -46,6 +46,8 @@ import { randomUUID } from 'node:crypto';
 import { createActionExecutor, RPC_METHODS } from '@happier-dev/protocol';
 import * as cryptoRandom from '@/platform/cryptoRandom';
 import { parseTokenPayload } from '@/utils/auth/parseToken';
+import type { Encryption } from '@/sync/encryption/encryption';
+import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
@@ -203,15 +205,16 @@ async function homeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
                 || body.includes(JSON.stringify(Array.from(sourceRoot))));
         }
     }
-    return new Response([204, 205, 304].includes(result.statusCode) ? null : result.body,
-        { status: result.statusCode, headers: { 'Content-Type': 'application/json' } });
+    const contentType = result.headers['content-type'];
+    return new Response([204, 205, 304].includes(result.statusCode) ? null : new Uint8Array(result.rawPayload),
+        { status: result.statusCode, headers: typeof contentType === 'string' ? { 'Content-Type': contentType } : undefined });
 }
 
 async function withCurrentAccount(run: (fixture: Readonly<{
     scope: { serverId: string; accountId: string };
     credentials: AuthCredentials;
     request: ReturnType<typeof createServerFetchAtEndpoint>;
-}>) => Promise<void>, signIn: 'recovery' | 'rotated' | 'data-key' | 'linked-device' | 'plain-created' = 'recovery',
+}>) => Promise<void>, signIn: 'recovery' | 'unenrolled-recovery' | 'rotated' | 'data-key' | 'linked-device' | 'plain-created' = 'recovery',
     beforeRotation?: (fixture: CurrentAccount) => Promise<void | { email: string; password: string }>,
     secret = nacl.randomBytes(32)) {
     browser.activate();
@@ -243,7 +246,7 @@ async function withCurrentAccount(run: (fixture: Readonly<{
     const requestFor = (credentials: AuthCredentials) => createServerFetchAtEndpoint({ endpointUrl: homeUrl, serverId: account.serverId, credentials });
     try {
         storage.setState({ isDataReady: true });
-        if (signIn !== 'plain-created') {
+        if (signIn !== 'plain-created' && signIn !== 'unenrolled-recovery') {
             expect(await enrollCreatedAccountPq({ endpointUrl: homeUrl, canonicalServerUrl: homeUrl,
                 serverId: account.serverId, serverIdentityId: homeId }, token)).toBe(true);
         }
@@ -293,7 +296,10 @@ async function withCurrentAccount(run: (fixture: Readonly<{
             await run({ scope: { serverId: account.serverId, accountId }, credentials, request });
             return;
         }
-        expect(currentness).toMatchObject({ mode: 'e2ee', signedXWingRecipient: expect.any(Object), accountScopedWriteV2At: expect.any(Number) });
+        expect(currentness.mode).toBe('e2ee');
+        if (signIn !== 'unenrolled-recovery') {
+            expect(currentness).toMatchObject({ signedXWingRecipient: expect.any(Object), accountScopedWriteV2At: expect.any(Number) });
+        }
         if (signIn === 'rotated') expect(currentness.rotatedContentKeyFingerprint).toEqual(expect.any(String));
         await run({ scope: { serverId: account.serverId, accountId }, credentials, request });
     } finally {
@@ -1020,7 +1026,7 @@ it('sends a sign-in without the Account key to the restore step before it asks a
     }, 'linked-device');
 });
 
-async function createLayoutOneSession({ credentials, request }: CurrentAccount, name: string, useDataKey?: (key: Uint8Array) => void) {
+async function createLayoutOneSession({ credentials, request }: CurrentAccount, name: string, useDataKey?: (key: Uint8Array) => void, sharedWith?: string[]) {
     if (!isLegacyAuthCredentials(credentials)) throw new Error('Session birth requires the fixture Recovery Key');
     const secret = decodeBase64(credentials.secret, 'base64url');
     const recoveryLocator = credentials.recoveryLocator ? decodeBase64(credentials.recoveryLocator, 'base64url') : undefined;
@@ -1042,7 +1048,9 @@ async function createLayoutOneSession({ credentials, request }: CurrentAccount, 
     try {
         const fields = buildSessionMetadataEnvelopeCreateFields({
             credentials: writerCredentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee', writePolicy,
-            metadata: { name, path: `/workspace/${name}` }, agentState: null, encryptionKey: key.dataKey, encryptionVariant: 'dataKey',
+            metadata: { name, path: `/workspace/${name}`, ...(sharedWith ? {
+                summary: { text: name, updatedAt: 0 }, teamShareStatementV1: { v: 1, teamIds: [], accountIds: sharedWith },
+            } : {}) }, agentState: null, encryptionKey: key.dataKey, encryptionVariant: 'dataKey',
         });
         const response = await request('/v1/sessions', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1062,6 +1070,155 @@ async function createLayoutOneSession({ credentials, request }: CurrentAccount, 
         secret.fill(0);
     }
 }
+
+it('delivers waiting shares when their owner reconnects after two recovery key replacements', async () => {
+    const { createArtifactAccessApi } = await import('@/sync/api/artifacts/apiArtifacts');
+    const { createArtifactWithHeaderViaApi, fetchArtifactWithBodyFromApi } = await import('@/sync/engine/artifacts/syncArtifacts');
+    const { recordItemShare } = await import('@/sync/ops/teams/shareRecordTransport');
+    const { openSessionKeyBoundSharedMetadata } = await import('@/sync/encryption/readTransferableSessionDataKey');
+    const { settleInitialHomeReadsForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    let reader!: CurrentAccount;
+    await withCurrentAccount(async fixture => { reader = fixture; }, 'unenrolled-recovery');
+    const recipientAccountId = reader.scope.accountId;
+    const subject = { kind: 'account', accountId: recipientAccountId } as const;
+
+    async function withRestoredAccount(fixture: CurrentAccount, run: () => Promise<void>) {
+        const account = await restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId,
+            accountId: fixture.scope.accountId, credentials: fixture.credentials, request: homeFetch,
+            configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness });
+        try { await run(); } finally { await account.dispose(); }
+    }
+
+    async function withEncryption<T>(fixture: CurrentAccount, run: (context: LazyActionAccountContext, encryption: Encryption) => Promise<T>) {
+        const context = await captureLazyActionAccountContext(fixture.scope.serverId, undefined, undefined, fixture.scope);
+        try {
+            const { encryption } = await context.resolveAccountEncryption();
+            if (!encryption) throw new Error('Expected App account encryption');
+            return await run(context, encryption);
+        } finally { context.dispose(); }
+    }
+
+    async function post(fixture: CurrentAccount, path: string, body: unknown) {
+        const response = await fixture.request(path, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        });
+        const payload = await response.json();
+        expect(response.status, `${path}: ${payload.error ?? payload.code ?? ''}`).toBe(200);
+    }
+
+    let returningOwner!: CurrentAccount;
+    const cases: { artifactId: string; sessionId: string; resourceId: string; ref: string; marker: string }[] = [];
+    await withCurrentAccount(async owner => {
+        await settleInitialHomeReadsForTest();
+        const { scope } = owner;
+        const { accountId } = scope;
+        const team = await db.team.create({ data: { name: 'Two replacements', memberships: { create: [
+            { accountId, role: 'owner' }, { accountId: recipientAccountId, role: 'member' },
+        ] } } });
+        await withEncryption(owner, async (context, encryption) => {
+            for (const order of ['reconnect first', 'reader first']) {
+                const artifactId = await createArtifactWithHeaderViaApi({ ...owner, ...scope, homeId, encryption, accountMode: 'e2ee', isCurrent: context.accountLifetime.isCurrent,
+                    header: { kind: 'prompt_doc.v2', title: order }, body: order, artifactDataKeys: new Map(), addArtifact: () => {} });
+                const session = await createLayoutOneSession(owner, order, undefined, [recipientAccountId]);
+                const secret = await createSavedSecretResource({ scope, name: order, kind: 'token', value: order,
+                    accountGrants: [], teamGrants: [], groupGrants: [] });
+                const ref = secret.ok ? parseSavedSecretRefV1(secret.resourceRef) : null;
+                if (!secret.ok || ref?.kind !== 'shared_resource') throw new Error('Expected a Saved Secret resource');
+                // The normal share flow commits the owner's choice, then gives the key. Exercise the gap between them.
+                await recordItemShare(scope, 'artifact', { id: artifactId, audience: { accountIds: [recipientAccountId], teamIds: [], groupIds: [] } });
+                await createArtifactAccessApi(owner.credentials, { request: owner.request, serverId: scope.serverId })
+                    .set({ artifactId, principal: subject, accessLevel: 'view' });
+                await post(owner, '/v2/sessions/access-grants/set', { sessionId: session.id, subject, accessLevel: 'view', canApprovePermissions: false });
+                await recordItemShare(scope, 'saved_secret', { id: ref.resourceId, audience: { accountIds: [], teamIds: [team.id], groupIds: [] } });
+                await post(owner, '/v1/account/saved-secrets/resources/grants', { resourceId: ref.resourceId, expectedRevision: secret.revision,
+                    accountGrants: [], teamGrants: [team.id], groupGrants: [] });
+                cases.push({ artifactId, sessionId: session.id, resourceId: ref.resourceId, ref: secret.resourceRef, marker: order });
+            }
+            // One Session whose stored key belongs to another item must not hold back the others.
+            const damaged = await createLayoutOneSession(owner, 'damaged', undefined, [recipientAccountId]);
+            await post(owner, '/v2/sessions/access-grants/set', { sessionId: damaged.id, subject, accessLevel: 'view', canApprovePermissions: false });
+            const { encryptedDataKey } = await db.sessionDataKeyEnvelope.findFirstOrThrow({ where: { sessionId: cases[0]!.sessionId, recipientAccountId: accountId } });
+            await db.sessionDataKeyEnvelope.updateMany({ where: { sessionId: damaged.id, recipientAccountId: accountId }, data: { encryptedDataKey } });
+        });
+
+        if (!isLegacyAuthCredentials(owner.credentials)) throw new Error('Expected owner recovery credentials');
+        let backup = formatRecoveryKey(decodeBase64(owner.credentials.secret, 'base64url'));
+        returningOwner = owner;
+        for (const replacement of [1, 2]) {
+            const prepared = await prepareAccountRecoveryKeyRotation({ request: returningOwner.request,
+                homeId, homeOrigin: homeUrl, accountId, currentBackup: backup, password: null });
+            expect(await prepared.commit(), `replacement ${replacement}`).toBe(true);
+            backup = prepared.backup;
+            const recovery = parseRecoveryKey(backup);
+            if (!recovery.ok || !recovery.locator) throw new Error('Expected tagged recovery backup');
+            const { bytes, locator } = recovery;
+            try {
+                const bearer = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
+                    expectedAccountId: accountId, requireExistingAccount: true, secret: bytes, locator });
+                const requestFor = (credentials: AuthCredentials) => createServerFetchAtEndpoint({
+                    endpointUrl: homeUrl, serverId: scope.serverId, credentials,
+                });
+                const legacyContentKey = await readOriginalRecoveryContentKey({ request: requestFor(bearer), homeId, accountId,
+                    secret: bytes, locator, assertCurrent: () => {} });
+                const credentials = withAccountE2eeCustody({ ...bearer, secret: encodeBase64(bytes, 'base64url'),
+                    recoveryLocator: encodeBase64(locator, 'base64url'), legacyContentKey }, 'active');
+                returningOwner = { scope, credentials, request: requestFor(credentials) };
+            } finally { bytes.fill(0); }
+        }
+    });
+
+    const deliveryCounts = () => Promise.all([
+        db.artifactKeyEnvelope.count({ where: { recipientAccountId, artifactId: { in: cases.map(item => item.artifactId) } } }),
+        db.sessionDataKeyEnvelope.count({ where: { recipientAccountId, sessionId: { in: cases.map(item => item.sessionId) } } }),
+        db.savedSecretResourceKeyEnvelope.count({ where: { recipientAccountId, resourceId: { in: cases.map(item => item.resourceId) } } }),
+    ]);
+    const readShares = (items: typeof cases, delivered: boolean) => withRestoredAccount(reader, () =>
+        withEncryption(reader, async (context, encryption) => {
+            for (const item of items) {
+                const artifact = await fetchArtifactWithBodyFromApi({ ...reader, serverId: reader.scope.serverId, artifactId: item.artifactId,
+                    encryption, artifactDataKeys: new Map(), fresh: true });
+                if (delivered) expect(artifact).toMatchObject({ isDecrypted: true, body: item.marker });
+                else expect(artifact).toMatchObject({ isDecrypted: false });
+
+                const sessionResponse = await reader.request(`/v2/sessions/${encodeURIComponent(item.sessionId)}`);
+                expect(sessionResponse.status).toBe(200);
+                const { session } = V2SessionByIdResponseSchema.parse(await sessionResponse.json());
+                if (delivered) {
+                    const key = session.dataEncryptionKey && await encryption.decryptEncryptionKey(session.dataEncryptionKey,
+                        { ...reader.scope, dataKeyPurpose: 'session' });
+                    if (!key) throw new Error('Expected the delivered Session key');
+                    try {
+                        expect(await openSessionKeyBoundSharedMetadata({ key, metadata: session.metadata,
+                            metadataLayoutVersion: session.metadataLayoutVersion })).toMatchObject({
+                            summary: { text: item.marker },
+                            teamShareStatementV1: { accountIds: [recipientAccountId] },
+                        });
+                    } finally { key.fill(0); }
+                } else expect(session.dataEncryptionKey).toBeNull();
+
+                const secret = await readSavedSecretReferenceInContext(context, item.ref);
+                if (delivered) expect(secret).toMatchObject({ ok: true, value: item.marker });
+                else expect(secret).toMatchObject({ ok: false });
+            }
+        }));
+
+    expect(await deliveryCounts()).toEqual([0, 0, 0]);
+    await withRestoredAccount(reader, async () => {
+        expect(await enrollCreatedAccountPq({ endpointUrl: homeUrl, canonicalServerUrl: homeUrl,
+            serverId: reader.scope.serverId, serverIdentityId: homeId }, reader.credentials.token)).toBe(true);
+    });
+    await readShares(cases.slice(1), false);
+    await withRestoredAccount(returningOwner, async () => {
+        // The mounted Sessions destination requests its inventory; startup owns the repair.
+        const release = sync.acquireAccountInventories(['sessions']);
+        try {
+            await vi.waitFor(async () => expect(await deliveryCounts(),
+                homeRequests.filter(line => /owed|envelope|profile|settings|cursor|changes|sessions/.test(line)).slice(-45).join('\n'))
+                .toEqual([2, 2, 2]), { timeout: 10_000 });
+        } finally { release(); }
+    });
+    await readShares(cases, true);
+}, 30_000);
 
 async function createPreRotationAutomation(fixture: CurrentAccount) {
     const { credentials, request, scope } = fixture;

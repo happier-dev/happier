@@ -373,9 +373,11 @@ predecessor keys for the exact envelope or transcript read. Recovery-bearing UI
 credentials may open the raw SecretBox fields of a released keyless Session.
 The borrowed material serves read-only history and yields no metadata mutation
 snapshot. The mounted Session offers Continue, which creates a new Session.
-Background list and snapshot reads and key delivery cannot acquire
-historical custody. The CLI uses ordinary Home sign-in during explicit tagged
-backup recovery to open original Directory label material. The UI and CLI
+Background list and snapshot reads use current custody. When an encrypted
+Session is waiting for key delivery, the owner's App can verify the exact
+Session and refresh its own key envelope from recovery history. Delivery uses
+the refreshed envelope and the existing share. The CLI uses ordinary Home
+sign-in during explicit tagged backup recovery to open original Directory label material. The UI and CLI
 retain the original label key and the current Account content root in their
 existing local Directory credential stores. The current root opens X-Wing envelopes for
 `private-label`. Existing credentials without that root can still open classical

@@ -189,8 +189,10 @@ export function deliverDueSessionDataKeyEnvelopes(
             if (!isCurrent()) throw new SessionAccessApiError('scope_changed');
         };
         const homeId = resolvePortableServerIdentityForRoutingId(authority.scope.serverId);
-        const patch = createTaskLimiter(options.requestConcurrencyLimit);
+        const limitRequest = createTaskLimiter(options.requestConcurrencyLimit);
         let cursor: string | null = null;
+        // A Session whose own key can't be refreshed does not hold back the others; the first failure still reaches the caller.
+        let firstKeyFailure: unknown = null;
         do {
             check();
             const page = await readSessionDataKeyEnvelopeDuePage(bound, cursor);
@@ -201,7 +203,7 @@ export function deliverDueSessionDataKeyEnvelopes(
                 const rows = sessionIds.length > 0 ? await readSessionBatchForAuthority({ authority, sessionIds, ownerMetadataOnly: true,
                     includeSnapshot: true, includeTurns: false, includeMessages: false, signal: guard.signal,
                     accessProjectionVersion: readSessionDetailAccessProjectionVersion(authority.scope.serverId), assertCurrent: check }) : undefined;
-                const keys = new Map<string, ReturnType<typeof readTransferableSessionKey>>();
+                const keys = new Map<string, ReturnType<typeof readOwnTransferableSessionKey>>();
                 const deliver = async (
                     items: SessionDataKeyEnvelopeDuePageV1['items'],
                     provenEmbeds?: ReadonlyMap<string, ProvenEmbed>,
@@ -216,7 +218,13 @@ export function deliverDueSessionDataKeyEnvelopes(
                         if (detail?.status !== 200 || detail.body.session.encryptionMode !== 'e2ee') return null;
                         let pending = keys.get(sessionId);
                         if (!pending) {
-                            pending = readTransferableSessionKey({ session: detail.body.session, encryption });
+                            pending = limitRequest(() => readOwnTransferableSessionKey({
+                                authority, sessionId, session: detail.body.session, check, signal: guard.signal,
+                            })).catch(error => {
+                                check();
+                                firstKeyFailure ??= error;
+                                return null;
+                            });
                             keys.set(sessionId, pending);
                         }
                         const opened = await pending;
@@ -248,7 +256,7 @@ export function deliverDueSessionDataKeyEnvelopes(
                             }
                         }
                     }, { chunkSize: SESSION_DATA_KEY_SEAL_CHUNK_SIZE, isCurrent });
-                    const submissions = await Promise.allSettled(prepared.flatMap(work => work ? [patch(async () => {
+                    const submissions = await Promise.allSettled(prepared.flatMap(work => work ? [limitRequest(async () => {
                         check();
                         try {
                             await createEnvelopeTransport({ ...bound, sessionId: work.sessionId })
@@ -295,6 +303,7 @@ export function deliverDueSessionDataKeyEnvelopes(
             }
             cursor = page.nextCursor;
         } while (cursor !== null);
+        if (firstKeyFailure) throw firstKeyFailure;
     }), { startAfterInFlight: true });
 }
 
