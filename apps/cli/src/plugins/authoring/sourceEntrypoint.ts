@@ -117,7 +117,15 @@ export async function resolvePluginAuthorSourceEntrypoint(
   // packages can select their source explicitly without a development manifest.
   const packageJsonPath = join(packageRoot, 'package.json');
   if (!entryPath && await regularFileExists(packageJsonPath)) {
-    const packageJson = readPackageJsonRecord(packageJsonPath, 'The plugin author package manifest');
+    let packageJson: Record<string, unknown>;
+    try {
+      packageJson = readPackageJsonRecord(packageJsonPath, 'The plugin author package manifest');
+    } catch {
+      throw new PluginAuthorSourceError(
+        'plugin_author_manifest_invalid',
+        `Expected a readable JSON object in the plugin author package manifest: ${packageJsonPath}`,
+      );
+    }
     if (typeof packageJson.main === 'string' && packageJson.main.trim()) {
       const declaredEntryPath = resolve(packageRoot, packageJson.main.trim());
       assertAuthorEntryExtension(declaredEntryPath);
@@ -177,10 +185,11 @@ export async function resolvePluginAuthoringSource(
         entry: await resolvePluginAuthorSourceEntrypoint(absoluteLocator),
       };
     } catch (error) {
-      if (!(error instanceof PluginAuthorSourceError)
-        || error.code !== 'plugin_author_entry_missing') {
-        throw error;
+      if (!(error instanceof PluginAuthorSourceError)) throw error;
+      if (error.code === 'plugin_author_manifest_invalid') {
+        return { ok: false, diagnostics: [{ code: 'plugin_manifest_invalid', message: error.message }] };
       }
+      if (error.code !== 'plugin_author_entry_missing') throw error;
     }
   }
 
