@@ -1350,6 +1350,7 @@ export class AgentStateRequestStore {
                 didCompleteRequest = !!state.completedRequests?.[params.requestId] && !state.requests?.[params.requestId];
                 return { state };
             }
+            completedRequestIds.clear();
             const next = this.buildRequestCompletion(currentState, params, completedRequestIds, toStoredCompletedEntry);
             didCompleteRequest = next.didCompleteRequest === true;
             return next;
@@ -1557,6 +1558,9 @@ export class AgentStateRequestStore {
         const publication = this.pendingPublications.get(params.requestId);
         await this.updateAgentStateWithResponseDispatch(
             (currentState) => {
+                // A repeated write starts again from the newer state.
+                completedRequestIds.clear();
+                didRecordCompletedRequest = false;
                 const requests = cloneStringKeyedRecordToNullProto(currentState.requests);
                 const completedRequests = cloneStringKeyedRecordToNullProto<AgentStateCompletedEntry>(currentState.completedRequests);
                 const existingRequest = clonePlainObjectToNullProto(requests[params.requestId]);

@@ -1973,6 +1973,27 @@ describe('AgentStateRequestStore', () => {
         expect(session.agentState.completedRequests!['opaque-claim']).not.toHaveProperty('permissionResponseClaimV1');
     });
 
+    it.each(['canceled', 'policy changed'] as const)('reports no automatic approval when its repeated write finds the request %s', async (outcome) => {
+        let current = true;
+        const session = new class extends FakeSession {
+            override updateAgentState(updater: (state: AgentState) => AgentState) {
+                // The first attempt loses against another write; the Home then hands over the newer state.
+                updater(this.agentState);
+                if (outcome === 'policy changed') current = false;
+                else this.agentState = { requests: Object.create(null), completedRequests: Object.assign(Object.create(null), {
+                    raced: { tool: 'Bash', arguments: {}, createdAt: 1, completedAt: 2, status: 'canceled' },
+                }) };
+                super.updateAgentState(updater);
+            }
+        }();
+        session.agentState.requests!.raced = { tool: 'Bash', arguments: {}, createdAt: 1 };
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Test]' });
+
+        await expect(store.recordCompletedRequest({ requestId: 'raced', toolName: 'Bash', toolInput: {},
+            status: 'approved', decision: 'approved', isCurrent: () => current })).resolves.toBe(false);
+        expect(session.agentState.completedRequests!.raced?.status).toBe(outcome === 'canceled' ? 'canceled' : undefined);
+    });
+
     it('AUDIT-W7A: treats two distinct automation runs on the same Account as conflicting responders, not the same claim', async () => {
         const session = new FakeSession();
         const store = new AgentStateRequestStore({
