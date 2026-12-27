@@ -18238,6 +18238,7 @@ settingsSession: {
         continueWithCertificate: 'Mit Zertifikat fortfahren',
         certificateUnlockTitle: 'Entsperre dein Konto',
         certificateUnlockBody: 'Dein Zertifikat wurde erkannt. Dein Konto ist Ende-zu-Ende-verschlüsselt. Bestätige dieses Gerät auf einem anderen oder nutze deinen Wiederherstellungsschlüssel.',
+        certificateAccountNotEligibleBody: "Dieses Home erlaubt diesem Konto die Anmeldung mit diesem Zertifikat nicht.",
         signingInWithCertificate: "Anmeldung mit deinem Zertifikat…",
         linkOrRestoreAccount: 'Konto verknüpfen oder wiederherstellen',
         loginWithMobileApp: 'Mit der mobilen App anmelden',

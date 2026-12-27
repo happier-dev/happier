@@ -18439,6 +18439,7 @@ settingsSession: {
     continueWithCertificate: "証明書で続ける",
     certificateUnlockTitle: "アカウントのロックを解除",
     certificateUnlockBody: "証明書を確認しました。アカウントはエンドツーエンドで暗号化されているため、別のデバイスでこのデバイスを承認するか、復元キーを使ってください。",
+    certificateAccountNotEligibleBody: "この Home では、このアカウントでその証明書を使ってサインインすることはできません。",
     signingInWithCertificate: "証明書でサインインしています…",
     linkOrRestoreAccount: "アカウントをリンクまたは復元",
     loginWithMobileApp: "モバイルアプリでログイン",

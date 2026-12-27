@@ -20386,6 +20386,7 @@ const enWelcome = {
   continueWithCertificate: 'Continue with certificate',
   certificateUnlockTitle: 'Unlock your account',
   certificateUnlockBody: 'Your certificate was recognized. Your account is end-to-end encrypted, so approve this device from another one or use your recovery key.',
+  certificateAccountNotEligibleBody: "This Home doesn’t allow this account to sign in with that certificate.",
   signingInWithCertificate: "Signing in with your certificate…",
   linkOrRestoreAccount: 'Link or restore account',
   loginWithMobileApp: 'Login with mobile app',

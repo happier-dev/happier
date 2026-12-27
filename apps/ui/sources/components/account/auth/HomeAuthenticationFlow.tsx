@@ -20,7 +20,7 @@ import { EmailPasswordAuthPanel } from '@/components/account/auth/emailPassword/
 import { completeEmailPasswordAuthentication } from '@/components/account/auth/emailPassword/completeEmailPasswordAuthentication';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import { WelcomeActionCard, WelcomeWays } from '@/components/onboarding/preAuth/WelcomeActionCard';
-import { AuthenticationProblemStep } from './AuthenticationProblemStep';
+import { AuthenticationProblemStep, shouldOfferAnotherHomeCertificate } from './AuthenticationProblemStep';
 import { useHomeAuthenticationCertificate } from './useHomeAuthenticationCertificate';
 import { StepOrDivider } from '@/components/onboarding/unauthShell/StepFormParts';
 import { UNAUTH_BACK_TEST_ID, useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
@@ -212,6 +212,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
         homeAction: HomeAuthenticationAction,
         requestedSource?: HomeCertificateSignInSource,
         offerCertificateSourceChoice?: true,
+        chooseAnotherCertificate?: true,
     ): Promise<void> => {
         const { execution } = homeAction;
         const certificateSource = execution.kind === 'mtls' && homeAction.action.id !== 'connect'
@@ -229,6 +230,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
         const outcome = await executeHomeAuthentication({
             request,
             offerCertificateSourceChoice,
+            chooseAnotherCertificate,
             loginWithCredentials: auth.loginWithCredentials,
             returnTo: props.returnTo,
             transport: props.transport,
@@ -297,6 +299,12 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
         return showMethod('problem', <AuthenticationProblemStep
             outcome={outcome}
             onRetry={() => { void admission.run(homeActionTestId(action), () => runHomeAction(action, source)); }}
+            onChooseAnotherCertificate={shouldOfferAnotherHomeCertificate(outcome) ? () => {
+                if (home?.serverIdentityId !== resolvedTarget?.serverIdentityId
+                    || home?.certificateTarget.status !== 'ready' || resolvedTarget?.certificateTarget.status !== 'ready'
+                    || home.certificateTarget.applicationUrl !== resolvedTarget.certificateTarget.applicationUrl) return;
+                void admission.run(homeActionTestId(action), () => runHomeAction(action, 'device', undefined, true));
+            } : undefined}
             onRestore={() => {
                 if (cancellation.signal.aborted || !home || !resolvedTarget
                     || home.serverIdentityId !== resolvedTarget.serverIdentityId

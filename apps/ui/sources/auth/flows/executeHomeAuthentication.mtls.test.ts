@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
+import { createElement } from 'react';
+import { act } from 'react-test-renderer';
+import { createDeferred, renderScreen } from '@/dev/testkit';
+import { ModalProvider } from '@/modal';
+import type { ExecuteHomeAuthenticationOptions } from './executeHomeAuthentication';
 import { encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { digest } from '@/platform/digest';
@@ -23,6 +28,10 @@ const boundary = vi.hoisted(() => {
         request: vi.fn<RuntimeFetch>(),
         openUrl: vi.fn<(url: string) => Promise<void>>(),
         approvedCertificateOrigin: { current: '' },
+        trial: {
+            enabled: false, chosen: '', saved: 'original', cancelled: [] as string[],
+            beforeSave: undefined as (() => Promise<void>) | undefined,
+        },
         managed: { raw: null as string | null, changed: undefined as (() => void) | undefined },
         certificatePreparationFailure: { current: null as HomeClientCertificateFailureCode | null },
         startEndpoint: vi.fn(async (_origin: string, bindingId: string) => ({
@@ -39,12 +48,28 @@ vi.mock('react-native', async () => {
     });
 });
 vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    HomeClientCertificatePasswordInput: null,
     homeClientCertificateNative: {
+        async choose(_origin: string, attempt: string) {
+            boundary.trial.chosen = attempt;
+            return { status: 'selected', binding: {
+                status: 'available', locked: false, managed: false, label: 'New', issuer: null, expiresAt: null,
+            } };
+        },
+        async cancel(_origin: string, attempt: string) { boundary.trial.cancelled.push(attempt); },
+        async commitTrial(_origin: string, attempt: string) {
+            await boundary.trial.beforeSave?.();
+            boundary.trial.saved = attempt;
+            return { status: 'committed', previousBindingId: 'approved', binding: {
+                status: 'available', locked: false, managed: false, label: 'New', issuer: null, expiresAt: null,
+            } };
+        },
         async readBinding(origin: string) {
             if (origin !== boundary.approvedCertificateOrigin.current) return null;
-            return { status: 'available', locked: false, managed: true, label: 'Organisation', issuer: null, expiresAt: null };
+            return { status: 'available', locked: false, managed: !boundary.trial.enabled, label: 'Original', issuer: null, expiresAt: null };
         },
-        async prepareBinding(origin: string) {
+        async prepareBinding(origin: string, attempt?: string) {
+            if (attempt) return { status: 'ready', bindingId: 'staged' };
             if (boundary.certificatePreparationFailure.current) {
                 return { status: 'failed', code: boundary.certificatePreparationFailure.current };
             }
@@ -80,7 +105,7 @@ vi.mock('@/utils/system/runtimeFetch', () => {
     return mocked;
 });
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
 vi.mock('expo-constants', async (importOriginal) => {
     const actual = await importOriginal<typeof import('expo-constants')>();
     return {
@@ -137,6 +162,11 @@ describe('executeHomeAuthentication native mTLS', () => {
         boundary.approvedCertificateOrigin.current = '';
         boundary.certificatePreparationFailure.current = null;
         boundary.startEndpoint.mockClear();
+        boundary.trial.enabled = false;
+        boundary.trial.chosen = '';
+        boundary.trial.saved = 'original';
+        boundary.trial.cancelled.length = 0;
+        boundary.trial.beforeSave = undefined;
         boundary.request.mockResolvedValue(new Response(JSON.stringify({
             startUrl: '/v1/auth/mtls/start/browser?reference=opaque',
             admissionReference: 'mtls-admission-1',
@@ -249,6 +279,7 @@ describe('executeHomeAuthentication native mTLS', () => {
     it.each([
         [401, 'mtls-required', 'certificate_required'],
         [404, 'Not found', 'method_off'],
+        [403, 'not-eligible', 'account_not_eligible'],
     ])('returns the Home’s own refusal of a certificate sign-in to the sign-in step (%i %s)', async (status, error, reason) => {
         const originalOs = Platform.OS;
         Platform.OS = 'web';
@@ -268,6 +299,84 @@ describe('executeHomeAuthentication native mTLS', () => {
             Platform.OS = originalOs;
         }
     });
+
+    it.each(['accepted', 'refused', 'cancelled', 'local cancellation', 'Welcome closes during save'] as const)(
+        'uses the new gateway certificate for the intended Home login and settles it when %s', async decision => {
+            const gateway = 'https://edge.example.test';
+            boundary.approvedCertificateOrigin.current = gateway;
+            boundary.trial.enabled = true;
+            const controller = new AbortController();
+            const releaseRequest = createDeferred<void>();
+            const saveStarted = createDeferred<void>();
+            const releaseSave = createDeferred<void>();
+            const onAuthenticated = vi.fn();
+            const closesDuringSave = decision === 'Welcome closes during save';
+            const accepted = decision === 'accepted' || closesDuringSave;
+            if (closesDuringSave) {
+                boundary.trial.beforeSave = async () => {
+                    saveStarted.resolve();
+                    await releaseSave.promise;
+                };
+            }
+            const login = vi.fn(async () => {
+                expect(boundary.trial.saved).toBe('original');
+                return { kind: decision === 'local cancellation' ? 'kept' as const : 'completed' as const };
+            });
+            const presented: string[] = [];
+            boundary.request.mockImplementation(async (input, init) => {
+                const url = new URL(String(input));
+                if (url.pathname === '/v1/features') {
+                    return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home_team' } } });
+                }
+                if (url.pathname === '/health') return Response.json({});
+                expect(url.pathname).toBe('/v1/auth/mtls');
+                presented.push(new Headers(init?.headers).get(admissionHeader) ?? '');
+                expect(boundary.trial.saved).toBe('original');
+                if (decision === 'cancelled') await releaseRequest.promise;
+                return decision === 'refused' ? Response.json({ error: 'not-eligible' }, { status: 403 })
+                    : Response.json({ token: 'fixture-token' });
+            });
+            const screen = await renderScreen(createElement(ModalProvider));
+            const options: ExecuteHomeAuthenticationOptions & { chooseAnotherCertificate: true } = {
+                request, loginWithCredentials: login, returnTo: '/', signal: controller.signal, chooseAnotherCertificate: true,
+                onAuthenticated,
+            };
+            let ongoing!: ReturnType<typeof executeHomeAuthentication>;
+            await act(async () => { ongoing = executeHomeAuthentication(options); });
+            try {
+                await vi.waitFor(() => expect(screen.findHostByTestId('home-address-decision.choose-certificate')).not.toBeNull());
+                await screen.pressByTestIdAsync('home-address-decision.choose-certificate');
+                await vi.waitFor(() => expect(presented).toEqual(['staged']));
+                if (decision === 'cancelled') await act(async () => {
+                    controller.abort();
+                    releaseRequest.resolve();
+                });
+                if (closesDuringSave) {
+                    await saveStarted.promise;
+                    expect(boundary.trial.saved).toBe('original');
+                    controller.abort();
+                    releaseSave.resolve();
+                }
+                const outcome = await ongoing;
+                expect(presented).toEqual(['staged']);
+                expect(boundary.startEndpoint).toHaveBeenCalledWith(gateway, 'staged');
+                expect(boundary.trial.chosen).not.toBe('');
+                expect(boundary.trial.saved).toBe(accepted ? boundary.trial.chosen : 'original');
+                expect(boundary.trial.cancelled).toEqual(accepted ? [] : [boundary.trial.chosen]);
+                expect(login).toHaveBeenCalledTimes(accepted || decision === 'local cancellation' ? 1 : 0);
+                if (accepted) expect(onAuthenticated).toHaveBeenCalledExactlyOnceWith({
+                    homeServerIdentityId: 'srv_home_team', credentials: { token: 'fixture-token' },
+                });
+                if (decision === 'refused') expect(outcome).toMatchObject({ kind: 'certificate_failed', reason: 'account_not_eligible', canChooseAnotherCertificate: true });
+            } finally {
+                controller.abort();
+                releaseRequest.resolve();
+                releaseSave.resolve();
+                await ongoing;
+                await screen.unmount();
+            }
+        },
+    );
 
     it('continues a direct keyless certificate request through ordinary encrypted Account recovery', async () => {
         const originalOs = Platform.OS;

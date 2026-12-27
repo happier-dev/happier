@@ -18154,6 +18154,7 @@ settingsSession: {
     continueWithCertificate: "Continuar con certificado",
     certificateUnlockTitle: "Desbloquea tu cuenta",
     certificateUnlockBody: "Se reconoció tu certificado. Tu cuenta tiene cifrado de extremo a extremo: aprueba este dispositivo desde otro o usa tu clave de recuperación.",
+    certificateAccountNotEligibleBody: "Este Home no permite que esta cuenta inicie sesión con ese certificado.",
     signingInWithCertificate: "Iniciando sesión con tu certificado…",
     linkOrRestoreAccount: "Vincular o restaurar cuenta",
     loginWithMobileApp: "Iniciar sesión con aplicación móvil",

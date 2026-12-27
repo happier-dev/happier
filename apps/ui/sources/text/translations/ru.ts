@@ -17979,6 +17979,7 @@ settingsSession: {
     continueWithCertificate: "Продолжить с сертификатом",
     certificateUnlockTitle: "Разблокируйте аккаунт",
     certificateUnlockBody: "Ваш сертификат распознан. Аккаунт защищён сквозным шифрованием: подтвердите это устройство с другого или используйте ключ восстановления.",
+    certificateAccountNotEligibleBody: "Этот Home не разрешает этому аккаунту входить с таким сертификатом.",
     signingInWithCertificate: "Вход с вашим сертификатом…",
     linkOrRestoreAccount: "Связать или восстановить аккаунт",
     loginWithMobileApp: "Войти через мобильное приложение",

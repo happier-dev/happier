@@ -167,6 +167,7 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
             ...(authEntryOptions.verifiedServerFeatures ? { verifiedServerFeatures: authEntryOptions.verifiedServerFeatures } : {}),
             signal: context.signal,
             ...(context.automatic ? { automatic: context.automatic } : {}),
+            ...(context.chooseAnotherCertificate ? { chooseAnotherCertificate: context.chooseAnotherCertificate } : {}),
             retryServerCheck: authEntryOptions.retryServerCheck,
             onProvisioned: trackAccountCreated,
             onBrowserHandoff: (handoff) => context.presentOAuthBrowserWait?.({

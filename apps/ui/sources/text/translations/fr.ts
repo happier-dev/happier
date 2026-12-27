@@ -18029,6 +18029,7 @@ settingsSession: {
     continueWithCertificate: "Continuer avec un certificat",
     certificateUnlockTitle: "Déverrouillez votre compte",
     certificateUnlockBody: "Votre certificat a été reconnu. Votre compte est chiffré de bout en bout : approuvez cet appareil depuis un autre ou utilisez votre clé de récupération.",
+    certificateAccountNotEligibleBody: "Ce Home n’autorise pas ce compte à se connecter avec ce certificat.",
     signingInWithCertificate: "Connexion avec ton certificat…",
     linkOrRestoreAccount: "Lier ou restaurer un compte",
     loginWithMobileApp: "Se connecter avec l’app mobile",

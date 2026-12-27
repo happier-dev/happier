@@ -18377,6 +18377,7 @@ settingsSession: {
     continueWithCertificate: "Continua con il certificato",
     certificateUnlockTitle: "Sblocca il tuo account",
     certificateUnlockBody: "Il tuo certificato è stato riconosciuto. Il tuo account è crittografato end-to-end: approva questo dispositivo da un altro o usa la chiave di recupero.",
+    certificateAccountNotEligibleBody: "Questo Home non consente a questo account di accedere con quel certificato.",
     signingInWithCertificate: "Accesso con il tuo certificato…",
     linkOrRestoreAccount: "Collega o ripristina account",
     loginWithMobileApp: "Accedi con l'app mobile",

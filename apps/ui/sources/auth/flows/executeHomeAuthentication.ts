@@ -1,4 +1,7 @@
 import { Platform } from 'react-native';
+import { presentHomeCertificateChoice } from '@/components/homes/add/HomeAddressDecisionQuestion';
+import { log } from '@/log';
+import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
 import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import { finalizeMtlsKeyedEnrollment } from '@/auth/flows/finalizeMtlsKeyedEnrollment';
 import { completeHomeCredentialAuthentication } from '@/components/account/auth/completeHomeCredentialAuthentication';
@@ -6,8 +9,11 @@ import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 import { withApprovedHomeCertificateDispatch } from '@/sync/runtime/homeCarrierPolicy';
 import { readHomeClientCertificateFailure, type HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 import {
+    cancelHomeClientCertificateAttempt,
+    commitVerifiedHomeClientCertificate,
     isManagedHomeClientCertificateLocked,
     readHomeClientCertificateBinding,
+    resolveHomeClientCertificateControlNative,
 } from '@/sync/runtime/homeClientCertificates/runtime';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 
@@ -68,6 +74,7 @@ export type ExecuteHomeAuthenticationOptions = Readonly<{
     automatic?: true;
     /** A chosen method entered from a surface that has not presented its certificate sources. */
     offerCertificateSourceChoice?: true;
+    chooseAnotherCertificate?: true;
     transport?: AccountDirectoryAuthTransport;
     /** Verified /v1/features observation from Welcome; reused only for the same current Home. */
     verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
@@ -244,8 +251,9 @@ function parseMtlsBrowserStart(value: unknown): Readonly<{ startUrl: string; adm
  * fallthrough (L02-R28).
  */
 export type CertificateAuthenticationFailure =
-    | Readonly<{ kind: 'certificate_failed'; reason: 'certificate_required' | 'certificate_rejected' | 'method_off' | 'destination_unavailable' | 'restore_required' | 'consent_required' }>
+    | Readonly<{ kind: 'certificate_failed'; reason: 'certificate_required' | 'method_off' | 'destination_unavailable' | 'restore_required' | 'consent_required' }>
     | Readonly<{ kind: 'certificate_failed'; reason: 'no_https_address' }>
+    | Readonly<{ kind: 'certificate_failed'; reason: 'account_not_eligible'; canChooseAnotherCertificate?: true }>
     | Readonly<{ kind: 'certificate_failed'; reason: 'transport_failed'; code: HomeClientCertificateFailureCode }>
     | Readonly<{ kind: 'certificate_failed'; reason: 'request_failed'; message?: string }>;
 
@@ -265,7 +273,7 @@ function readCertificateAccountRefusal(status: number, payload: unknown): Certif
         return { kind: 'certificate_failed', reason: 'method_off' };
     }
     if (status === 403 && payload.error === 'not-eligible') {
-        return { kind: 'certificate_failed', reason: 'certificate_rejected' };
+        return { kind: 'certificate_failed', reason: 'account_not_eligible' };
     }
     if (status === 409 && payload.error === 'restore-required') {
         return { kind: 'certificate_failed', reason: 'restore_required' };
@@ -603,8 +611,9 @@ async function runExecutableHomeAuthentication(
     }
 
     if (request.execution.kind !== 'mtls' || request.action.id === 'connect') return;
+    const certificateTarget = resolvedTarget.certificateTarget;
+    let trial: Readonly<{ address: string; attempt: HomeCertificateAttempt }> | undefined;
     try {
-        const certificateTarget = resolvedTarget.certificateTarget;
         if (certificateTarget.status !== 'ready') return { kind: 'certificate_failed', reason: 'no_https_address' };
         const desktopHomeCertificate = desktopHostKind() === 'tauri';
         const isWebBrowser = Platform.OS === 'web' && !desktopHomeCertificate;
@@ -634,6 +643,13 @@ async function runExecutableHomeAuthentication(
             return { kind: 'certificate_source_choice', label: device.label };
         }
         const needsBrowserHandoff = requestedBrowser || crossOriginBrowser || (nativeCertificatePlatform && !device);
+        const canChooseAnotherCertificate = request.action.id === 'login' && !options.teamAdmission
+            && device !== null && !managedLock && !device.locked && !needsBrowserHandoff
+            && resolveHomeClientCertificateControlNative() !== null;
+        if (options.chooseAnotherCertificate && !canChooseAnotherCertificate) {
+            return { kind: 'certificate_failed', reason: 'transport_failed', code: managedLock || device?.locked
+                ? 'client_certificate_locked' : 'client_certificate_unavailable' };
+        }
         if (options.automatic && needsBrowserHandoff) {
             return { kind: 'certificate_failed', reason: 'consent_required' };
         }
@@ -873,11 +889,18 @@ async function runExecutableHomeAuthentication(
             }
             return;
         }
+        if (options.chooseAnotherCertificate) {
+            const address = certificateTarget.applicationUrl;
+            const attempt = await presentHomeCertificateChoice({ address, signal: options.signal });
+            if (!attempt) return;
+            trial = { address, attempt };
+        }
         const { response, payload } = await withApprovedHomeCertificateDispatch({
             target: certificateTarget,
             canonicalAuthUrl: resolvedTarget.canonicalServerUrl,
             expectedHome: { serverIdentityId: resolvedTarget.serverIdentityId, verification: { kind: 'enrollment' } },
             credentials: null,
+            certificateAttempt: trial?.attempt,
             signal: options.signal,
         }, requestCertificate => requestCertificate('/v1/auth/mtls', {
             method: 'POST',
@@ -898,15 +921,38 @@ async function runExecutableHomeAuthentication(
         }
         if (options.signal?.aborted) return;
         const refusal = readCertificateAccountRefusal(response.status, payload);
-        if (refusal) return refusal;
+        if (refusal) {
+            return refusal.reason === 'account_not_eligible' && canChooseAnotherCertificate
+                ? { ...refusal, canChooseAnotherCertificate: true } : refusal;
+        }
         if (!response.ok) throw createAuthenticationFailure(response.status, payload);
         if (!payload || typeof payload.token !== 'string') throw new Error('Invalid mTLS response');
         if (options.signal?.aborted) return;
         const credentials = { token: String(payload.token) };
         const teamId = readAdmittedTeam(payload);
+        const saveCertificate = async () => {
+            if (!trial || options.signal?.aborted) return;
+            try {
+                const failure = await commitVerifiedHomeClientCertificate(trial.address, trial.attempt);
+                if (failure) log.log('[homeAuthentication] Could not save the certificate used for sign-in', failure.code);
+                else trial = undefined;
+            } catch {
+                log.log('[homeAuthentication] Could not save the certificate used for sign-in');
+            }
+        };
+        const complete = async () => {
+            const save = saveCertificate();
+            try {
+                await authenticated(credentials, teamId);
+            } finally {
+                await save;
+            }
+        };
         await presentFirstKeyCredentialLifecycle({
-            run: () => options.loginWithCredentials(credentials, { target: persistenceTarget, signInMethodId: request.method.id }),
-            onCompleted: () => authenticated(credentials, teamId),
+            run: () => options.signal?.aborted
+                ? Promise.resolve({ kind: 'kept' as const })
+                : options.loginWithCredentials(credentials, { target: persistenceTarget, signInMethodId: request.method.id }),
+            onCompleted: complete,
         });
     } catch (error) {
         if (options.signal?.aborted) return;
@@ -914,5 +960,11 @@ async function runExecutableHomeAuthentication(
         if (transportFailure) return { kind: 'certificate_failed', reason: 'transport_failed', code: transportFailure.code };
         const message = authenticationErrorMessage(error, resolvedTarget.canonicalServerUrl, { isPersonalHome });
         return { kind: 'certificate_failed', reason: 'request_failed', ...(message ? { message } : {}) };
+    } finally {
+        if (trial) {
+            await cancelHomeClientCertificateAttempt(trial.address, trial.attempt).catch(() => {
+                log.log('[homeAuthentication] Could not release an unused certificate choice');
+            });
+        }
     }
 }

@@ -1694,6 +1694,51 @@ describe('OnboardingWizardSurface', () => {
         expect(getOnboardingStepId(screen)).toBe('welcome');
     });
 
+    it.each([false, true])('offers a different certificate after account refusal with other login methods available (%s)', async hasOtherLogin => {
+        await focusHomeAtAddress('https://relay.example.test');
+        const mtls = {
+            method: { id: 'mtls', enabledActions: [{ id: 'login', mode: 'keyless' }] },
+            action: { id: 'login', mode: 'keyless' },
+            execution: { kind: 'mtls' },
+        } satisfies HomeAuthenticationAction;
+        const key = {
+            method: { id: 'key_challenge', enabledActions: [{ id: 'login', mode: 'keyed' }] },
+            action: { id: 'login', mode: 'keyed' },
+            execution: { kind: 'key_entry' },
+        } satisfies HomeAuthenticationAction;
+        const actions = hasOtherLogin ? [mtls, key] : [mtls];
+        const continueWithHome = vi.fn<NonNullable<import('./useOnboardingWizardController').OnboardingWizardSurfaceProps['onContinueWithHomeAuthentication']>>(
+            async (_request, context) => {
+                const refusal = { kind: 'certificate_failed', reason: 'account_not_eligible', canChooseAnotherCertificate: true } as const;
+                context.presentAuthenticationProblem?.(refusal);
+            },
+        );
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        const screen = await renderScreen(React.createElement(OnboardingWizardSurface, {
+            layout: 'portrait',
+            isDesktopShell: true,
+            authEntryOptions: {
+                ...baseAuthOptions,
+                authenticationCatalog: { provenance: 'structured', methods: actions.map(action => action.method) },
+                authenticationActions: actions,
+            },
+            onContinueWithHomeAuthentication: continueWithHome,
+        }));
+        const panel = screen.find((node) => typeof node.props.onContinueWithAccountServiceProvider === 'function'
+            && typeof node.props.onContinueWithHomeAuthentication === 'function' && typeof node.props.onOpenRestore === 'function');
+        await act(async () => { await panel!.props.onContinueWithHomeAuthentication({
+            ...mtls,
+            authority: { purpose: 'home', target: baseHomeTarget },
+            intendedHome: baseHomeTarget,
+        }); });
+        expect(getOnboardingStepId(screen)).toBe('auth_problem');
+        await pressOnboarding(screen, 'home-auth-certificate-choose-another');
+        expect(continueWithHome).toHaveBeenLastCalledWith(
+            expect.objectContaining({ action: mtls.action, authority: { purpose: 'home', target: baseHomeTarget } }),
+            expect.objectContaining({ chooseAnotherCertificate: true }),
+        );
+    });
+
     it('shows why a sign-in-service sign-in did not start as a step and retries that sign-in', async () => {
         await focusHomeAtAddress('https://relay.example.test');
         const onContinueWithAccountServiceProvider = vi.fn<NonNullable<import('./useOnboardingWizardController').OnboardingWizardSurfaceProps['onContinueWithAccountServiceProvider']>>(

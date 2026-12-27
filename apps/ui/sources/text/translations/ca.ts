@@ -17236,6 +17236,7 @@ settingsSession: {
         continueWithCertificate: 'Continua amb un certificat',
         certificateUnlockTitle: 'Desbloqueja el teu compte',
         certificateUnlockBody: 'S’ha reconegut el teu certificat. El teu compte està xifrat d’extrem a extrem: aprova aquest dispositiu des d’un altre o fes servir la clau de recuperació.',
+        certificateAccountNotEligibleBody: "Aquest Home no permet que aquest compte iniciï la sessió amb aquest certificat.",
         signingInWithCertificate: "Iniciant la sessió amb el teu certificat…",
         linkOrRestoreAccount: 'Enllaça o restaura un compte',
         loginWithMobileApp: 'Inicia sessió amb l\'aplicació mòbil',

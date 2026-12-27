@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 
 import type { AuthenticationProblem, CertificateAuthenticationFailure } from '@/auth/flows/executeHomeAuthentication';
 import { StepActions, StepProblemHeading } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
@@ -13,8 +14,8 @@ function describeCertificateFailure(outcome: CertificateAuthenticationFailure): 
     switch (outcome.reason) {
         case 'certificate_required':
             return { title: t('homesJourneys.certificate.requiredTitle'), body: t('welcome.certificateRequiredBody') };
-        case 'certificate_rejected':
-            return { title: t('homesJourneys.certificate.rejectedTitle'), body: t('homesJourneys.certificate.rejectedBody') };
+        case 'account_not_eligible':
+            return { title: t('welcome.signInWithCertificate'), body: t('welcome.certificateAccountNotEligibleBody') };
         case 'method_off':
             return { title: t('welcome.certificateOffTitle'), body: t('welcome.certificateOffBody') };
         case 'restore_required':
@@ -36,11 +37,17 @@ function notFinished() {
     return describeAccountServiceFailure({ source: 'oauth_callback', code: 'not_finished' });
 }
 
+export function shouldOfferAnotherHomeCertificate(outcome: AuthenticationProblem): boolean {
+    return outcome.kind === 'certificate_failed' && outcome.reason === 'account_not_eligible'
+        && outcome.canChooseAnotherCertificate === true;
+}
+
 /** The problem step of a sign-in: what did not happen, and one way on. */
 export function AuthenticationProblemStep(props: Readonly<{
     outcome: AuthenticationProblem;
     onRetry: () => void;
     onRestore?: () => void;
+    onChooseAnotherCertificate?: () => void;
     retryDisabled?: boolean;
     onBack?: () => void;
 }>) {
@@ -48,14 +55,18 @@ export function AuthenticationProblemStep(props: Readonly<{
     useStepBackOverride(props.onBack);
     const restore = outcome.kind === 'certificate_failed' && outcome.reason === 'restore_required' ? props.onRestore : undefined;
     const consent = outcome.kind === 'certificate_failed' && outcome.reason === 'consent_required';
+    const chooseAnother = props.onChooseAnotherCertificate;
+    const titleKey = restore || consent ? 'common.continue' : chooseAnother
+        ? Platform.OS === 'ios' ? 'homesJourneys.certificate.chooseAnother' : 'homesJourneys.certificate.chooseOtherCertificate'
+        : 'common.retry';
     const { title, body } = outcome.kind === 'sign_in_failed' ? outcome : describeCertificateFailure(outcome);
     return <StepForm>
         <StepProblemHeading iconName={outcome.kind === 'sign_in_failed' ? 'sign-in' : restore || consent ? 'shield-check' : 'warning-circle'} title={title} subtitle={body} testID="home-auth-certificate-outcome" />
         <StepActions onBack={props.onBack}>
             <StepPrimaryButton
-                testID="home-auth-certificate-retry"
-                title={restore || consent ? t('common.continue') : t('common.retry')}
-                onPress={restore ?? props.onRetry}
+                testID={chooseAnother ? 'home-auth-certificate-choose-another' : 'home-auth-certificate-retry'}
+                title={t(titleKey)}
+                onPress={restore ?? chooseAnother ?? props.onRetry}
                 disabled={props.retryDisabled}
             />
         </StepActions>

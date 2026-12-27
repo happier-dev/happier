@@ -14,6 +14,7 @@ import type { AccountDirectoryKeyLoginOutcome } from '@/components/account/auth/
 import { shouldDismissAccountPostAuthContinuation, type AccountPostAuthInput, type AccountPostAuthResult } from '@/sync/ops/accountDirectory/completeAccountServicePostAuth';
 import type { AccountContinuationIntent } from '@happier-dev/cli-common/accountService';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
+import { shouldOfferAnotherHomeCertificate } from '@/components/account/auth/AuthenticationProblemStep';
 import { Text } from '@/components/ui/text/Text';
 import { ActiveRelaySummary } from '@/components/onboarding/ui/ActiveRelaySummary';
 import { runStepMove } from '@/components/ui/motion/stepMotion/StepMotionStage';
@@ -113,6 +114,7 @@ export type OnboardingWizardSurfaceProps = Readonly<{
 export type WelcomeAuthenticationActionContext = Readonly<{
     signal: AbortSignal;
     automatic?: true;
+    chooseAnotherCertificate?: true;
     emailProvision?: WelcomeAuthenticationMethod;
     /** Opens the shared email/password controller as the next step of this workflow. */
     presentEmailPassword: (request: EmailPasswordAuthStepRequest) => void;
@@ -402,6 +404,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         action: ((request: WelcomeAuthenticationMethod, context: WelcomeAuthenticationActionContext) => Promise<void> | void) | undefined,
         emailProvision?: WelcomeAuthenticationMethod,
         automatic?: true,
+        chooseAnotherCertificate?: true,
     ) => {
         if (!action) return;
         const previous = welcomeAuthenticationRef.current;
@@ -417,6 +420,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             await action(request, {
                 signal: controller.signal,
                 ...(automatic ? { automatic } : {}),
+                ...(chooseAnotherCertificate ? { chooseAnotherCertificate } : {}),
                 ...(emailProvision ? { emailProvision } : {}),
                 presentAuthenticationProblem: (outcome) => {
                     if (welcomeAuthenticationRef.current !== active || controller.signal.aborted) return;
@@ -1238,6 +1242,12 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             else if (attempt.request.authority.purpose === 'account_service') void handleContinueWithAccountServiceProvider(attempt.request);
             else void handleContinueWithHomeAuthentication(attempt.request);
         },
+        onChooseAnotherCertificate: authenticationProblem && shouldOfferAnotherHomeCertificate(authenticationProblem.outcome) ? () => {
+            const attempt = authenticationProblem.attempt;
+            if (!('request' in attempt) || attempt.request.authority.purpose !== 'home'
+                || getActiveServerSnapshot().generation !== attempt.homeGeneration) return;
+            void runWelcomeAuthenticationAction(attempt.request, props.onContinueWithHomeAuthentication, undefined, undefined, true);
+        } : undefined,
         onRestoreCertificateAccount: () => {
             const attempt = authenticationProblem?.attempt;
             if (!attempt || !('request' in attempt) || attempt.request.authority.purpose !== 'home') return;

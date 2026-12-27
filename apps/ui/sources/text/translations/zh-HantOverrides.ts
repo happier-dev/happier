@@ -15168,6 +15168,7 @@ settingsSession: {
         continueWithCertificate: '使用憑證繼續',
         certificateUnlockTitle: '解鎖你的帳戶',
         certificateUnlockBody: '已識別你的憑證。你的帳戶採用端對端加密，請在另一台裝置上核准此裝置，或使用復原金鑰。',
+        certificateAccountNotEligibleBody: "此 Home 不允許此帳號使用該憑證登入。",
         signingInWithCertificate: "正在使用您的憑證登入…",
         linkOrRestoreAccount: '連結或恢復帳戶',
         loginWithMobileApp: '使用行動應用程式登入',
