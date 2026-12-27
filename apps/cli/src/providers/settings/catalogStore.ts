@@ -211,12 +211,13 @@ function createCapturedStore(input: CapturedCatalogTransport & Readonly<{
     return { ...source, material: context.material };
   });
   const mutateCatalog = async (value: Readonly<{ catalog: ProviderConnectionsCatalogV1; expectedRevision: number | 'absent';
-    sourceSettingsVersion?: number; selectedMachineSavedSecretId?: string | null }>) => (async () => {
+    sourceSettingsVersion?: number; selectedMachineSavedSecretId?: string | null }>, repairOwnerEnvelope = false) => (async () => {
     const context = await readStorageContext();
     const { captureSavedSecretReferencesForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
     const capture = await runWithServerHttpBaseUrl(base, () => captureSavedSecretReferencesForOperation({ expectedScopeKey: input.scopeKey,
       references: listProviderConnectionsCatalogSavedSecretRefsV1(value.catalog).map(ref => ref.secretId),
       canResolveResourceId: id => id === value.selectedMachineSavedSecretId,
+      ...(repairOwnerEnvelope ? { ownerEnvelopeRepair: { credentials: input.credentials, assertCurrent: verifyCurrent } } : {}),
       operationContext: input.operationContext, signal: input.signal })).catch(error => {
         if (input.signal?.aborted) {
           throw createActionExecuteFailureError({ ok: false, errorCode: 'cancelled', error: 'cancelled', effectAttempted: false });

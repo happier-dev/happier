@@ -12,7 +12,7 @@ import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, type SharedSavedSe
 import { buildSavedSecretResourceMaterialReadPartsV1, SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1,
   SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { SavedSecretResourceMaterialsResponseV1Schema, savedSecretMaterialsPredecessorReadV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
 import type { SavedSecretResourceContentV1, SavedSecretResourceMaterialV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 import { SAVED_SECRET_VAULT_READ_PHASE_V1 } from '@happier-dev/protocol/plugins/contributions/secretSources';
@@ -22,7 +22,7 @@ import type { SavedSecretExternalSourceV1 } from '@happier-dev/protocol/account/
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import { readStoredCredentials, type StoredCredentials } from '@/persistence';
+import { isMachineCliSignIn, readStoredCredentials, type StoredCredentials } from '@/persistence';
 
 import { commitActiveSavedSecretCatalog, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, resolveActiveSavedSecretCatalogCollisionState, withdrawActiveSavedSecretCatalog, type ActiveAccountSettingsSnapshot } from "@/settings/accountSettings/activeAccountSettingsSnapshot";
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -94,6 +94,7 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
   credentials?: StoredCredentials;
   /** Mutations that reuse a resource key must open it with current custody. */
   predecessor?: 'read' | 'exclude';
+  ownerRepair?: Readonly<{ revisions: ReadonlyMap<string, number>; assertCurrent(): Promise<void> }>;
   includeReferenceCensus?: boolean;
   /** A finite operation's selected batch: only these rows are read, opened and replaced. */
   resourceIds?: readonly string[];
@@ -109,6 +110,7 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
   const snapshot = context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
   const lifetimeToken = context ? null : getActiveAccountSettingsSnapshotLifetimeToken();
   const selected = input.resourceIds;
+  const ownerRepair = input.ownerRepair;
   // Keep retained rows in place so an unchanged exact read does not wake catalog consumers.
   const withUnselectedRows = (resources: readonly SavedSecretCatalogResourceInputV1[]) => {
     if (!selected) return resources;
@@ -150,6 +152,7 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
         headers: {
           Authorization: `Bearer ${input.token}`,
           ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+          ...(ownerRepair ? { [savedSecretMaterialsPredecessorReadV1.headerName]: savedSecretMaterialsPredecessorReadV1.headerValue } : {}),
         },
         signal: input.signal,
         ...(input.includeReferenceCensus || resourceIds ? { params: {
@@ -185,13 +188,31 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
       for (const row of materialRows) {
         let resourceDataKey: Uint8Array | null = null;
         let resourceKeyFailureCause: ActionFailureCauseV1 | undefined;
-        if (row.encryptionMode === 'e2ee' && row.recipientEnvelope && credentials?.token === input.token) {
+        let materialStatus = row.entry.materialStatus;
+        const isOwner = row.entry.relationship === 'owner' && row.entry.ownerAccountId === ownerAccountId;
+        if (row.encryptionMode === 'e2ee' && row.recipientEnvelope && credentials?.token === input.token
+          && (!ownerRepair || isOwner && ownerRepair.revisions.get(row.resourceId) === row.entry.revision)) {
           try {
-            ({ dataKey: resourceDataKey } = await openResourceDataKey({
+            const opened = await openResourceDataKey({
               mode: 'e2ee', dataEncryptionKey: row.recipientEnvelope.encryptedDataKey, credentials, purpose: 'saved-secret',
-              ...(input.predecessor !== 'exclude' && row.entry.relationship === 'owner' && row.entry.ownerAccountId === ownerAccountId
-                ? { access: 'owner-read' } : {}),
-            }));
+              ...(input.predecessor !== 'exclude' && isOwner ? { access: 'owner-read' } : {}),
+            });
+            if (ownerRepair && opened.historical) {
+              try {
+                const { repairRetainedSavedSecretOwnerEnvelope } = await import('./repairSavedSecretResourceEnvelopes');
+                const result = await repairRetainedSavedSecretOwnerEnvelope({
+                  credentials, resourceId: row.resourceId, expectedRevision: row.entry.revision!,
+                  resourceDataKey: opened.dataKey, storedContent: row.storedContent, signal: input.signal,
+                  operationContext: context, assertCurrent: ownerRepair.assertCurrent,
+                });
+                if (!result.preparation) {
+                  resourceDataKey = opened.dataKey;
+                  materialStatus = 'ready';
+                }
+              } finally {
+                if (!resourceDataKey) opened.dataKey.fill(0);
+              }
+            } else resourceDataKey = opened.dataKey;
           } catch (error) {
             if (!(error instanceof PairingContentRelinkRequiredError || error instanceof ResourceDataKeyUnavailableError)) throw error;
             resourceKeyFailureCause = projectActionFailureCauseV1(error, 'saved_secret.resource_key_open', { allowUnknownErrorCode: true });
@@ -201,7 +222,7 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
           resourceId: row.resourceId,
           ownerAccountId: row.entry.ownerAccountId ?? '',
           relationship: row.entry.relationship,
-          capabilities: { use: row.entry.capabilities.use },
+          capabilities: { use: materialStatus !== row.entry.materialStatus || row.entry.capabilities.use },
           audience: row.entry.audience,
           accessSources: row.entry.accessSources,
           displayName: row.entry.name,
@@ -209,7 +230,7 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
           encryptionMode: row.encryptionMode,
           revision: row.entry.revision ?? 1,
           storedContent: row.storedContent,
-          materialStatus: row.entry.materialStatus,
+          materialStatus,
           ...(row.entry.deploymentReferenceState ? { deploymentReferenceState: row.entry.deploymentReferenceState } : {}),
           ...(resourceDataKey ? { resourceDataKey } : {}),
           ...(resourceKeyFailureCause ? { resourceKeyFailureCause } : {}),
@@ -238,6 +259,27 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
   } finally {
     if (!settled) for (const resource of resources) resource.resourceDataKey?.fill(0);
   }
+}
+
+/** Prepare selected, already-observed owner revisions for a write using the ordinary installed sign-in. */
+export async function repairRetainedOwnedSavedSecretsForOperation(input: Readonly<{
+  credentials: StoredCredentials;
+  revisions: ReadonlyMap<string, number>;
+  operationContext?: SavedSecretOperationContextV1;
+  signal?: AbortSignal;
+  assertCurrent(): Promise<void>;
+}>): Promise<ReadonlyMap<string, SavedSecretCatalogResourceInputV1>> {
+  if (!input.revisions.size || !isMachineCliSignIn(input.credentials)
+    || isAnotherPersonsMachine(input.operationContext?.machineAdmission)
+    || input.operationContext && input.operationContext.credentials !== input.credentials) return new Map();
+  await input.assertCurrent();
+  const catalog = await hydrateSavedSecretCatalog({
+    token: input.credentials.token, credentials: input.credentials, resourceIds: [...input.revisions.keys()],
+    ownerRepair: { revisions: input.revisions, assertCurrent: input.assertCurrent },
+    signal: input.signal, operationContext: input.operationContext,
+  });
+  return new Map(catalog.resources.flatMap(resource => resource.resourceDataKey && resource.materialStatus === 'ready'
+    && resource.revision === input.revisions.get(resource.resourceId) ? [[resource.resourceId, resource]] : []));
 }
 
 /**
@@ -591,6 +633,7 @@ export async function captureSavedSecretReferencesForOperation(input: Readonly<{
   selectedSecrets?: readonly SharedSavedSecretReferenceSelectionV1[];
   /** New authoring operands may name an owned resource by the ID returned by secrets.create/list. */
   canResolveResourceId?: (id: string) => boolean;
+  ownerEnvelopeRepair?: Readonly<{ credentials: StoredCredentials; assertCurrent(): Promise<void> }>;
   operationContext?: SavedSecretOperationContextV1;
   signal?: AbortSignal;
 }>): Promise<Readonly<{
@@ -640,7 +683,7 @@ export async function captureSavedSecretReferencesForOperation(input: Readonly<{
     selections.set(selection.ref, selection.resourceRevision);
   }
   if (!references.length) return { referencedSavedSecretIds: [], savedSecretRevisions: [] };
-  const credentials = context?.credentials ?? await readStoredCredentials().catch(() => null);
+  const credentials = context?.credentials ?? input.ownerEnvelopeRepair?.credentials ?? await readStoredCredentials().catch(() => null);
   if (!credentials || resolveAccountSettingsScopeKeyForToken(credentials.token) !== input.expectedScopeKey) {
     throw new Error('saved_secret_account_credentials_unavailable');
   }
@@ -654,14 +697,30 @@ export async function captureSavedSecretReferencesForOperation(input: Readonly<{
   const catalog = SharedSavedSecretListOutputV1Schema.parse(response.data);
   const entries = new Map(catalog.resources.flatMap(entry => 'ref' in entry ? [[entry.ref, entry] as const] : []));
   const refsFromResourceIds = new Set(remapping.values());
+  const retainedOwnerRevisions = new Map<string, number>();
   const savedSecretRevisions = [...resourceIds].map(([ref, resourceId]) => {
     const entry = entries.get(ref);
-    if (!entry || !entry.capabilities.use || entry.materialStatus !== 'ready' || entry.revision === null
-      || (refsFromResourceIds.has(ref) && entry.relationship !== 'owner')) {
+    if (!entry || entry.revision === null || (refsFromResourceIds.has(ref) && entry.relationship !== 'owner')) {
       throw new SavedSecretOperationAdmissionError({ reason: 'reference_unavailable', reference: ref });
     }
-    return { resourceId, expectedRevision: selections.get(ref) ?? entry.revision };
+    const expectedRevision = selections.get(ref) ?? entry.revision;
+    if (input.ownerEnvelopeRepair && entry.relationship === 'owner' && entry.materialStatus === 'preparing_encrypted_access'
+      && expectedRevision === entry.revision) {
+      retainedOwnerRevisions.set(resourceId, entry.revision);
+    } else if (!entry.capabilities.use || entry.materialStatus !== 'ready') {
+      throw new SavedSecretOperationAdmissionError({ reason: 'reference_unavailable', reference: ref });
+    }
+    return { resourceId, expectedRevision };
   });
+  if (input.ownerEnvelopeRepair && retainedOwnerRevisions.size) {
+    const repaired = await repairRetainedOwnedSavedSecretsForOperation({ ...input.ownerEnvelopeRepair,
+      revisions: retainedOwnerRevisions, operationContext: context, signal: input.signal });
+    for (const [ref, id] of resourceIds) {
+      if (retainedOwnerRevisions.has(id) && !repaired.has(id)) {
+        throw new SavedSecretOperationAdmissionError({ reason: 'reference_unavailable', reference: ref });
+      }
+    }
+  }
   return { referencedSavedSecretIds: references, savedSecretRevisions,
     ...(remapping.size ? { referenceRemapping: Object.fromEntries(remapping) } : {}) };
 }

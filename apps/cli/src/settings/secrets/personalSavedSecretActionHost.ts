@@ -27,10 +27,12 @@ import { runWithServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client
 import { getRandomBytes } from '@/api/encryption';
 import { logger } from '@/ui/logger';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { assertSavedSecretNativeSourceAccessForOperation, readSavedSecretCatalogForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
+import { assertSavedSecretNativeSourceAccessForOperation, readSavedSecretCatalogForOperation, repairRetainedOwnedSavedSecretsForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { createSavedSecretMaterializerFromSnapshotV1, type SavedSecretCatalogResourceInputV1, type SavedSecretMaterializerV1 } from './savedSecretCatalog';
 import { DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+
+import { isOriginalCliActionContext } from '@/session/actions/cliActionDeps/terminalClientActions';
 
 type SharedSavedSecretUpdateInputV1 = ReturnType<typeof SharedSavedSecretUpdateInputV1Schema.parse>;
 
@@ -435,10 +437,18 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                 SharedSavedSecretMutationOutputV1Schema.parse(await mutate(request));
                 return { secretId, secretRef: formatSharedSavedSecretRefV1(secretId) };
             },
-            update: async args => updateOwnedSavedSecretResource(owner, await findOwned(args.secretId, args.expectedUpdatedAt), { ...params, resourceId: args.secretId,
-                expectedRevision: args.expectedUpdatedAt, nextName: args.name, nextValue: args.value, nextSource: args.source, signal: context.signal,
-                ...resolvePersonalSavedSecretStorageV1(args.storage), executeMutation: mutate,
-            }),
+            update: async args => {
+                let resource = await findOwned(args.secretId, args.expectedUpdatedAt);
+                if (resource.encryptionMode === 'e2ee' && !resource.resourceDataKey && isOriginalCliActionContext(context)) {
+                    const repaired = await repairRetainedOwnedSavedSecretsForOperation({ credentials: params.credentials,
+                        revisions: new Map([[resource.resourceId, resource.revision]]), operationContext: params.operationContext,
+                        signal: context.signal, assertCurrent });
+                    resource = repaired.get(resource.resourceId) ?? resource;
+                }
+                return updateOwnedSavedSecretResource(owner, resource, { ...params, resourceId: args.secretId,
+                    expectedRevision: args.expectedUpdatedAt, nextName: args.name, nextValue: args.value, nextSource: args.source,
+                    signal: context.signal, ...resolvePersonalSavedSecretStorageV1(args.storage), executeMutation: mutate });
+            },
             delete: async args => {
                 await findOwned(args.secretId, args.expectedUpdatedAt);
                 const { captured, references } = await captureReferences(args.secretId);

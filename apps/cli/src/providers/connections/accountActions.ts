@@ -2,6 +2,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
@@ -9,6 +10,7 @@ import type { createCliProviderConnectionsStore, createCliProviderConnectionsSto
 import type { refreshActiveProviderConnectionsCatalog } from '@/providers/settings/hydrate';
 import type { promoteSavedSecretWithProviderConnectionsCatalog } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { isOriginalCliActionContext } from '@/session/actions/cliActionDeps/terminalClientActions';
 import type { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 
 /** CLI and daemon Account Actions supply transport to the same Protocol semantics. */
@@ -46,7 +48,9 @@ export function createCliAccountProviderActionExecuteV1(params: Readonly<{
       readCatalog: () => store.readCatalogForMutation(row?.status === 'absent' ? undefined : row),
       writeCatalog: async value => {
         if (!params.preparedSavedSecret) {
-          const result = await store.mutateCatalog(value);
+          const repairOwnerEnvelope = request.actionId === PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1.update
+            && isOriginalCliActionContext(context);
+          const result = await store.mutateCatalog(value, repairOwnerEnvelope);
           wroteCatalog = result.status === 'updated';
           return result;
         }

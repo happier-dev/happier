@@ -17,9 +17,19 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
-import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
+import { savedSecretMaterialsPredecessorReadV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { SavedSecretResourceEnvelopeRepairInputV1Schema, SharedSavedSecretUpdateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowMutationV1Schema, sealProviderConnectionsContentV1,
+  splitProviderSettingsV1, type StoredProviderConnectionsContentV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { prepareProviderConnectionCreationV1 } from '@happier-dev/protocol/providers/connections/creationV1';
+import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
+import { DEFAULT_PROVIDER_SETTINGS_V1 } from '@happier-dev/protocol/providers/settings/v1';
+import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { createCliAccountProviderActionExecuteV1 } from '@/providers/connections/accountActions';
+import { openResourceDataKey, readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
-import { updateOwnedSavedSecretResourceForOperation } from '@/settings/secrets/personalSavedSecretActionHost';
+import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
 import { captureSavedSecretReferenceCatalogsForOperation, prepareSavedSecretResourceCreateForOperation } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { readSavedSecretCatalogForOperation } from '@/settings/secrets/savedSecretCatalogRead';
@@ -59,35 +69,97 @@ async function privateContentHome(app: FastifyInstance) {
   }));
   const original: StoredCredentials = { token, encryption: { type: 'legacy', secret: account.original } };
   const replaced: StoredCredentials = { token, encryption: { type: 'rotatedContent', contentRoot: account.contentRoot, recoveryLocator: account.locator } };
-  return { state, original, replaced, legacyContentKey: account.legacyContentKey };
+  return { state, currentness, original, replaced, legacyContentKey: account.legacyContentKey };
 }
 
 describe('ordinary CLI private Account content after two replacements', () => {
   let app = fastify();
   afterEach(async () => { await app.close(); app = fastify(); });
 
-  it('reopens retained Saved Secret content through the ordinary reference reader', async () => {
-    const { state, original, replaced } = await privateContentHome(app);
+  it.each(['read', 'rename', 'replace value', 'edit connection', 'recipient', 'limited token', 'requester Session'] as const)(
+    'handles a retained Saved Secret after replacement: %s', async operation => {
+    const { state, currentness, original, replaced } = await privateContentHome(app);
     const resourceId = 'retained-secret-1';
     const ref = formatSharedSavedSecretRefV1(resourceId);
     const name = 'Retained secret';
     const value = 'fixture-value';
-    const makeMaterials = (prepared: Awaited<ReturnType<typeof prepareSavedSecretResourceCreateForOperation>>) => {
-      const envelope = prepared.keyEnvelopes?.[0];
-      if (!envelope) throw new Error('Expected the prepared Saved Secret recipient envelope');
-      const { encryptedDataKey, recipientContentPublicKeyFingerprint } = envelope;
+    let revision = 1;
+    let displayName = name;
+    let prepared: Awaited<ReturnType<typeof prepareSavedSecretResourceCreateForOperation>>;
+    let currentEnvelope: NonNullable<typeof prepared.keyEnvelopes>[number] | undefined;
+    let repairs = 0;
+    let writes = 0;
+    const recipient = operation === 'recipient';
+    const entry = (ready: boolean) => ({
+      source: 'shared_resource', ref, name: displayName, kind: 'token', relationship: recipient ? 'recipient' : 'owner',
+      ownerAccountId: recipient ? 'other-account' : accountId, revision,
+      materialStatus: ready ? 'ready' : 'preparing_encrypted_access',
+      capabilities: { use: ready, reveal: ready, rename: !recipient, rotate: !recipient, manageAccess: !recipient, delete: !recipient },
+    });
+    const preference = savedSecretMaterialsPredecessorReadV1;
+    app.get('/v1/account/saved-secrets/resources/materials', async request => {
+      const envelope = currentEnvelope ?? (!state.replaced || operation === 'read'
+        || request.headers[preference.headerName] === preference.headerValue ? prepared.keyEnvelopes?.[0] : undefined);
       return { resources: [{
         resourceId, encryptionMode: prepared.encryptionMode, storedContent: prepared.storedContent,
-        recipientEnvelope: { encryptedDataKey, recipientContentPublicKeyFingerprint },
-        entry: { source: 'shared_resource', ref, name, kind: 'token', relationship: 'owner', ownerAccountId: accountId,
-          revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+        recipientEnvelope: envelope ? { encryptedDataKey: envelope.encryptedDataKey,
+          recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } : null,
+        entry: entry(Boolean(envelope)),
       }] };
-    };
-    let materials: ReturnType<typeof makeMaterials>;
-    app.get('/v1/account/saved-secrets/resources/materials', async () => materials);
+    });
+    app.get('/v1/account/saved-secrets/resources', async () => ({ resources: [entry(Boolean(currentEnvelope))] }));
+    const censusRecipient = (recipientAccountId: string, key: ReturnType<typeof currentness>) => ({
+      account: { kind: 'account', accountId: recipientAccountId, firstName: null, lastName: null, username: null, avatarUrl: null },
+      readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+      envelopeStatus: 'missing', signedXWingRecipient: key.signedXWingRecipient, recipientEd25519Pk: key.recipientEd25519Pk,
+    });
+    const another = await createTwiceReplacedRecoveryAccount({ homeId, accountId: 'other-account' });
+    app.get('/v1/account/saved-secrets/resources/envelope-census', async () => ({ resourceId, revision, nextCursor: null,
+      recipients: [censusRecipient(accountId, currentness()), censusRecipient('other-account', another.currentness)] }));
+    app.post('/v1/account/saved-secrets/resources/envelopes/repair', async request => {
+      const repair = SavedSecretResourceEnvelopeRepairInputV1Schema.parse(request.body);
+      expect(repair.resourceId).toBe(resourceId);
+      expect(repair.expectedRevision).toBe(revision);
+      expect(repair.keyEnvelopes.map(envelope => envelope.recipientAccountId)).toEqual([accountId]);
+      const envelope = repair.keyEnvelopes[0]!;
+      const { dataKey } = await openResourceDataKey({ credentials: replaced, mode: 'e2ee', purpose: 'saved-secret',
+        dataEncryptionKey: envelope.encryptedDataKey });
+      try {
+        expect(openSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee',
+          storedContent: prepared.storedContent, resourceDataKey: dataKey }) !== null).toBe(true);
+      } finally { dataKey.fill(0); }
+      repairs += 1;
+      currentEnvelope = envelope;
+      return { resourceId, revision };
+    });
+    let rowRevision = 0;
+    let connectionRow: StoredProviderConnectionsContentV1;
+    app.get(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, async () => ({ status: 'present', revision: rowRevision, content: connectionRow }));
+    app.post(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, async request => {
+      const mutation = ProviderConnectionsRowMutationV1Schema.parse(request.body);
+      expect(mutation.savedSecretRevisions).toEqual([{ resourceId, expectedRevision: revision }]);
+      expect(mutation.expectedRevision).toBe(rowRevision);
+      expect(Boolean(currentEnvelope)).toBe(true);
+      if (!mutation.content) throw new Error('Expected Provider connection content');
+      connectionRow = mutation.content;
+      writes += 1;
+      rowRevision += 1;
+      return { status: 'updated', revision: rowRevision, cursor: rowRevision };
+    });
     const endpoint = await app.listen({ port: 0, host: '127.0.0.1' });
-    materials = makeMaterials(await prepareSavedSecretResourceCreateForOperation({ credentials: original, accountId,
-      accountMode: 'e2ee', resourceId, displayName: name, kind: 'token', value, serverHttpBaseUrl: endpoint }));
+    prepared = await prepareSavedSecretResourceCreateForOperation({ credentials: original, accountId,
+      accountMode: 'e2ee', resourceId, displayName: name, kind: 'token', value, serverHttpBaseUrl: endpoint });
+    const connectionId = 'pc_retained';
+    if (operation === 'edit connection') {
+      const storage = await resolveCliAccountContentStorageContext({ credentials: original, serverBaseUrl: endpoint });
+      const { settings } = prepareProviderConnectionCreationV1({
+        settings: DEFAULT_PROVIDER_SETTINGS_V1, connectionId, savedSecretId: ref, now: 1,
+        source: { kind: 'custom', template: normalizeCustomProviderTemplateV1({ name: 'Retained connection',
+          protocol: 'openai-chat', baseUrl: 'https://example.com/v1', credentialStyle: 'bearer', catalog: 'manual' }) },
+      });
+      connectionRow = sealProviderConnectionsContentV1({ ...storage, writePolicy: storage.admittedWritePolicy,
+        catalog: splitProviderSettingsV1(settings).catalog });
+    }
     await withTempDir('private-account-content-history-', async home => {
       const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_API_TOKEN']);
       try {
@@ -96,6 +168,7 @@ describe('ordinary CLI private Account content after two replacements', () => {
         const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
         const createOperation = (credentials: StoredCredentials) => createInvocationSavedSecretOperationContextV1({
           credentials, serverHttpBaseUrl: endpoint, isCurrent: async () => true,
+          ...(operation === 'requester Session' ? { machineAdmission: { actorAccountId: accountId, custodianAccountId: 'other-account' } } : {}),
           snapshot: { source: 'network', scopeKey, settings: accountSettingsParse({}), settingsVersion: 1,
             loadedAtMs: 1, settingsSecretsReadKeys: [] },
         });
@@ -103,24 +176,62 @@ describe('ordinary CLI private Account content after two replacements', () => {
           const snapshot = await readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey, operationContext, references: [{ ref }] });
           return createSavedSecretMaterializerFromSnapshotV1(snapshot).resolve(ref);
         };
-        await expect(read(createOperation(original))).resolves.toMatchObject({ status: 'ready', value });
-        expect(state.historyReads).toBe(0);
-
+        if (operation === 'read') await expect(read(createOperation(original))).resolves.toMatchObject({ status: 'ready' });
         state.replaced = true;
         await writeStoredCredentialsForServerId(configuration.activeServerId, replaced);
         const installed = await readStoredCredentials({ serverId: configuration.activeServerId });
         if (!installed) throw new Error('Expected the installed replacement sign-in');
-        const operationContext = createOperation(installed);
-        await expect(read(operationContext)).resolves.toMatchObject({ status: 'ready', value });
-        expect(state.historyReads).toBe(1);
-        let writes = 0;
-        await expect(updateOwnedSavedSecretResourceForOperation({ credentials: installed, operationContext,
-          resourceId, expectedRevision: 1, nextValue: 'new-fixture-value', executeMutation: async () => { writes += 1; },
-        })).rejects.toMatchObject({ errorCode: 'secret_unavailable' });
-        expect(writes).toBe(0);
-        await expect(read(createOperation({ ...installed, credentialProvenance: 'api_token' })))
-          .rejects.toMatchObject({ reason: 'reference_unavailable' });
-        expect(state.historyReads).toBe(1);
+        const credentials: StoredCredentials = operation === 'limited token' ? { ...installed, credentialProvenance: 'api_token' } : installed;
+        const operationContext = createOperation(credentials);
+        if (operation === 'read') {
+          const reopened = await read(operationContext);
+          expect(reopened.status === 'ready' && reopened.value === value).toBe(true);
+          await expect(read(createOperation({ ...installed, credentialProvenance: 'api_token' })))
+            .rejects.toMatchObject({ reason: 'reference_unavailable' });
+          expect(state.historyReads).toBe(1);
+          expect(repairs).toBe(0);
+          return;
+        }
+        if (operation === 'edit connection') {
+          const execute = createCliAccountProviderActionExecuteV1({ credentials, operationContext, serverHttpBaseUrl: endpoint,
+            readDefinitions: async () => [] });
+          await expect(execute(parseProviderActionRequestV1('providers.connections.update', {
+            action: 'update', connectionId, expectedRevision: 0, displayName: 'Renamed connection', displayNameMode: 'custom',
+          }), { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } }))
+            .resolves.toMatchObject({ ok: true, result: { status: 'success', connection: { displayName: 'Renamed connection' } } });
+        } else {
+          const nextValue = operation === 'rename' ? value : 'replacement-fixture-value';
+          const execute = createCliPersonalSavedSecretActionExecute({ credentials, operationContext,
+            home: async ({ input }) => {
+              const update = SharedSavedSecretUpdateInputV1Schema.parse(input);
+              expect(Boolean(currentEnvelope)).toBe(true);
+              expect(update.expectedRevision).toBe(revision);
+              writes += 1;
+              revision += 1;
+              displayName = update.displayName;
+              prepared = { ...prepared, storedContent: update.storedContent };
+              return { resourceId, revision };
+            },
+          });
+          const changed = execute({ actionId: 'secrets.update',
+            input: { secretId: resourceId, expectedUpdatedAt: 1, ...(operation === 'rename' ? { name: 'Renamed fixture' } : { value: nextValue }) },
+            context: { surface: 'cli', authority: 'present_user', actionCaller: operation === 'requester Session'
+              ? { kind: 'session', sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 } : { kind: 'host' } },
+          });
+          if (recipient || operation === 'limited token' || operation === 'requester Session') {
+            await expect(changed).resolves.toMatchObject({ ok: false, errorCode: recipient ? 'not_found' : 'secret_unavailable' });
+            expect(state.historyReads).toBe(0);
+            expect(repairs).toBe(0);
+            expect(writes).toBe(0);
+            return;
+          }
+          await expect(changed).resolves.toMatchObject({ secretId: resourceId, updatedAt: 2 });
+          const reopened = await read(createOperation(installed));
+          expect(reopened.status === 'ready' && reopened.value === nextValue).toBe(true);
+          expect(displayName).toBe(operation === 'rename' ? 'Renamed fixture' : name);
+        }
+        expect(repairs).toBe(1);
+        expect(writes).toBe(1);
       } finally {
         env.restore();
         reloadConfiguration();
