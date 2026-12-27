@@ -16,14 +16,13 @@ import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/
 import type { ActionId, ActionsSettingsV1, FeatureId } from '@happier-dev/protocol';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
-import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readMcpExecutionSource, refuseMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { configuration } from '@/configuration';
 import { readAgentShellSignInRefusal } from '@/session/actions/agentShellAction';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readServerIdentityIdFromFeaturesSnapshot, refreshServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
-import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_TOOLS_CALL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SessionToolsSearchInputV1Schema, SessionToolsDescribeInputV1Schema,
@@ -96,9 +95,15 @@ async function resolveToolsBaseContext(
   return { credentials, sessionId: request.sessionId, directory: request.directory };
 }
 
+function isAccountApiToken(credentials: StoredCredentials): boolean {
+  return credentials.credentialProvenance === 'api_token' && !('requesterSessionCredentialScope' in credentials);
+}
+
 async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, deps: ToolsCommandDeps,
   options?: Readonly<{ invocation?: 'call' | 'script'; signal?: AbortSignal; onlyServerName?: string;
-    readCodeMode?: (features: CliServerFeaturesSnapshot | undefined) => void }>): Promise<{
+    readCodeMode?: (features: CliServerFeaturesSnapshot | undefined) => void;
+    base?: Awaited<ReturnType<typeof resolveToolsBaseContext>>;
+  }>): Promise<{
   credentials: StoredCredentials;
   target?: ResolvedSessionTransportTarget;
   mcpServers: Awaited<ReturnType<typeof resolveCustomHappierToolsContext>>['mcpServers'];
@@ -112,7 +117,7 @@ async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, de
   readCustomCallRefusal: () => ActionExecuteFailure | null;
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
 }> {
-  const { credentials, sessionId, directory } = await resolveToolsBaseContext(request, deps);
+  const { credentials, sessionId, directory } = options?.base ?? await resolveToolsBaseContext(request, deps);
   // The person's own MCP servers and saved keys. Only an API token somebody named is a caller of its own.
   if (credentials.credentialProvenance !== 'api_token') {
     const refusal = await readAgentShellSignInRefusal(credentials);
@@ -120,8 +125,7 @@ async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, de
   }
   if (options?.invocation && !sessionId) throw new Error('Missing required flag: --session-id');
   const localWorkflow = request.surface === 'cli';
-  const accountAutomation = localWorkflow && credentials.credentialProvenance === 'api_token'
-    && !('requesterSessionCredentialScope' in credentials);
+  const accountAutomation = localWorkflow && isAccountApiToken(credentials);
   const serverHttpBaseUrl = resolveServerHttpBaseUrl();
   const serverId = configuration.activeServerId;
   const isHomeCurrent = () => configuration.activeServerId === serverId;
@@ -222,7 +226,7 @@ async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, de
   };
 }
 
-/** The human CLI keeps its Account authority and reuses the existing CLI Action harness. */
+/** Use the CLI Action harness with the invocation's own credentials. */
 export async function connectAccountToolScript(request: Omit<ToolsRequestContext, 'surface'>, signal: AbortSignal,
   overrides?: Partial<ToolsCommandDeps>): Promise<ScriptToolConnection> {
   const deps = resolveToolsCommandDeps(overrides);
@@ -235,33 +239,50 @@ export async function connectAccountToolScript(request: Omit<ToolsRequestContext
     import('@/mcp/runtime/sessionToolActions'), import('./toolsSessionMcp'),
   ]);
   if (!request.sessionId) return refuseToolsScript('invalid_arguments', 'Pass --session-id to select a Session.');
-  const context = await resolveCustomToolsRuntimeContext({ ...request, surface: 'cli' }, deps, {
-    invocation: 'script',
-    signal,
-    readCodeMode(snapshot) {
-      if (snapshot?.status !== 'ready' || readServerEnabledBit(snapshot.features, 'sessions.codeMode') !== true) {
-        refuseToolsScript('feature_disabled', 'Script runner is disabled for this Home.');
-      }
-    },
-  });
-  const pool = createSessionCustomMcpClientPool({ processEnv: process.env, prepareTransport: context.prepareTransport,
-    isCurrent: context.operationContext.isCurrent, signal });
-  const close = async () => { try { await pool.dispose(); } finally { context.cleanup(); } };
+  const toolsRequest = { ...request, surface: 'cli' as const };
+  const base = await resolveToolsBaseContext(toolsRequest, deps);
+  const readCodeMode = (snapshot: CliServerFeaturesSnapshot | undefined) => {
+    if (snapshot?.status !== 'ready' || readServerEnabledBit(snapshot.features, 'sessions.codeMode') !== true) {
+      refuseToolsScript('feature_disabled', 'Script runner is disabled for this Home.');
+    }
+  };
+  const context = isAccountApiToken(base.credentials)
+    ? null
+    : await resolveCustomToolsRuntimeContext(toolsRequest, deps, { invocation: 'script', signal, readCodeMode, base });
+  // API-token Actions go through Home admission. The person's settings, MCP catalog and keys
+  // are only part of the signed-in MCP connection.
+  if (!context) readCodeMode(await refreshServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl(), signal }));
+  const pool = context ? createSessionCustomMcpClientPool({ processEnv: process.env, prepareTransport: context.prepareTransport,
+    isCurrent: context.operationContext.isCurrent, signal }) : null;
+  const close = async () => { try { await pool?.dispose(); } finally { context?.cleanup(); } };
   try {
-    const target = context.target;
-    if (!target) return refuseToolsScript('invalid_arguments', 'Pass --session-id to select a Session.');
-    const harness = await openCliHappierToolActionHarness({ credentials: context.credentials, rawSession: target.rawSession,
-      readCredentials: deps.readCredentials, accountSettings: context.accountSettings });
+    const target = context?.target;
+    if (context && !target) return refuseToolsScript('invalid_arguments', 'Pass --session-id to select a Session.');
+    const harness = await openCliHappierToolActionHarness({
+      credentials: base.credentials,
+      rawSession: target?.rawSession ?? {},
+      readCredentials: deps.readCredentials,
+      ...(context ? { accountSettings: context.accountSettings } : { skipPolicySettingsBootstrap: true, pluginToolCatalog: [] }),
+    });
     if (!harness.ok) return refuseToolsScript(harness.errorCode, harness.error);
-    const servers = new Map(Object.entries(context.mcpServers).filter(([source]) => source !== 'happier')
+    const servers = new Map(Object.entries(context?.mcpServers ?? {}).filter(([source]) => source !== 'happier')
       .map(([source, config]) => [source, {
         id: source, source,
-        connection: context.sessionConnections?.[source] ?? { kind: 'stdio' as const, config },
-        settings: context.settingsByName?.[source],
+        connection: context?.sessionConnections?.[source] ?? { kind: 'stdio' as const, config },
+        settings: context?.settingsByName?.[source],
       }]));
-    const actions = bindSessionToolActions({ sessionId: target.sessionId, execute: harness.actionToolBridge.executeActionByToolName,
-      bridge: createSessionMcpCustomToolsBridge({ pool, readServers: () => servers,
-        isConfined: () => false, authorize: async () => ({ ok: true }) }),
+    const refuseAccountMcp = async (): Promise<never> => {
+      throw createActionExecuteFailureError({
+        ok: false, errorCode: 'credential_scope_denied', error: 'API tokens cannot access the Account’s MCP servers.',
+      });
+    };
+    const actions = bindSessionToolActions({
+      sessionId: target?.sessionId ?? request.sessionId,
+      execute: harness.actionToolBridge.executeActionByToolName,
+      bridge: pool
+        ? createSessionMcpCustomToolsBridge({ pool, readServers: () => servers, isConfined: () => false,
+          authorize: async () => ({ ok: true }) })
+        : { list: async () => ({ tools: [], warnings: [] }), describe: refuseAccountMcp, call: refuseAccountMcp },
     });
     return { close, execute: async (operation, input, activeSignal) => {
       if (!harness.actionToolBridge.isActionEnabled(SESSION_TOOL_OPERATION_IDS[operation])) {
@@ -272,10 +293,6 @@ export async function connectAccountToolScript(request: Omit<ToolsRequestContext
         if (operation === 'search') return { ok: true, result: await actions.sessionToolsSearch(SessionToolsSearchInputV1Schema.parse({ limit: null, ...input }), ctx) };
         if (operation === 'describe') return { ok: true, result: await actions.sessionToolsDescribe(SessionToolsDescribeInputV1Schema.parse(input), ctx) };
         const call = SessionToolsCallInputV1Schema.parse(input);
-        if (call.source !== 'happier') {
-          const refusal = context.readCustomCallRefusal();
-          if (refusal) return refusal;
-        }
         const result = SessionToolsCallOutputV1Schema.parse(await actions.sessionToolsCall(call, ctx));
         return result.ok ? result : { ok: false, error: result.signInMessage ?? result.errorCode,
           errorCode: result.errorCode, failureCause: result.refusalCause };

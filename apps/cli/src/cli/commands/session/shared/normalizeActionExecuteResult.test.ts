@@ -357,3 +357,9 @@ it('preserves authored guidance and does not redirect unrelated credential refus
     { errorCode: 'approval_execution_outcome_unknown', errorMessage: 'Review this exact request in your organization app.', details: { reasonCode: 'credential_scope_denied' } },
   ]) expect(projectCliActionFailure(refusal).message).toBe(refusal.errorMessage);
 });
+
+it('explains a repeated Session takeover in the terminal and preserves the JSON refusal', () => {
+  const failure = { errorCode: 'invalid_request', errorMessage: 'session_is_not_external' };
+  expect(formatCliActionFailureText(undefined, failure)).toMatch(/already runs in Happier.*continue/i);
+  expect(projectCliActionFailure(failure)).toMatchObject({ code: 'invalid_request', message: 'session_is_not_external' });
+});
