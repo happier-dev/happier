@@ -1343,6 +1343,61 @@ it('creates a plain Discussion while an older encrypted Discussion is locked', a
     }
 });
 
+it('keeps an encrypted new Discussion retryable while its listed thread still needs recipient preparation', async () => {
+    const secret = new Uint8Array(32).fill(17);
+    const { serverId, serverIdentityId, scope, client } = await prepareDiscussionHome(undefined, {
+        e2ee: { secret, discussionId: 'unused-thread' },
+    });
+    const { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
+    const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    homes.answer(serverId, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, {
+        body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId: serverIdentityId, accountId: 'alice' }),
+    });
+    const { serveItemShareRecord } = await import('@/dev/testkit/harness/itemShareRecordHome');
+    serveItemShareRecord(homes, serverId, 'discussion');
+    let prepared = false;
+    const fixture = answerDiscussionThreadForTests(homes, serverId, { mode: 'e2ee', loseCreate: false, loseFirstRejoin: false,
+        encryptedRecipients: ({ discussion }) => prepared ? { body: {
+            discussionId: discussion.id, ownerAccountId: 'alice', access: 'owner', encryptionMode: 'e2ee',
+            dataEncryptionKey: discussion.dataEncryptionKey, callerDataEncryptionKey: discussion.dataEncryptionKey,
+            recipients: [{ recipientAccountId: 'person-0', contentKey: { status: 'unavailable', reason: 'plain_account' },
+                contentPublicKeyFingerprint: null, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }],
+        } } : { status: 409, body: { error: 'discussion_access_keys_pending' } },
+    });
+    const binding = await renderHook(() => useServerCredentialAccountScopeBindings([serverId]));
+    const repository = getDiscussionRepository({ scope, address: { serverId }, client, accountLifetime: binding.getCurrent().get(serverId)! });
+    const address = { kind: 'newDiscussion' as const, draftId: '00000000-0000-5000-8000-000000000027' };
+    writeDiscussionSessionDraft({ scope, address, patch: { title: 'Private review', text: 'Can you review?',
+        participants: [{ kind: 'account', accountId: 'person-0' }] } });
+    await flushSessionDraftLocally({ scope });
+    const onCreated = vi.fn();
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={connection!.credentials} authenticatedDisplay>
+        <AppPaneProvider><DiscussionDetailsView
+            target={{ kind: 'new', address: { serverId }, draftId: address.draftId }} active onCreated={onCreated} /></AppPaneProvider>
+    </InjectedAuthProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.root.findByType(DiscussionComposer).props.disabled).toBe(false));
+        const firstRequest = homes.requests.length;
+        await act(async () => screen.root.findByType(DiscussionComposer).props.onSend({ v: 1, parts: [{ t: 'text', text: 'Can you review?' }] }));
+        const outcomes = () => Object.values(repository.getSnapshot().mutations).map(({ status, errorCode }) => ({ status, errorCode }));
+        await vi.waitFor(() => expect(fixture.stored(), JSON.stringify({
+            outcomes: outcomes(), routes: homes.requests.slice(firstRequest).map(({ method, path }) => [method, path.split('?')[0]]),
+        })).not.toBeNull());
+        await act(async () => { await repository.refreshList('active'); });
+        expect(repository.getSnapshot().lists.active.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: fixture.stored()!.discussion.id })]));
+        expect(onCreated).not.toHaveBeenCalled();
+        expect(getSessionDraftSnapshot(scope, address)?.document?.composer.text?.value).toBe('Can you review?');
+        await vi.waitFor(() => expect(screen.findByTestId('session-discussion-create-retry')).not.toBeNull());
+        prepared = true;
+        await screen.pressByTestIdAsync('session-discussion-create-retry');
+        await vi.waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
+    } finally {
+        await screen.unmount();
+        await binding.unmount();
+    }
+});
+
 it.each([false, true])('opens the confirmed thread once and reports a device persistence failure (%s)', async failClear => {
     const { serverId } = await prepareDiscussionHome();
     const fixture = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });

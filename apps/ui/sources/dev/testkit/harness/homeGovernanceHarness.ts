@@ -72,7 +72,7 @@ export function answerTeamCredentialDiscoveryForTests(homes: HomeGovernanceHarne
 
 /** Stateful HTTP boundary; the real Discussion adapter owns sealing, opening and mutation intent. */
 export function answerDiscussionThreadForTests(homes: HomeGovernanceHarness, serverId: string,
-    options: Readonly<{ discussionId?: string; accountId?: string; mode?: 'plain' | 'e2ee'; loseCreate?: boolean; loseFirstRejoin?: boolean; losePost?: boolean }> = {}) {
+    options: Readonly<{ discussionId?: string; accountId?: string; mode?: 'plain' | 'e2ee'; loseCreate?: boolean; loseFirstRejoin?: boolean; losePost?: boolean; encryptedRecipients?: (stored: DiscussionCreateResponseV1) => HomeDomainAnswer }> = {}) {
     const accountId = options.accountId ?? 'alice';
     const threadId = options.discussionId ?? (options.mode === 'e2ee' ? null : 'committed-thread');
     let stored: DiscussionCreateResponseV1 | null = null;
@@ -151,7 +151,7 @@ export function answerDiscussionThreadForTests(homes: HomeGovernanceHarness, ser
         } });
         if (options.mode !== 'e2ee') return;
         homes.answer(serverId, `GET /v1/discussions/${discussionId}/data-key/recipients`, { select: () => stored
-            ? { body: { discussionId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee',
+            ? options.encryptedRecipients?.(stored) ?? { body: { discussionId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee',
                 dataEncryptionKey: stored.discussion.dataEncryptionKey, callerDataEncryptionKey: stored.discussion.dataEncryptionKey, recipients: [] } }
             : { status: 404, body: { error: 'not_found' } } });
     };

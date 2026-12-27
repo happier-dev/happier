@@ -246,19 +246,8 @@ export function useNewDiscussionCreate(
       ? (snapshot.threads[mutation.discussionId]?.summary ?? null)
       : null;
   React.useEffect(() => {
-    const found =
-      createdSummary ??
-      [...snapshot.lists.active.items, ...snapshot.lists.archived.items].find(
-        (item) => item.creationLocalId === activeCreationLocalId,
-      );
-    if (found) void finish(found);
-  }, [
-    activeCreationLocalId,
-    createdSummary,
-    finish,
-    snapshot.lists.active.items,
-    snapshot.lists.archived.items,
-  ]);
+    if (createdSummary) void finish(createdSummary);
+  }, [createdSummary, finish]);
   React.useEffect(() => {
     if (!restoredAttempt || snapshot.mutations[restoredAttempt.creationLocalId])
       return;
