@@ -565,6 +565,7 @@ function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScope
         retry: () => { definitionsInFlight?.controller.abort(); void refreshDefinitions(); },
         loadMore: () => { void loadMoreDefinitions(); },
         dismissDeletion,
+        ensureDefinitionChangeObserver,
         reset() {
             unsubscribeDefinitionChange?.(); unsubscribeDefinitionChange = null;
             disposeDeletionReceipt();
@@ -577,6 +578,9 @@ function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScope
 }
 
 const activeDefinitionLibrary = createDefinitionLibraryReader(captureActiveServerAccountScopeLifetime);
+
+/** A cold editor can acknowledge a deletion before the Library is opened. */
+export const ensureWorkflowLibraryDeletionObserver = activeDefinitionLibrary.ensureDefinitionChangeObserver;
 let addressedDefinitionLibraries = new WeakMap<ServerAccountScopeLifetime, Map<string, ReturnType<typeof createDefinitionLibraryReader>>>();
 function definitionLibraryForLifetime(lifetime: ServerAccountScopeLifetime | null | undefined, definitionIds?: readonly string[]) {
     if (!lifetime || definitionIds?.length === 0) return activeDefinitionLibrary;

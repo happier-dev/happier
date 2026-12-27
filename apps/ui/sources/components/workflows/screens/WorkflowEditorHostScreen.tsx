@@ -3,8 +3,7 @@ import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/work
 import { TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { useShallow } from 'zustand/react/shallow';
 import { useSessionSelector } from '@/sync/domains/state/storage';
-// Load the canonical read projection before a cold editor publishes a delete acknowledgement.
-import { affectsSelectedWorkflowDefinition, shouldCheckWorkflowDefinitionRevisionOnPush } from '../library/workflowLibraryReads';
+import { affectsSelectedWorkflowDefinition, ensureWorkflowLibraryDeletionObserver, shouldCheckWorkflowDefinitionRevisionOnPush } from '../library/workflowLibraryReads';
 import * as React from 'react';
 import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
@@ -2613,6 +2612,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         });
         try {
             // The delete Action owns the order (this workflow's triggers first, 03 §5.5).
+            ensureWorkflowLibraryDeletionObserver();
             await deleteWorkflowDefinition({ definitionId: saved.definitionId,
                 ...(savedTitle === undefined ? {} : { title: savedTitle }),
                 signal: controller.signal, accountLifetime,
