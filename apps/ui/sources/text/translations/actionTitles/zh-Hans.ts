@@ -706,7 +706,6 @@ export const zhHans = {
     providers_models_cancel_load: "取消加载提供商模型",
     providers_probe: "测试提供商连接",
     providers_binding_status: "检查代理与提供商配对",
-    providers_legacy_prepare: "准备旧版本凭据",
     providers_defaults_set: "设置默认提供商模型",
     remote_hosts_trusted_keys_list: "列出受信任的 SSH 主机密钥",
     remote_hosts_trusted_keys_remove: "移除受信任的 SSH 主机密钥",

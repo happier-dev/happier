@@ -706,7 +706,6 @@ export const pt = {
     providers_models_cancel_load: "Cancelar carregamento do modelo do provedor",
     providers_probe: "Testar conexão do provedor",
     providers_binding_status: "Verificar combinação de agente e provedor",
-    providers_legacy_prepare: "Preparar credenciais de versão anterior",
     providers_defaults_set: "Definir modelo padrão do provedor",
     remote_hosts_trusted_keys_list: "Listar chaves de hosts SSH confiáveis",
     remote_hosts_trusted_keys_remove: "Remover chave de host SSH confiável",

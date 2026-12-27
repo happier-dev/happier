@@ -4,7 +4,6 @@ import { projectActionFailureCauseV1, readActionFailureCauseV1 } from '@happier-
 import { createProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { LegacyProfileMigrationSourceNotFoundError } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
 import type { ProviderErrorV1 } from '@happier-dev/protocol';
-import type { DaemonProviderProfileMigrationPrepareSourceRequestV1, DaemonProviderProfileMigrationPrepareSourceResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import type { DaemonProviderProfileMigrationConfirmRequestV1, DaemonProviderProfileMigrationConfirmResponseV1, DaemonProviderProfileMigrationPreviewRequestV1, DaemonProviderProfileMigrationPreviewResponseV1, DaemonProviderProfileMigrationConflictConfirmRequestV1, DaemonProviderProfileMigrationConflictConfirmResponseV1 } from '@happier-dev/protocol/rpc/providers';
 
 import { ProviderSettingsMigrationError } from '../settings/migration';
@@ -61,7 +60,6 @@ export function createLegacyProfileMigrationRpcServices(input: Readonly<{
   credentials: StoredCredentials;
   now?: () => number;
 }>): Readonly<{
-  prepareProfileMigrationSource(request: DaemonProviderProfileMigrationPrepareSourceRequestV1, signal?: AbortSignal): Promise<DaemonProviderProfileMigrationPrepareSourceResponseV1>;
   previewProfileMigration(
     request: DaemonProviderProfileMigrationPreviewRequestV1,
   ): Promise<DaemonProviderProfileMigrationPreviewResponseV1>;
@@ -73,8 +71,6 @@ export function createLegacyProfileMigrationRpcServices(input: Readonly<{
   ): Promise<DaemonProviderProfileMigrationConflictConfirmResponseV1>;
 }> {
   return Object.freeze({
-    prepareProfileMigrationSource: async () => ({ status: 'error' as const,
-      error: createProviderErrorV1('provider_profile_migration_source_not_found') }),
     previewProfileMigration: async (request) => {
       try {
         const result = await previewLegacyProfileMigration({

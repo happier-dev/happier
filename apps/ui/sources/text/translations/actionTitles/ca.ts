@@ -706,7 +706,6 @@ export const ca = {
     providers_models_cancel_load: "Cancel·la la càrrega del model del proveïdor",
     providers_probe: "Prova la connexió del proveïdor",
     providers_binding_status: "Comprova la vinculació entre agent i proveïdor",
-    providers_legacy_prepare: "Prepara les credencials d'una versió anterior",
     providers_defaults_set: "Defineix el model predeterminat del proveïdor",
     remote_hosts_trusted_keys_list: "Llista les claus d'amfitrió SSH de confiança",
     remote_hosts_trusted_keys_remove: "Elimina una clau d'amfitrió SSH de confiança",

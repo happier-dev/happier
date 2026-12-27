@@ -7896,21 +7896,6 @@ exports[`preserves every declared method and complete effective policy through d
   },
   {
     "agentMachineReach": "drive",
-    "method": "daemon.providers.profileMigration.prepareSource",
-    "ownerPacket": "PMS-5",
-    "rationale": "Daemon-local or repository mutation remains server-routed.",
-    "routeClass": "server_required",
-    "rpcClassification": "advisory_unclassified",
-    "scope": {
-      "accountRequired": true,
-      "machineRequired": true,
-      "serverRequired": true,
-    },
-    "serverRequiredReason": "destructive_or_recovery_mutation",
-    "sharedMachineAccess": "custodian_only",
-  },
-  {
-    "agentMachineReach": "drive",
     "method": "daemon.providers.profileMigration.conflict.confirm",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",

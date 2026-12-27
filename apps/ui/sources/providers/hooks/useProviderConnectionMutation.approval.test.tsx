@@ -199,23 +199,19 @@ describe('Provider mutation deferred approval', () => {
         expect(machineRpc).not.toHaveBeenCalled();
     });
 
-    it.each(['saved probe', 'draft probe', 'legacy preparation'] as const)(
+    it.each(['saved probe', 'draft probe'] as const)(
         'settles a rejected native review of a %s without a machine effect', async kind => {
             const { serverId } = await scopedAccount.restore({ accountId: 'account-a', catalog: connectionCatalog() });
-            const actionId = kind === 'legacy preparation' ? 'providers.legacy.prepare' : 'providers.probe';
-            await harness.requireUiApproval(serverId, actionId);
+            await harness.requireUiApproval(serverId, 'providers.probe');
             const hook = await renderHook(() => useProviderActionClient(serverId));
             await waitForHomeGovernance(() => expect(hook.getCurrent().ready).toBe(true));
             const client = hook.getCurrent();
-            const press = () => kind === 'legacy preparation'
-                ? client.prepareLegacyProfileMigrationSource({ serverId,
-                    request: { machineId: 'machine-a', expectedSettingsVersion: 0 } })
-                : kind === 'draft probe'
-                    ? client.probeProviderDraft({ serverId, machineId: 'machine-a', draftConnectionId: 'pc_draft',
-                        template: buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
-                            name: 'Draft approval source', baseUrl: 'https://models.example.test/v1', requiresApiKey: false }),
-                        savedSecretId: null })
-                    : client.probeProviderConnection({ serverId, machineId: 'machine-a', connectionId: 'pc_a' });
+            const press = () => kind === 'draft probe'
+                ? client.probeProviderDraft({ serverId, machineId: 'machine-a', draftConnectionId: 'pc_draft',
+                    template: buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
+                        name: 'Draft approval source', baseUrl: 'https://models.example.test/v1', requiresApiKey: false }),
+                    savedSecretId: null })
+                : client.probeProviderConnection({ serverId, machineId: 'machine-a', connectionId: 'pc_a' });
             const review = await pressWithNativeReview(press, 'reject');
             let failure: unknown;
             const { done } = await review.start();

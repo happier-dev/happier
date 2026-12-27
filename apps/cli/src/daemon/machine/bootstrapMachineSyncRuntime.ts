@@ -1352,8 +1352,6 @@ export async function bootstrapMachineSyncRuntime(
           ?? providerProfileMigrationUnavailable,
         confirmProfileMigrationConflict: providerProfileMigrationRpcServices?.confirmProfileMigrationConflict
           ?? providerProfileMigrationUnavailable,
-        prepareProfileMigrationSource: providerProfileMigrationRpcServices?.prepareProfileMigrationSource
-          ?? providerProfileMigrationUnavailable,
       },
     });
 

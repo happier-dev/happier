@@ -706,7 +706,6 @@ export const it = {
     providers_models_cancel_load: "Annulla il caricamento del modello del provider",
     providers_probe: "Prova la connessione del provider",
     providers_binding_status: "Verifica l'abbinamento tra agente e provider",
-    providers_legacy_prepare: "Prepara le credenziali di una versione precedente",
     providers_defaults_set: "Imposta il modello predefinito del provider",
     remote_hosts_trusted_keys_list: "Elenca le chiavi host SSH attendibili",
     remote_hosts_trusted_keys_remove: "Rimuovi una chiave host SSH attendibile",

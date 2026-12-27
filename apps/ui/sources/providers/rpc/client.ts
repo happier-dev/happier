@@ -16,8 +16,6 @@ import {
     DaemonProviderModelLoadRequestV1Schema,
     DaemonProviderModelLoadResponseV1Schema,
     DaemonProviderProfileMigrationPreviewRequestV1Schema,
-    DaemonProviderProfileMigrationPrepareSourceRequestV1Schema,
-    DaemonProviderProfileMigrationPrepareSourceResponseV1Schema,
     DaemonProviderProfileMigrationPreviewResponseV1Schema,
     DaemonProviderProfileMigrationConfirmRequestV1Schema,
     DaemonProviderProfileMigrationConfirmResponseV1Schema,
@@ -34,7 +32,6 @@ import {
     type DaemonProviderModelsResponseV1,
     type DaemonProviderModelLoadResponseV1,
     type DaemonProviderProfileMigrationPreviewResponseV1,
-    type DaemonProviderProfileMigrationPrepareSourceResponseV1,
     type DaemonProviderProfileMigrationConfirmResponseV1,
     type DaemonProviderProfileMigrationConflictConfirmResponseV1,
 } from '@happier-dev/protocol/rpc';
@@ -327,24 +324,6 @@ export async function describeProviderBindingStatus(input: Readonly<{
         serverId: input.serverId,
         method: RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS,
         payload,
-    }));
-}
-
-/** May promote credentials, so an uncertain transport result is never retried as a read. */
-export async function prepareLegacyProfileMigrationSource(input: Readonly<{
-    serverId: string | null;
-    accountId?: string;
-    signal?: AbortSignal;
-    request: z.input<typeof DaemonProviderProfileMigrationPrepareSourceRequestV1Schema>;
-}>): Promise<DaemonProviderProfileMigrationPrepareSourceResponseV1> {
-    const payload = DaemonProviderProfileMigrationPrepareSourceRequestV1Schema.parse(input.request);
-    return await requestProviderRpcResponse(DaemonProviderProfileMigrationPrepareSourceResponseV1Schema, 'mutation', {
-        machineId: payload.machineId,
-    }, () => machineRpcWithServerScope<unknown, typeof payload>({
-        machineId: payload.machineId, serverId: input.serverId,
-        ...(input.accountId ? { accountId: input.accountId } : {}),
-        ...(input.signal ? { signal: input.signal } : {}),
-        method: RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREPARE_SOURCE, payload,
     }));
 }
 

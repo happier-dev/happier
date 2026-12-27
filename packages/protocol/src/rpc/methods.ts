@@ -146,7 +146,6 @@ export const RPC_METHODS = {
   DAEMON_PROVIDERS_MODEL_SETTINGS_MUTATE: 'daemon.providers.model.settings.mutate',
   DAEMON_PROVIDERS_BINDING_STATUS: 'daemon.providers.binding.status',
   DAEMON_PROVIDERS_PROFILE_MIGRATION_PREVIEW: 'daemon.providers.profileMigration.preview',
-  DAEMON_PROVIDERS_PROFILE_MIGRATION_PREPARE_SOURCE: 'daemon.providers.profileMigration.prepareSource',
   DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFIRM: 'daemon.providers.profileMigration.confirm',
   DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFLICT_CONFIRM: 'daemon.providers.profileMigration.conflict.confirm',
   DAEMON_EXTENSIONS_RELOAD: 'daemon.extensions.reload',

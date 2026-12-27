@@ -358,8 +358,6 @@ function createProviderActionSpecsV1() {
     'Read current spend and credits for a saved Provider connection or a selected personal connected account source. Use Account scope for a saved connection with Account credentials.', { read: true }),
   providerSpec('providers.binding.status', 'Check agent and Provider pairing',
     'Check compatibility for a saved Account connection, or provide a Machine and owned Session to check the exact launch pairing and obtain its runtime refresh confirmation if changed.', { read: true }),
-  providerSpec('providers.legacy.prepare', 'Prepare credentials from an earlier version',
-    'Get the credentials of a profile from an earlier version of Happier ready to become a Provider connection.', { danger: true }),
   providerSpec('providers.defaults.set', 'Set default Provider model',
     'Choose the model an agent starts with when nothing else picks one.', {}),
 ] as const satisfies readonly PreNormalizedActionSpec[];

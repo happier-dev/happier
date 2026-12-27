@@ -64,8 +64,6 @@ import { ProviderHttpsUrlSchema } from '../providers/httpsUrlSchema.js';
 import { ProviderManagedConnectedAccountPurposeBindingPolicyV1Schema } from '../providers/contributions/v1.js';
 import { LegacyProfileReviewedMappingV1Schema } from '../providers/migrations/legacyProfilesV1.js';
 import { LegacyProfileMigrationConflictResolutionV1Schema } from '../providers/migrations/conflictsV1.js';
-import { ProfileRecordV1Schema } from '../profiles/profileRecordSchemaV1.js';
-import { LegacyProfileRecordPreparationDiagnosticV1Schema } from '../profiles/read.js';
 import { ProviderMigrationSourceProfileIdSchema } from '../providers/settings/v1.js';
 import { ConnectedAccountServiceKeyIngressSchema, ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
 import {
@@ -1363,19 +1361,6 @@ export const DaemonProviderBindingStatusResponseV1Schema = lazyZodSchema(() => z
     .map((status) => z.strictObject({ status: z.literal(status), error: ProviderErrorV1Schema })),
 ]));
 export type DaemonProviderBindingStatusResponseV1 = z.infer<typeof DaemonProviderBindingStatusResponseV1Schema>;
-
-export const DaemonProviderProfileMigrationPrepareSourceRequestV1Schema = lazyZodSchema(() => z.strictObject({
-  machineId: ProviderMachineIdSchema,
-  expectedSettingsVersion: z.number().check(z.int(), z.nonnegative()),
-}));
-export type DaemonProviderProfileMigrationPrepareSourceRequestV1 = z.infer<typeof DaemonProviderProfileMigrationPrepareSourceRequestV1Schema>;
-
-export const DaemonProviderProfileMigrationPrepareSourceResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('ready'), settingsVersion: z.number().check(z.int(), z.nonnegative()), records: z.array(ProfileRecordV1Schema) }),
-  z.strictObject({ status: z.literal('partial'), settingsVersion: z.number().check(z.int(), z.nonnegative()), diagnostics: z.array(LegacyProfileRecordPreparationDiagnosticV1Schema) }),
-  z.strictObject({ status: z.literal('error'), error: ProviderErrorV1Schema }),
-]));
-export type DaemonProviderProfileMigrationPrepareSourceResponseV1 = z.infer<typeof DaemonProviderProfileMigrationPrepareSourceResponseV1Schema>;
 
 const ProviderProfileMigrationSourceFingerprintV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256), z.startsWith('legacy-profile-migration-source:v1:')));
 

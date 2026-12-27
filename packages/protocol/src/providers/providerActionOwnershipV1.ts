@@ -73,7 +73,6 @@ export function resolveProviderActionOwnershipV1(
     case 'providers.connections.enable_detected':
     case 'providers.connections.start_local':
     case 'providers.models.unload':
-    case 'providers.legacy.prepare': return { owner: 'machine', placements: ['machine'] };
     default: return { owner: 'accountCatalog', placements: ['account'] };
   }
 }

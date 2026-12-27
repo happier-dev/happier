@@ -706,7 +706,6 @@ export const fr = {
     providers_models_cancel_load: "Annuler le chargement du modèle du fournisseur",
     providers_probe: "Tester la connexion au fournisseur",
     providers_binding_status: "Vérifier l’association de l’agent et du fournisseur",
-    providers_legacy_prepare: "Préparer les identifiants d’une version antérieure",
     providers_defaults_set: "Définir le modèle par défaut du fournisseur",
     remote_hosts_trusted_keys_list: "Lister les clés d’hôte SSH de confiance",
     remote_hosts_trusted_keys_remove: "Retirer une clé d’hôte SSH de confiance",

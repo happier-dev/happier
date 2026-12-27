@@ -706,7 +706,6 @@ export const zhHant = {
     providers_models_cancel_load: "取消載入供應商模型",
     providers_probe: "測試供應商連線",
     providers_binding_status: "檢查代理程式與供應商配對",
-    providers_legacy_prepare: "準備舊版本憑證",
     providers_defaults_set: "設定預設供應商模型",
     remote_hosts_trusted_keys_list: "列出信任的 SSH 主機金鑰",
     remote_hosts_trusted_keys_remove: "移除信任的 SSH 主機金鑰",

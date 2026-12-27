@@ -14,7 +14,6 @@ import {
   DaemonProviderProbeRequestV1Schema, DaemonProviderProbeResponseV1Schema,
   DaemonProviderUsageRefreshRequestV1Schema, DaemonProviderUsageRefreshResponseV1Schema, ProviderConnectedAccountUsageSourceV1Schema,
   DaemonProviderBindingStatusRequestV1Schema, DaemonProviderBindingStatusResponseV1Schema,
-  DaemonProviderProfileMigrationPrepareSourceRequestV1Schema, DaemonProviderProfileMigrationPrepareSourceResponseV1Schema,
 } from '../rpc/providers.js';
 import { ProviderDefaultModelSelectionMutationV1Schema } from './selection/v1.js';
 import { ProviderConnectionIdSchema, ProviderMachineIdSchema, ProviderModelIdSchema } from './ids.js';
@@ -157,7 +156,6 @@ export const PROVIDER_ACTION_INPUT_SCHEMAS_V1 = {
       modelId: ProviderModelIdSchema }),
     z.strictObject({ machineId: ProviderMachineIdSchema, sessionId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)) }),
   ])),
-  'providers.legacy.prepare': DaemonProviderProfileMigrationPrepareSourceRequestV1Schema,
   'providers.defaults.set': ProviderDefaultModelSelectionMutationV1Schema,
 } as const satisfies Record<ProviderActionIdV1, z.ZodMiniType>;
 
@@ -196,7 +194,6 @@ export const PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 = {
     DaemonProviderBindingStatusResponseV1Schema,
     z.strictObject({ status: z.literal('account_compatibility'), compatibility: ProviderBindingCompatibilityV1Schema }),
   ])),
-  'providers.legacy.prepare': DaemonProviderProfileMigrationPrepareSourceResponseV1Schema,
   'providers.defaults.set': lazyZodSchema(() => z.strictObject({ status: z.literal('updated') })),
 } as const satisfies Record<ProviderActionIdV1, z.ZodMiniType>;
 
@@ -279,7 +276,6 @@ export function parseProviderActionRequestV1(actionId: ProviderActionIdV1, input
     case 'providers.probe': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.usage.refresh': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.binding.status': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'providers.legacy.prepare': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.defaults.set': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
   }
 }

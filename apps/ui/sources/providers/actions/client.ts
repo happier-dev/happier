@@ -378,9 +378,6 @@ export const setProviderDefaultModelSelection = async (input: ProviderActionInpu
 export const describeProviderBindingStatus: ProviderActionMethod<'describeProviderBindingStatus'> = (input, approval) => invoke(
     'providers.binding.status', input.request, DaemonProviderBindingStatusResponseV1Schema, input, approval,
 );
-export const prepareLegacyProfileMigrationSource: ProviderActionMethod<'prepareLegacyProfileMigrationSource'> = (input, approval) => invoke(
-    'providers.legacy.prepare', input.request, outputs['providers.legacy.prepare'], input, approval,
-);
 // The Profile family already owns conversion. These adapters consume it instead of duplicating it.
 export const previewLegacyProfileMigration: ProviderActionMethod<'previewLegacyProfileMigration'> = (input, approval) => invoke(
     'launch_profiles.legacy.preview', input.request, DaemonProviderProfileMigrationPreviewResponseV1Schema, input, approval,

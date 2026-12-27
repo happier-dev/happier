@@ -706,7 +706,6 @@ export const ru = {
     providers_models_cancel_load: "Отменить загрузку модели провайдера",
     providers_probe: "Проверить подключение провайдера",
     providers_binding_status: "Проверить совместимость агента и провайдера",
-    providers_legacy_prepare: "Подготовить учётные данные из прежней версии",
     providers_defaults_set: "Задать модель провайдера по умолчанию",
     remote_hosts_trusted_keys_list: "Показать доверенные ключи хостов SSH",
     remote_hosts_trusted_keys_remove: "Удалить доверенный ключ хоста SSH",

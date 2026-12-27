@@ -517,7 +517,6 @@
   ["daemon.providers.connection.mutate","custodian_only"],
   ["daemon.providers.model.settings.mutate","custodian_only"],
   ["daemon.providers.profileMigration.confirm","custodian_only"],
-  ["daemon.providers.profileMigration.prepareSource","custodian_only"],
   ["daemon.providers.profileMigration.conflict.confirm","custodian_only"],
   ["daemon.extensions.reload","manage"],
   ["skills.machine.install","manage"],

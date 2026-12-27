@@ -200,7 +200,6 @@ it.each(['supported', 'unknown', 'unsupported'] as const)(
       });
       publicProjections.push(projected); return projected;
     },
-    prepareProfileMigrationSource: unrelatedProviderOperation,
     describeConnections: unrelatedProviderOperation, mutateConnection: unrelatedProviderOperation,
     previewProfileMigration: unrelatedProviderOperation, confirmProfileMigration: unrelatedProviderOperation,
     confirmProfileMigrationConflict: unrelatedProviderOperation,

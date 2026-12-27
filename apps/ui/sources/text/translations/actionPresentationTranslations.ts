@@ -719,7 +719,6 @@ const en = {
         providers_models_cancel_load: "Cancel Provider model loading",
         providers_probe: "Test Provider connection",
         providers_binding_status: "Check agent and Provider pairing",
-        providers_legacy_prepare: "Prepare credentials from an earlier version",
         providers_defaults_set: "Set default Provider model",
         remote_hosts_trusted_keys_list: "List trusted SSH host keys",
         remote_hosts_trusted_keys_remove: "Remove trusted SSH host key",

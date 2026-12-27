@@ -3,6 +3,14 @@ import type { ActionId } from './actionIds.js';
 import { resolveSocketRpcSessionAuthorization } from '../rpc/index.js';
 
 describe('Provider Settings present-user approval policy', () => {
+  it('discovers the supported Profile conversion commands without the retired Provider preparation command', async () => {
+    const { listActionCliCommandDeclarations } = await import('./actionSpecs.js');
+    const paths = listActionCliCommandDeclarations().map(({ binding }) => binding.path.join(' '));
+    expect(paths).toContain('launch_profiles legacy preview');
+    expect(paths).toContain('launch_profiles legacy convert');
+    expect(paths).toContain('launch_profiles legacy resolve_conflict');
+    expect(paths).not.toContain('providers legacy prepare');
+  }, 60_000);
   it('separates a destructive UI product confirmation from an agent approval request', async () => {
     const { getActionSpec } = await import('./actionSpecs.js');
     const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
@@ -144,7 +152,7 @@ describe('Provider Settings present-user approval policy', () => {
     'providers.connections.enable_detected', 'providers.connections.start_local', 'providers.connections.update',
     'providers.connections.endpoint.set', 'providers.connections.duplicate', 'providers.connections.enabled.set',
     'providers.connections.secrets.bind', 'providers.models.load', 'providers.models.cancel_load', 'providers.models.unload',
-    'providers.probe', 'providers.legacy.prepare', 'providers.connections.delete',
+    'providers.probe', 'providers.connections.delete',
     'connectedServices.configuration.replace',
     'connectedServices.accounts.revoke', 'secrets.delete'] as const)(
     'admits the person’s direct %s under Ask while retaining automation approval', async actionId => {

@@ -134,7 +134,6 @@ export function useProviderActionClient(serverId: string | null | readonly (stri
             setProviderModelPickerVisibility: bind(client.setProviderModelPickerVisibility),
             setProviderDefaultModelSelection: bind(client.setProviderDefaultModelSelection),
             describeProviderBindingStatus: bind(client.describeProviderBindingStatus),
-            prepareLegacyProfileMigrationSource: bind(client.prepareLegacyProfileMigrationSource),
             previewLegacyProfileMigration: bind(client.previewLegacyProfileMigration),
             confirmLegacyProfileMigration: bind(client.confirmLegacyProfileMigration),
             confirmLegacyProfileMigrationConflict: bind(client.confirmLegacyProfileMigrationConflict),

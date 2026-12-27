@@ -46,7 +46,6 @@ function createMachineServices(): RuntimeProviderOperationsProducer['machineServ
       throw new Error('Public Provider operations must not prepare a private native source');
     },
     refreshUsage: vi.fn(async () => ({ status: 'success' as const, sources: [{ sourceId: 'credits', status: 'not_configured' as const }] })),
-    prepareProfileMigrationSource: vi.fn(async () => { throw new Error('Unexpected Profile migration source RPC'); }),
     probe: vi.fn(async () => ({
       status: 'success' as const,
       models: [],

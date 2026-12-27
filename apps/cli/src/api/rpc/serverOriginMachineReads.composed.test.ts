@@ -244,7 +244,7 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                 encryptionKey: new Uint8Array(32).fill(43), encryptionVariant: 'dataKey', logger: () => {} });
             registerMachineProviderRpcHandlers({ rpcHandlerManager: manager, machineId: worker.machineId,
                 featureGate: { isEnabled: () => true }, services: { ...recipientRuntime,
-                    prepareProfileMigrationSource: unused, describeConnections: unused, mutateConnection: unused,
+                    describeConnections: unused, mutateConnection: unused,
                     previewProfileMigration: unused, confirmProfileMigration: unused, confirmProfileMigrationConflict: unused } });
             // Only Home HTTP and Socket delivery are substituted. B's captured
             // Account Action and C's registered worker projector are both real.
@@ -438,7 +438,7 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
             const daemon = createDaemon();
             registerMachineProviderRpcHandlers({ rpcHandlerManager: daemon.manager, machineId,
                 featureGate: { isEnabled: () => true }, services: { ...runtime,
-                    prepareProfileMigrationSource: unused, describeConnections: unused, mutateConnection: unused,
+                    describeConnections: unused, mutateConnection: unused,
                     previewProfileMigration: unused, confirmProfileMigration: unused, confirmProfileMigrationConflict: unused,
                 },
             });

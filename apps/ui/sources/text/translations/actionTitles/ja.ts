@@ -706,7 +706,6 @@ export const ja = {
     providers_models_cancel_load: "プロバイダーのモデル読み込みをキャンセル",
     providers_probe: "プロバイダー接続をテスト",
     providers_binding_status: "エージェントとプロバイダーの組み合わせを確認",
-    providers_legacy_prepare: "旧バージョンの認証情報を準備",
     providers_defaults_set: "プロバイダーの既定モデルを設定",
     remote_hosts_trusted_keys_list: "信頼済み SSH ホストキーの一覧を表示",
     remote_hosts_trusted_keys_remove: "信頼済み SSH ホストキーを削除",
