@@ -659,6 +659,25 @@ describe('sync.sendMessage optimistic thinking', () => {
         expect(storage.getState().sessions[sessionId].optimisticThinkingAt ?? null).not.toBeNull();
     });
 
+    it.each(['sendMessage', 'submitMessage'] as const)('hydrates the named Home instead of using another Home\'s Session with the same id (%s)', async method => {
+        const sessionId = `s_same_id_two_homes_${method}`;
+        const other = await upsertServerProfile({ serverUrl: 'https://send-other.example.test', name: 'Send other' });
+        const named = await upsertServerProfile({ serverUrl: 'https://send-named.example.test', name: 'Send named' });
+        const { sync } = await import('./sync');
+        sync.encryption = await Encryption.create(new Uint8Array(32).fill(9));
+        const emitWithAck = vi.fn(async () => ({ ok: true, id: 'm1', seq: 1, localId: null, didWrite: true })) as any;
+        sync.setMessageTransport({ emitWithAck, send: vi.fn() });
+        storage.getState().applySessions([{ ...createSession({ sessionId }), encryptionMode: 'plain', serverId: other.id }]);
+        const hydrate = vi.spyOn(sync, 'ensureSessionVisibleForMessageRoute')
+            .mockResolvedValue({ kind: 'missing', sessionId, serverId: named.id, cause: 'not_found' });
+
+        await expect(sync[method](sessionId, 'for the named Home', undefined, undefined, { serverId: named.id }))
+            .rejects.toThrow();
+
+        expect(hydrate).toHaveBeenCalledWith(sessionId, { forceRefresh: true, serverId: named.id });
+        expect(emitWithAck).not.toHaveBeenCalled();
+    });
+
     it('prefers session runtime RPC for active sessions so steering-capable agents receive the user message directly', async () => {
         const sessionId = 's_active_runtime_rpc';
         storage.getState().applySessions([createSession({ sessionId })]);

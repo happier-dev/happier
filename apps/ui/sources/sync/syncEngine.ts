@@ -1293,6 +1293,17 @@ function readExactServerScopedSession(sessionId: string, serverId: string): Sess
     return session.serverId && session.serverId === serverId ? session : null;
 }
 
+/**
+ * The Session row a send may use. The same id can exist on two Homes, so a row that names another
+ * Home than the one asked for counts as not loaded.
+ */
+function readSessionForNamedHome(sessionId: string, serverId: string | null | undefined): Session | null {
+    const session = storage.getState().sessions[sessionId] ?? null;
+    return serverId && session?.serverId && !areServerProfileIdentifiersEquivalent(session.serverId, serverId)
+        ? null
+        : session;
+}
+
 export type SendPendingMessageNowResult =
     | Readonly<{
         type: 'committed';
@@ -5503,7 +5514,7 @@ class Sync {
 
         let session = exactAccountLifetime
             ? options?.session ?? null
-            : storage.getState().sessions[sessionId] ?? null;
+            : readSessionForNamedHome(sessionId, options?.serverId);
         if (
             exactAccountLifetime
             && (
@@ -5517,12 +5528,15 @@ class Sync {
         if (!session) {
             let hydration: EnsureSessionVisibleForRouteResult;
             try {
-                hydration = await this.ensureSessionVisibleForMessageRoute(sessionId, { forceRefresh: true });
+                hydration = await this.ensureSessionVisibleForMessageRoute(sessionId, {
+                    forceRefresh: true,
+                    ...(options?.serverId ? { serverId: options.serverId } : {}),
+                });
             } catch (error) {
                 storage.getState().clearSessionOptimisticThinking(sessionId);
                 throw error;
             }
-            session = storage.getState().sessions[sessionId] ?? null;
+            session = readSessionForNamedHome(sessionId, options?.serverId);
             if (!session) {
                 storage.getState().clearSessionOptimisticThinking(sessionId);
                 throwForFailedSessionRouteHydration(hydration);
@@ -6447,14 +6461,14 @@ class Sync {
         // for their frame first, so it never decides from a frame-old snapshot.
         socketApplyFrame.flushNow();
         let state = storage.getState();
-        let session = state.sessions[sessionId] ?? null;
+        let session = readSessionForNamedHome(sessionId, options?.serverId);
         if (!session) {
             const hydration = await this.ensureSessionVisibleForMessageRoute(sessionId, {
                 forceRefresh: true,
                 ...(options?.serverId ? { serverId: options.serverId } : {}),
             });
             state = storage.getState();
-            session = state.sessions[sessionId] ?? null;
+            session = readSessionForNamedHome(sessionId, options?.serverId);
             if (!session) {
                 throwForFailedSessionRouteHydration(hydration);
                 throw new Error(`Session ${sessionId} not available for pending-aware submit`);
