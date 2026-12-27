@@ -101,7 +101,7 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
     || !isDeepStrictEqual(snapshot.memberIdentity.requester, selected.requester)) return refuse();
   const memberRoot = await readAgentIsolationMemberWorkspaceRoot(snapshot.memberIdentity, undefined,
     { signal, daemonObservation: snapshot.daemonObservation });
-  const request: OpenProjectInputV1 = input.agentCheckoutName !== undefined && input.request.materialization.kind === 'clone'
+  let request: OpenProjectInputV1 = input.agentCheckoutName !== undefined && input.request.materialization.kind === 'clone'
     ? { ...input.request, materialization: { ...input.request.materialization,
       destinationParentPath: memberRoot.workspaceRoot, destinationDirectoryName: input.agentCheckoutName } } : input.request;
   const materialization = request.materialization;
@@ -116,9 +116,11 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
     ...(materialization.kind === 'sync' ? { destinationDirectoryName: basename(materialization.targetPath) } : {}),
     createId: () => materialization.kind === 'sync' ? (input.stagedWorkspaceRefId ?? randomUUID())
       : materialization.kind === 'clone' ? materialization.destinationDirectoryName
-        : materialization.kind === 'worktree' ? basename(materialization.targetPath ?? refuse())
+        : materialization.kind === 'worktree' ? (materialization.targetPath === undefined ? randomUUID() : basename(materialization.targetPath))
         : attach && input.request.source.kind === 'folder' ? basename(input.request.source.path) : refuse() });
-  if (!attach) admitPrivateProjectCheckoutDestination({ prepared, materialization,
+  if (materialization.kind === 'worktree' && materialization.targetPath === undefined)
+    request = { ...request, materialization: { ...materialization, targetPath: prepared.rootPath } };
+  if (!attach) admitPrivateProjectCheckoutDestination({ prepared, materialization: request.materialization,
     reviewIdentity: { accountId: selected.requester.accountId, serverId: snapshot.memberIdentity.homeServerIdentityId!,
       machineId: selected.requester.machineId } });
   const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
