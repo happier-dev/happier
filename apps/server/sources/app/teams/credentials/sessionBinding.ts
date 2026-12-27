@@ -2246,9 +2246,9 @@ export type ExecutionRunCredentialContext = Readonly<{
     projectSourceRef?: ProjectSourcesReadInputV1;
 }>;
 
-/** The effect that uses a Team credential: a Session, Run, or finite platform operation. */
+/** The operation that uses a Team credential. */
 export type TeamCredentialOperationConsumer =
-    | Readonly<{ kind: "platform_operation" | "action_operation"; resourceId: string }>
+    | Readonly<{ kind: "platform_operation" | "action_operation" | "provider_model_catalog"; resourceId: string }>
     | Readonly<{ kind: "session"; sessionId: string }>
     | (ExecutionRunCredentialContext & Readonly<{
         kind: "execution_run";
@@ -2269,7 +2269,7 @@ export type TeamCredentialOperationConsumer =
  * Session's context, so the parent's ownership and Session-use policy (Team
  * context and visibility) apply to it. A detached Run dispatched by an
  * admitted Workflow uses that Workflow's verified origin for this policy.
- * A finite platform operation uses that same resource admission without Session context.
+ * Finite operations and catalog reads use that same resource admission without Session context.
  */
 export async function admitTeamCredentialOperationBindingInTx(
     tx: Tx,

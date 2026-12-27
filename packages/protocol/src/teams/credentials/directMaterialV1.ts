@@ -255,6 +255,11 @@ export const TeamCredentialDirectMaterialConsumerV1Schema = lazyZodSchema(() => 
     environmentId: BoundedIdentitySchema, operationId: BoundedIdentitySchema }),
   z.strictObject({ kind: z.literal('session'), sessionId: BoundedIdentitySchema }),
   z.strictObject({
+    kind: z.literal('provider_model_catalog'),
+    machineId: BoundedIdentitySchema,
+    expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
+  }),
+  z.strictObject({
     kind: z.literal('execution_run'),
     executionRunId: BoundedIdentitySchema,
     workerMachineId: BoundedIdentitySchema,
@@ -277,6 +282,7 @@ export const TeamCredentialDirectMaterialOpenRequestV1Schema = lazyZodSchema(() 
   })),
 ]).check(z.refine(value => !('requesterRunStart' in value) || !value.requesterRunStart
   || value.consumer.kind === 'execution_run'),
+  z.refine(value => value.consumer.kind !== 'provider_model_catalog' || value.slot.kind === 'provider_model'),
   z.refine(value => value.consumer.kind !== 'action_operation'
   || value.slot.kind === 'connected_service_purpose'
     && value.slot.purpose.consumer.pluginId === value.consumer.purpose.consumer.pluginId

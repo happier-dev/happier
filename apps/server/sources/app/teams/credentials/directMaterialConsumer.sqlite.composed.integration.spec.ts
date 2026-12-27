@@ -604,6 +604,284 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         }
     });
 
+    it('refuses Connected Account material for the Provider catalog consumer', async () => {
+        const [owner, recipient] = await Promise.all(['plain', 'plain'].map(() =>
+            db.account.create({ data: { encryptionMode: 'plain' } })));
+        const team = await db.team.create({ data: { name: 'Connected Account share' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner!.id, role: 'owner' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient!.id, role: 'member' } });
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: recipient!.id, metadata: '{}', active: true } });
+        const account = { service: { pluginId: 'example.accounts', localId: 'service' }, accountId: 'source' };
+        const mode = 'api-key';
+        const credential = { v: 1 as const, values: { token: 'fixture-connected-account-token' } };
+        expect(await mutateQualifiedConnectedServiceCredential({
+            accountId: owner!.id, ref: account, authenticationModeId: mode,
+            content: { t: 'plain', v: credential }, metadata: { kind: 'token', scopes: [] }, expectedCredentialRevision: null,
+            directExportContract: TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1, contributionContractVersion: 'test-contribution',
+        })).toMatchObject({ status: 'written' });
+        const incarnation = await db.serviceAccountToken.findFirstOrThrow({ where: {
+            accountId: owner!.id, ...createServiceAccountTokenIdentityFields({ ref: account, authenticationModeId: mode }),
+        } });
+        const source = { v: 1, kind: 'connected_account', target: { kind: 'account', account }, credentialIncarnation: incarnation.id };
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: owner!.id, displayName: storedPlainPrivateLabel('Connected Account'),
+            disclosureCeiling: 'direct_allowed', sessionUsePolicy: 'personal_allowed',
+            allMembersDeliveryMode: 'direct', sourceBindingJson: JSON.stringify(source),
+        } });
+        const { projectTeamCredentialDirectSourceCurrentnesses, resolveTeamCredentialResourceSourceInTx } = await import('./resourceSourceResolver');
+        const resolution = await inTx(tx => resolveTeamCredentialResourceSourceInTx(tx, { custodianAccountId: owner!.id, source }));
+        const current = projectTeamCredentialDirectSourceCurrentnesses(source, resolution)[0]!;
+        const sourceVersion = current.sourceVersion!;
+        const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(current.sourceMember);
+        const stored = createTeamCredentialDirectMaterialStoredV1({ recipientMode: 'plain', payload: {
+            v: 1, domain: 'happier.team-credential-direct-material', homeServerIdentityId: await getOrCreateServerIdentityId(process.env),
+            teamId: team.id, resourceId: resource.id, resourceRevision: resource.revision, recipientAccountId: recipient!.id,
+            sourceMember: current.sourceMember, sourceVersion,
+            material: { kind: 'qualified_connected_account', authenticationModeId: mode, credential, configuration: null },
+        } });
+        await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, {
+            actorAccountId: owner!.id, resourceId: resource.id, recipientAccountId: recipient!.id,
+            sourceMemberKey, sourceVersion, recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, stored,
+            expectedResourceRevision: resource.revision, expectedStoredSourceVersion: null, expectedPublishedSourceVersion: null,
+        }))).resolves.toMatchObject({ ok: true });
+        const app = createAuthenticatedTestApp();
+        registerTeamCredentialResourceRoutes(app);
+        try {
+            const open = (slot: TeamCredentialDirectMaterialOpenRequestV1['slot'], consumer: TeamCredentialDirectMaterialOpenRequestV1['consumer']) =>
+                app.inject({ method: 'POST', url: `/v2/teams/${team.id}/credential-resources/${resource.id}/direct-material`,
+                    headers: { 'x-test-user-id': recipient!.id }, payload: { resourceId: resource.id, slot,
+                        ...(slot.kind === 'connected_service_purpose' ? { disclosedMember: account } : { sourceMemberKey }), consumer } });
+            const purpose = { consumer: { pluginId: 'example.agent', localId: 'runtime' }, purpose: 'model-request' };
+            const slot = { kind: 'connected_service_purpose', purpose } as const;
+            const session = await db.session.create({ data: { accountId: recipient!.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+            await db.sessionTeamCredentialBinding.create({ data: { sessionId: session.id,
+                slotKind: 'connected_service_purpose:direct', slotKey: Buffer.from(encodeSessionTeamCredentialSlotKeyV1(slot)),
+                resourceId: resource.id, resourceRevision: resource.revision } });
+            expect((await open(slot, { kind: 'session', sessionId: session.id })).json()).toMatchObject({ status: 'ready' });
+            expect((await open({ kind: 'provider_model' },
+                { kind: 'provider_model_catalog', machineId: machine.id, expectedResourceRevision: resource.revision })).json())
+                .toEqual({ status: 'unavailable', reason: 'access_removed' });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("starts a model selected from a direct share when the source owner is offline", async () => {
+        const { mkdtemp, rm } = await import('node:fs/promises');
+        const { tmpdir } = await import('node:os');
+        const { join } = await import('node:path');
+        const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
+        const { sessionModelSelectionV2TeamBindingIntent } = await import('@happier-dev/protocol/providers/selection/v2');
+        const { writeSessionTeamCredentialBindingsInTx } = await import('./sessionBinding');
+        const { TEST_AUTHENTICATION } = await import('./sessionBinding.testkit');
+        const { createServerRpcForwarder } = await import('@/app/api/socket/serverRpcForwarder');
+        const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/socketRpc');
+        const { RpcHandlerManager } = await importTestModule<{
+            RpcHandlerManager: typeof import('../../../../../cli/src/api/rpc/RpcHandlerManager').RpcHandlerManager;
+        }>('../../../../../cli/src/api/rpc/RpcHandlerManager');
+        const { authorizeMachineRpcRequest } = await importTestModule<{
+            authorizeMachineRpcRequest: typeof import('../../../../../cli/src/api/machine/machineRpcAuthorization').authorizeMachineRpcRequest;
+        }>('../../../../../cli/src/api/machine/machineRpcAuthorization');
+        const { registerMachineProviderRpcHandlers } = await importTestModule<{
+            registerMachineProviderRpcHandlers: typeof import('../../../../../cli/src/api/machine/rpcHandlers.providers').registerMachineProviderRpcHandlers;
+        }>('../../../../../cli/src/api/machine/rpcHandlers.providers');
+        const { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema } = await import('@happier-dev/protocol/teams/credentials/resourceV1');
+        const { ProviderContributionV1Schema } = await import('@happier-dev/protocol');
+        const { createTeamCredentialDirectMaterialClient } = await import('@happier-dev/protocol/teams/credentials/directMaterialOpenerV1');
+        const { OPENAI_PROVIDER_CONTRIBUTION } = await importTestModule<{
+            OPENAI_PROVIDER_CONTRIBUTION: unknown;
+        }>('../../../../../../packages/plugins/openai-models/src/provider/contribution');
+        const { PLUGIN_MANIFEST, CODEX_PROVIDER_BINDING_ADAPTER_V1 } = {
+            ...await importTestModule<{ PLUGIN_MANIFEST: { contributes: { agents: readonly unknown[] }; id: string } }>(
+                '../../../../../../packages/plugins/codex/src/manifest'),
+            ...await importTestModule<{ CODEX_PROVIDER_BINDING_ADAPTER_V1: unknown }>(
+                '../../../../../../packages/plugins/codex/src/agent/providerBinding/adapter'),
+        };
+        type RuntimeFactory = typeof import('../../../../../cli/src/providers/modelManagement/runtimeServices').createRuntimeProviderModelManagementServices;
+        const { createRuntimeProviderModelManagementServices } = await importTestModule<{
+            createRuntimeProviderModelManagementServices: RuntimeFactory;
+        }>('../../../../../cli/src/providers/modelManagement/runtimeServices');
+        const { createProviderProbeHttpClient } = await importTestModule<{
+            createProviderProbeHttpClient: typeof import('../../../../../cli/src/providers/probe/client').createProviderProbeHttpClient;
+        }>('../../../../../cli/src/providers/probe/client');
+        const { readSessionTeamCredentialProviderModels } = await importTestModule<{
+            readSessionTeamCredentialProviderModels: typeof import('../../../../../cli/src/session/services/sessionTeamCredentialProviderCatalog').readSessionTeamCredentialProviderModels;
+        }>('../../../../../cli/src/session/services/sessionTeamCredentialProviderCatalog');
+        const { openSessionTeamCredentialProviderBinding } = await importTestModule<{
+            openSessionTeamCredentialProviderBinding: typeof import('../../../../../cli/src/providers/broker/sessionTeamCredentialProviderBinding').openSessionTeamCredentialProviderBinding;
+        }>('../../../../../cli/src/providers/broker/sessionTeamCredentialProviderBinding');
+        const { createDaemonTeamCredentialDirectMaterialOpen } = await importTestModule<{
+            createDaemonTeamCredentialDirectMaterialOpen: typeof import('../../../../../cli/src/daemon/providers/teamCredentialDirectMaterialComposition').createDaemonTeamCredentialDirectMaterialOpen;
+        }>('../../../../../cli/src/daemon/providers/teamCredentialDirectMaterialComposition');
+        const [owner, recipient, outsider] = await Promise.all(Array.from({ length: 3 }, () =>
+            db.account.create({ data: { encryptionMode: 'plain' } })));
+        const team = await db.team.create({ data: { name: 'Shared Provider catalog' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner!.id, role: 'owner' } });
+        const member = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient!.id, role: 'member' } });
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: recipient!.id,
+            metadata: '{}', kind: 'persistent', active: true } });
+        const outsiderMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: outsider!.id,
+            metadata: '{}', kind: 'persistent', active: true } });
+        const definition = ProviderContributionV1Schema.parse(OPENAI_PROVIDER_CONTRIBUTION);
+        const identity = { pluginId: 'happier.provider.openai', localId: definition.id };
+        const application = { agentTargetKey: 'agent:happier.agent.codex/codex', implementationIdentity: identity,
+            endpointTemplateId: 'openai-responses', protocol: 'openai-responses' } as const;
+        const allowed = 'gpt-5.1';
+        const excluded = 'gpt-5.2';
+        const source = { v: 1, kind: 'provider_connection', connectionId: 'pc_direct_catalog' as ProviderConnectionId,
+            connectionSecurityFingerprint: 'connection-security:v1:' + 'a'.repeat(43), credentialSlotId: 'apiKey' };
+        const sourceMember = { kind: 'provider_credential_slot' as const, connectionId: source.connectionId, credentialSlotId: source.credentialSlotId };
+        const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
+        const sourceVersion = 'direct-provider-catalog-v1';
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: owner!.id, displayName: storedPlainPrivateLabel('Shared Provider'),
+            disclosureCeiling: 'direct_allowed', sessionUsePolicy: 'personal_allowed',
+            sourceBindingJson: JSON.stringify(source),
+            requestPolicyJson: JSON.stringify({ allowedModelIds: [allowed], allowedProtocolKinds: ['openai_responses'], reasoningEffort: null }),
+            memberGrants: { create: { teamMembershipId: member.id, deliveryMode: 'direct' } },
+        } });
+        const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+        const key = 'fixture-provider-catalog-secret';
+        const stored = createTeamCredentialDirectMaterialStoredV1({ recipientMode: 'plain', payload: {
+            v: 1, domain: 'happier.team-credential-direct-material', homeServerIdentityId: serverIdentityId,
+            teamId: team.id, resourceId: resource.id, resourceRevision: resource.revision, recipientAccountId: recipient!.id,
+            sourceMember, sourceVersion, material: { kind: 'provider_api_key', value: key, runtimeBinding: {
+                provider: { identity, definitionRevision: 1 },
+                endpoints: [{ endpointTemplateId: application.endpointTemplateId, protocol: application.protocol,
+                    normalizedUrl: 'http://127.0.0.1:8080/v1', publicHeaders: {}, credentialTransport: definition.credential!.transports[0]! }],
+            } },
+        } });
+        await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, {
+            actorAccountId: owner!.id, resourceId: resource.id, recipientAccountId: recipient!.id,
+            sourceMemberKey, sourceVersion, recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, stored,
+            expectedResourceRevision: resource.revision, expectedStoredSourceVersion: null, expectedPublishedSourceVersion: null,
+        }))).resolves.toMatchObject({ ok: true });
+        const app = createAuthenticatedTestApp();
+        const post = (url: string, payload: object, accountId = recipient!.id) =>
+            app.inject({ method: 'POST', url, payload, headers: { 'x-test-user-id': accountId } });
+        const openPath = `/v2/teams/${team.id}/credential-resources/${resource.id}/direct-material`;
+        const catalogPath = '/v1/teams/credential-resources/entitled/list';
+        const materialClient = createTeamCredentialDirectMaterialClient({
+            readRecipientEncryptionMaterial: async () => ({ mode: 'plain' }),
+            fetchCurrent: async request => {
+                const response = await post(openPath, { resourceId: request.resourceId, slot: request.slot,
+                    ...('sourceMemberKey' in request ? { sourceMemberKey: request.sourceMemberKey } : {}), consumer: request.consumer });
+                const raw = response.json();
+                return raw.status === 'ready' ? { ...raw, ok: true }
+                    : raw.status === 'unavailable' ? { ok: false, reason: raw.reason } : { ok: false, operationError: { error: raw.error } };
+            },
+        });
+        const providersByContributionKey = new Map([[`${identity.pluginId}/${identity.localId}`,
+            { pluginId: identity.pluginId, identity, definition, provenance: 'first_party', source: { kind: 'bundled' } }]]);
+        type Lease = NonNullable<Parameters<RuntimeFactory>[0]['acquireRuntimeLease']> extends () => Promise<infer T> ? T : never;
+        const lease = { source: 'active', durableRevision: 1, release: async () => {}, registry: { generation: 1,
+            contributes: { providersByContributionKey, agentDefinitionsById: new Map([['codex', {
+                definition: PLUGIN_MANIFEST.contributes.agents[0], identity: { pluginId: PLUGIN_MANIFEST.id, localId: 'codex' },
+            }]]) }, readPluginOccurrenceId: () => 'provider-occurrence',
+            agentRuntimesByAgentId: new Map([['codex', { pluginId: PLUGIN_MANIFEST.id, providerBinding: CODEX_PROVIDER_BINDING_ADAPTER_V1,
+                isCurrent: () => true, retirementSignal: new AbortController().signal }]]),
+        } } as unknown as Lease;
+        const vendor = vi.fn(async (request: { headers: Readonly<Record<string, string>>; url: string; validatedAddresses: readonly string[] }) => {
+            expect(request.url).toBe('http://127.0.0.1:8080/v1/models');
+            expect(request.validatedAddresses).toEqual(['127.0.0.1']);
+            if (request.headers.authorization !== `Bearer ${key}`) {
+                return { status: 401, headers: {}, body: Buffer.from('{}') };
+            }
+            return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ data: [{ id: allowed }, { id: excluded }] })) };
+        });
+        const workingDir = await mkdtemp(join(tmpdir(), 'shared-provider-catalog-'));
+        const models = createRuntimeProviderModelManagementServices({
+            openDirectCatalogMaterial: materialClient.open,
+            happyHomeDir: workingDir, machineId: machine.id, featureGate: { isEnabled: () => true },
+            registry: lease.registry.contributes, getAccountSettingsSnapshot: () => null, acquireRuntimeLease: async () => lease,
+            client: createProviderProbeHttpClient({ transport: vendor }),
+            modelSettingsMutation: async () => { throw new Error('Unexpected settings mutation'); },
+        });
+        const unexpectedMutation = async () => { throw new Error('Unexpected Provider mutation'); };
+        const rpc = new RpcHandlerManager({ scopePrefix: machine.id, localMachineId: machine.id,
+            encryptionKey: new Uint8Array(32).fill(43), encryptionVariant: 'dataKey', logger: () => {},
+            authorizeRequest: request => authorizeMachineRpcRequest(request, {
+                machineId: machine.id, resolveCustodianAccountId: async () => recipient!.id,
+                resolveInstallationId: () => 'recipient-installation', verifyMachineAdmission: async () => true,
+            }),
+        });
+        registerMachineProviderRpcHandlers({
+            rpcHandlerManager: rpc, machineId: machine.id, featureGate: { isEnabled: () => true },
+            services: { ...models, prepareProfileMigrationSource: unexpectedMutation, describeConnections: unexpectedMutation,
+                mutateConnection: unexpectedMutation, previewProfileMigration: unexpectedMutation,
+                confirmProfileMigration: unexpectedMutation, confirmProfileMigrationConflict: unexpectedMutation },
+        });
+        const method = `${machine.id}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION}`;
+        const socket = { id: 'recipient-daemon', timeout: () => ({ emitWithAck: async (
+            event: string, request: Parameters<typeof rpc.handleRequest>[0],
+        ) => {
+            expect(event).toBe(SOCKET_RPC_EVENTS.REQUEST);
+            expect(request.method).toBe(method);
+            return rpc.handleRequest(request);
+        } }) };
+        type ForwarderIo = Parameters<typeof createServerRpcForwarder>[0]['io'];
+        const io = { sockets: { sockets: new Map(), adapter: { rooms: new Map() } },
+            in: (room: string) => ({ timeout: () => ({ fetchSockets: async () =>
+                room.startsWith(`rpc:${recipient!.id}:${machine.id}:`) ? [socket] : [] }) }) } as unknown as ForwarderIo;
+        app.decorate('machineDaemonPresence', { in: () => ({ fetchSockets: async () => [] }) });
+        app.decorate('forwardRpcForUser', createServerRpcForwarder({ io }));
+        registerTeamCredentialResourceRoutes(app);
+        const pick = (executionMachineId?: string) => post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, {
+            teamIds: [team.id], resourceIds: [resource.id], application, ...(executionMachineId ? { executionMachineId } : {}) });
+        try {
+            const noMachine = await pick();
+            expect(noMachine.statusCode, noMachine.body).toBe(200);
+            expect(noMachine.json().resources[0]).toMatchObject({ readiness: { kind: 'available' }, providerModels: [] });
+            const picker = await pick(machine.id);
+            expect(picker.statusCode, picker.body).toBe(200);
+            const rows = TeamCredentialResourceDiscoveryPageV1Schema.parse(picker.json()).resources[0]?.providerModels;
+            expect(rows).toEqual([expect.objectContaining({ selection: expect.objectContaining({ modelId: allowed, deliveryMode: 'direct' }),
+                application, availability: 'available', direct: { sourceMemberKey, sourceVersion } })]);
+            expect(picker.body).not.toContain(key);
+            expect(vendor).toHaveBeenCalled();
+            const { kind: _catalogDiscriminator, ...selection } = rows![0]!.selection;
+            const session = await db.session.create({ data: { accountId: recipient!.id,
+                tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+            const binding = sessionModelSelectionV2TeamBindingIntent({ v: 2, updatedAt: 1, ref: { source: 'team_resource', ...selection } },
+                { application: rows![0]!.application, executionMachineId: machine.id });
+            await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
+                sessionId: session.id, accountId: recipient!.id, authentication: TEST_AUTHENTICATION, intents: [binding],
+            }))).resolves.toEqual({ ok: true });
+            const signal = new AbortController().signal;
+            const start = (modelId: string) => openSessionTeamCredentialProviderBinding({
+                sessionId: session.id, machineId: machine.id, agentId: 'codex', agentTargetKey: selection.agentTargetKey,
+                modelId, binding,
+                lease, materializationBaseDir: workingDir, signal,
+                readCatalog: () => readSessionTeamCredentialProviderModels({
+                    homeDomainAction: async request => (await post(catalogPath, request.input as object)).json(),
+                    lease, agentId: 'codex', agentTargetKey: selection.agentTargetKey, resourceId: selection.resourceId,
+                    teamId: selection.teamId, deliveryMode: 'direct', executionMachineId: machine.id, signal, application,
+                }),
+                openTeamDirect: createDaemonTeamCredentialDirectMaterialOpen({ clientOpen: materialClient.open,
+                    workerMachineId: machine.id, signal }),
+            });
+            const opened = await start(selection.modelId);
+            expect(opened?.providerBinding).toMatchObject({ model: { id: allowed }, upstream: { protocol: application.protocol } });
+            await opened?.cleanup();
+            await expect(start(excluded)).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
+            const catalogOpen = (machineId: string, accountId = recipient!.id) => post(openPath, {
+                resourceId: resource.id, slot: { kind: 'provider_model' }, sourceMemberKey,
+                consumer: { kind: 'provider_model_catalog', machineId, expectedResourceRevision: resource.revision },
+            }, accountId);
+            expect((await catalogOpen(outsiderMachine.id)).json()).toEqual({ status: 'unavailable', reason: 'access_removed' });
+            expect((await catalogOpen(outsiderMachine.id, outsider!.id)).json()).toEqual({ status: 'unavailable', reason: 'access_removed' });
+            await db.teamCredentialResource.update({ where: { id: resource.id }, data: { sessionUsePolicy: 'team_context_required' } });
+            expect((await catalogOpen(machine.id)).json()).toEqual({ error: 'team_context_required' });
+            await db.teamCredentialResource.update({ where: { id: resource.id }, data: { sessionUsePolicy: 'personal_allowed' } });
+            await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: resource.id } });
+            expect((await catalogOpen(machine.id)).json()).toEqual({ status: 'unavailable', reason: 'access_removed' });
+            await expect(start(allowed)).rejects.toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+        } finally {
+            await app.close();
+            await rm(workingDir, { recursive: true, force: true });
+        }
+    });
+
     it("fetches recipient material over authenticated HTTP and feeds the real Provider credential consumer", async () => {
         const custodian = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         const recipient = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });

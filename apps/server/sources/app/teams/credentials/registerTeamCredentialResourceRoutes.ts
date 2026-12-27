@@ -23,6 +23,7 @@ import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { isVerifiedPresentPersonRequest } from "@/app/api/utils/requirePresentUser";
+import { isMachineOwnedByAccountInTx } from "@/app/machines/machineAccess";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
 import { deriveExecutionRunIdFromActionRequestId } from "@happier-dev/protocol/execution/runs/runPrimitives";
@@ -603,6 +604,11 @@ export function registerTeamCredentialResourceRoutes(
                 consumer: body.data.consumer, directRootActionId: actionAdmission.rootActionId })
             : null;
         const result = await inTx(async tx => {
+            if (consumer.kind === "provider_model_catalog"
+                && ((request.authOtherComputer && request.authOtherComputer.machineId !== consumer.machineId)
+                    || !await isMachineOwnedByAccountInTx(tx, { machineId: consumer.machineId, actorAccountId: request.userId }))) {
+                return { ok: false, outcome: "unavailable", reason: "access_removed" } as const;
+            }
             if (signedStart && signedChoice) {
                 const installed = await tx.machine.findUnique({
                     where: { id: signedStart.machineId },
@@ -628,7 +634,8 @@ export function registerTeamCredentialResourceRoutes(
                     parentSessionId,
                     ...run?.credentialContext,
                 },
-                ...(signedChoice ? { expectedResourceRevision: signedChoice.selection.resourceRevision } : {}),
+                expectedResourceRevision: consumer.kind === "provider_model_catalog"
+                    ? consumer.expectedResourceRevision : signedChoice?.selection.resourceRevision,
                 sessionAuthentication: readSessionAccessAuthenticationFromRequest(request),
                 authentication: readTeamOperationAuthenticationFromRequest(request),
             });

@@ -615,6 +615,11 @@ export type TeamCredentialCatalogProjectionRequest = Readonly<{
     reasoningEffort?: TeamCredentialRequestPolicyV1['reasoningEffort'];
     deliveryMode: 'brokered' | 'direct' | 'vendor-native';
     nativeTarget?: NonNullable<Awaited<ReturnType<typeof readManagedNativeCredentialTargetInTx>>>;
+    recipientCatalog?: Readonly<{
+        accountId: string;
+        machineId: string;
+        material: Readonly<{ sourceMemberKey: string; sourceVersion: string }>;
+    }>;
     directMaterialReferences: readonly Readonly<{ sourceMemberKey: string; sourceVersion: string }>[];
 }>;
 
@@ -1166,7 +1171,12 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
                     reasoningEffort: requestPolicy.data?.reasoningEffort, directMaterialReferences: [] });
             }
             if (entitlement.mayReceiveDirect) {
-                projectionRequests.push({ ...base, deliveryMode: "direct", directMaterialReferences });
+                const [material] = directMaterialReferences;
+                const recipientCatalog = input.executionMachineId && source.kind === "provider_connection"
+                    && material && directMaterialReferences.length === 1 ? {
+                        accountId: input.actorAccountId, machineId: input.executionMachineId, material,
+                    } : undefined;
+                projectionRequests.push({ ...base, deliveryMode: "direct", directMaterialReferences, recipientCatalog });
             }
             if (entitlement.allowedRoutes.includes('vendor-native')) {
                 let target = nativeTargetsByCustodian.get(row.custodianAccountId);

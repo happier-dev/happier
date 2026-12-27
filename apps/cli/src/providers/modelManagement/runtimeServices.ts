@@ -121,6 +121,8 @@ import { qualifySessionTeamCredentialProviderModels, selectSessionTeamCredential
 import { readProviderConnectionSourceCatalog, projectProviderConnectionSourceCatalog, projectCurrentProviderConnectionBrokerCatalogs } from './providerConnectionSourceCatalog';
 import type { ProviderSourceModelCatalogRequest, ProviderSourceModelCatalogResult } from './sourceCatalog';
 import { createProviderSourceCatalogRevision } from './sourceCatalog';
+import type { TeamCredentialDirectMaterialOpener } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
+import { projectDirectProviderConnectionSourceCatalog } from './directProviderConnectionSourceCatalog';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import {
   createAccountScopedProviderModelProjectionReader,
@@ -381,6 +383,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
   readConnectedAccountCatalogCustodianMachineId?: (signal: AbortSignal) => string | undefined | Promise<string | undefined>;
   readModelProjection?: ProviderRuntimeModelProjectionReader;
   openTeamDirect?: Parameters<typeof createRuntimeProviderServices>[0]['openTeamDirect'];
+  openDirectCatalogMaterial?: TeamCredentialDirectMaterialOpener['open'];
 }>): RuntimeProviderModelManagementServices {
   const readAdmittedSnapshot = async (context?: RuntimeProviderAccountModelProjectionContext, signal?: AbortSignal, reobserve = true) => {
     const readSnapshot = context?.getAccountSettingsSnapshot
@@ -594,6 +597,9 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       });
     }
 
+    if (request.directCatalog && accountContext) {
+      return { status: 'error', error: createProviderErrorV1('provider_authorization_changed') };
+    }
     if (request.nativeSource) {
       if (accountContext) return { status: 'error', error: createProviderErrorV1('provider_authorization_changed') };
       return nativeSourceServices.projectModels(request, signal);
@@ -629,7 +635,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       if (!await isAccountCurrent()) {
         return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }) };
       }
-      if (!foreignRequester && !sourceProjection && !request.teamCredentialResources) {
+      if (!foreignRequester && !sourceProjection && !request.teamCredentialResources && !request.directCatalog) {
         // Selected native sources use Account preferences and purpose custody;
         // they do not require a personal Provider connection catalog.
         snapshot = request.connectedServices
@@ -644,7 +650,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       }
       throw error;
     }
-    if (!request.includeSavedConnections && !snapshot && !foreignRequester && !sourceProjection && !request.teamCredentialResources) {
+    if (!request.includeSavedConnections && !snapshot && !foreignRequester && !sourceProjection && !request.teamCredentialResources && !request.directCatalog) {
       return { status: 'error', error: createProviderErrorV1('provider_settings_invalid', { machineId: request.machineId }) };
     }
     const pendingLease = input.acquireRuntimeLease
@@ -677,6 +683,13 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             machineId: request.machineId,
           }),
         };
+      }
+      if (request.directCatalog) {
+        if (!input.openDirectCatalogMaterial) return { status: 'error', error: createProviderErrorV1('provider_catalog_unavailable') };
+        return await projectDirectProviderConnectionSourceCatalog({ request, open: input.openDirectCatalogMaterial, client,
+          registry: resolveProviderContributionRegistryView(lease.registry.contributes,
+            lease.registry.generation, lease.registry.readPluginOccurrenceId),
+          resolveParsers: leasedCatalogParserResolver(lease), lifetime: operationLifetime });
       }
       if (request.sourceCatalog && request.providerConnection && snapshot) {
         const registry = resolveProviderContributionRegistryView(lease.registry.contributes,

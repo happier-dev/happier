@@ -1240,7 +1240,16 @@ export async function bootstrapMachineSyncRuntime(
       featureGate: providerFeatureGate,
       listProviderConnectedAccountProfiles: params.listProviderConnectedAccountProfiles,
       readConnectedPoolBrokerSelection: params.readConnectedPoolBrokerSelection,
-      ...(storedCredentials ? { readPoolTeamModels: async request => {
+      ...(storedCredentials ? { openDirectCatalogMaterial: async request => {
+        const { createRequesterTeamCredentialDirectMaterialClient } = await import('@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient');
+        const { ConnectedServiceCredentialHttpClient } = await import('@/api/client/connectedServiceCredentialApi');
+        const serverHttpBaseUrl = readProviderHomeServerUrl();
+        const accountClient = new ConnectedServiceCredentialHttpClient(storedCredentials);
+        return createRequesterTeamCredentialDirectMaterialClient({ credentials: storedCredentials, serverHttpBaseUrl,
+          readAccountEncryptionMode: signal => runWithServerHttpBaseUrl(serverHttpBaseUrl,
+            () => accountClient.getAccountEncryptionMode({ signal })),
+        }).open(request);
+      }, readPoolTeamModels: async request => {
         const { readPoolTeamModels } = await import('@/session/services/poolTeamCredentialLaunch');
         return await readPoolTeamModels({ ...request, credentials: storedCredentials, serverHttpBaseUrl: readProviderHomeServerUrl() });
       } } : {}),

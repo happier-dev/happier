@@ -541,6 +541,7 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
             | { kind: "session"; sessionId: string }
             | (ExecutionRunCredentialContext & { kind: "execution_run"; parentSessionId: string | null })
             | { kind: "platform_operation"; operationId: string }
+            | { kind: "provider_model_catalog" }
             | TeamCredentialActionOperationConsumerV1
         >;
         /** The verified executing installation; its owning Account's declaration admits the Action. */
@@ -648,6 +649,9 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
     const sourceCurrentness = sources[0];
     if (!sourceCurrentness || sources.length !== 1) {
         return { ok: false as const, outcome: "unavailable" as const, reason: "source_changed" as const };
+    }
+    if (input.consumer.kind === "provider_model_catalog" && sourceCurrentness.sourceMember.kind !== "provider_credential_slot") {
+        return { ok: false, outcome: "unavailable", reason: "access_removed" };
     }
     const sourceMemberKey = sourceCurrentness.key;
     const publishedSourceVersion = publishedSourceVersions[sourceMemberKey] ?? null;

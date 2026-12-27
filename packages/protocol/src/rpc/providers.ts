@@ -832,6 +832,14 @@ export const DaemonProviderModelProjectionRequestV1Schema = lazyZodSchema(() => 
     resourceId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
   })),
+  /** Current directly shared Provider material to observe on the recipient's Machine. */
+  directCatalog: z.optional(z.strictObject({
+    teamId: DaemonProviderTeamCredentialBrokerEligibilityRequestBaseV1Schema.shape.teamId,
+    resourceId: DaemonProviderTeamCredentialBrokerEligibilityRequestBaseV1Schema.shape.resourceId,
+    expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
+    sourceMemberKey: z.string().check(z.minLength(1), z.maxLength(256)),
+    sourceVersion: z.string().check(z.minLength(1), z.maxLength(256)),
+  })),
   /** Recipient presentation batch. These rows never authorize installation. */
   teamCredentialResources: z.optional(z.array(TeamCredentialResourceCatalogEntryV1Schema)),
   /** Native inventory projects only selected Agent purposes. Omission retains full picker discovery. */
@@ -863,6 +871,10 @@ export const DaemonProviderModelProjectionRequestV1Schema = lazyZodSchema(() => 
   if (value.nativeSource && (!value.sourceCatalog || !value.providerConnection || value.connectedAccountTarget
     || value.includeDirectMaterialization)) {
     ctx.addIssue({ code: 'custom', path: ['nativeSource'], message: 'Native metadata requires one private Provider source catalog' });
+  }
+  if (value.directCatalog && (!value.sourceCatalog || !value.providerConnection || !value.includeDirectMaterialization
+    || value.nativeSource || value.connectedAccountTarget || value.teamCredentialResources || value.connectedServices)) {
+    ctx.addIssue({ code: 'custom', path: ['directCatalog'], message: 'A direct catalog requires one shared Provider source' });
   }
   if (value.connectedPoolShare && (!value.sourceCatalog || value.connectedAccountTarget?.kind !== 'group'
     || value.includeDirectMaterialization)) {

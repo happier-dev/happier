@@ -106,13 +106,22 @@ export async function projectTeamCredentialCatalogModels(
                 return snapshot ? { ok: true as const, value: snapshot } : null;
             })()
             : null;
+        const directPresence = projectionRequest.deliveryMode === 'direct'
+            ? await presenceByAccount.get(projectionRequest.custodianAccountId) : undefined;
+        const recipientCatalog = directPresence?.state === 'known' && directPresence.machineIds.size === 0
+            ? projectionRequest.recipientCatalog : undefined;
+        const directCatalog = recipientCatalog ? {
+            teamId: projectionRequest.teamId,
+            resourceId: projectionRequest.resourceId,
+            expectedResourceRevision: projectionRequest.resourceRevision,
+            ...recipientCatalog.material,
+        } : undefined;
+        const sourceAccountId = recipientCatalog?.accountId ?? projectionRequest.custodianAccountId;
         const machineIds = projectionRequest.deliveryMode === 'vendor-native'
             ? [projectionRequest.nativeTarget!.controller.machineId]
             : projectionRequest.deliveryMode === 'direct'
-            ? await (async () => {
-                const presence = await presenceByAccount.get(projectionRequest.custodianAccountId)!;
-                return presence.state !== 'unavailable' ? [...presence.machineIds] : [];
-            })()
+            ? recipientCatalog ? [recipientCatalog.machineId]
+                : directPresence && directPresence.state !== 'unavailable' ? [...directPresence.machineIds] : []
             : projectionRequest.brokerMachineId
                 ? [projectionRequest.brokerMachineId]
                 : poolSnapshot?.ok
@@ -126,14 +135,14 @@ export async function projectTeamCredentialCatalogModels(
         const sourceQuery = projectTeamCredentialSourceCatalogQuery(projectionRequest.source,
             projectionRequest.deliveryMode === 'brokered' ? { ...projectionRequest, modelId } : undefined);
         const readProjection = async (machineId: string) => {
-            const rpcKey = JSON.stringify([projectionRequest.custodianAccountId, machineId,
+            const rpcKey = JSON.stringify([sourceAccountId, machineId,
                 projectionRequest.source, askOnceForAgent ? application.agentTargetKey : application,
-                projectionRequest.deliveryMode, sourceQuery.connectedPoolShare,
+                projectionRequest.deliveryMode, sourceQuery.connectedPoolShare, directCatalog,
                 projectionRequest.deliveryMode === 'vendor-native' ? [projectionRequest.resourceId, projectionRequest.resourceRevision] : null]);
             let rpc = reads.projectionByKey.get(rpcKey);
             if (!rpc) {
                 rpc = app.forwardRpcForUser({
-                    userId: projectionRequest.custodianAccountId,
+                    userId: sourceAccountId,
                     method: `${machineId}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION}`,
                     params: {
                         machineId,
@@ -145,6 +154,7 @@ export async function projectTeamCredentialCatalogModels(
                                 expectedResourceRevision: projectionRequest.resourceRevision }, refreshPolicy: 'current_only' as const } : {}),
                         ...(poolSnapshot?.ok && !sourceQuery.connectedPoolShare?.modelId ? { refreshPolicy: 'current_only' as const } : {}),
                         ...(projectionRequest.deliveryMode === 'direct' ? { includeDirectMaterialization: true as const } : {}),
+                        ...(directCatalog ? { directCatalog } : {}),
                         ...sourceQuery,
                     },
                 }).then(outcome => outcome.ok ? admitTeamCredentialSourceModelRowsV1(outcome.result) : null, () => null);
