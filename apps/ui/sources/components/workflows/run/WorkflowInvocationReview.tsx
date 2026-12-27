@@ -267,14 +267,20 @@ export function WorkflowInvocationReview(props: Readonly<{
         if (!canReadPlanRun || !baseRun || !proposal || matchesBaseProposal) return;
         const controller = new AbortController();
         let current = true;
-        // The composer reserves this id from the displayed proposal and can edit the definition before admission.
-        const id = deriveWorkflowPlanRunId(props.run.id, invocation.id, proposal);
-        void workflowRunDetailActions.getRun(id, controller.signal).then(({ run, authoredDefinition }) => {
-            if (current && props.current()) {
-                setProposalPlanRun({ id: run.id, baseId: baseRun.id, proposal,
-                    matchesProposal: matchesWorkflowAcceptedDefinitionV1(authoredDefinition, proposal) });
+        // The composer may edit the definition before admitting it at the proposal's reserved id.
+        const readProposalRun = async () => {
+            let fromRunId = props.run.id;
+            while (current && props.current()) {
+                const id = deriveWorkflowPlanRunId(fromRunId, invocation.id, proposal);
+                const { run, authoredDefinition } = await workflowRunDetailActions.getRun(id, controller.signal);
+                if (!current || !props.current()) return;
+                const matchesProposal = matchesWorkflowAcceptedDefinitionV1(authoredDefinition, proposal);
+                setProposalPlanRun({ id: run.id, baseId: baseRun.id, proposal, matchesProposal });
+                if (matchesProposal) return;
+                fromRunId = run.id;
             }
-        }).catch(() => { /* The base Run remains available to open. */ });
+        };
+        void readProposalRun().catch(() => { /* The last occupied Run remains available to open. */ });
         return () => { current = false; controller.abort(); };
     }, [canReadPlanRun, baseRun, matchesBaseProposal, proposal, props.current, props.run.id, invocation.id, workflowRunDetailActions]);
 
@@ -322,7 +328,7 @@ export function WorkflowInvocationReview(props: Readonly<{
         if (!props.acceptedContext || !proposal || busy.current || !props.callerAccess.canEdit || !props.active || !props.confirmed || !props.current()) return;
         props.onOpenDraft({ ...buildWorkflowPlanReviewSeed({ value, proposal, run: props.run, acceptedContext: props.acceptedContext }),
             planReview: { invocationId: invocation.id, expectedContentRevision: revision, value,
-                ...(earlierPlanRunId ? { runId: deriveWorkflowPlanRunId(props.run.id, invocation.id, proposal) } : {}),
+                ...(earlierPlanRunId ? { runId: deriveWorkflowPlanRunId(alternateRun?.id ?? props.run.id, invocation.id, proposal) } : {}),
                 completeReview: invocation.lifecycle !== 'completed',
                 ...(props.run.origin.originSessionId ? { originSessionId: props.run.origin.originSessionId } : {}) } });
     };

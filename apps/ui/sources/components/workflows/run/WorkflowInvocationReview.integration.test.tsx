@@ -975,7 +975,7 @@ describe('Review through the real Account Action owner and HTTP storage boundary
             expect(admissions()).toHaveLength(1);
         }
     });
-    it('opens the edited Plan Run after reopening the refused review with a prior Run', async () => {
+    it('starts the original proposal after reopening a review with an edited Plan Run', async () => {
         const h = await harness({ plan: true, planProposal: true });
         h.admitPlan(WorkflowRunStartRequestV1Schema.parse({ runId: h.planRunId, source: {
             kind: 'inline', definition: { ...h.proposal, blocks: [{ ...h.proposal.blocks[0],
@@ -1015,10 +1015,37 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         const opened = await workflowRunDetailActions.getRun(admitted.runId);
         expect(opened.authoredDefinition.blocks).toMatchObject([{ document: { text: 'Implement the edited proposal' } }]);
 
+        // The edited Run already owns the first proposal's derived id.
+        startPlan.mockImplementation(async raw => {
+            const input = WorkflowRunStartRequestV1Schema.parse(raw);
+            if (input.runId === admitted.runId) throw new Error('currentness_conflict');
+            h.admitPlan(input);
+            return WorkflowRunStartResultV1Schema.parse({ run: { ...h.run, id: input.runId, state: 'queued' }, admission: 'created' });
+        });
+        await openPlanRunComposer(h.screen);
+        await vi.waitFor(() => expect(h.screen.findByTestId('workflow-run-inputs-run')).not.toBeNull());
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
+        const proposalId = deriveWorkflowPlanRunId(admitted.runId, heldId, h.proposal);
+        await vi.waitFor(() => expect(admissions()).toHaveLength(2));
+        expect(admissions()[1]?.[0]).toMatchObject({ runId: proposalId });
+        await vi.waitFor(() => expect(result()).toBeDefined());
+        await h.reopen({ cold: true });
+        await vi.waitFor(() => expect(h.screen.findByType(WorkflowReviewCard).props.startedPlanRunId).toBe(proposalId));
+        expect(admissions()).toHaveLength(2);
+        expect((await workflowRunDetailActions.getRun(proposalId)).authoredDefinition.blocks)
+            .toMatchObject(h.proposal.blocks);
+        expect((await workflowRunDetailActions.getRun(admitted.runId)).authoredDefinition.blocks)
+            .toMatchObject([{ document: { text: 'Implement the edited proposal' } }]);
+        await h.screen.pressByTestIdAsync('workflow-review-open-plan-run');
+        expect(h.onOpenRun).toHaveBeenLastCalledWith(proposalId);
         h.boundary.refuse = false;
         await h.screen.pressByTestIdAsync('workflow-review-use');
-        await vi.waitFor(() => expect(h.readProgress().review?.decision).toEqual({ kind: 'use_result', requestedFromContentRevision: '7' }));
-        expect(admissions()).toHaveLength(1);
+        await vi.waitFor(() => expect(h.readProgress().review?.decision).toEqual({
+            kind: 'use_result',
+            requestedFromContentRevision: '7',
+            followUp: { kind: 'run_started', runId: proposalId },
+        }));
+        expect(admissions()).toHaveLength(2);
     });
     it('keeps paused acceptance feedback after the Run removes its completed review card', async () => {
         routerMock.module.router.setParams({ invocationId: heldId });
