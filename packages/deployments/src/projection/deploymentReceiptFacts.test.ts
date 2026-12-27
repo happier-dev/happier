@@ -298,13 +298,15 @@ describe('receipt facts', () => {
         expect(projectDeploymentReceiptFactsV1(current, { ...retainedHistory, items: [row(current)] }))
             .toMatchObject({ previousVersion: null, retainedPreviousCount: 0, retainedRollbackTarget: null });
     });
-    it('selects retained successful predecessors in order, excluding failed attempts, other links and the serving receipt', () => {
+    it('selects retained successful predecessors in order, excluding failed attempts, removals, other links and the serving receipt', () => {
         const runtime = createDeploymentTargetLinkHeaderV1({ activeDeploymentId: 'current' });
         const current = createDeploymentReceiptHeaderV1({ id: 'current', requestedAtMs: 2000,
             startedAtMs: 2001, settledAtMs: 2002 });
         const previous = createDeploymentReceiptHeaderV1({ id: 'previous' });
         const previousVersion = { deploymentId: previous.id, revision: { kind: 'repository' as const, sha: 'a'.repeat(40) } };
         const items = [{ ...current, source: { kind: 'repository' as const, sha: 'b'.repeat(40) } },
+            { ...createDeploymentReceiptHeaderV1({ id: 'removed', operation: 'teardown', requestedAtMs: 1500,
+                startedAtMs: 1501, settledAtMs: 1502 }), source: { kind: 'repository' as const, sha: 'c'.repeat(40) } },
             createDeploymentReceiptHeaderV1({ id: 'failed', state: 'failed' }),
             createDeploymentReceiptHeaderV1({ id: 'other-link', targetLinkId: 'unrelated' }), { ...previous, source: previousVersion.revision }];
         expect(selectDeploymentReceiptRetainedHistoryV1({ receipt: current, items, complete: true,

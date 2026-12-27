@@ -16,7 +16,9 @@ export function deploymentRevisionLabelV1(revision: DeploymentReviewRevisionV1):
 /** Shared with native release retention: eligible settled receipts, newest first, within the authored policy. */
 export function selectDeploymentRetainedPreviousV1<T extends DeploymentReceiptHeaderV1>(receipts: readonly T[],
     activeDeploymentId: string | undefined, retainPreviousDeployments: number | undefined): readonly T[] {
-    return receipts.filter(row => row.id !== activeDeploymentId && isDeploymentRollbackSourceEligibleV1(row.state))
+    // A removal settles as succeeded too, but it left no release to go back to.
+    return receipts.filter(row => row.id !== activeDeploymentId && row.operation !== 'teardown'
+        && isDeploymentRollbackSourceEligibleV1(row.state))
         .sort((left, right) => right.requestedAtMs - left.requestedAtMs || right.id.localeCompare(left.id))
         .slice(0, retainPreviousDeployments);
 }
