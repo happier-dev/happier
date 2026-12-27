@@ -208,7 +208,7 @@ export const workerActions = {
     run: (value: JsonValue, context: PluginAccountActionContext) => teardownWorker(value as unknown as CloudflareRoleInput<DeploymentTargetTeardownInputV1, WorkerSelection>, io(context)) },
   'workers-cancel': { ...workersAddressCommon, title: { key: 'bundledPlugins.deployCloudflare.text.cancelTheSelectedCloudflareWorkerBuild', fallback: 'Cancel the selected Cloudflare Worker build' }, dangerLevel: 'writesRemote', readOnly: false,
     confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.cancelThisCloudflareWorkerBuildQuestion', fallback: 'Cancel this Cloudflare Worker build?' } }, inputSchema: cloudflareRoleSchema(inputs.cancel.jsonSchema, 'workers'), resultSchema: output.jsonSchema,
-    run: async (value: JsonValue, context: PluginAccountActionContext) => {
+    run: async (value: JsonValue, context: CloudflareAccountIo) => {
       const input = value as unknown as CloudflareRoleInput<DeploymentTargetCancelInputV1, WorkerSelection>;
       if (isUploadedWorkerReference(input.providerDeploymentId) || isUploadedPreviewReference(input.providerDeploymentId)) {
         throw new PluginError({ code: 'unsupported_action', details: { phase: 'cancel' } });

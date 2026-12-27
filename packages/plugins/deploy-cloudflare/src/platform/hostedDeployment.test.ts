@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 
-import { runCloudflarePagesHostedDeployment, runCloudflareWorkersHostedDeployment } from './hostedDeployment.js';
+import { cloudflareWorkersHostedDeploymentSupportsRole, runCloudflarePagesHostedDeployment, runCloudflareWorkersHostedDeployment } from './hostedDeployment.js';
 
 const account = { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'fixture' };
 const input = { v: 1, serverId: 'home', environmentId: 'environment', expectedRevision: 1,
@@ -35,6 +35,29 @@ it('sends the configured Pages Git branch and declines uploads before upload IO'
     credentialBinding: { purpose: 'deploy.manage' },
   });
   expect(new TextDecoder().decode(requests[0]?.body)).toMatch(/name="branch"\r?\n\r?\nmain/);
+});
+
+it('stops a Workers Git build with one native cancel and still refuses an uploaded version', async () => {
+  const requests: HttpRequest[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    requests.push(request);
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true,
+      result: { build_uuid: 'native-build', build_outcome: 'cancelled' } })) };
+  } });
+  const { sourceMethod: _sourceMethod, sourceIntent: _sourceIntent, ...receipt } = input;
+  const running = { ...receipt, operation: 'deploy', providerDeploymentId: 'native-build',
+    providerIdentity: { providerAccountId: 'account', providerResourceId: 'worker-tag', providerEnvironment: 'script:app' },
+    providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'app' } },
+    preparedNative: { projectName: 'app', scriptName: 'app', workerTag: 'worker-tag', triggerUuid: 'trigger' } };
+  const io = { http, signal: new AbortController().signal, now: () => 42 };
+  expect(cloudflareWorkersHostedDeploymentSupportsRole('cancel')).toBe(true);
+  await expect(runCloudflareWorkersHostedDeployment('cancel', running, io)).resolves.toMatchObject({
+    state: 'cancelled', providerDeploymentId: 'native-build', observedAtMs: 42 });
+  await expect(runCloudflareWorkersHostedDeployment('cancel', { ...running, providerDeploymentId: 'version:11111111-1111-4111-8111-111111111111' }, io))
+    .rejects.toMatchObject({ code: 'unsupported_action' });
+  expect(requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
+    ['PUT', '/client/v4/accounts/account/builds/builds/native-build/cancel'],
+  ]);
 });
 
 it('uses the captured Git Workers Preview and follows its returned Build without accessing uploaded Preview deployments', async () => {

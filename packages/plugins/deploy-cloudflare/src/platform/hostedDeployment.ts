@@ -32,6 +32,7 @@ const workersRoles = {
   inspect: workersPrepare,
   deploy: workerActions['workers-deploy'],
   observe: workerActions['workers-observe'],
+  cancel: workerActions['workers-cancel'],
   rollback: workerTrafficActions['workers-rollback'],
   'variables.read': variableActions['workers-variables-read'],
   'variables.sync': variableActions['workers-variables-sync'],
