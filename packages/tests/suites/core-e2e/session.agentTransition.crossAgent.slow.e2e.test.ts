@@ -371,9 +371,10 @@ describe('core e2e: same-Session cross-Agent transition', () => {
   });
 
   it.each([
-    { name: 'a built-in Agent', configuredBackendId: null },
-    { name: 'a configured ACP backend', configuredBackendId: 'e2e-custom' },
-  ])('keeps the Session, appends exactly one divider, and hands $name the admitted input WITH source context', async ({ configuredBackendId }) => {
+    { name: 'a built-in Agent with history', configuredBackendId: null, hasHistory: true },
+    { name: 'a configured ACP backend with history', configuredBackendId: 'e2e-custom', hasHistory: true },
+    { name: 'a configured ACP backend without history', configuredBackendId: 'e2e-custom', hasHistory: false },
+  ])('keeps the Session, appends one divider, and delivers the input to $name', async ({ configuredBackendId, hasHistory }) => {
     const toBackendTarget = configuredBackendId
       ? { kind: 'configuredAcpBackend' as const, backendId: configuredBackendId }
       : null;
@@ -475,29 +476,28 @@ describe('core e2e: same-Session cross-Agent transition', () => {
       machineKey,
     });
 
-    // Drive one real source turn so the transition starts from a Session with
-    // history and a live runtime, not an empty shell. Both halves of that turn
-    // are the material the target must be able to see afterwards.
     const sourceText = `AGENT_TRANSITION_SOURCE_${randomUUID()}`;
-    await enqueueUiTextMessage({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      sessionId,
-      sessionKey,
-      text: sourceText,
-    });
-    await waitForFakeClaudeInvocation(fakeClaudeLogPath, (invocation) => invocation.mode === 'sdk', {
-      timeoutMs: 120_000,
-    });
-    await waitForTranscriptTextContaining({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      sessionId,
-      sessionKey,
-      marker: 'FAKE_CLAUDE_OK_1',
-      timeoutMs: 180_000,
-      context: 'source Agent completed its turn',
-    });
+    if (hasHistory) {
+      await enqueueUiTextMessage({
+        baseUrl: server.baseUrl,
+        token: auth.token,
+        sessionId,
+        sessionKey,
+        text: sourceText,
+      });
+      await waitForFakeClaudeInvocation(fakeClaudeLogPath, (invocation) => invocation.mode === 'sdk', {
+        timeoutMs: 120_000,
+      });
+      await waitForTranscriptTextContaining({
+        baseUrl: server.baseUrl,
+        token: auth.token,
+        sessionId,
+        sessionKey,
+        marker: 'FAKE_CLAUDE_OK_1',
+        timeoutMs: 180_000,
+        context: 'source Agent completed its turn',
+      });
+    }
     await waitFor(async () => {
       const snap = await fetchSessionV2(server!.baseUrl, auth.token, sessionId).catch(() => null);
       return snap?.active === true;
@@ -619,31 +619,18 @@ describe('core e2e: same-Session cross-Agent transition', () => {
     // The admitted input reaches the AGENT, not just the Session row.
     expect(targetPromptText).toContain(transitionText);
 
-    // Zero-context guard — the assertion that would have caught `C3`. The target
-    // must be able to see the turn the source Agent already ran in this same
-    // Session. BOTH halves are required and are structural, not incidental: the
-    // coordinator asks the Replay owner with `strategy: 'recent_messages'`, so
-    // the brief is the transcript tail rather than a summary.
-    //
-    // Deliberately NOT asserted by length: the ACP prompt carries the Happier
-    // system preamble, so `length > transitionText.length` holds even with a
-    // zero-context target. Measured, not assumed — under the seed-removal break
-    // that comparison still passed while these two failed.
-    expect(targetPromptText).toContain(sourceText);
-    expect(targetPromptText).toContain('FAKE_CLAUDE_OK_1');
+    if (hasHistory) {
+      // Both sides of the source turn must reach the target before the first input.
+      expect(targetPromptText).toContain(sourceText);
+      expect(targetPromptText).toContain('FAKE_CLAUDE_OK_1');
+      expect(targetPromptText.indexOf(sourceText)).toBeLessThan(targetPromptText.indexOf(transitionText));
 
-    // The context is a PREFIX seed, not a trailing artifact: the source history
-    // has to reach the Agent before the input it is context for.
-    expect(targetPromptText.indexOf(sourceText)).toBeLessThan(targetPromptText.indexOf(transitionText));
-
-    // Ordering: the source Agent is finished before the target produces its
-    // first effect, so no source activity may be recorded at or after the
-    // target's first prompt.
-    const sourceTimestamps = readEventTimestamps(await readJsonlEvents(fakeClaudeLogPath));
-    const targetPromptTimestamps = readEventTimestamps(targetPrompts);
-    expect(sourceTimestamps.length).toBeGreaterThan(0);
-    expect(targetPromptTimestamps.length).toBeGreaterThan(0);
-    expect(Math.max(...sourceTimestamps)).toBeLessThan(Math.min(...targetPromptTimestamps));
+      const sourceTimestamps = readEventTimestamps(await readJsonlEvents(fakeClaudeLogPath));
+      const targetPromptTimestamps = readEventTimestamps(targetPrompts);
+      expect(sourceTimestamps.length).toBeGreaterThan(0);
+      expect(targetPromptTimestamps.length).toBeGreaterThan(0);
+      expect(Math.max(...sourceTimestamps)).toBeLessThan(Math.min(...targetPromptTimestamps));
+    }
 
     // The same ordering has to hold in the durable transcript the user reads.
     const messagesFinal = await fetchAllMessages(server.baseUrl, auth.token, sessionId);

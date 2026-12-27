@@ -1,10 +1,10 @@
+import { canStartConfiguredTransitionTarget } from '@/session/agentTransition/canStartConfiguredTransitionTarget';
 import { observeTransitionTargetSpawn } from '@/session/agentTransition/failedFirstLaunch';
 import { fanoutRuntimeAuthUsageLimitRecovery } from './connectedServices/runtimeAuth/fanoutRuntimeAuthUsageLimitRecovery';
 import { createLocalServerStormTracker, createRuntimeAuthRecoveryLocalServerGate, shouldTreatRuntimeAuthRecoveryClassificationAsLocalServerFailure } from './serverWork/localServerStorm';
 export { shouldTreatRuntimeAuthRecoveryClassificationAsLocalServerFailure } from './serverWork/localServerStorm';
 import { matchesCurrentQuotaObservationCredential } from './connectedServices/quotas/proof/quotaProbeFreshProof';
 import fs from 'fs/promises';
-import { isDeepStrictEqual } from 'node:util';
 import { writeSync } from 'node:fs';
 import { DAEMON_STDERR_LOG_PATH_ENV, DAEMON_STDERR_PID_PREFIX } from '@/utils/logs/logRetention';
 import os from 'os';
@@ -100,10 +100,6 @@ import {
 import type { Credentials } from '@/persistence';
 import { abandonSpawnedSessionUntilCompleted } from '@/session/services/awaitSpawnedSessionId';
 import { setSessionArchivedState } from '@/session/services/setSessionArchivedState';
-import {
-  isReplaySeedV1PendingProviderAcceptance,
-  readReplaySeedV1FromMetadata,
-} from '@/agent/runtime/replaySeed/replaySeedV1';
 import { HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY } from '@/agent/runtime/sessionAttachPaths';
 import { createInitialSessionTitleFile, createSessionAttachFile } from './sessionAttachFile';
 import { getDaemonShutdownExitCode, getDaemonShutdownWatchdogTimeoutMs } from './shutdownPolicy';
@@ -155,7 +151,6 @@ import { buildTerminalAttachmentMetadataFromHostHandle } from '@/agent/runtime/t
 import { adoptReportedHappySessionId, adoptReportedSessionRunnerIdentity, correlateTrackedSessionReport, createOnHappySessionWebhook } from './sessions/onHappySessionWebhook';
 import { applyTrackedSessionTurnLifecycle } from './sessions/applyTrackedSessionTurnLifecycle';
 import { connectedServiceTurnLifecycleContinue } from './connectedServices/connectedServiceTurnLifecycleContract';
-import { resolveSessionPersistedRuntimeIdentity } from './sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 import { resolveSessionRuntimeSnapshot } from './sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import { resolveRespawnSessionRuntimeSnapshot } from './sessions/runtimeSnapshot/resolveRespawnSessionRuntimeSnapshot';
 import { buildInactiveUsageLimitResumeSpawnOptions } from './sessions/runtimeSnapshot/buildInactiveUsageLimitResumeSpawnOptions';
@@ -270,7 +265,10 @@ import { createDefaultTerminalHostRegistry } from '@/integrations/terminalHost/d
 import { resolveLiveRunnerSnapshotFingerprints } from './sessionRunnerRuntime/resolveLiveRunnerSnapshotFingerprints';
 import { buildHappySessionControlArgs } from './sessionSpawnArgs';
 import { serializeDaemonInitialGoalForEnv, HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY } from '@/agent/runtime/sessionInitialGoal';
-import { resolveExistingSessionAttachContext } from './sessionEncryption/resolveExistingSessionAttachContext';
+import {
+  resolveExistingSessionAttachContext,
+  type ExistingSessionAttachContext,
+} from './sessionEncryption/resolveExistingSessionAttachContext';
 import { resolveWaitForAuthConfig } from './startup/waitForAuthConfig';
 import { ensureSessionDirectory } from './startup/ensureSessionDirectory';
 import { isSameExistingDirectory } from '@/utils/path/normalizePathForComparison';
@@ -3536,7 +3534,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               if (backendDisabledError) return backendDisabledError;
 
               let sessionAttachPayload: import('@/agent/runtime/sessionAttachPayload').SessionAttachFilePayload | null = null;
-              let existingSessionPersistedMetadata: Record<string, unknown> | null = null;
+              let existingSessionContext: { session: ExistingSessionAttachContext; token: string } | undefined;
               if (normalizedExistingSessionId) {
                 if (existingSessionAttachPayload) {
                   sessionAttachPayload = existingSessionAttachPayload;
@@ -3557,7 +3555,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   }
 
                   sessionAttachPayload = attachContext.attachPayload;
-                  existingSessionPersistedMetadata = attachContext.metadata;
+                  existingSessionContext = { session: attachContext, token: tokenForFetch };
                   if (!effectiveResume) {
                     const derivedResume = typeof attachContext.vendorResumeId === 'string' ? attachContext.vendorResumeId.trim() : '';
                     if (derivedResume) {
@@ -3569,6 +3567,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 sessionAttachPayload = applyInitialTranscriptAfterSeqToAttachPayload(sessionAttachPayload, initialTranscriptAfterSeq);
               }
 
+              const existingSessionPersistedMetadata = existingSessionContext?.session.metadata ?? null;
               if (normalizedExistingSessionId) {
                 const requestExecutionAuthorization = normalizedOptions.executionAuthorization;
                 const runtimeSnapshot = resolveSessionRuntimeSnapshot({
@@ -3703,20 +3702,20 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
 
               // Configured ACP resume is catalog-declared policy plus ACP initialize negotiation.
               // Never turn an inactive resume into a fresh provider session when either proof is absent.
-              // A transition target has no provider session yet: the context handed to this exact backend and
-              // not yet accepted by a provider is what it starts from.
-              const startsFromPendingTransitionContext = backendTarget?.kind === 'configuredAcpBackend'
+              const startsCommittedTransition = backendTarget?.kind === 'configuredAcpBackend'
                 && !effectiveResume
-                && existingSessionPersistedMetadata !== null
-                && isReplaySeedV1PendingProviderAcceptance(readReplaySeedV1FromMetadata(existingSessionPersistedMetadata))
-                && isDeepStrictEqual(
-                  resolveSessionPersistedRuntimeIdentity(existingSessionPersistedMetadata)?.backendTarget,
+                && existingSessionContext
+                && normalizedOptions.executionAuthorization?.provenance === 'user_request'
+                && await canStartConfiguredTransitionTarget({
+                  ...existingSessionContext,
+                  sessionId: normalizedExistingSessionId,
+                  requestId: normalizedOptions.executionAuthorization.requestId,
                   backendTarget,
-                );
+                });
               if (
                 backendTarget?.kind === 'configuredAcpBackend'
                 && (effectiveResume || normalizedExistingSessionId)
-                && !startsFromPendingTransitionContext
+                && !startsCommittedTransition
               ) {
                 const configuredBackend = launchAccountSettings
                   ? resolveConfiguredAcpBackendFromAccountSettings(launchAccountSettings, backendTarget.backendId)

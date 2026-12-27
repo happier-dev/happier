@@ -15,6 +15,7 @@ import {
   materializeNextPendingQueueV2MessageViaHttp,
   readPendingQueueV2ActivationEligibilityFromServer,
 } from '@/api/session/pendingQueueV2Transport';
+import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
 import { resolveConnectedServiceSwitchContinuity } from '@/backends/catalog';
 import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
 import { fetchSessionByIdCompat, fetchSessionsPage } from '@/session/transport/http/sessionsHttp';
@@ -29,7 +30,12 @@ import { waitForSessionWebhook } from './spawn/waitForSessionWebhook';
 import { readPendingFirstInputFromEnv } from './spawn/pendingFirstInput';
 import type { ConnectedServicesMaterializationDiagnostic } from './connectedServices/materialize/providerMaterializerTypes';
 import { ConnectedServiceSpawnAuthGroupAuthorityError } from './connectedServices/resolveConnectedServiceAuthForSpawn';
-import { accountSettingsParse, isConnectedServiceUxDiagnosticSpawnErrorDetail } from '@happier-dev/protocol';
+import {
+  accountSettingsParse,
+  buildSessionAgentTransitionDividerLocalId,
+  isConnectedServiceUxDiagnosticSpawnErrorDetail,
+  SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY,
+} from '@happier-dev/protocol';
 import { UsageLimitRecoveryScheduler } from './connectedServices/usageLimitRecovery/UsageLimitRecoveryScheduler';
 import { RuntimeAuthRecoveryScheduler } from './connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { TemporaryThrottleRecoveryScheduler } from './connectedServices/temporaryThrottle/TemporaryThrottleRecoveryScheduler';
@@ -943,6 +949,11 @@ vi.mock('./sessionRunnerLock', async (importOriginal) => {
   };
 });
 
+vi.mock('@/api/session/transcriptMessageLookup', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/api/session/transcriptMessageLookup')>(),
+  findTranscriptEncryptedMessageByLocalIdV2: vi.fn(),
+}));
+
 vi.mock('@/api/session/pendingQueueV2Transport', () => ({
   readPendingQueueV2ActivationEligibilityFromServer: vi.fn(async () => 'missing'),
   materializeNextPendingQueueV2MessageViaHttp: vi.fn(async () => ({
@@ -1192,6 +1203,8 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       version: (params.rawSession.metadataVersion ?? 0) + 1,
       metadata: params.updater({}),
     }));
+    vi.mocked(findTranscriptEncryptedMessageByLocalIdV2).mockReset();
+    vi.mocked(findTranscriptEncryptedMessageByLocalIdV2).mockResolvedValue({ type: 'not_found' });
     vi.mocked(materializeNextPendingQueueV2MessageViaHttp).mockClear();
     vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockReset();
     vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('missing');
@@ -7778,31 +7791,80 @@ describe('startDaemon spawn resume wiring (integration)', () => {
   });
 
   it.each([
-    { name: 'starts it fresh when load is declared', supportsLoadSession: true, started: true },
-    { name: 'starts it fresh when load is not declared', supportsLoadSession: false, started: true },
-    { name: 'refuses once the context is retired', supportsLoadSession: true, seedText: '', appliedToLocalId: 'local-1', started: false },
-    { name: 'refuses context marked as applied', supportsLoadSession: true, appliedToLocalId: 'local-1', started: false },
-    { name: 'refuses when the context belongs to another backend', supportsLoadSession: true, currentBackendId: 'other', started: false },
-  ])('launches a configured ACP transition target from its pending context: $name', async ({
-    supportsLoadSession, seedText = 'Earlier conversation', appliedToLocalId, currentBackendId = 'custom-kiro', started,
+    { name: 'starts without history even when load is unsupported', supportsLoadSession: false, started: true },
+    { name: 'starts with a brief when load is declared', hasSeed: true, started: true },
+    { name: 'starts on a pending wake after an interrupted launch', pendingWake: true, started: true },
+    { name: 'refuses a replay seed on its own', hasSeed: true, hasDivider: false, started: false },
+    { name: 'refuses an older divider for the same backend', transcriptHead: 7, started: false },
+    { name: 'refuses a divider for another backend', dividerBackendId: 'other', started: false },
+    { name: 'refuses when current metadata names another backend', currentBackendId: 'other', started: false },
+    { name: 'refuses when the input may already have reached the provider', eligibility: 'ineligible' as const, started: false },
+    { name: 'refuses when the first input is no longer pending', eligibility: 'missing' as const, started: false },
+  ])('admits a configured ACP first launch only for the current cutover: $name', async ({
+    supportsLoadSession = true,
+    hasSeed = false,
+    hasDivider = true,
+    transcriptHead = 6,
+    pendingWake = false,
+    dividerBackendId = 'custom-kiro',
+    currentBackendId = 'custom-kiro',
+    eligibility = 'eligible' as const,
+    started,
   }) => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     const refreshEnvOriginal = process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
     process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = 'false';
+    const localId = 'first-transition-input';
+    const dividerLocalId = buildSessionAgentTransitionDividerLocalId(localId);
+    if (hasDivider) {
+      vi.mocked(findTranscriptEncryptedMessageByLocalIdV2).mockResolvedValueOnce({
+        type: 'found',
+        message: {
+          id: 'transition-divider',
+          localId: dividerLocalId,
+          seq: 6,
+          sidechainId: null,
+          createdAt: 1,
+          updatedAt: 1,
+          content: {
+            t: 'plain',
+            v: {
+              role: 'agent',
+              content: {
+                type: 'event',
+                id: dividerLocalId,
+                data: {
+                  type: 'message',
+                  message: 'Session continued with another agent',
+                  [SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY]: {
+                    v: 1,
+                    fromAgentId: 'claude',
+                    toAgentId: 'customAcp',
+                    toBackendTarget: { kind: 'configuredAcpBackend', backendId: dividerBackendId },
+                    sourceCutoffSeqInclusive: 5,
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+    }
+    vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue(eligibility);
     vi.mocked(fetchSessionByIdCompat).mockResolvedValueOnce(createSessionRecordFixture({
       id: 'sess_plain',
+      seq: transcriptHead,
       encryptionMode: 'plain',
       metadata: JSON.stringify({
         flavor: `acp:${currentBackendId}`,
         acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId: currentBackendId, title: 'Custom Kiro' },
-        replaySeedV1: {
+        ...(hasSeed ? { replaySeedV1: {
           v: 1,
-          seedText,
+          seedText: 'Earlier conversation',
           sourceSessionId: 'sess_plain',
           sourceCutoffSeqInclusive: 5,
           createdAtMs: 1,
-          ...(appliedToLocalId ? { appliedToLocalId, appliedAtMs: 2 } : {}),
-        },
+        } } : {}),
         path: '/tmp',
       }),
       dataEncryptionKey: null,
@@ -7820,6 +7882,11 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         backendTarget: { kind: 'configuredAcpBackend', backendId: 'custom-kiro' },
         existingSessionId: 'sess_plain',
         token: 't',
+        executionAuthorization: {
+          provenance: 'user_request',
+          requestId: localId,
+          ...(pendingWake ? { requestedAt: 2 } : {}),
+        },
       });
 
       if (started) {
