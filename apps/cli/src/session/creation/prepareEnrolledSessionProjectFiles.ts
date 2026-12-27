@@ -12,6 +12,7 @@ import { buildWorkspaceSyncMaterializationOpenInputV1 } from '@happier-dev/proto
 import { isManagedWorkspaceRefV2, type ManagedWorkspaceRefV2, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { SessionProjectFilesOriginV1, SessionManagedGitCheckoutV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
 
 import { canonicalAbsolutePathsEqual, expandHomeDirPath, resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
@@ -70,7 +71,7 @@ export async function resolveSessionProjectFiles(input: Readonly<{
   const result = await prepareSessionProjectFilesSource({ ...input, placement, cloneSource: true });
   if (!result.ok) return result;
   const repository = choice.source ?? result.cloneSource?.source;
-  if (!repository) return { ok: false, errorCode: 'source_unavailable', error: 'source_unavailable' };
+  if (!repository) return { ok: false, errorCode: PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE, error: PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE };
   const branch = choice.branch ?? result.cloneSource?.branch;
   if (!branch) return { ok: false, errorCode: 'ref_unavailable', error: 'ref_unavailable' };
   return { ok: true, projectFiles: { ...choice, source: repository, branch } };

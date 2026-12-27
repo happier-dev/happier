@@ -98,7 +98,7 @@ describe('the Run Sandbox handoff', () => {
       },
     });
     const failure = await effect.catch(error => parseActionExecuteFailure(error));
-    expect(failure).toMatchObject({ ok: false, errorCode: 'source_unavailable', error: 'source_unavailable' });
+    expect(failure).toMatchObject({ ok: false, errorCode: 'project_files_clone_source_unavailable', error: 'project_files_clone_source_unavailable' });
     expect(provision).not.toHaveBeenCalled();
   });
 

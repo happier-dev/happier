@@ -23,6 +23,7 @@ vi.mock('expo-updates', async () => {
 // Load the real UI graph during collection, after its native boundaries are installed.
 const { formatWorkflowRunOutcomeSentence, projectWorkflowInvocationRecovery } = await import('../../../../ui/sources/components/workflows/run/workflowRunDetailPresentation');
 const { describeWorkflowRunProgress } = await import('../../../../ui/sources/components/workflows/presentation/workflowRunProgress');
+const { resolveWorkflowRunProblemPresentation } = await import('../../../../ui/sources/components/workflows/presentation/workflowProblemPresentation');
 const { t } = await import('../../../../ui/sources/text');
 
 import axios from 'axios';
@@ -1320,7 +1321,7 @@ describe('production workflow coordinator', () => {
     }
   });
 
-  it.each(['first', 'check', 'pause', 'restart', 'refusal', 'policy-refusal', 'holder-refusal', 'agent'] as const)('runs a saved configured-Sandbox Code step (%s)', async event => {
+  it.each(['first', 'check', 'pause', 'restart', 'refusal', 'policy-refusal', 'holder-refusal', 'clone-refusal', 'agent'] as const)('runs a saved configured-Sandbox Code step (%s)', async event => {
     const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
     const { spawn } = await import('node:child_process');
     const { mkdtemp, rm } = await import('node:fs/promises');
@@ -1345,6 +1346,7 @@ describe('production workflow coordinator', () => {
             kind: 'sandbox', configuredSandboxId: 'development', lifecycle: 'shared-kept',
             provisioner: { pluginId: 'happier.machine.test', localId: 'sandbox' }, presetId: 'development',
           },
+          ...(event === 'clone-refusal' ? { projectFiles: { kind: 'git_clone' as const } } : {}),
         } },
         origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
       }, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
@@ -1380,6 +1382,28 @@ describe('production workflow coordinator', () => {
           resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
           workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
           openRunSandbox: async request => {
+            if (event === 'clone-refusal') {
+              const { openWorkflowRunSandbox } = await import('./openRunSandbox');
+              return openWorkflowRunSandbox({
+                ...request, requesterAccountId: accountId, requesterToken: 'fixture-token',
+                invokeProjectFilesSource: async () => ({ ok: true, result: {
+                  kind: 'opened', directory, setup: 'notRequired',
+                  workspace: { workspaceId: 'project', serverId: 'server-1', machineId, rootPath: directory },
+                  cloneSource: { source: null, branch: 'main' },
+                } }),
+              }, {
+                serverId: 'server-1', installationId: 'installation', machineId,
+                signal: request.signal, activeServerDir: directory, readMachineMetadata: () => undefined,
+                holder: { version: 'test', resolveArtifacts: async () => { throw new Error('unexpected holder installation'); } },
+                adapter: {
+                  acquireRunSandbox: async ({ prepareProjectFiles }) => {
+                    await prepareProjectFiles?.();
+                    throw new Error('unexpected Sandbox provisioning');
+                  },
+                  openSessionTarget: async () => { throw new Error('unexpected Sandbox open'); },
+                },
+              });
+            }
             expect(request.managedCreationId).toBe(linked);
             if (event === 'restart') {
               if (linked) expect(request.settledProjectFiles).toEqual(clone);
@@ -1439,6 +1463,15 @@ describe('production workflow coordinator', () => {
         });
       const first = createCoordinator();
       const claim = { runId, attempt: 0, expectedRevision: 0, accountCurrentness, acceptedEnvelope };
+      if (event === 'clone-refusal') {
+        await expect(first(claim)).resolves.toMatchObject({ state: 'failed' });
+        const storedRun = boundary.run();
+        expect(resolveWorkflowRunProblemPresentation(storedRun)?.message)
+          .toBe('This folder has no repository Happier can clone. Choose another folder, or another way to bring the project files.');
+        expect(storedRun).toMatchObject({ state: 'failed', errorCode: 'project_files_clone_source_unavailable' });
+        expect(starts).toBe(0);
+        return;
+      }
       const reason = { refusal: 'native_provider_refused', 'policy-refusal': 'machine_isolation_sandbox_unavailable',
         'holder-refusal': 'session_holder_unavailable' }[event as string];
       if (reason) {

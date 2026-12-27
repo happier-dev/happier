@@ -26116,6 +26116,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         workDepthExceeded: 'Esto superaría tu límite de delegación. Hazlo en esta sesión o aumenta el límite en Ajustes › Delegación.',
         definitionExceedsAuthority: 'Un agente no puede guardar ni iniciar un flujo de trabajo que pueda hacer más que el propio agente. Guárdalo o inícialo tú, o dale al agente un modo de permisos más amplio.',
         sourceUnavailable: 'Este flujo de trabajo no está disponible, por lo que sus disparadores no pueden ejecutarse.',
+        projectFilesCloneSourceUnavailable: 'Esta carpeta no tiene ningún repositorio que Happier pueda clonar. Elige otra carpeta u otra forma de traer los archivos del proyecto.',
         placementCannotReadPrivateSessionPreset: 'Elige una máquina que pueda abrir el preajuste de sesión privado que usa este flujo de trabajo.',
         placementCannotUseProvider: "Este paso usa un modelo de un proveedor que no se puede utilizar en este ordenador. En los ajustes del proveedor, actívalo para este ordenador o para todos, o elige otro modelo para el paso. Una pasarela no se puede utilizar en un ordenador creado solo para el flujo de trabajo, porque sus cuentas no van con él.",
         placementCannotOpenSetupSecrets: "La configuración de este preajuste usa secretos guardados. Una máquina que se inicia sin las claves de tu cuenta no puede abrirlos. Quítalos de la configuración o elige otra máquina.",

@@ -26254,6 +26254,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         workDepthExceeded: 'Cela dépasserait ta limite de délégation. Fais-le dans cette session ou augmente la limite dans Réglages › Délégation.',
         definitionExceedsAuthority: 'Un agent ne peut ni enregistrer ni démarrer un flux de travail qui peut faire plus que lui. Enregistrez-le ou démarrez-le vous-même, ou donnez à l’agent un mode d’autorisation plus large.',
         sourceUnavailable: 'Ce flux de travail n’est pas disponible, donc ses déclencheurs ne peuvent pas s’exécuter.',
+        projectFilesCloneSourceUnavailable: 'Ce dossier ne contient aucun dépôt que Happier puisse cloner. Choisis un autre dossier ou une autre façon de récupérer les fichiers du projet.',
         placementCannotReadPrivateSessionPreset: 'Choisis une machine qui peut ouvrir le préréglage de session privé utilisé dans ce flux de travail.',
         placementCannotUseProvider: "Cette étape utilise un modèle d’un fournisseur qui ne peut pas être utilisé sur cet ordinateur. Dans les réglages du fournisseur, activez-le pour cet ordinateur ou pour tous, ou choisissez un autre modèle pour l’étape. Une passerelle ne peut pas être utilisée sur un ordinateur créé uniquement pour le workflow, car ses comptes n’y sont pas transmis.",
         placementCannotOpenSetupSecrets: "La configuration de ce préréglage utilise des secrets enregistrés. Une machine qui démarre sans les clés de ton compte ne peut pas les ouvrir. Retire-les de la configuration ou choisis une autre machine.",

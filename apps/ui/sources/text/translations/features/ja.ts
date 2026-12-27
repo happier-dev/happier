@@ -26113,6 +26113,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         workDepthExceeded: '委任の上限を超えます。このセッションで行うか、設定 › 委任で上限を引き上げてください。',
         definitionExceedsAuthority: 'エージェントは、自身より多くのことができるワークフローを保存または開始できません。自分で保存または開始するか、エージェントの権限モードを広げてください。',
         sourceUnavailable: 'このワークフローは利用できないため、トリガーを実行できません。',
+        projectFilesCloneSourceUnavailable: 'このフォルダには Happier がクローンできるリポジトリがありません。別のフォルダを選ぶか、別の方法でプロジェクトファイルを取り込んでください。',
         placementCannotReadPrivateSessionPreset: 'このワークフローで使う非公開のセッションプリセットを開けるマシンを選んでください。',
         placementCannotUseProvider: "このステップは、このコンピューターでは使えないプロバイダーのモデルを使います。プロバイダーの設定でこのコンピューターまたはすべてのコンピューターで有効にするか、ステップに別のモデルを選んでください。ワークフロー専用に作られるコンピューターでは、ゲートウェイのアカウントが引き継がれないため、ゲートウェイは使えません。",
         placementCannotOpenSetupSecrets: "このプリセットのセットアップは保存済みのシークレットを使います。アカウントのキーなしで起動するマシンでは開けません。セットアップから外すか、別のマシンを選んでください。",

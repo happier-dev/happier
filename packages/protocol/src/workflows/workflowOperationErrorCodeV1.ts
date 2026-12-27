@@ -7,6 +7,7 @@ export const AUTOMATION_EVENT_WATCHER_NOT_CURRENT = 'event_watcher_not_current';
 export const AUTOMATION_EVENT_WATCHER_NOT_OWNED = 'event_watcher_not_owned';
 export const WORKFLOW_STEP_PREPARATION_FAILED = 'workflow_step_preparation_failed';
 export const WORKFLOW_PR_HEAD_UNAVAILABLE_V1 = 'pull_request_head_unavailable';
+export const PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE = 'project_files_clone_source_unavailable';
 
 export const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   AUTOMATION_EVENT_WATCHER_NOT_CURRENT,
@@ -46,6 +47,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'ineligible_state', 'custody_pending', 'requester_custody_unavailable', 'requester_account_material_unavailable',
   'access_denied',
   'source_unavailable',
+  PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE,
   'github_webhook_home_unreachable',
   'mcp_webhook_home_unreachable',
   'mcp_webhook_subscription_forbidden',

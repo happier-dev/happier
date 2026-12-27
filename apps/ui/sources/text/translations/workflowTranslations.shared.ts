@@ -60,6 +60,7 @@ const prAdmissionReviewCopy = {
 };
 const pullRequestHeadUnavailable: string = WORKFLOW_OPERATION_PROBLEM_COPY_V1.pull_request_head_unavailable.text;
 const roleTargetUnavailable: string = WORKFLOW_OPERATION_PROBLEM_COPY_V1.role_target_unavailable.text;
+const projectFilesCloneSourceUnavailable: string = WORKFLOW_OPERATION_PROBLEM_COPY_V1.project_files_clone_source_unavailable.text;
 const defaultWorkflowProblemCopy = {
     pullRequestHeadUnavailable,
     interruptedSessionStartup: 'Happier stopped while starting the Session. Start a new run to try again.',
@@ -1315,6 +1316,7 @@ export const en = {
         workDepthExceeded: 'This would go deeper than your delegation limit. Do it in this session, or raise the limit in Settings › Delegation.',
         definitionExceedsAuthority: 'An agent can’t save or start a workflow that may do more than the agent itself. Save or start it yourself, or give the agent a wider permission mode.',
         sourceUnavailable: 'This workflow is unavailable, so its triggers cannot run.',
+        projectFilesCloneSourceUnavailable,
         placementCannotReadPrivateSessionPreset: 'Choose a Machine that can open the private Session preset used in this Workflow.',
         placementCannotUseProvider: "This step uses a model from a provider that can't be used on this computer. In the provider's settings, turn it on for this computer or for all computers, or choose another model for the step. A gateway can't be used on a computer that is made only for the workflow, because its accounts don't go along.",
         placementCannotOpenSetupSecrets: "This preset's setup uses saved secrets. A Machine that starts without your Account's keys can't open them. Remove them from the setup, or choose another Machine.",

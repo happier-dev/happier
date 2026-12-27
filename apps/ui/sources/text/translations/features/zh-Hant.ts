@@ -26073,6 +26073,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         workDepthExceeded: '這會超過你的委派深度上限。請在此工作階段中完成，或前往設定 › 委派提高上限。',
         definitionExceedsAuthority: '代理無法儲存或啟動權限超出其自身的工作流程。請自行儲存或啟動，或為該代理設定更寬的權限模式。',
         sourceUnavailable: '此工作流程無法使用，因此其觸發器無法執行。',
+        projectFilesCloneSourceUnavailable: '這個資料夾沒有 Happier 可以複製的儲存庫。請選擇其他資料夾，或用其他方式匯入專案檔案。',
         placementCannotReadPrivateSessionPreset: '請選擇能開啟此工作流程所用私人工作階段預設的機器。',
         placementCannotUseProvider: "此步驟使用的模型來自一個無法在這部電腦上使用的供應商。請在供應商設定中為這部電腦或所有電腦啟用它，或為此步驟選擇其他模型。閘道無法在僅為工作流程建立的電腦上使用，因為它的帳號不會一同帶過去。",
         placementCannotOpenSetupSecrets: "此預設的設定使用了已儲存的密鑰。沒有你帳號金鑰就啟動的機器無法開啟它們。請從設定中移除，或選擇其他機器。",

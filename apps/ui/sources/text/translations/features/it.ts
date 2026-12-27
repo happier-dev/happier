@@ -26177,6 +26177,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         workDepthExceeded: 'Questo supererebbe il tuo limite di delega. Fallo in questa sessione oppure aumenta il limite in Impostazioni › Delega.',
         definitionExceedsAuthority: 'Un agente non può salvare né avviare un flusso di lavoro che può fare più dell’agente stesso. Salvalo o avvialo tu, oppure dai all’agente una modalità di autorizzazione più ampia.',
         sourceUnavailable: 'Questo flusso di lavoro non è disponibile, quindi i suoi trigger non possono essere eseguiti.',
+        projectFilesCloneSourceUnavailable: 'Questa cartella non contiene un repository che Happier possa clonare. Scegli un’altra cartella o un altro modo per importare i file del progetto.',
         placementCannotReadPrivateSessionPreset: 'Scegli una macchina che possa aprire il preset di sessione privato usato da questo flusso di lavoro.',
         placementCannotUseProvider: "Questo passaggio usa un modello di un provider che non può essere usato su questo computer. Nelle impostazioni del provider, attivalo per questo computer o per tutti, oppure scegli un altro modello per il passaggio. Un gateway non può essere usato su un computer creato solo per il workflow, perché i suoi account non vengono trasferiti.",
         placementCannotOpenSetupSecrets: "La configurazione di questo preset usa segreti salvati. Una macchina che si avvia senza le chiavi del tuo account non può aprirli. Rimuovili dalla configurazione o scegli un’altra macchina.",

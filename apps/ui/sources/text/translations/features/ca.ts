@@ -26194,6 +26194,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         workDepthExceeded: 'Això superaria el teu límit de delegació. Fes-ho en aquesta sessió o augmenta el límit a Configuració › Delegació.',
         definitionExceedsAuthority: 'Un agent no pot desar ni iniciar un flux de treball que pugui fer més que el mateix agent. Desa’l o inicia’l tu, o dona a l’agent un mode de permisos més ampli.',
         sourceUnavailable: 'Aquest flux de treball no està disponible, de manera que els seus activadors no es poden executar.',
+        projectFilesCloneSourceUnavailable: 'Aquesta carpeta no té cap repositori que Happier pugui clonar. Tria una altra carpeta o una altra manera de portar els fitxers del projecte.',
         placementCannotReadPrivateSessionPreset: 'Tria una màquina que pugui obrir el preajust privat de sessió que fa servir aquest flux de treball.',
         placementCannotUseProvider: "Aquest pas fa servir un model d’un proveïdor que no es pot utilitzar en aquest ordinador. A la configuració del proveïdor, activa’l per a aquest ordinador o per a tots, o tria un altre model per al pas. Una passarel·la no es pot utilitzar en un ordinador creat només per al flux de treball, perquè els seus comptes no hi van.",
         placementCannotOpenSetupSecrets: "La configuració d’aquest preajust fa servir secrets desats. Una màquina que s’inicia sense les claus del teu compte no els pot obrir. Treu-los de la configuració o tria una altra màquina.",

@@ -27,7 +27,7 @@ import { AgentStartRefusalV1Schema } from '../account/settings/admitAgentStartV1
 import { PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { AGENT_START_REFUSAL_CODES_V1 } from '../account/settings/agentStartRefusalCodesV1.js';
 import { WorkflowDecimalV1Schema, type WorkflowDecimalV1 } from './workflowDecimalV1.js';
-import { WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1, WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1 } from './workflowOperationErrorCodeV1.js';
+import { PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1, WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1 } from './workflowOperationErrorCodeV1.js';
 import { LegacyAutomationWorkflowConversionReasonV1Schema } from '../automations/automationLegacyWorkflowConversionReasonV1.js';
 
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -1186,6 +1186,7 @@ const workflowProblemCopy = {
   placementCannotInstallSetupApps: { key: 'workflows.problem.placementCannotInstallSetupApps',
     text: "This preset's setup installs an app. A Machine that starts without your Account's keys can't do that yet. Remove the app from the setup, or choose another Machine." },
   sourceUnavailable: { key: 'workflows.problem.sourceUnavailable', text: "This workflow is unavailable, so its triggers cannot run." },
+  projectFilesCloneSourceUnavailable: { key: 'workflows.problem.projectFilesCloneSourceUnavailable', text: 'This folder has no repository Happier can clone. Choose another folder, or another way to bring the project files.' },
   changeUnavailable: { key: 'workflows.triggers.legacy.changeUnavailable', text: "This saved Workflow must be converted before it can be changed." },
   nativeGoalOwner: { key: 'workflows.problem.nativeGoalOwner', text: "The agent already keeps going toward goals on its own in this session." },
   sessionAlreadyStarted: { key: 'workflows.problem.sessionAlreadyStarted', text: "This session has already started. Session-start triggers can only be added when a session is created." },
@@ -1276,6 +1277,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   waiting_for_keys: workflowProblemCopy.keysBody,
   storage_unavailable: workflowProblemCopy.storageBody,
   source_unavailable: workflowProblemCopy.sourceUnavailable,
+  [PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE]: workflowProblemCopy.projectFilesCloneSourceUnavailable,
   placement_requires_session_machine: workflowProblemCopy.placementRequiresSessionMachine,
   placement_cannot_read_private_session_preset: workflowProblemCopy.placementCannotReadPrivateSessionPreset,
   placement_cannot_use_provider: workflowProblemCopy.placementCannotUseProvider,

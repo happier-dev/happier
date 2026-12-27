@@ -26205,6 +26205,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         workDepthExceeded: 'To przekroczyłoby Twój limit delegowania. Zrób to w tej sesji lub zwiększ limit w Ustawienia › Delegowanie.',
         definitionExceedsAuthority: 'Agent nie może zapisać ani uruchomić przepływu pracy, który może więcej niż on sam. Zapisz go lub uruchom samodzielnie albo nadaj agentowi szerszy tryb uprawnień.',
         sourceUnavailable: 'Ten przepływ pracy jest niedostępny, więc jego wyzwalacze nie mogą się uruchomić.',
+        projectFilesCloneSourceUnavailable: 'W tym folderze nie ma repozytorium, które Happier może sklonować. Wybierz inny folder lub inny sposób przeniesienia plików projektu.',
         placementCannotReadPrivateSessionPreset: 'Wybierz maszynę, która może otworzyć prywatne ustawienie sesji używane w tym przepływie pracy.',
         placementCannotUseProvider: "Ten krok używa modelu od dostawcy, którego nie można używać na tym komputerze. W ustawieniach dostawcy włącz go dla tego komputera lub dla wszystkich albo wybierz inny model dla kroku. Bramy nie można używać na komputerze utworzonym tylko dla przepływu pracy, ponieważ jej konta nie są tam przenoszone.",
         placementCannotOpenSetupSecrets: "Konfiguracja tego ustawienia używa zapisanych sekretów. Maszyna, która startuje bez kluczy Twojego konta, nie może ich otworzyć. Usuń je z konfiguracji albo wybierz inną maszynę.",

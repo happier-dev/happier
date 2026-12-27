@@ -209,7 +209,7 @@ describe('enrolled remote Session Project files', () => {
   });
 
   it.each([
-    { facts: { source: null, branch: 'main' }, code: 'source_unavailable' },
+    { facts: { source: null, branch: 'main' }, code: 'project_files_clone_source_unavailable' },
     { facts: { source: cloneSource.source, branch: null }, code: 'ref_unavailable' },
   ])('refuses unavailable inherited clone facts with $code before target effects', async ({ facts, code }) => {
     const { result, requests } = await run({ kind: 'git_clone' }, undefined, facts);
