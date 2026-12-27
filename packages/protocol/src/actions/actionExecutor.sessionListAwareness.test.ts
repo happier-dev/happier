@@ -211,6 +211,24 @@ describe('session.list execution', () => {
     ]);
   });
 
+  it('names a Session without a title by its folder, never by its id', async () => {
+    const untitled = (sessionId: string, path: string | null) => projectSessionAwarenessV1({
+      nowMs: 1, sessionId, title: null, lifecycle: {}, runtime: { presence: 'online', active: false }, workspace: path ? { path } : null,
+      pending: {}, content: { mode: 'plain' }, currentness: { lifecycle: 'observed', runtime: 'observed', pending: 'observed' },
+    });
+    const sessions = [untitled('in-folder', '/work/repo/'), untitled('no-folder', null)];
+    const executor = createExecutor({
+      sessionList: async () => buildSessionAwarenessListResultV1({ sessions, nextCursor: null, hasNext: false,
+        attentionNextCursor: null, attentionHasNext: false }),
+    });
+    await expect(executor.execute('action.options.resolve', { optionsSourceId: 'sessions' }, {
+      surface: 'ui', authority: 'present_user', serverId: 'home-current',
+    })).resolves.toMatchObject({ ok: true, result: { options: [
+      { value: { serverId: 'home-current', sessionId: 'in-folder' }, label: 'repo' },
+      { value: { serverId: 'home-current', sessionId: 'no-folder' }, label: 'Untitled session' },
+    ] } });
+  });
+
   it('offers the Usage Session filter the same Home sessions by name, valued as the session id it stores', async () => {
     // The type's own source (`inputTypeOptionsSourceId`), which a Usage Session field reads by default.
     const { resolveInputOptions } = await import('../inputs/inputOptions.js');

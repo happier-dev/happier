@@ -37,7 +37,7 @@ import { ArtifactFolderListResultV1Schema } from '../prompts/library/promptFolde
 import { ArtifactActionOutputSchemasV1, projectAnalyticsViewOptionsV1 } from '../artifacts/artifactActionsV1.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { projectInputOptionsDependencies } from './inputOptionsDependencies.js';
-import { EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID, EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, inputTypeOptionsSourceId, parseInputTypeOptionsSourceId, SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from './inputTypes.js';
+import { EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID, EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, inputTypeOptionsSourceId, parseInputTypeOptionsSourceId, SESSION_ID_INPUT_OPTIONS_SOURCE_ID, UNTITLED_SESSION_OPTION_LABEL } from './inputTypes.js';
 import { resolveInputTypeOptions, narrowInputFieldOptions, type InputTypeOptionsQueryV1 } from './inputTypeRuntime.js';
 import type { InputOption, InputFieldHint, InputOptionsEmptyAction } from './inputFields.js';
 import type { InputOptionsConsumerV1 } from './inputOptionsConsumer.js';
@@ -51,7 +51,7 @@ import { SessionAwarenessProjectionV1Schema, type SessionAwarenessProjectionV1 }
 import { projectNativeJsonValueForTransport, type JsonValue } from '../json/strictJsonValue.js';
 import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
 import { WorkspaceRefV1Schema } from '../workspaces/workspaceRefV1.js';
-import { createProjectAnchorOfKeyV1, readWorkspacePathSpellingV1 } from '../workspaces/workspaceRefResolutionV1.js';
+import { createProjectAnchorOfKeyV1, readWorkspacePathSpellingV1, resolveWorkspacePathBasenameV1 } from '../workspaces/workspaceRefResolutionV1.js';
 import { MachineVitalsSnapshotV1Schema } from '../machines/vitals/machineVitalsRpcV1.js';
 import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServiceAuthSwitchOptionsResultSchema } from '../connect/sessionConnectedServiceAuthSwitch.js';
 import { SESSION_CONFIG_OPTION_IDS_SOURCE_ID, SESSION_CONFIG_OPTION_VALUES_SOURCE_ID, SessionConfigOptionChoicesSchema } from '../sessions/control/sessionConfigOptionV1.js';
@@ -324,7 +324,10 @@ function readSessionAwarenessOption(serverId: string, session: SessionAwarenessP
   const group = readSessionWorkStateGroupV1(readSessionAwarenessWorkStatusV1({ awareness: session }).bucket);
   const option: InputOption = {
     value: VoiceTrackedSessionAddressV1Schema.parse({ serverId, sessionId: session.sessionId }),
-    label: readable ? session.title ?? session.sessionId : session.sessionId,
+    // Awareness carries only a title somebody gave; without one the Session goes by its folder, as in the Session list.
+    label: readable
+      ? session.title ?? resolveWorkspacePathBasenameV1(session.workspace?.path ?? '') ?? UNTITLED_SESSION_OPTION_LABEL
+      : session.sessionId,
     description: SESSION_GROUP_LABELS[group],
     ...(!readable ? { disabled: true } : {}),
   };

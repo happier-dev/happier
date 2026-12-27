@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { buildSessionActionFieldOptionsResolver } from './sessionActionFieldOptions';
 import { usageAgentTitle, usageSourceTitle } from '@/sync/domains/usage/usageLabels';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
-import { t } from '@/text';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { readUsageGroupByOptions } from '@happier-dev/protocol/inputs/usageQuery';
 
 describe('resolved input options paint projection', () => {
@@ -21,6 +21,17 @@ describe('resolved input options paint projection', () => {
         expect(resolve({ optionsSourceId: 'usage.filters.agents' })).toEqual([{ value: 'claude', label: usageAgentTitle('claude') }]);
         expect(resolve({ optionsSourceId: 'usage.filters.machines' })).toEqual([{ value: 'old-machine', label: getMachineDisplayName({ id: 'old-machine', absence: 'unlisted' }) }]);
         expect(resolve({ optionsSourceId: 'usage.filters.sources' })).toEqual([{ value: 'claude-assistant-usage', label: sourceTitle.charAt(0).toLocaleUpperCase() + sourceTitle.slice(1) }]);
+    });
+    it.each(['sessions', 'sessions.ids', 'host-input:usageQuery:session'])('says in the language of the App that a Session of %s has no title', async (source) => {
+        await preloadTranslations('de');
+        const previous = getPreferredLanguage();
+        try {
+            setPreferredLanguageFromSettings('de');
+            const resolve = buildSessionActionFieldOptionsResolver({ [source]: [
+                { value: 'untitled', label: 'Untitled session' }, { value: 'named', label: 'Machine' }] });
+            expect(resolve({ optionsSourceId: source })).toEqual([
+                { value: 'untitled', label: 'Unbenannte Session' }, { value: 'named', label: 'Machine' }]);
+        } finally { setPreferredLanguageFromSettings(previous); }
     });
     it('paints any admitted source without a local source allowlist', () => {
         const channels = [{ value: 'phone', label: 'Phone', description: 'Push', disabled: true }];

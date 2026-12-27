@@ -18,6 +18,8 @@ export type InputTypeReferenceV1 = z.infer<typeof InputTypeReferenceV1Schema>;
 
 /** Exact Session operands use ids; scoped Session input types retain their qualified addresses. */
 export const SESSION_ID_INPUT_OPTIONS_SOURCE_ID = 'sessions.ids';
+/** What the Session sources call a Session with neither a title nor a folder; the App says it in the person's language. */
+export const UNTITLED_SESSION_OPTION_LABEL = 'Untitled session';
 /** The host option source a widget, Workflow or Action field names to pick one Environment whose telemetry is on. */
 export const DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1 = 'deployments.environments.telemetry' as const;
 /** Existing execution Runs by id, read from each Machine's own Run list (the Runs screen's read). */
