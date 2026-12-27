@@ -3,7 +3,7 @@ import { INJECTED_REACT_CONTEXT_RUNTIME } from './react.js';
 import { INJECTED_AUTOMATION_DIALOG_RUNTIME } from './dialogs.js';
 import { isBrowserAutomationMutatingActionKind } from '@happier-dev/protocol/browser/automation/v1';
 import { normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '@happier-dev/protocol/browser/events/activeTarget';
-import { normalizeBrowserAutomationLocator, parseLocator, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements } from '@happier-dev/protocol/browser/automation/locators';
+import { normalizeBrowserAutomationLocator, parseLocator, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements, resolveBrowserPointerTarget } from '@happier-dev/protocol/browser/automation/locators';
 import { synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 
 const ELEMENT_DESCRIPTION_RUNTIME = `
@@ -311,6 +311,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
   var readBrowserElementName = ${readBrowserElementName.toString()};
   var readBrowserElementRole = ${readBrowserElementRole.toString()};
   var resolveBrowserLocatorElements = ${resolveBrowserLocatorElements.toString()};
+  var resolveBrowserPointerTarget = ${resolveBrowserPointerTarget.toString()};
 
   function queryAutomationElements(payload) {
     var locator = normalizeBrowserAutomationLocator(payload || {});
@@ -384,8 +385,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     });
   }
 
-  function handleAutomationClick(command, startedAt) {
-    var node = firstAutomationElement(command.payload || {});
+  function handleAutomationClick(command, startedAt, node) {
     if (!node) {
       postAutomationResult(command, startedAt, false, {}, 'selector_not_found');
       return;
@@ -746,22 +746,26 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     var restoreDialogGuard = installAutomationDialogGuard(message.payload && message.payload.dialogResponse);
     try {
       if (${JSON.stringify(INJECTED_PAGE_AUTOMATION_ACTIONS.filter(({ action }) => isBrowserAutomationMutatingActionKind(action)).map(({ action }) => action))}.indexOf(message.commandName) !== -1) {
-        var node = firstAutomationElement(message.payload || {});
+        var payload = message.payload || {};
+        var pointer = ${JSON.stringify(INJECTED_PAGE_AUTOMATION_ACTIONS.filter(({ handler }) => handler === 'handleAutomationClick').map(({ action }) => action))}.indexOf(message.commandName) !== -1;
+        var node = pointer ? resolveBrowserPointerTarget(queryAutomationElements(payload), function (element) {
+          return window.getComputedStyle(element).visibility;
+        })?.element : firstAutomationElement(payload);
         var rect = node && rectFor(node);
         var activeTarget = rect && (${normalizeBrowserActiveTargetRect.toString()})(rect, { width: window.innerWidth, height: window.innerHeight });
         var targetLabel = node && (${readBrowserActiveTargetLabel.toString()})(node, 512);
         if (activeTarget && targetLabel) activeTarget.label = targetLabel;
         if (activeTarget) postAutomationResult(message, startedAt, true, {}, undefined, false, activeTarget);
       }
-      routeAutomationCommand(message, startedAt);
+      routeAutomationCommand(message, startedAt, node);
     } finally {
       restoreDialogGuard();
     }
   }
 
-  function routeAutomationCommand(message, startedAt) {
+  function routeAutomationCommand(message, startedAt, node) {
     switch (message.commandName) {
-      ${INJECTED_PAGE_AUTOMATION_ACTIONS.map(({ action, handler }) => `case '${action}': ${handler}(message, startedAt); break;`).join('\n      ')}
+      ${INJECTED_PAGE_AUTOMATION_ACTIONS.map(({ action, handler }) => `case '${action}': ${handler}(message, startedAt${handler === 'handleAutomationClick' ? ', node' : ''}); break;`).join('\n      ')}
       // Retained guest command alias; public admission uses queryElements.
       case 'locatorQuery':
         handleAutomationQuery(message, startedAt);

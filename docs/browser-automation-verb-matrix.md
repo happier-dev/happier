@@ -290,7 +290,9 @@ certification.
 In development source, injected and managed engines share the Protocol locator parser and
 page resolver. `selector` and string `locator` inputs accept CSS, `role=`, `text=` and test-id
 locators; retained structured locators normalize at that same boundary. Field contents never
-select the target. Queries return every match. `setValue` replaces existing content, while `type`
+select the target. Queries return every match. A locator-based click or tap requires one rendered
+match. Managed pointer input uses a nonempty fragment of that match. `setValue` replaces existing
+content, while `type`
 appends by default. Managed keyboard input establishes focus before dispatch and refuses a missing or
 unfocusable target. Injected uploads attach the complete admitted file set or return a typed
 refusal. `waitFor` uses the containing Action's deadline, and cancellation retires its page timer.

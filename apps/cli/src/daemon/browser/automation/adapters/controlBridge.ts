@@ -2,7 +2,7 @@ import { basename } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BrowserActiveTargetV1Schema, normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '@happier-dev/protocol/browser/events/activeTarget';
 import { browserViewContextId, browserViewKey } from '@happier-dev/protocol/browser/view/key';
-import { normalizeBrowserAutomationLocator, parseLocator, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
+import { normalizeBrowserAutomationLocator, parseLocator, resolveBrowserPointerTarget, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
 import { synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 import type { BrowserAutomationSecretFillRequestV1, BrowserAutomationActionRequestV1, BrowserAutomationJavaScriptDialogSummaryV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
@@ -114,17 +114,20 @@ function waitForLocatorExpression(selector: string | ParsedLocator, condition: u
 
 // Resolves a selector to a rendered fragment's center + focuses it (so keyboard verbs target it).
 // Returns null when the selector is invalid/absent. Read+focus only; never carries field values.
-function elementCenterExpression(selector: string | ParsedLocator, prepareInput = true, requireFocus = false): string {
+function elementCenterExpression(selector: string | ParsedLocator, prepareInput: boolean, requireFocus: boolean, pointer: boolean): string {
   const locator = parseLocator(selector);
   const locatorLabel = locator.strategy === 'role' ? locator.name : locator.strategy === 'text' ? locator.text : undefined;
   return `(() => {
-    const el = ${synthesizeLocatorElementExpression(locator)};
+    ${pointer ? `const target = (${resolveBrowserPointerTarget.toString()})(
+      ${synthesizeLocatorElementsExpression(locator)}, el => getComputedStyle(el).visibility);
+    const el = target?.element;` : `const el = ${synthesizeLocatorElementExpression(locator)};`}
     if (!el) return null;
     ${prepareInput ? "el.scrollIntoView({ block: 'center', inline: 'center' });" : ''}
     const r = el.getBoundingClientRect();
     // An inline element can wrap: its union rectangle's center may hit empty
     // space between lines. Pointer input belongs inside an actual fragment.
-    const pointRect = el.getClientRects()[0] ?? r;
+    const pointRect = ${pointer ? 'el.getClientRects()[target.fragmentIndex]' : 'el.getClientRects()[0] ?? r'};
+    if (!pointRect) return null;
     ${prepareInput ? "if (typeof el.focus === 'function') { try { el.focus(); } catch {} }" : ''}
     ${requireFocus ? 'if (document.activeElement !== el) return null;' : ''}
     const w = typeof innerWidth === 'number' ? innerWidth : 0;
@@ -855,8 +858,8 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       return result;
     };
 
-    const targetPoint = async (locator: string | ParsedLocator = selector, prepareInput = true, requireFocus = false) => {
-      const value = evaluateValue(await readAndCheck(elementCenterExpression(locator, prepareInput, requireFocus), prepareInput));
+    const targetPoint = async (locator: string | ParsedLocator = selector, prepareInput = true, requireFocus = false, pointer = false) => {
+      const value = evaluateValue(await readAndCheck(elementCenterExpression(locator, prepareInput, requireFocus, pointer), prepareInput));
       const target = BrowserActiveTargetV1Schema.safeParse(record(value)?.activeTarget);
       if (target.success) command.onActiveTarget?.(target.data);
       return readPoint(value);
@@ -880,7 +883,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       const hasCoordinates = command.payload.x !== undefined || command.payload.y !== undefined;
       if (!selector && !hasCoordinates) return { ok: false, errorCode: 'unsupported_action' };
       const point = hasCoordinates ? readPoint(command.payload)
-        : await targetPoint();
+        : await targetPoint(selector, true, false, true);
       if (!point) return { ok: false, errorCode: 'selector_not_found' };
       const mask = cdpModifiers(command.payload.modifiers);
       if (mask === null) return { ok: false, errorCode: 'unsupported_action' };

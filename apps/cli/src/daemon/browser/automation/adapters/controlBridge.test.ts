@@ -407,7 +407,7 @@ function bridgeElement(input: Readonly<{
 }
 
 function evaluateBridgeExpression(expression: string, documentValue: Readonly<{ querySelectorAll(selector: string): readonly FakeBridgeElement[] }>): unknown {
-  return Function('document', `return ${expression};`)(documentValue);
+  return Function('document', 'getComputedStyle', `return ${expression};`)(documentValue, () => ({ visibility: 'visible' }));
 }
 
 function cdpEvaluateValue(value: unknown): Readonly<{ result: { type: string; value: unknown } }> {
@@ -1886,7 +1886,8 @@ describe('control adapter automation transport bridge', () => {
       if (method === 'Runtime.evaluate') {
         const expression = String(params?.expression);
         // CDP is the boundary; execute the production page expression with its viewport.
-        return cdpEvaluateValue(Function('document', 'innerWidth', 'innerHeight', `return ${expression};`)(documentValue, 200, 100));
+        return cdpEvaluateValue(Function('document', 'getComputedStyle', 'innerWidth', 'innerHeight',
+          `return ${expression};`)(documentValue, () => ({ visibility: 'visible' }), 200, 100));
       }
       return {};
     });
@@ -1904,6 +1905,37 @@ describe('control adapter automation transport bridge', () => {
     const pressed = calls.find((c) => c.method === 'Input.dispatchMouseEvent' && c.params?.type === 'mousePressed');
     expect(pressed?.params).toMatchObject({ x: 60, y: 40, button: 'left' });
     expect(targets).toEqual([{ x: 0.3, y: 0.4, width: 0.2, height: 0.4, ...(label ? { label } : {}) }]);
+  });
+
+  it.each([
+    { targets: ['hidden', 'visible'], expected: { x: 60, y: 30 } },
+    { targets: ['hidden'], expected: null },
+    { targets: ['visible', 'duplicate'], expected: null },
+  ] as const)('taps only a single rendered text match ($targets)', async ({ targets, expected }) => {
+    const hidden = bridgeElement({ tagName: 'span', textContent: 'Continue', rect: { left: 0, top: 0, width: 0, height: 0 } });
+    const visible = bridgeElement({ tagName: 'span', textContent: 'Continue', rect: { left: 50, top: 20, width: 100, height: 40 } });
+    const matches = {
+      hidden: { ...hidden, getClientRects: () => [] },
+      visible: { ...visible, getClientRects: () => [{ left: 50, top: 20, width: 20, height: 20 }] },
+      duplicate: visible,
+    };
+    const documentValue = { querySelectorAll: () => targets.map(target => matches[target]) };
+    const { surface, calls } = fakeContextCapture((method, params) => method === 'Runtime.evaluate'
+      ? cdpEvaluateValue(evaluateBridgeExpression(String(params?.expression), documentValue)) : {});
+    const transport = createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface });
+
+    const result = await transport.dispatchInputCommand?.({
+      ...view, actionKind: 'tap', navigationGeneration: 1, payload: { selector: 'text=Continue' },
+    });
+
+    const input = calls.filter(call => call.method === 'Input.dispatchMouseEvent');
+    if (expected) {
+      expect(result).toEqual({ ok: true });
+      expect(input.find(call => call.params?.type === 'mousePressed')?.params).toMatchObject(expected);
+    } else {
+      expect(result).toEqual({ ok: false, errorCode: 'selector_not_found' });
+      expect(input).toEqual([]);
+    }
   });
 
   it('resolves semantic and CSS locators before dispatching input commands', async () => {

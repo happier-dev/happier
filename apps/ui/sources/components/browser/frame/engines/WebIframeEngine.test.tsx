@@ -28,6 +28,13 @@ vi.mock('react-native-unistyles', async () => {
     } };
 });
 
+const renderedButton = {
+    getAttribute: () => null,
+    getClientRects: () => [{ width: 120, height: 24 }],
+    innerText: 'Click',
+};
+const readVisibleStyle = () => ({ visibility: 'visible' });
+
 function installTestWindow(): TestWindow {
     const target = new EventTarget() as TestWindow;
     vi.stubGlobal('window', target);
@@ -237,7 +244,7 @@ describe('WebIframeEngine diagnostics wiring', () => {
 
     it.each(['pagehide', 'load', 'reload', 'address'] as const)('keeps same-document automation after its exact-source handshake and retires on %s', async (retirement) => {
         const host = installTestWindow();
-        const button = Object.assign(new EventTarget(), { getAttribute: () => null, innerText: 'Click' });
+        const button = Object.assign(new EventTarget(), renderedButton);
         const clicked = vi.fn(); button.addEventListener('click', clicked);
         const keys: string[] = [];
         class TestKeyboardEvent extends Event {
@@ -251,6 +258,7 @@ describe('WebIframeEngine diagnostics wiring', () => {
         const document = { title: 'Cooperative preview', readyState: 'complete', documentElement: { nodeType: 1 }, querySelectorAll: (selector: string) => selector === '#button' ? [button] : [] };
         const navigation = Object.assign(new EventTarget(), { canGoBack: false, canGoForward: false });
         const frame = Object.assign(new EventTarget(), {
+            getComputedStyle: readVisibleStyle,
             location: { origin: 'https://preview.example.test', href: 'https://preview.example.test/' },
             navigation,
             localStorage: { length: 0 }, sessionStorage: { length: 0 },
@@ -452,7 +460,7 @@ describe('WebIframeEngine diagnostics wiring', () => {
         const clicked = vi.fn();
         const diagnosticEvents = vi.fn();
         const diagnosticsAvailability = vi.fn();
-        const button = Object.assign(new EventTarget(), { getAttribute: () => null, innerText: 'Click' });
+        const button = Object.assign(new EventTarget(), renderedButton);
         button.addEventListener('click', clicked);
         const scriptNodes: Array<{ textContent: string; remove: () => void }> = [];
         const documentBoundary = Object.assign(new EventTarget(), {
@@ -474,6 +482,7 @@ describe('WebIframeEngine diagnostics wiring', () => {
         });
         const frame = Object.assign(page, {
             document: documentBoundary,
+            getComputedStyle: readVisibleStyle,
             location: { href: 'https://app.example.test/preview', origin: 'https://app.example.test' },
             localStorage: { length: 0 },
             sessionStorage: { length: 0 },

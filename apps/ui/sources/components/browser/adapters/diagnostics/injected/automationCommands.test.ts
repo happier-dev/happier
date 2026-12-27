@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { INJECTED_ELEMENTS_RUNTIME } from '@happier-dev/peer-mediation/browser/collector/elements';
 
@@ -194,6 +194,17 @@ function createHarness(overrides: HarnessOverrides = {}): AutomationHarness {
 }
 
 describe('injected automation command router', () => {
+    let restoreLayout: () => void;
+    beforeEach(() => {
+        // jsdom provides the real DOM and style cascade, but does not lay it out.
+        const layout = vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (this: Element) {
+            const rects = window.getComputedStyle(this).display === 'none' ? [] : [new DOMRect(10, 10, 100, 25)];
+            return Object.assign(rects, { item: (index: number) => rects[index] ?? null });
+        });
+        restoreLayout = () => layout.mockRestore();
+    });
+    afterEach(() => restoreLayout());
+
     it('returns every matched element through the query collector', () => {
         document.body.innerHTML = Array.from({ length: 40 }, (_, index) => `<button id="item-${index}">Item ${index}</button>`).join('');
         const result = createHarness().run('queryElements', { locator: { kind: 'css', value: 'button' } });
@@ -259,6 +270,21 @@ describe('injected automation command router', () => {
         expect(harness.run('press', { locator: { kind: 'css', value: '#field' }, key: 'Enter' }))
             .toMatchObject({ ok: true });
         expect(keys).toEqual(['Enter']);
+    });
+
+    it.each([
+        { buttons: '<button hidden>Continue</button><button>Continue</button>', tapped: [1] },
+        { buttons: '<button hidden>Continue</button>', tapped: [] },
+        { buttons: '<button>Continue</button><button>Continue</button>', tapped: [] },
+    ])('taps only a single rendered text match: $buttons', ({ buttons, tapped }) => {
+        document.body.innerHTML = buttons;
+        const clicks: number[] = [];
+        document.querySelectorAll('button').forEach((button, index) => {
+            button.addEventListener('click', () => clicks.push(index));
+        });
+        expect(createHarness().run('tap', { locator: { kind: 'text', value: 'Continue' } }))
+            .toMatchObject(tapped.length ? { ok: true } : { ok: false, errorCode: 'selector_not_found' });
+        expect(clicks).toEqual(tapped);
     });
 
     it('reports selector_not_found rather than a false success when the locator misses', () => {

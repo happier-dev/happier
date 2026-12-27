@@ -109,6 +109,20 @@ export function readBrowserElementRole(element: BrowserLocatorElement): string {
   return implicit[tag] || tag;
 }
 
+/** The pointer verbs use the one rendered match and its first nonempty fragment. Serialized by both page runtimes. */
+export function resolveBrowserPointerTarget<E extends Readonly<{
+  getClientRects(): ArrayLike<Readonly<{ width: number; height: number }>>;
+}>>(elements: readonly E[], readVisibility: (element: E) => string): Readonly<{ element: E; fragmentIndex: number }> | null {
+  let target: Readonly<{ element: E; fragmentIndex: number }> | null = null;
+  for (const element of elements) {
+    const fragmentIndex = Array.from(element.getClientRects()).findIndex(rect => rect.width > 0 && rect.height > 0);
+    if (fragmentIndex < 0 || readVisibility(element) !== 'visible') continue;
+    if (target) return null;
+    target = { element, fragmentIndex };
+  }
+  return target;
+}
+
 /** Browser-safe resolution shared by CDP expressions and the installed collector; each serializes the name and role readers beside it. */
 export function resolveBrowserLocatorElements<E extends BrowserLocatorElement>(locator: ParsedLocator, page: Readonly<{
   querySelectorAll(selector: string): ArrayLike<E>;
