@@ -37,7 +37,8 @@ import { settleAdminAccessInspect } from './useMachineAdminAccessInspect';
 installMachinesSettingsCommonModuleMocks();
 beforeEach(() => {
   const admin = english.machineDetailPage.security.admin;
-  vi.spyOn(text, 't').mockImplementation((key, ...[params]) => {
+  vi.spyOn(text, 't').mockImplementation((key, ...args) => {
+    const [params]: readonly unknown[] = args;
     const data = params && typeof params === 'object' ? params : {};
     const values = { machine: String('machine' in data ? data.machine : ''),
       choice: String('choice' in data ? data.choice : '') };

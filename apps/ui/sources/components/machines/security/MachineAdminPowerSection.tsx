@@ -565,14 +565,14 @@ function AdminAccessSaveFoot(
   if (save.kind === 'askNeedsConsole') {
     if (!props.canManage) return null;
     const { onAskCheck } = props.controls;
-    const title = save.command ? `${s}.askSetupCommand` : `${s}.askSetupFallback`;
+    const names = { machine, choice: t(`${s}.ask`) };
     return (
       <ItemGroup surface="none">
         <SurfaceStateCard
           testID="machine-security-admin-ask-setup"
           kind="warning"
           layout="inline"
-          title={t(title, { machine, choice: t(`${s}.ask`) })}
+          title={save.command ? t(`${s}.askSetupCommand`, names) : t(`${s}.askSetupFallback`, names)}
           reason={save.command ? t(`${s}.askSetupSudoScope`) : undefined}
           body={save.command ? (
             <View testID="machine-security-admin-ask-command">
