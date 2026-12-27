@@ -498,6 +498,9 @@ it.each(['agent', 'mcp'] as const)('asks before a %s applies Review fixes unless
   const required = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [surface] } },
     approvalWaivedSurfaces: { [actionId]: [surface] } });
   expect(resolveActionApprovalRouting({ ...args, settings: required }).required).toBe(true);
+  const preparation = { ...args, input: { reviewId: 'review', destination: 'prompt' } };
+  expect(resolveActionApprovalRouting({ ...preparation, settings: EMPTY_SETTINGS }).required).toBe(false);
+  expect(resolveActionApprovalRouting({ ...preparation, settings: required }).required).toBe(true);
 });
 
 it.each(['account', 'profile', 'session'] as const)('keeps the person-required Ask with an Allow from %s', consent => {
@@ -6136,7 +6139,7 @@ describe('a connected assistant, which the person connected themselves', () => {
     'session.approval_profile.set', 'session.permission.respond', 'pet.delete', 'screenCapture.send', 'screenCapture.start',
     'screenCapture.copy', 'screenCapture.targets.list', 'screenCapture.windowText.read', 'computer.clipboard.read',
     // These run only with the consent, the sign-in or the connection that the person's yes adds.
-    'computer.clipboard.write', 'machines.maintenance.set', 'review.apply', 'home.mtls.test',
+    'computer.clipboard.write', 'machines.maintenance.set', 'home.mtls.test',
     'session.pending.edit', 'browser.control.takeControl',
     'plans.reset.redeem', 'machines.driveReach.set', 'account.machineDriveReach.set', 'computer.target.select', 'browser.control.handBack',
     'computer.control.handBack', 'workflow.run.invocations.complete_review', 'localServices.publicPreview.copyUrl',

@@ -563,6 +563,53 @@ describe('createActionExecutor (review comments)', () => {
     expect(sent).toEqual([{ step, startDepth: undefined }]);
   });
 
+  it.each(['agent', 'mcp'] as const)('prepares Review fixes for %s without default approval and preserves saved Ask and read refusals', async surface => {
+    const comment = ReviewCommentV1Schema.parse({
+      v: 1, id: 'nit', accountId: 'account', reviewId: 'review', workspace: { machineId: 'machine', path: '/repo' },
+      runId: 'review-run', findingId: 'finding', findingIdentity: 'a'.repeat(64),
+      body: 'Rename the helper', bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: 'nit', transitions: [],
+      anchor: { kind: 'file', filePath: 'reader.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+      author: { kind: 'workflow', runId: 'run' }, state: 'open', reviewTriageStatus: 'accept', serverRevision: 1, createdAt: 1, updatedAt: 1,
+    });
+    let unreadable = false;
+    const asked: string[] = [];
+    const sent: string[] = [];
+    const executor = createActionExecutor(createDeps({
+      resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: 'home', sessionId: sessionId! } }),
+      approvalsCreate: async ({ request }) => { asked.push(request.actionId); return { artifactId: 'apply-approval' }; },
+      reviewCommentAction: async () => unreadable
+        ? { ok: false, errorCode: 'review_comment_permission_denied', error: 'Cannot read this Review' }
+        : { items: [comment], cursor: null },
+      sessionSendMessage: async ({ message }) => { sent.push(message); return { status: 'accepted', localId: 'apply' }; },
+    }));
+    const context = {
+      surface, authority: 'account_automation', serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'account',
+      actionRequestId: 'apply-request', externalActionTarget: { kind: 'machine', machineId: 'machine' },
+      defaultSessionId: 'origin', defaultSessionMachineId: 'machine',
+      ...(surface === 'agent' ? { actionCaller: { kind: 'session', sessionId: 'origin', starterDepth: 0, turnDepth: 0 } } : {}),
+      reviewCommentPrincipal: { actor: { kind: 'agent', agentId: 'codex', sessionId: 'origin' } },
+    } as const;
+    const prompt = { reviewId: 'review', destination: 'prompt' };
+    for (const destination of ['prompt', 'draft']) {
+      const prepared = await executor.execute('review.apply', { ...prompt, destination }, context);
+      expect(prepared).toMatchObject({ ok: true, result: { status: 'prepared', commentIds: ['nit'] } });
+    }
+    unreadable = true;
+    await expect(executor.execute('review.apply', prompt, context)).resolves.toMatchObject({
+      ok: false, errorCode: 'review_comment_permission_denied',
+    });
+    expect(asked).toEqual([]);
+
+    unreadable = false;
+    await expect(executor.execute('review.apply', prompt, { ...context, actionsSettings: ActionsSettingsV1Schema.parse({
+      v: 1, actions: { 'review.apply': { approvalRequiredSurfaces: [surface] } },
+    }) })).resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    await expect(executor.execute('review.apply', { reviewId: 'review', sessionId: 'origin' }, context))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(asked).toEqual(['review.apply', 'review.apply']);
+    expect(sent).toEqual([]);
+  });
+
   it('asks about applying a Review while a finding is accepted or undecided, and applies what is accepted at the answer', async () => {
     let comment = ReviewCommentV1Schema.parse({
       v: 1, id: 'nit', accountId: 'account', reviewId: 'review', workspace: { machineId: 'machine', path: '/repo' },
@@ -618,7 +665,7 @@ describe('createActionExecutor (review comments)', () => {
     expect(await approve()).toMatchObject({ ok: true, result: { status: 'prepared', commentIds: ['nit'] } });
   });
 
-  it('asks inside a Run the person started only while its findings wait for a decision', async () => {
+  it('asks inside a Run the person started before sending fixes only while its findings wait for a decision', async () => {
     const undecided = ReviewCommentV1Schema.parse({
       v: 1, id: 'nit', accountId: 'account', reviewId: 'review', workspace: { machineId: 'machine', path: '/repo' },
       findingIdentity: 'a'.repeat(64),
@@ -632,21 +679,26 @@ describe('createActionExecutor (review comments)', () => {
       resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: 'home', sessionId: sessionId! } }),
       approvalsCreate: async ({ request }) => { asked.push(request.actionId); return { artifactId: 'apply-approval' }; },
       reviewCommentAction: async () => ({ items: comments, cursor: null }),
+      sessionSendMessage: async () => ({ status: 'accepted', localId: 'apply' }),
     }));
-    const apply = (settings = {}) => executor.execute('review.apply', { reviewId: 'review', destination: 'prompt' }, {
+    const apply = (settings = {}, input: unknown = { reviewId: 'review', sessionId: 'origin' }) => executor.execute('review.apply', input, {
       surface: 'agent', authority: 'account_automation', serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'account',
       defaultSessionId: 'origin', actionRequestId: 'fix', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, ...settings }),
+      workflowSessionInput: { purpose: 'invocation', runId: 'run', invocationRecordId: 'fix-record', workDepth: 1 },
       actionCaller: { kind: 'workflowRun', runId: 'run', stepSavedByOwner: true, authenticatedStarterPolicySurface: 'ui',
         authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'srv_home', accountId: 'account' } },
         authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } } });
 
     // Starting the Run is a yes to fixing. It doesn't say which findings are right.
+    await expect(apply({}, { reviewId: 'review', destination: 'prompt' }))
+      .resolves.toMatchObject({ ok: true, result: { status: 'unchanged' } });
     const waiting = await apply();
     expect(waiting, JSON.stringify(waiting)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     expect(asked.splice(0)).toEqual(['review.apply']);
     expect(await apply({ approvalWaivedSurfaces: { 'review.apply': ['agent'] } })).toMatchObject({ ok: true, result: { status: 'unchanged' } });
     comments = [undecided, { ...undecided, id: 'bug', threadId: 'bug', findingIdentity: 'b'.repeat(64), reviewTriageStatus: 'accept' }];
-    expect(await apply()).toMatchObject({ ok: true, result: { status: 'prepared', commentIds: ['bug'] } });
+    const sending = await apply();
+    expect(sending, JSON.stringify(sending)).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'apply' } });
     comments = [{ ...undecided, reviewTriageStatus: 'reject' }];
     expect(await apply()).toMatchObject({ ok: true, result: { status: 'unchanged' } });
     expect(asked).toEqual([]);

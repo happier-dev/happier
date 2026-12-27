@@ -366,7 +366,7 @@ function createReviewActionSpecs(): readonly [
     title: 'Apply accepted review findings',
     sideEffectClass: 'external', changesAccount: false,
     safety: 'safe',
-    approvalPolicy: { agentDefault: 'authority' },
+    approvalPolicy: { agentDefaultForInput: input => readRecord(input).sessionId !== undefined },
     placements: [],
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     bindings: { mcpToolName: 'review_apply', voiceClientToolName: 'review_apply' },

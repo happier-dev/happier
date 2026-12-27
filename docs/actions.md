@@ -636,6 +636,8 @@ input contract and consume current persisted acceptance at the same owner.
 The `{ reviewId, destination: 'prompt' }` arm prepares that same fresh prompt
 without a Session or message delivery. Its result is `{ status: 'prepared',
 prompt, commentIds }`; no currently accepted findings returns `unchanged`.
+By default, Agent and MCP calls ask before sending fixes and prepare prompts or
+drafts directly. A saved Ask also applies to preparation.
 Where applying a Review would ask first, that selection is read before the
 question. Nobody is asked when no finding is accepted or undecided. Undecided
 findings keep the question, and approving applies what is accepted at that
