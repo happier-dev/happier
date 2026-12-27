@@ -18,15 +18,18 @@ export function getPendingMaterializingKey(message: Pick<PendingMessage, 'id' | 
  * Sync refreshes the queue before it reports a refused action, so the store shows whether the row is
  * on its way. Its own status still reports a delivery that fails after that.
  */
-function isAlreadyOnItsWay(sessionId: string, localId: string, error: unknown): boolean {
+async function isAlreadyOnItsWay(sessionId: string, localId: string, error: unknown): Promise<boolean> {
     const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
     if (code !== 'action-conflict' && code !== 'not-found') return false;
     const { sessionPending, sessionMessages } = storage.getState();
     const row = sessionPending[sessionId]?.messages.find((message) => getPendingMaterializingKey(message) === localId);
     if (row) return getPendingMessageVisualState(row).kind === 'delivering';
     const transcript = sessionMessages[sessionId];
-    return transcript !== undefined
-        && collectCommittedTranscriptLocalIds(transcript.messageIdsOldestFirst, transcript.messagesById).has(localId);
+    if (transcript && collectCommittedTranscriptLocalIds(transcript.messageIdsOldestFirst, transcript.messagesById).has(localId)) {
+        return true;
+    }
+    // The queue read can observe the commit before the transcript update reaches the app.
+    return await sync.hasCommittedPendingMessage(sessionId, localId);
 }
 
 function alertSendFailure(error: unknown): void {
@@ -81,7 +84,7 @@ export async function sendPendingMessageWithIntent(opts: {
             else await sync.deletePendingMessage(opts.sessionId, message.id);
         }
     } catch (error) {
-        if (discarded || !isAlreadyOnItsWay(opts.sessionId, getPendingMaterializingKey(message), error)) {
+        if (discarded || !await isAlreadyOnItsWay(opts.sessionId, getPendingMaterializingKey(message), error)) {
             alertSendFailure(error);
         } else if (interrupts) {
             // The message needs nothing more, so only the interruption is still missing.

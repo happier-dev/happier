@@ -35,6 +35,7 @@ let actionRequests: string[] = [];
 let durableLocalIds = new Set<string>();
 /** Queue rows the server returns after it refuses an action. */
 let conflictingRows: Record<string, unknown>[] | null = null;
+let transcriptLookup: 'committed' | 'absent' | 'unavailable' = 'absent';
 
 beforeEach(async () => {
     resetServerFeaturesClientForTests();
@@ -58,6 +59,7 @@ beforeEach(async () => {
     actionRequests = [];
     durableLocalIds = new Set();
     conflictingRows = null;
+    transcriptLookup = 'absent';
     const features = createRootLayoutFeaturesResponse({ capabilities: {
         session: { ...createRootLayoutFeaturesResponse().capabilities.session, pendingInput: { protocolVersion: 2 } },
     } });
@@ -74,6 +76,11 @@ beforeEach(async () => {
         }
         if (conflictingRows && path.startsWith(`/v2/sessions/${sessionId}/pending?`)) {
             return Response.json({ pending: conflictingRows });
+        }
+        if (init?.method === 'POST' && path === `/v2/sessions/${sessionId}/messages/by-local-id`) {
+            const { localIds } = JSON.parse(String(init.body));
+            if (transcriptLookup === 'unavailable') return Response.json({ error: 'unsupported' }, { status: 404 });
+            return Response.json({ absentLocalIds: transcriptLookup === 'committed' ? [] : localIds });
         }
         return path === '/v1/features'
             ? Response.json(features)
@@ -196,11 +203,14 @@ describe('pending transcript local delivery custody', () => {
         { button: 'steerNow', deliveryState: 'delivering', stop: true, confirms: 0, alerts: 0, aborts: 0 },
         { button: 'sendNow', deliveryState: null, stop: true, confirms: 1, alerts: 1, aborts: 0 },
         { button: 'sendNow', removed: true, inTranscript: true, stop: true, confirms: 2, alerts: 0, aborts: 1 },
-        { button: 'sendNow', removed: true, inTranscript: false, stop: true, confirms: 1, alerts: 1, aborts: 0 },
+        { button: 'sendNow', removed: true, lookup: 'committed' as const, stop: true, confirms: 2, alerts: 0, aborts: 1 },
+        { button: 'sendNow', removed: true, lookup: 'absent' as const, stop: true, confirms: 1, alerts: 1, aborts: 0 },
+        { button: 'sendNow', removed: true, lookup: 'unavailable' as const, stop: true, confirms: 1, alerts: 1, aborts: 0 },
     ])('answers a refused action: %o', async ({
-        button, deliveryState, removed, inTranscript, stop, confirms, alerts, aborts,
+        button, deliveryState, removed, inTranscript, lookup, stop, confirms, alerts, aborts,
     }) => {
         const localId = 'taken-message';
+        transcriptLookup = lookup ?? 'absent';
         const rawRecord = { role: 'user', content: { type: 'text', text: 'read this' }, meta: {} } as const;
         const session = storage.getState().sessions[sessionId]!;
         storage.getState().applySessions([{

@@ -1,6 +1,7 @@
 import Constants from 'expo-constants';
 import { parsePermissionIntentAlias, resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents';
 import { apiSocket } from '@/sync/api/session/apiSocket';
+import { fetchSessionTranscriptLocalIdPresence } from '@/sync/api/session/sessionMessagesApi';
 import { ensureSessionRuntimeForPendingInput } from '@/sync/ops';
 import { isThemeProfileCleanupCheckpoint } from '@/theme/profiles/themeProfileMigrationEdits';
 import { shouldDelegatePendingActivationToDaemon } from '@/sync/domains/session/input/pendingActivationWakeDecision';
@@ -3340,6 +3341,16 @@ class Sync {
             reason: `The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.`
             },
         });
+    }
+
+    async hasCommittedPendingMessage(sessionId: string, localId: string): Promise<boolean> {
+        try {
+            const { request, isCurrent } = await this.resolvePendingQueueOwnerContext(sessionId);
+            return await fetchSessionTranscriptLocalIdPresence({ request, sessionId, localId }) && await isCurrent();
+        } catch (error) {
+            log.log('Failed to verify a retired Pending message in the transcript: ' + String(error));
+            return false;
+        }
     }
 
     async updatePendingRequestedAction(

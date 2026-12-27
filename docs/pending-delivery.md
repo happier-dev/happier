@@ -248,11 +248,13 @@ shared requested-action entry point reconciles the exact session on row
 covers Send now, steering, and resume actions without UI-owned row removal. The
 send and steer controls then read the reconciled store. The message is on its way when
 its Pending row is delivering, or when no row remains and its `localId` is in the
-transcript. Steering, and Send now without a running turn, then show no dialog, and the
-row keeps reporting its own delivery status. An interrupting Send now offers the ordinary Stop action, which applies to
-whatever the agent is working on at that moment. Any other refusal still shows the
-action error, including a row that remains queued or blocked beside a transcript
-message.
+transcript. If the transcript update has not reached the app, an exact lookup on
+the queue's server can confirm the commit. Steering and Send now without a
+running turn then show no dialog, and any remaining row reports its own delivery
+status. An interrupting Send now offers the ordinary Stop action, which applies
+to whatever the agent is working on at that moment. The app still shows the
+action error when it cannot confirm delivery or a pending row remains queued or
+blocked beside a transcript message.
 
 To distinguish settlement from display failures, inspect the canonical Pending
 read for the exact session and `localId`. A retained server row points to
