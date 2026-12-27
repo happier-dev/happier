@@ -133,16 +133,19 @@ export function buildTerminalHostHandleFromMetadata(
   return null;
 }
 
+/** What a launch knows about its current terminal beyond the saved Session metadata. */
+export type CurrentTerminalMetadata = Readonly<Pick<Metadata, 'terminal' | 'startedBy'> & { inheritedPane?: true }>;
+
 /**
- * Only Herdr dispatch establishes an inherited current-pane context.
- * An explicit CLI-created tmux/zellij host is owned regardless of launch source.
+ * A Herdr pane tells by who started the Session. A Zellij or tmux host that Happier made is owned
+ * whoever started it, so a person's own Zellij pane has to be named by the launch itself.
  */
 export function isInheritedTerminalPane(hostKind: string | undefined, startedBy: unknown): boolean {
   return hostKind === 'herdr' && startedBy !== 'daemon';
 }
 
 export function resolveExistingTerminalHostLifecycle(
-  metadata: Readonly<Pick<Metadata, 'terminal' | 'startedBy'>> | null | undefined,
+  metadata: CurrentTerminalMetadata | null | undefined,
   attachmentInfo?: TerminalHostAttachmentInfo | null,
 ): 'owned' | 'borrowed' | null {
   const handle = metadata?.terminal
@@ -156,7 +159,7 @@ export function resolveExistingTerminalHostLifecycle(
   ) {
     return attachmentInfo.version === 3 ? 'borrowed' : 'owned';
   }
-  return isInheritedTerminalPane(handle.kind, metadata?.startedBy) ? 'borrowed' : 'owned';
+  return metadata?.inheritedPane || isInheritedTerminalPane(handle.kind, metadata?.startedBy) ? 'borrowed' : 'owned';
 }
 
 export function buildTerminalMetadataFromHostHandle(

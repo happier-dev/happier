@@ -15,6 +15,8 @@ export type TerminalRuntimeFlags = {
   zellijSessionName?: string;
   zellijPaneId?: string;
   zellijSocketDir?: string;
+  /** The person's own pane: found from the shell, not launched by Happier. */
+  inheritedPane?: true;
   attachmentId?: string;
   windowId?: string;
   title?: string;

@@ -61,6 +61,7 @@ import {
 import {
     buildActiveTerminalHostHandleFromMetadata,
     resolveExistingTerminalHostLifecycle,
+    type CurrentTerminalMetadata,
 } from '@/terminal/runtime/terminalMetadata';
 import type { Metadata } from '@/api/types';
 import { logger } from '@/ui/logger';
@@ -146,7 +147,7 @@ export type CreateDefaultPluginTerminalHostServiceParams = Readonly<{
     hasCapability: (capability: string) => boolean;
     readSessionId?: () => string | null;
     readSessionMetadata?: () => Readonly<Pick<Metadata, 'terminal' | 'startedBy'>> | null;
-    currentTerminalMetadata?: Readonly<Pick<Metadata, 'terminal' | 'startedBy'>>;
+    currentTerminalMetadata?: CurrentTerminalMetadata;
     herdrRuntime?: Readonly<Pick<TerminalRuntimeFlags, 'herdrSessionName' | 'herdrSocketPath'>>;
     resolvePromptSubmitVerification?: (() => Promise<TerminalPromptSubmitVerificationPolicy | null>) | undefined;
     platform?: NodeJS.Platform;

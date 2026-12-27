@@ -102,7 +102,7 @@ import type { PushNotificationClient } from '@/api/pushNotifications';
 import { createCurrentSessionTranscriptPort } from '@/api/session/createCurrentSessionTranscriptPort';
 import { connectionState } from '@/api/offline/serverConnectionErrors';
 import type { MachineMetadata, Metadata, PermissionMode } from '@/api/types';
-import { buildTerminalMetadataFromRuntimeFlags } from '@/terminal/runtime/terminalMetadata';
+import { buildTerminalMetadataFromRuntimeFlags, type CurrentTerminalMetadata } from '@/terminal/runtime/terminalMetadata';
 import type { McpServerConfig } from '@/agent';
 import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/createHandler';
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
@@ -594,7 +594,7 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   deferNativeStartupFailureAttestation?: (report: () => Promise<void>) => void;
   deferNativeForkOpenAttestation?: (commit: () => Promise<void>) => void;
   /** Verified invocation placement, never reconstructed from persisted Session metadata. */
-  currentTerminalMetadata?: Readonly<Pick<Metadata, 'terminal' | 'startedBy'>>;
+  currentTerminalMetadata?: CurrentTerminalMetadata;
   machineId: string;
   agentTargetKey: string;
   session: ApiSessionClient;
@@ -3614,6 +3614,7 @@ async function runHostedSessionRuntime(
       currentTerminalMetadata: {
         terminal: buildTerminalMetadataFromRuntimeFlags(runtimeOpts.terminalRuntime),
         startedBy: runtimeOpts.startedBy ?? 'terminal',
+        ...(runtimeOpts.terminalRuntime.inheritedPane ? { inheritedPane: true } : {}),
       },
     } : {}),
     machineId,
