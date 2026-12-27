@@ -51,7 +51,10 @@ test('the weekly build makes the Server program with the release script', () => 
   const command = /build-server-binaries\.mjs/u;
   const release = Object.values(workflow('release-build-server').jobs).flatMap(({ steps = [] }) => steps);
   assert.ok(release.some(({ run }) => command.test(run ?? '')), 'the release builds with this script');
-  assert.ok(workflow('release-build-dry-run').jobs.cli.steps.some(({ run }) => command.test(run ?? '')));
+  const { cli } = workflow('release-build-dry-run').jobs;
+  assert.ok(cli.steps.some(({ run }) => command.test(run ?? '')));
+  const targets = workflow('release-build-server').jobs.build_native.strategy.matrix.include.map((row) => row.server_target);
+  assert.deepEqual(cli.strategy.matrix.include.map(({ target }) => target).sort(), targets.sort());
 });
 
 test('the weekly build does not stop because v0.3 has a source before its generated exports', () => {
