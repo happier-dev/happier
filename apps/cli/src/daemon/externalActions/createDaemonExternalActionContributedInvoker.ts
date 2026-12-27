@@ -502,7 +502,10 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
                 ? attempt.result : projectContributedActionFailure(attempt.result);
             }
           } finally {
-            await lease.release();
+            await lease.release().catch(() => logger.debug(
+              '[ExternalAction] Approved contributed Action registry lease release failed (non-fatal)',
+              { error: 'external_action_registry_lease_release_failed' },
+            ));
           }
         } catch (error) {
           const failure = readPluginActionError(error);
