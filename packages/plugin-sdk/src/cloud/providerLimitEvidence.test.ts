@@ -30,6 +30,16 @@ describe('provider limit evidence classification', () => {
     }
   });
 
+  it.each([
+    ['Your credit balance is too low to access the Anthropic API.', 'usage_limit', 'account'],
+    ['messages: at least one message is required', 'validation_failed', 'unknown'],
+  ])('classifies an Anthropic HTTP 400 as %s', (message, category, quotaScope) => {
+    expect(classifyProviderLimitEvidence({
+      status: 400,
+      body: { type: 'error', error: { type: 'invalid_request_error', message } },
+    })).toMatchObject({ category, quotaScope });
+  });
+
   it('requires explicit credit exhaustion before treating a payment refusal as a usage limit', () => {
     expect(classifyProviderLimitEvidence({
       http_status: 402,

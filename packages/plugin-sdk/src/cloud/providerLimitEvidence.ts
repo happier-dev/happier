@@ -392,7 +392,10 @@ export function classifyProviderLimitEvidence(
     return { ...diagnosticClassification('usage_limit', true), quotaScope: 'account' };
   }
 
+  const anthropicCreditRefusal = /\bcredit balance is too low to access the anthropic api\b/u.test(text);
   for (const code of evidence.codes) {
+    // Anthropic uses this general request error for an account without enough credit.
+    if (anthropicCreditRefusal && code.toLowerCase() === 'invalid_request_error') continue;
     const structuredProviderCode = classifyStructuredProviderCode(code.toLowerCase());
     if (!structuredProviderCode) continue;
     const classification = structuredClassification(structuredProviderCode.category, {
@@ -410,9 +413,8 @@ export function classifyProviderLimitEvidence(
     return { ...diagnosticClassification('usage_limit', true), quotaScope: 'account' };
   }
 
-  // A key without credit. Both vendors send only this sentence with a general code:
-  // Anthropic (HTTP 400 invalid_request_error) and xAI (HTTP 403).
-  if (/\bcredit balance is too low to access the anthropic api\b|\bhas either used all available credits or reached its monthly spending limit\b/u.test(text)) {
+  // A key without credit (Anthropic HTTP 400 or xAI HTTP 403).
+  if (anthropicCreditRefusal || /\bhas either used all available credits or reached its monthly spending limit\b/u.test(text)) {
     return { ...diagnosticClassification('usage_limit', true), quotaScope: 'account' };
   }
 

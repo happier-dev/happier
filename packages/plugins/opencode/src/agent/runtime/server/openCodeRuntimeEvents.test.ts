@@ -62,6 +62,18 @@ describe('projectOpenCodeTurnCancellationCause', () => {
     expect(issue.failureCause).toMatchObject({ httpStatus: 503, providerErrorCode: 'overloaded_error', retryable });
   });
 
+  it.each([
+    ['Your credit balance is too low to access the Anthropic API.', 'usage_limit'],
+    ['messages: at least one message is required', 'agent_session_error'],
+  ])('projects the Anthropic HTTP 400 response as %s', (message, source) => {
+    const body = { type: 'error', error: { type: 'invalid_request_error', message } };
+    expect(buildOpenCodeProviderErrorIssue({
+      code: 'opencode_provider_error',
+      occurredAt: 1,
+      error: { name: 'APIError', data: { statusCode: 400, responseBody: JSON.stringify(body) } },
+    })).toMatchObject({ source, failureCause: { httpStatus: 400, providerErrorCode: 'invalid_request_error' } });
+  });
+
   it.each(['invalid_api_key', 'invalid_request_error'])('projects OpenAI code %s without HTTP status', (code) => {
     const issue = buildOpenCodeProviderErrorIssue({ code: 'opencode_provider_error', occurredAt: 1,
       error: { name: 'APIError', data: { responseBody: JSON.stringify({ error: {
