@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile, chmod, appendFile, mkdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, delimiter, resolve } from 'node:path';
+import { join, delimiter, relative, resolve } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -121,7 +121,7 @@ async function writeKimiFixture(params: Readonly<{
     const caps = JSON.stringify(params.capabilities ?? CURRENT_CAPABILITIES);
     const source = `#!${process.execPath}
 const fs = require('node:fs');
-const logFile = ${JSON.stringify(params.invocationLog)};
+const logFile = require('node:path').resolve(__dirname, ${JSON.stringify(relative(params.dir, params.invocationLog))});
 const argv = process.argv.slice(2);
 const contextLog = ${JSON.stringify(params.contextLog ?? null)};
 if (contextLog) fs.appendFileSync(contextLog, JSON.stringify({ command: argv[0], cwd: process.cwd(), marker: process.env.READINESS_SESSION_MARKER }) + String.fromCharCode(10));
@@ -381,6 +381,23 @@ describe('system tool readiness (capability fingerprint, never semver)', () => {
         expect(String((failure as { message?: unknown }).message)).toContain('kimi migrate');
         const { readFile } = await import('node:fs/promises');
         await expect(readFile(marker, 'utf8').then(() => true, () => false)).resolves.toBe(false);
+    }, 20_000);
+
+    it('recognizes the current Agent after replacement at the same path', async () => {
+        if (process.platform === 'win32') return;
+        const root = await makeRoot();
+        const invocationLog = join(root, 'invocations.log');
+        const resolveTool = () => resolverForPath(root).resolve({ toolId: 'kimi-cli', purpose: 'test' });
+        const candidate = await writeKimiFixture({
+            dir: root, acpMode: 'legacy', surface: 'unsupported', version: '1.49.0',
+            capabilities: LEGACY_CAPABILITIES, invocationLog,
+        });
+        await expect(resolveTool()).rejects.toMatchObject({ code: 'plugin_exec_system_tool_legacy' });
+        await expect(resolveTool()).rejects.toMatchObject({ code: 'plugin_exec_system_tool_legacy' });
+        expect((await readLogLines(invocationLog)).filter(([command]) => command === 'acp')).toHaveLength(1);
+
+        await writeKimiFixture({ dir: root, acpMode: 'current', surface: 'supported', version: '0.1.1', invocationLog });
+        await expect(resolveTool()).resolves.toMatchObject({ executablePath: candidate });
     }, 20_000);
 
     it('detects a legacy-only install that kept just the kimi-cli name', async () => {

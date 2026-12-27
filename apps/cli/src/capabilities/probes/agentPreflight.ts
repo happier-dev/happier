@@ -979,12 +979,13 @@ export async function invokeCliPreflightMethod(
         commandArgsSuffix: prepared.commandArgsSuffix,
         profileCacheKey: prepared.profileCacheKey,
         connectedServiceSelectionCacheKey: prepared.connectedServiceSelectionCacheKey,
+        bypassCache: params?.bypassCache === true,
     };
 
       const runProbe = async (): Promise<CapabilitiesInvokeResponse> => {
       operationSignal?.throwIfAborted();
       if (method === 'probeCatalogs') {
-          return { ok: true, result: await probeAgentCatalogs({ ...commonProbeArgs, bypassCache: params?.bypassCache === true }) };
+          return { ok: true, result: await probeAgentCatalogs(commonProbeArgs) };
       }
       if (method === 'probePassiveRealtimeSetup') {
         const result = await withPreflightSessionControlsProbeEnvironment({
@@ -1149,7 +1150,7 @@ export async function invokeCliPreflightMethod(
             ...(requestContext.signal ? { signal: requestContext.signal } : {}),
             ...(requestContext.deadlineSignal ? { deadlineSignal: requestContext.deadlineSignal } : {}),
             isCacheWriteCurrent: () => dependencies.isAgentRegistryCurrent?.() ?? true,
-            bypassCache: params?.bypassCache === true, currentOnly: params?.currentOnly === true,
+            currentOnly: params?.currentOnly === true,
             includeConfiguredDefaultModel: params?.includeConfiguredDefaultModel === true
                 && typeof params.cwd === 'string' && params.cwd.trim().length > 0 && isAbsolute(cwd),
           }) };

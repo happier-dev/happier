@@ -178,6 +178,7 @@ export async function probeAgentModesBestEffort(params: {
   signal?: AbortSignal;
   deadlineSignal?: AbortSignal;
   cleanupScope?: PreflightCatalogCleanupScope;
+  bypassCache?: boolean;
   backendTarget?: BackendTargetRefV1;
   runtimeDescriptorV1?: RuntimeDescriptorV1;
   runtimeKindOverride?: string;
@@ -225,12 +226,12 @@ export async function probeAgentModesBestEffort(params: {
   });
 
   const cached = agentModesProbeCache.get(cacheKey);
-  if (cached?.kind === 'success' && agentModesProbeCache.isFresh(cached, nowMs)) return cached.value;
+  if (!params.bypassCache && cached?.kind === 'success' && agentModesProbeCache.isFresh(cached, nowMs)) return cached.value;
 
   return await agentModesProbeCache.runDedupe(cacheKey, async () => {
     const cached2 = agentModesProbeCache.get(cacheKey);
     const nowMs2 = Date.now();
-    if (cached2?.kind === 'success' && agentModesProbeCache.isFresh(cached2, nowMs2)) return cached2.value;
+    if (!params.bypassCache && cached2?.kind === 'success' && agentModesProbeCache.isFresh(cached2, nowMs2)) return cached2.value;
 
     const fallback = buildStatic(params.agentId);
     const preflightAdapter = await resolvePreflightSessionControlsProbeAdapter(params.agentId, params.catalogEntry).catch(() => null);
@@ -261,6 +262,7 @@ export async function probeAgentModesBestEffort(params: {
           runtimeDescriptorV1: params.runtimeDescriptorV1,
           runtimeKindOverride: params.runtimeKindOverride,
           probeKind: 'modes',
+          bypassCache: params.bypassCache,
           cwd,
           timeoutMs,
           accountSettings: params.accountSettings ?? null,

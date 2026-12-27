@@ -90,7 +90,7 @@ function statIdentity(path: string, info: Readonly<{ dev: number; ino: number; s
     return [path, info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs];
 }
 
-async function readExecutableIdentity(path: string, resolveCommand?: (command: string) => string | null): Promise<string | null> {
+export async function readExecutableIdentity(path: string, resolveCommand?: (command: string) => string | null): Promise<string | null> {
     try {
         const resolved = await realpath(path);
         const file = await open(resolved, 'r');
@@ -109,7 +109,7 @@ async function readExecutableIdentity(path: string, resolveCommand?: (command: s
             return JSON.stringify(['launcher', statIdentity(resolved, info), targets, [...new Set(packages.map(p => JSON.stringify(p)))]]);
         } finally { await file.close(); }
     } catch (error) {
-        logger.warn('[capabilities] CLI version identity unavailable; probing without version reuse', { error });
+        logger.warn('[capabilities] Executable identity unavailable; probing without reuse', { error });
         return null;
     }
 }

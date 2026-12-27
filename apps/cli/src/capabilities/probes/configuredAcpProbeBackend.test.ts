@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -68,6 +68,59 @@ function probeSnapshot(command: string, args: string[], home: string) {
 }
 
 describe('createConfiguredAcpProbeBackend', () => {
+  it('reopens the latest native model observation after a configured Agent withdraws its catalog', async () => {
+    await withTempDir('happier-configured-model-catalog-', async directory => {
+      const inventory = join(directory, 'inventory.json');
+      const script = writeAcpTestAgentScript({ dir: directory, fileName: 'model-agent.mjs', source: `
+        import { readFileSync } from 'node:fs';
+        import { createInterface } from 'node:readline';
+        const requests = createInterface({ input: process.stdin });
+        requests.on('line', line => {
+          const request = JSON.parse(line);
+          if (request.id === undefined) return;
+          const state = readFileSync(${JSON.stringify(inventory)}, 'utf8');
+          const result = request.method === 'initialize'
+            ? { protocolVersion: 1, agentCapabilities: {}, authMethods: [] }
+            : request.method === 'session/new' ? { sessionId: 'fixture', ...JSON.parse(state === 'refused' ? '{}' : state) } : {};
+          const reply = state === 'refused' && request.method === 'session/new'
+            ? { error: { code: -32000, message: 'Session unavailable' } } : { result };
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, ...reply }) + '\\n');
+        });
+      ` });
+      const settings = accountSettingsParse({});
+      setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
+        settingsSecretsReadKeys: [], scopeKey, acpCatalog: { status: 'ready', revision: 1,
+          record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'review-bot', name: 'review-bot', title: 'Review bot',
+            launch: { kind: 'command', command: process.execPath, args: [script] }, env: {}, capabilities: {}, createdAt: 1, updatedAt: 1,
+          }] }),
+        } });
+      const params = { agentId: 'customAcp' as const,
+        backendTarget: { kind: 'configuredAcpBackend' as const, backendId: 'review-bot' }, cwd: directory,
+        accountSettings: settings, timeoutMs: 10_000 };
+      const populated = JSON.stringify({ models: { currentModelId: 'listed', availableModels: [{ modelId: 'listed', name: 'Listed' }] } });
+      writeFileSync(inventory, populated);
+      const initial = await probeAgentModelsBestEffort(params);
+      expect(initial.availableModels.map(model => model.id)).toContain('listed');
+
+      writeFileSync(inventory, 'refused');
+      const refused = await probeAgentModelsBestEffort({ ...params, bypassCache: true });
+      expect(refused).toMatchObject({ refreshError: true, availableModels: initial.availableModels });
+      expect(await probeAgentModelsBestEffort(params)).toEqual(refused);
+
+      writeFileSync(inventory, JSON.stringify({ models: { currentModelId: 'listed', availableModels: [] } }));
+      const empty = await probeAgentModelsBestEffort({ ...params, bypassCache: true });
+      expect(empty).toMatchObject({ source: 'dynamic', availableModels: [] });
+      expect(await probeAgentModelsBestEffort(params)).toEqual(empty);
+
+      writeFileSync(inventory, populated);
+      expect((await probeAgentModelsBestEffort({ ...params, bypassCache: true })).availableModels.map(model => model.id)).toContain('listed');
+      writeFileSync(inventory, '{}');
+      const absent = await probeAgentModelsBestEffort({ ...params, bypassCache: true });
+      expect(absent).toMatchObject({ source: 'unavailable', availableModels: [] });
+      expect(await probeAgentModelsBestEffort(params)).toEqual(absent);
+    });
+  }, 30_000);
+
   it.each(['models', 'modes'] as const)('disposes a configured %s child before its containing preflight reports cancellation', async kind => {
     await withTempDir('happier-configured-cancel-', async directory => {
       const capture = join(directory, 'pending-pid');

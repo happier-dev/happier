@@ -93,6 +93,7 @@ export async function probeAgentConfigOptionsBestEffort(params: {
   signal?: AbortSignal;
   deadlineSignal?: AbortSignal;
   cleanupScope?: PreflightCatalogCleanupScope;
+  bypassCache?: boolean;
   backendTarget?: BackendTargetRefV1;
   runtimeDescriptorV1?: RuntimeDescriptorV1;
   runtimeKindOverride?: string;
@@ -142,12 +143,12 @@ export async function probeAgentConfigOptionsBestEffort(params: {
   });
 
   const cached = agentConfigOptionsProbeCache.get(cacheKey);
-  if (cached?.kind === 'success' && agentConfigOptionsProbeCache.isFresh(cached, nowMs)) return cached.value;
+  if (!params.bypassCache && cached?.kind === 'success' && agentConfigOptionsProbeCache.isFresh(cached, nowMs)) return cached.value;
 
   return await agentConfigOptionsProbeCache.runDedupe(cacheKey, async () => {
     const cached2 = agentConfigOptionsProbeCache.get(cacheKey);
     const nowMs2 = Date.now();
-    if (cached2?.kind === 'success' && agentConfigOptionsProbeCache.isFresh(cached2, nowMs2)) return cached2.value;
+    if (!params.bypassCache && cached2?.kind === 'success' && agentConfigOptionsProbeCache.isFresh(cached2, nowMs2)) return cached2.value;
 
     const fallback = buildStatic(params.agentId);
     let failureCause: ProbedAgentConfigOptionsResult['failureCause'];
@@ -207,6 +208,7 @@ export async function probeAgentConfigOptionsBestEffort(params: {
           runtimeDescriptorV1: params.runtimeDescriptorV1,
           runtimeKindOverride: params.runtimeKindOverride,
           probeKind: 'configOptions',
+          bypassCache: params.bypassCache,
           cwd,
           timeoutMs,
           accountSettings: params.accountSettings ?? null,

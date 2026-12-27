@@ -258,6 +258,7 @@ export function useNewSessionPreflightSessionModesState(params: Readonly<{
                             timeoutMs: NEW_SESSION_CAPABILITY_PROBE_TIMEOUT_MS,
                             ...(probeContextCapabilityParams ? probeContextCapabilityParams : {}),
                             ...(cwd ? { cwd } : {}),
+                            ...(shouldForceProbe ? { bypassCache: true } : {}),
                     },
                 }, 'probeModes');
 

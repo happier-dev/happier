@@ -667,7 +667,10 @@ async function probeAgentModels(params: {
           return failedResult({ ...fallback, ...(refreshErrorMessage === undefined ? {} : { refreshErrorMessage }),
             ...(failureCause ? { failureCause } : {}) });
         }
-        // A successful ACP Session need not offer a model catalog.
+        // A successful ACP Session may omit its model catalog.
+        if (runtimeContext.canWriteCache()) {
+          agentModelsProbeCache.setSuccess(cacheKey, fallback, { nowMs: nowMs2, ttlMs: PROBE_MODELS_SUCCESS_TTL_MS });
+        }
         return fallback;
       }
 
