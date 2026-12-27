@@ -711,7 +711,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             if (change.kind === 'binding_available' && endpoint) continue;
             const affected = change.kind === 'endpoint_lost'
                 ? endpoint?.endpoint.leaseId === change.leaseId
-                : (endpoint?.origin ?? resolveHomeClientCertificateOrigin(entry.reachabilityServerUrl)) === change.origin;
+                : (endpoint?.origin ?? resolveHomeClientCertificateOrigin(entry.serverUrl)) === change.origin;
             if (!affected) continue;
             if (change.kind === 'binding_reconfirmed' && endpoint && isEntryReady(entry)
                 && peekServerReachabilityState(entry.reachabilityServerUrl, entry.token, endpoint)?.phase === 'online') continue;
