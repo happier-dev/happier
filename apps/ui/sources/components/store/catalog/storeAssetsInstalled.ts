@@ -191,6 +191,7 @@ async function readInstalledAssetArtifactHeaders(account: LazyActionAccountConte
         title: typeof item.header.title === 'string' ? item.header.title : '',
         rawHeader: item.header,
         body: undefined,
+        owner: item.owner,
         access: item.access,
     } satisfies InstalledAssetPackArtifactLike));
 }
@@ -202,22 +203,30 @@ function readForegroundLifetime(lifetime: ServerAccountScopeLifetime): ServerAcc
         && areAccountSettingsScopesEqual(active.scope, getStorage().getState().settingsScope) ? active : null;
 }
 
-/** Discover this exact Account's installed packs without asking for their members. */
-export async function readInstalledAssetPackHeaders(lifetime: ServerAccountScopeLifetime, signal?: AbortSignal) {
+async function readInstalledAssetPackArtifactHeaders(lifetime: ServerAccountScopeLifetime, signal?: AbortSignal) {
     if (signal?.aborted || !lifetime.isCurrent()) return [];
-    if (readForegroundLifetime(lifetime)) {
+    const foreground = readForegroundLifetime(lifetime);
+    if (foreground) {
         if (sync?.getCredentials() && !isArtifactInventoryReady(getStorage().getState(), ASSET_PACK_ARTIFACT_KINDS)) {
-            await waitForAssetPackInventory(lifetime, signal);
+            await waitForAssetPackInventory(foreground, signal);
         }
-        return signal?.aborted || !lifetime.isCurrent() ? []
-            : selectAssetPackArtifacts(getStorage().getState().artifacts).map(projectInstalledAssetPackHeader);
+        if (signal?.aborted || !lifetime.isCurrent()) return [];
+        const state = getStorage().getState();
+        if (foreground.isCurrent() && areAccountSettingsScopesEqual(foreground.scope, state.settingsScope)) {
+            return selectAssetPackArtifacts(state.artifacts);
+        }
     }
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const account = await captureLazyActionAccountContext(lifetime.scope.serverId, signal, undefined, lifetime.scope);
     try {
         const headers = await readInstalledAssetArtifactHeaders(account, signal);
-        return signal?.aborted || !lifetime.isCurrent() ? [] : headers.map(projectInstalledAssetPackHeader);
+        return signal?.aborted || !lifetime.isCurrent() ? [] : headers;
     } finally { account.dispose(); }
+}
+
+/** Discover this exact Account's installed packs without asking for their members. */
+export async function readInstalledAssetPackHeaders(lifetime: ServerAccountScopeLifetime, signal?: AbortSignal) {
+    return (await readInstalledAssetPackArtifactHeaders(lifetime, signal)).map(projectInstalledAssetPackHeader);
 }
 
 /** The foreground inventory is a held projection only of its own Account; another Home has no rows here. */
@@ -346,15 +355,16 @@ export function useInstalledAssetCopies(presented: boolean, scope?: ServerAccoun
         && readArtifactAccessCapabilities(row.artifact).isOwner), [installed.rows]);
 }
 
-type InstalledAssetCopyMatch = Readonly<{ copy: InstalledAssetRow | null; exact: boolean }>;
+export type InstalledAssetCopySummary = Pick<InstalledAssetRow, 'publication' | 'itemType' | 'title'>;
+type InstalledAssetCopyMatch<Copy = InstalledAssetRow> = Readonly<{ copy: Copy | null; exact: boolean }>;
 
 /** An exact install requires a known version. Keep another held copy for the installed line and sticker callout. */
-export function matchInstalledAssetCopy(
-    copies: readonly InstalledAssetRow[],
+export function matchInstalledAssetCopy<Copy extends InstalledAssetCopySummary>(
+    copies: readonly Copy[],
     publishedPackId: string | null,
     version?: string,
-): InstalledAssetCopyMatch {
-    let copy: InstalledAssetRow | null = null;
+): InstalledAssetCopyMatch<Copy> {
+    let copy: Copy | null = null;
     for (const row of copies) {
         if (row.publication?.packId !== publishedPackId) continue;
         if (version !== undefined && row.publication.version === version) return { copy: row, exact: true };
@@ -366,6 +376,19 @@ export function matchInstalledAssetCopy(
 export function useInstalledAssetCopy(publishedPackId: string | null, version?: string, scope?: ServerAccountScope | null): InstalledAssetCopyMatch {
     const copies = useInstalledAssetCopies(publishedPackId !== null, scope);
     return React.useMemo(() => matchInstalledAssetCopy(copies, publishedPackId, version), [copies, publishedPackId, version]);
+}
+
+/** A hosted callout reads the viewer's installed copy even while another Home has the foreground inventory. */
+export async function readInstalledAssetCopy(
+    lifetime: ServerAccountScopeLifetime,
+    publishedPackId: string | null,
+    version?: string,
+    signal?: AbortSignal,
+): Promise<InstalledAssetCopySummary | null> {
+    if (publishedPackId === null) return null;
+    const artifacts = await readInstalledAssetPackArtifactHeaders(lifetime, signal);
+    const copies = artifacts.filter(artifact => readArtifactAccessCapabilities(artifact).isOwner).map(projectInstalledAssetPackHeader);
+    return matchInstalledAssetCopy(copies, publishedPackId, version).copy;
 }
 
 /** Expression surfaces use one bound Account and open only demanded installed pack bodies. */

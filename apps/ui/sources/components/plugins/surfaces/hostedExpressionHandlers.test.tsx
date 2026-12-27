@@ -3,17 +3,24 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DiscussionDetailsResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { buildDiscussionMessageReactionsPathV1, MessageReactionMutationV1Schema, type MessageReactionChangeV1, type ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
+import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
+import { hashRegistryCopyContentV1, makeRegistryPublishedAssetPackIdV1, projectRegistryAssetPackListingV1 } from '@happier-dev/protocol/registries';
 import { PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginHostedWebBridgeEnvelopeV1, PluginUiHostApiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { createGifMediaSourceFixture } from '@/dev/testkit/fixtures/gifMediaSourceFixture';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { Modal } from '@/modal';
 import type { ModalShowConfig } from '@/modal/types';
 import { renderScreen } from '@/dev/testkit';
 import { ExpressionPicker } from '@/components/expressions/ExpressionPicker';
+import { buildPluginsHomeRoute, buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
@@ -26,12 +33,21 @@ import { createPluginSurfaceHostApi } from './createPluginSurfaceHostApi';
 import { createPluginDiscussionHostReadStore } from './pluginDiscussionHostRead';
 import { readPluginResourceStoreSnapshot } from './pluginSurfaceResourceRead';
 import { createHostedExpressionHandlers } from './hostedExpressionHandlers';
+import { createPluginSurfaceActionHostApi } from './pluginSurfaceActionDispatch';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
-const cleanups: (() => void)[] = [];
-afterEach(() => cleanups.splice(0).reverse().forEach(cleanup => cleanup()));
+const pushRoute = vi.fn();
+vi.mock('@/components/appShell/workspace/destinationRoute', async importOriginal => ({
+    ...await importOriginal<typeof import('@/components/appShell/workspace/destinationRoute')>(),
+    useRouter: () => ({ push: pushRoute }),
+}));
+
+const cleanups: (() => void | Promise<void>)[] = [];
+afterEach(async () => {
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
 
 it('adds an authenticated Studio reaction and opens the expression picker only from the active hosted page', async () => {
     const accountId = 'studio-viewer';
@@ -204,4 +220,154 @@ it('resolves a posted Studio GIF only with the mounted Home consent and provider
     media.publishBuiltInContentServices(false);
     expect(await resolve(true)).toEqual({ kind: 'unavailable' });
     expect(media.execute).toHaveBeenCalledTimes(1);
+});
+
+it.each(['get', 'manage'] as const)('opens a posted Studio sticker’s pack with %s on the viewer’s Home', async (action) => {
+    pushRoute.mockClear();
+    const accounts = { studio: 'sticker-reader', focused: 'different-account' };
+    const installedHome = action === 'manage' ? 'studio' : 'focused';
+    const inventory = createArtifactStoreBoundary({ ownerAccountId: () => accounts[installedHome], encryptionMode: 'plain' });
+    const pack = { kind: 'asset' as const, itemType: 'sticker' as const, version: '2', items: [{ id: 'ship', label: 'Ship it',
+        mediaType: 'image/png' as const, contentBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMBsAAAAASUVORK5CYII=' }] };
+    const title = 'Party Pack';
+    const studioUrl = 'https://studio-stickers.test';
+    const catalogUrl = `${studioUrl}/v1/community-index/catalog.json`;
+    const source = { sourceId: deriveMarketplaceSourceId(catalogUrl), itemId: 'party-pack', version: '2' };
+    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources', value: { v: 2,
+        sources: [{ id: source.sourceId, title: 'Sticker Store', url: catalogUrl, format: 'happier-catalog',
+            kinds: ['asset'], enabled: true, addedAt: 1 }], disabledSourceIds: [],
+    } }] });
+    inventory.replaceStoredRow(createPlainArtifactHttpFixture({
+        id: '11111111-1111-4111-8111-000000020006', title, isDecrypted: true,
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, access: 'owner', ownerAccountId: accounts[installedHome],
+        rawHeader: { kind: ASSET_PACK_ARTIFACT_KIND_V1, title, assetPackMetadata: projectRegistryAssetPackListingV1(pack),
+            storeCopy: { lineage: { source, baseContentHash: hashRegistryCopyContentV1(pack) } } },
+        body: JSON.stringify(pack),
+    }, accounts[installedHome]));
+    const otherHome = createArtifactStoreBoundary({ ownerAccountId: () => accounts[installedHome === 'studio' ? 'focused' : 'studio'], encryptionMode: 'plain' });
+    const browser = await installBrowserRuntimeForTests({ url: 'https://app.stickers.test' });
+    cleanups.push(browser.restore);
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
+        await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const homes = await serveAccountHomes({
+        homes: [
+            { key: 'studio', serverUrl: studioUrl, accountId: accounts.studio, accountMode: 'plain', currentAccount: true },
+            { key: 'focused', serverUrl: 'https://focused-stickers.test', accountId: accounts.focused, accountMode: 'plain', currentAccount: true },
+        ],
+        route: async request => {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                return Response.json(createRootLayoutFeaturesResponse({ features: {} }));
+            }
+            if (request.home === 'studio' && request.path === '/v1/community-index/listings/party-pack/versions/2') {
+                return Response.json({ fetchedAt: 1, summary: { ...source, kind: 'asset', title,
+                    assetPackMetadata: projectRegistryAssetPackListingV1(pack) }, payload: pack });
+            }
+            const catalogResponse = request.home === 'studio' && await catalog.handle(request.path, { method: request.method, headers: request.headers });
+            if (catalogResponse) return catalogResponse;
+            return await (request.home === installedHome ? inventory : otherHome).handle(request.url.pathname + request.url.search,
+                { method: request.method, headers: request.headers })
+                ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method })
+                ?? new Response(null, { status: 404 });
+        },
+    });
+    cleanups.push(homes.dispose);
+    const binding = await resolveServerCredentialAccountScope(homes.homes.studio!.id);
+    if (binding.kind !== 'bound') throw new Error('Missing Studio viewer');
+    const accountLifetime = captureServerCredentialAccountScopeLifetime(binding);
+    const hosted = createHostedExpressionHandlers({ accountLifetime, isCurrent: () => true,
+        readMediaContext: () => { throw new Error('A sticker does not use a GIF provider'); } });
+    cleanups.push(hosted.dispose);
+    const surface = { pluginId: 'happier.design', contributionId: 'design-studio', surfaceId: 'studio',
+        placement: 'appSurface' as const, platform: 'web' as const, channel: 'internal' as const, resourceScope: [], diagnostics: [] };
+    const identity = { instanceId: 'sticker-instance', mountNonce: 'sticker-mount' };
+    const context = {
+        mount: { kind: 'destination', destination: { pluginId: surface.pluginId, localId: surface.contributionId }, container: 'rightPane' },
+        target: { kind: 'app' },
+        platform: 'web', locale: 'en', direction: 'ltr', colorScheme: 'light', contrast: 'normal',
+        textScale: 1, reducedMotion: false, screenReaderEnabled: false,
+        safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 }, translations: {},
+    } satisfies PluginUiHostApiSurfaceContextV1;
+    const mount = (viewer?: typeof accountLifetime) => {
+        const api = createPluginSurfaceActionHostApi({
+            surfaceContext: surface,
+            callerPageOrigin: { kind: 'account' },
+            ...(viewer ? { accountLifetime: viewer, mountedHostApiHandlers: hosted.handlers } : {}),
+            isCurrent: () => true,
+        });
+        cleanups.push(() => api.dispose?.());
+        const bridge = createPluginHostedWebHostApiBridgeHandler({
+            identity, surface, requestIdPrefix: 'studio-sticker',
+            canonicalHostApi: { identity, surface: context, methods: viewer ? ['resolveExpression', 'openResource'] : ['openResource'],
+                activity: { active: true } },
+            handleRequest: (request, options) => api.handleRequest(request, {
+                ...options, getHostedFrameBounds: async () => ({ x: 100, y: 200, width: 400, height: 300 }),
+            }),
+        });
+        cleanups.push(bridge.dispose);
+        let sequence = 0;
+        const send = (kind: PluginHostedWebBridgeEnvelopeV1['kind'], payload: PluginHostedWebBridgeEnvelopeV1['payload']) =>
+            bridge({ version: 1, identity, sequence: ++sequence, kind, payload });
+        return {
+            async ready() {
+                await send('ready', { ready: true });
+                await send('hostApi', { wireVersion: 1, identity, kind: 'negotiate', apiRange: PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1 });
+                bridge.pushSurfaceContext(context, { active: true });
+            },
+            request(method: 'resolveExpression' | 'openResource', payload: PluginHostedWebBridgeEnvelopeV1['payload']) {
+                return send('hostApi', { wireVersion: 1, identity, kind: 'request', requestId: String(sequence), method, payload });
+            },
+        };
+    };
+    const showModal = vi.fn((_config: ModalShowConfig) => 'sticker-callout');
+    cleanups.push(Modal.registerProvider({ isRoot: true, showModal, updateCustomModalProps: () => {}, hideModal: () => {}, hideAllModals: () => {} }));
+    const viewer = mount(accountLifetime);
+    await viewer.ready();
+    expect(getActiveServerSnapshot().serverId).toBe(homes.homes.focused!.id);
+    const packId = makeRegistryPublishedAssetPackIdV1(source);
+    if (!packId) throw new Error('Missing published pack identity');
+    const expression = { kind: 'pack_asset', packId, assetId: 'ship', version: '2', label: 'Ship it' };
+    const privateExpression = { ...expression, packId: '7d858a53-4679-41b5-ade6-58ca8e9ae465' };
+    await expect(viewer.request('resolveExpression', { expression, includePackAction: true })).resolves.toMatchObject({
+        payload: { kind: 'result', result: { canOpenPack: true } },
+    });
+    const privateResult = await viewer.request('resolveExpression', { expression: privateExpression, includePackAction: true });
+    expect(privateResult).toMatchObject({ payload: { kind: 'result' } });
+    expect(privateResult?.payload).toHaveProperty('result', { kind: 'unavailable' });
+    const open = (packId: string) => ({ kind: 'expression_pack', packId, version: '2', anchor: {
+        rect: { x: 20, y: 30, width: 60, height: 40 }, viewport: { width: 800, height: 600 },
+    } });
+    await viewer.request('openResource', open(privateExpression.packId));
+    const guest = mount();
+    await guest.ready();
+    await guest.request('openResource', open(expression.packId));
+    expect(showModal).not.toHaveBeenCalled();
+    await expect(viewer.request('openResource', open(expression.packId))).resolves.toMatchObject({
+        payload: { kind: 'result', result: null },
+    });
+    const config = showModal.mock.lastCall?.[0];
+    if (config?.type !== 'custom') throw new Error('Expected the sticker pack callout');
+    expect(config.chrome).toMatchObject({ anchor: {
+        kind: 'rect', rect: { left: 110, top: 215, width: 30, height: 20 }, coordinateSpace: 'window',
+    } });
+    const onClose = vi.fn();
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => undefined);
+    cleanups.push(() => alert.mockRestore());
+    const screen = await renderScreen(React.createElement(config.component, { ...config.props, onClose }));
+    const activeAtNavigation: string[] = [];
+    pushRoute.mockImplementation(() => activeAtNavigation.push(getActiveServerSnapshot().serverId));
+    await act(async () => vi.waitFor(() => expect(homes.requests.some(request =>
+        request.home === 'studio' && request.path === '/v1/community-index/listings/party-pack/versions/2')).toBe(true)));
+    expect(screen.findByTestId('hosted-expression-pack:title')?.props.children).toBe(title);
+    expect(Boolean(screen.findByTestId(`hosted-expression-pack:${action}`))).toBe(true);
+    await screen.pressByTestIdAsync(`hosted-expression-pack:${action}`);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+        expect(alert).not.toHaveBeenCalled();
+        expect(activeAtNavigation).toEqual([homes.homes.studio!.id]);
+    });
+    expect(pushRoute).toHaveBeenLastCalledWith(action === 'manage'
+        ? buildPluginsHomeRoute('app', { view: 'installed', kind: 'asset' })
+        : buildStoreListingRoute({ type: 'registryItem', kind: 'asset', ...source }));
+    await act(async () => screen.unmount());
 });

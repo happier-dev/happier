@@ -33,7 +33,7 @@ type PickerAssetType = Extract<
 
 export type InstalledAssetPackArtifactLike = Pick<
   DecryptedArtifact,
-  'id' | 'title' | 'rawHeader' | 'body' | 'access'
+  'id' | 'title' | 'rawHeader' | 'body' | 'owner' | 'access'
 >;
 
 export function installedAssetPackTitle(artifact: Omit<InstalledAssetPackArtifactLike, 'body'>): string {

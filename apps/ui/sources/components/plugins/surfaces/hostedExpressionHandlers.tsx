@@ -14,6 +14,7 @@ import { ExpressionPicker } from '@/components/expressions/ExpressionPicker';
 import type { ComposeExpressionChoice, ExpressionAttachmentDelivery } from '@/components/expressions/expressionChoice';
 import { browseMediaSources } from '@/components/plugins/mediaSources/browseMediaSources';
 import { resolveLinkedGif, type PluginMediaSourceHostContext } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
+import { resolvePublicPackAssetStoreReference } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
 import { encodeBase64 } from '@/encryption/base64';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -106,12 +107,15 @@ export function createHostedExpressionHandlers(input: Readonly<{
         if (!canRespond() || options?.signal?.aborted) return { kind: 'unavailable' };
         const parsed = PluginUiResolveExpressionRequestV1Schema.safeParse(request.payload);
         if (!parsed.success) return createPluginSurfaceHostApiError('invalid_payload', ['invalid_expression_reference']);
-        const { expression, consent = false } = parsed.data;
+        const { expression, consent = false, includePackAction } = parsed.data;
         const { scope } = accountLifetime;
         if (expression.kind === 'pack_asset') {
             const [member] = await readDiscussionAssetMembers(scope, [expression], options?.signal);
-            return canRespond() && !options?.signal?.aborted && member ? { kind: 'pack_asset', mediaType: member.mediaType, contentBase64: encodeBase64(member.bytes) }
-                : { kind: 'unavailable' };
+            if (!canRespond() || options?.signal?.aborted) return { kind: 'unavailable' };
+            const packAction = includePackAction && resolvePublicPackAssetStoreReference(expression) ? { canOpenPack: true as const } : {};
+            return member
+                ? { kind: 'pack_asset', mediaType: member.mediaType, contentBase64: encodeBase64(member.bytes), ...packAction }
+                : { kind: 'unavailable', ...packAction };
         }
         const media = readMediaContext();
         if (!areServerAccountScopesEqual(media.accountLifetime?.scope, scope)) return { kind: 'unavailable' };

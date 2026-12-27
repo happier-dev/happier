@@ -1,7 +1,6 @@
 import {
     HAPPIER_COMMUNITY_SOURCE_ID,
     readRegistryPublishedAssetReferenceV1,
-    type RegistryAssetMessageReferenceV1,
 } from '@happier-dev/protocol/registries';
 
 import type { StoreListingReference } from '@/components/settings/plugins/model/storeListingSelection';
@@ -10,8 +9,8 @@ import type { StoreListingReference } from '@/components/settings/plugins/model/
 export type PublicPackListing = Extract<StoreListingReference, { type: 'registryItem' }> & Readonly<{ kind: 'asset' }>;
 
 /** Private Artifact packs have no public Store listing. */
-export function resolvePublicPackAssetStoreReference(
-    reference: RegistryAssetMessageReferenceV1,
+export function resolvePublicPackAssetStoreReference<Reference extends Parameters<typeof readRegistryPublishedAssetReferenceV1>[0]>(
+    reference: Reference,
 ): PublicPackListing | null {
     const publication = readRegistryPublishedAssetReferenceV1(reference);
     if (!publication) return null;

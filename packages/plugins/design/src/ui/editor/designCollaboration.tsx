@@ -103,19 +103,29 @@ export type DesignCommentAuthor = Readonly<{ name: string; initials: string; col
 export type DesignCommentExpression = NonNullable<ReturnType<typeof readDiscussionMessageExpressionV1>>;
 type MutateDiscussionReaction = NonNullable<PluginUiHostApi['mutateDiscussionReaction']>;
 export type DesignReactionChange = Parameters<MutateDiscussionReaction>[0]['change'];
-export type DesignCommentPart = Readonly<{ text: string; expression?: DesignCommentExpression }>;
+export type DesignCommentPart = Readonly<{
+    text: string;
+    expression?: DesignCommentExpression;
+    expressionItemType?: DesignDraftExpression['expressionItemType'];
+}>;
 type DesignDraftExpression = DesignCommentExpression & Readonly<{
     expressionItemType?: Parameters<typeof buildComposerExpressionAttachmentV1>[3];
 }>;
 export type DesignCommentDraft = Readonly<{ text: string; expressions?: readonly DesignDraftExpression[] }>;
 export type DesignCommentInput = string | DesignCommentDraft;
 
+type ResolvedCommentPackAsset = Readonly<{
+    dataUrl?: string;
+    openPack?: (control: Element) => void;
+}>;
+
 type DesignCommentExpressionPick = Awaited<ReturnType<NonNullable<PluginUiHostApi['openExpressionPicker']>>>;
 
 export type DesignCommentExpressionHost = Readonly<{
     resolvePackAsset?: (
         ref: Extract<DesignCommentExpression, { kind: 'pack_asset' }>,
-    ) => Promise<Readonly<{ mediaType: string; dataUrl: string }> | null>;
+        includePackAction: boolean,
+    ) => Promise<ResolvedCommentPackAsset | null>;
     resolveLinkedGif?: (
         ref: Extract<DesignCommentExpression, { kind: 'linked_gif' }>,
         options: Readonly<{ consent: boolean; signal: AbortSignal }>,
@@ -283,7 +293,7 @@ export function DesignCommentsList(props: { threads: readonly DesignCommentThrea
                     loading={previousReviews.loading}
                     error={previousReviews.error}
                     onLoadMore={previousReviews.loadMore}
-                    renderPackAsset={(part, index) => <DesignCommentPartView key={index} part={part} expressionHost={previousReviews.expressionHost} />}
+                    renderPackAsset={(part, index) => <DesignCommentPartView key={index} part={part} expressionHost={previousReviews.expressionHost} posted />}
                 />
             ) : null}
         </div>
@@ -293,28 +303,43 @@ export function DesignCommentsList(props: { threads: readonly DesignCommentThrea
 function DesignCommentPartView({
     part,
     expressionHost,
+    posted,
 }: {
     part: DesignCommentPart;
     expressionHost?: DesignCommentExpressionHost;
+    posted?: boolean;
 }) {
-    const [packMedia, setPackMedia] = useState<Readonly<{ mediaType: string; dataUrl: string }> | null | undefined>(undefined);
     const expression = part.expression;
+    const includePackAction = posted === true && part.expressionItemType !== 'emoji';
+    const [resolvedPack, setResolvedPack] = useState<Readonly<{
+        expression: DesignCommentExpression;
+        expressionHost: DesignCommentExpressionHost;
+        value: ResolvedCommentPackAsset;
+    }> | null>(null);
     useEffect(() => {
         let cancelled = false;
         if (expression?.kind === 'pack_asset' && expressionHost?.resolvePackAsset) {
-            void expressionHost.resolvePackAsset(expression).then(
-                (resolved) => { if (!cancelled) setPackMedia(resolved); },
-                () => { if (!cancelled) setPackMedia(null); },
+            void expressionHost.resolvePackAsset(expression, includePackAction).then(
+                (value) => { if (!cancelled) setResolvedPack(value ? { expression, expressionHost, value } : null); },
+                () => { if (!cancelled) setResolvedPack(null); },
             );
         }
         return () => { cancelled = true; };
-    }, [expression, expressionHost]);
+    }, [expression, expressionHost, includePackAction]);
 
     if (expression?.kind === 'pack_asset') {
-        if (packMedia?.dataUrl) {
-            return <img className="dce-expr-img" src={packMedia.dataUrl} alt={part.text} title={part.text} />;
-        }
-        return <span>{part.text}</span>;
+        // A refreshed comment brings a new object for the same sticker; its picture stays while it is read again.
+        const held = resolvedPack?.expression;
+        const pack = held?.kind === 'pack_asset' && held.packId === expression.packId && held.assetId === expression.assetId
+            && held.version === expression.version && resolvedPack?.expressionHost === expressionHost ? resolvedPack.value : null;
+        const content = pack?.dataUrl
+            ? <img className="dce-expr-img" src={pack.dataUrl} alt={part.text} title={part.text} />
+            : <span>{part.text}</span>;
+        const openPack = includePackAction ? pack?.openPack : undefined;
+        return openPack ? (
+            <button type="button" aria-label={part.text} aria-haspopup="dialog"
+                onClick={event => openPack(event.currentTarget)}>{content}</button>
+        ) : content;
     }
     if (expression?.kind === 'linked_gif') {
         return <DesignPostedGif expression={expression} expressionHost={expressionHost} />;
@@ -708,7 +733,7 @@ export function DesignCommentPopover(props: {
                                 </span> : null}</div>
                             {message.email ? <div className="em">{message.email}</div> : null}
                             <p>{message.parts ? message.parts.map((part, index) => (
-                                <DesignCommentPartView key={index} part={part} expressionHost={props.expressionHost} />
+                                <DesignCommentPartView key={index} part={part} expressionHost={props.expressionHost} posted />
                             )) : message.text}</p>
                             <DesignCommentReactions reactions={message.reactions ?? []} people={people} expressionHost={props.expressionHost}
                                 viewerAccountId={props.thread?.source === 'link'

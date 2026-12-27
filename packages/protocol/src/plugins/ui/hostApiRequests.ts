@@ -1066,14 +1066,16 @@ export type PluginUiSuggestExpressionsResultV1 = z.infer<typeof PluginUiSuggestE
 export const PluginUiResolveExpressionRequestV1Schema = lazyZodSchema(() => z.strictObject({
     expression: ExpressionRefV1Schema,
     consent: z.optional(z.boolean()),
+    includePackAction: z.optional(z.literal(true)),
 }));
 export type PluginUiResolveExpressionRequestV1 = z.infer<typeof PluginUiResolveExpressionRequestV1Schema>;
 
 export const PluginUiResolveExpressionResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('pack_asset'), mediaType: RegistryAssetMediaTypeV1Schema, contentBase64: z.string() }),
+    z.strictObject({ kind: z.literal('pack_asset'), mediaType: RegistryAssetMediaTypeV1Schema, contentBase64: z.string(),
+        canOpenPack: z.optional(z.literal(true)) }),
     z.strictObject({ kind: z.literal('linked_gif'), url: z.string(), alt: z.string(), attribution: z.string() }),
     z.strictObject({ kind: z.literal('consent_required') }),
-    z.strictObject({ kind: z.literal('unavailable') }),
+    z.strictObject({ kind: z.literal('unavailable'), canOpenPack: z.optional(z.literal(true)) }),
 ]));
 export type PluginUiResolveExpressionResultV1 = z.infer<typeof PluginUiResolveExpressionResultV1Schema>;
 

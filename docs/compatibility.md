@@ -15473,6 +15473,16 @@ and Action DTOs keep their shapes. Earlier development hosts reject a request
 that carries an anchor; matching SDK and UI readers reload together. Omitting it
 keeps the centred sheet. No persisted format, migration or wire epoch changes.
 
+Unreleased 0.3 hosted Design uses `resolveExpression` with `includePackAction: true`
+to request a public sticker's press affordance. The host may return
+`canOpenPack: true` with asset bytes or an unavailable-media fallback. Requests
+that omit the opt-in keep the existing response shape. A press uses the live
+`openResource` intent `expression_pack` with the pack identity, version and the
+existing optional anchor. The host presents the listing and installed state
+for the mounted reader's Account and Home. Matching development readers load
+together under the unpublished direct cut. Stored Workflow links and the
+Host API method set are unchanged.
+
 Unreleased 0.3 bundled Action declarations optionally carry `personOnly: true`
 for a UI Action whose author omits agent access. The bundled parity test
 recognizes this exception. The declared surfaces continue to drive invocation

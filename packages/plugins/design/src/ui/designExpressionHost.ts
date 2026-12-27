@@ -1,5 +1,6 @@
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { DesignCommentExpressionHost } from './editor/designCollaboration.js';
+import { hostControlAnchor } from './hostControlAnchor.js';
 
 /** Studio consumes the App's picker, shortcode search, asset access, and consent decisions. */
 export function createDesignExpressionHost(
@@ -10,6 +11,7 @@ export function createDesignExpressionHost(
     const pick = methods.includes('openExpressionPicker') ? hostApi.openExpressionPicker?.bind(hostApi) : undefined;
     const suggest = methods.includes('suggestExpressions') ? hostApi.suggestExpressions?.bind(hostApi) : undefined;
     const resolve = methods.includes('resolveExpression') ? hostApi.resolveExpression?.bind(hostApi) : undefined;
+    const openResource = methods.includes('openResource') ? hostApi.openResource?.bind(hostApi) : undefined;
     const mutate = methods.includes('mutateDiscussionReaction') ? hostApi.mutateDiscussionReaction?.bind(hostApi) : undefined;
 
     return {
@@ -22,11 +24,15 @@ export function createDesignExpressionHost(
             signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal,
         }) } : {}),
         ...(resolve ? {
-            async resolvePackAsset(expression) {
-                const result = await resolve({ expression }, { signal });
-                return result.kind === 'pack_asset'
-                    ? { mediaType: result.mediaType, dataUrl: `data:${result.mediaType};base64,${result.contentBase64}` }
-                    : null;
+            async resolvePackAsset(expression, includePackAction) {
+                const result = await resolve(openResource && includePackAction ? { expression, includePackAction: true } : { expression }, { signal });
+                if (result.kind !== 'pack_asset' && result.kind !== 'unavailable') return null;
+                const openPack = openResource && result.canOpenPack ? (control: Element) => {
+                    void openResource({ kind: 'expression_pack', packId: expression.packId, version: expression.version },
+                        { anchor: hostControlAnchor(control), signal }).catch(() => undefined);
+                } : undefined;
+                if (result.kind === 'unavailable') return openPack ? { openPack } : null;
+                return { dataUrl: `data:${result.mediaType};base64,${result.contentBase64}`, openPack };
             },
             async resolveLinkedGif(expression, options) {
                 const result = await resolve({ expression, consent: options.consent }, {

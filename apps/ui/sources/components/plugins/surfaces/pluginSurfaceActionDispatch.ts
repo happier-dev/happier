@@ -4039,6 +4039,8 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
     const localHostHandlers = createPluginSurfaceLocalHostHandlers({
         surfaceContext: input.surfaceContext,
         ...(input.actionAccountLifetime ? { deviceScope: input.actionAccountLifetime.scope } : {}),
+        accountLifetime: input.accountLifetime,
+        mountSignal: input.resourceLifetimeSignal,
         ...(input.isCurrent ? { isCurrent: input.isCurrent } : {}),
         executeAction,
         resourceContext: { navigation: input.resourceNavigation },

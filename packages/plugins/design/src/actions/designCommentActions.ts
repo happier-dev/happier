@@ -48,7 +48,10 @@ export function projectDesignCommentParts(parts: readonly DiscussionMessagePartV
         if (part.t === 'attachment') return [{ text: part.attachment.name }];
         if (part.t === 'mention') return [{ text: part.participant.kind === 'account' ? '@Collaborator' : '@Happier Agent' }];
         const expression = readDiscussionMessageExpressionV1(part);
-        if (expression) return [{ text: formatExpressionFallbackV1(expression), expression }];
+        if (expression) {
+            const expressionItemType = part.t === 'expression' ? part.attachment.presentation.expressionItemType : undefined;
+            return [{ text: formatExpressionFallbackV1(expression), expression, ...(expressionItemType ? { expressionItemType } : {}) }];
+        }
         return part.t === 'reference' ? [{ text: part.reference.label ?? part.reference.token }] : [];
     });
 }

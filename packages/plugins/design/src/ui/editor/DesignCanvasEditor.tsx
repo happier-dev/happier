@@ -16,6 +16,7 @@ import type { CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
  * opens that frame, Back returns to the previous one, and Stop or Escape hands back Select.
  */
 import type { PluginUiOpenResourceAnchorV1 } from '@happier-dev/plugin-sdk/protocol';
+import { hostControlAnchor } from '../hostControlAnchor.js';
 import {
   useCallback,
   useContext,
@@ -374,14 +375,6 @@ export type DesignShareChoice = Readonly<{
   /** `anchor`: the band's Share control, so the host's Share sheet hangs from it on wide layouts. */
   onSelect: (anchor?: PluginUiOpenResourceAnchorV1) => void;
 }>;
-
-/** Where a Share control sits in this frame, for the host to hang its sheet from. */
-function shareAnchorOf(control: Element | null | undefined): PluginUiOpenResourceAnchorV1 | undefined {
-  const view = control?.ownerDocument.defaultView;
-  if (!control || !view) return undefined;
-  const { x, y, width, height } = control.getBoundingClientRect();
-  return { rect: { x, y, width, height }, viewport: { width: view.innerWidth, height: view.innerHeight } };
-}
 
 /** What the canvas offers the editor's commands (keyboard zoom, the level bar's Fit, a Text press's inline edit). */
 type CanvasCommands = {
@@ -2087,7 +2080,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
               {(close) => <DesignShareChoices choices={share} onChosen={close} />}
             </DesignMenu>
           ) : shareNow ? (
-            <button type="button" className="dce-btn ghost" title={say('plugins.design.ui.share', 'Share')} onClick={(event) => shareNow(shareAnchorOf(event.currentTarget))}>
+            <button type="button" className="dce-btn ghost" title={say('plugins.design.ui.share', 'Share')} onClick={(event) => shareNow(hostControlAnchor(event.currentTarget))}>
               <DesignIcon name="share" />
               {say('plugins.design.ui.share', 'Share')}
             </button>
@@ -2534,7 +2527,7 @@ function DesignShareChoices({ choices, onChosen }: { choices: readonly DesignSha
           role="menuitem"
           onClick={(event) => {
             // In the band's Share menu the sheet hangs from the menu's trigger; the phone sheet has none.
-            const anchor = shareAnchorOf(event.currentTarget.closest('.dce-crumbw')?.querySelector(':scope > button'));
+            const anchor = hostControlAnchor(event.currentTarget.closest('.dce-crumbw')?.querySelector(':scope > button'));
             onChosen();
             choice.onSelect(anchor);
           }}

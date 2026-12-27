@@ -1,7 +1,7 @@
 import { router } from 'expo-router';
 import { PluginUiDeviceStateRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { createPluginDeviceState } from './pluginDeviceState';
 import {
@@ -21,6 +21,7 @@ import { requestOpenResource, type OpenResourceContext } from '@/utils/url/openR
 import { homeShareLinkPath } from '@/components/artifacts/homeShareLinkPath';
 import { artifactResourceRoute } from '@/utils/url/resourceRoute';
 import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
+import { resolvePublicPackAssetStoreReference } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
 import { entityHostedRectToWindow } from '@/components/ui/treeDragDrop/geometry/entityDragCoordinateSpace';
 import { t } from '@/text';
 import {
@@ -39,6 +40,8 @@ import {
 type LocalHostHandlerInput = Readonly<{
     surfaceContext: PluginUiSurfaceContextV1;
     deviceScope?: ServerAccountScope;
+    accountLifetime?: ServerAccountScopeLifetime;
+    mountSignal?: AbortSignal;
     /** The bound controller remains the only mount-currentness owner. */
     isCurrent?: () => boolean;
     /** Reuse this mount's Action admission and plugin caller, never host UI authority. */
@@ -47,10 +50,9 @@ type LocalHostHandlerInput = Readonly<{
 }>;
 
 /**
- * The guest's opening control in window coordinates, through the frame its host measured for this request; a Share
- * sheet hangs from it. No anchor, or a host without a measured frame (a native mount), keeps the centred card.
+ * Map the hosted opening control through its measured frame. With no anchor or frame, the presenter uses its default.
  */
-async function readShareSheetAnchor(
+async function readHostedResourceAnchor(
     anchor: PluginUiOpenResourceAnchorV1 | undefined,
     options: PluginSurfaceHostApiRequestOptions | undefined,
 ): Promise<ShareSheetAnchor | undefined> {
@@ -112,7 +114,19 @@ export function createPluginSurfaceLocalHostHandlers(
             const refusal = preflight(input, options, 'plugin_surface_resource_open_cancelled');
             if (refusal) return refusal;
             const { resource } = parsed;
-            const anchor = await readShareSheetAnchor(parsed.anchor, options);
+            const anchor = await readHostedResourceAnchor(parsed.anchor, options);
+            if (resource.kind === 'expression_pack') {
+                const { accountLifetime, mountSignal } = input;
+                if (!accountLifetime?.isCurrent()) return unavailable('plugin_surface_resource_open_unavailable');
+                if (!options?.activeHostedWebUi) return createPluginSurfaceHostApiError('inactive_surface');
+                const listing = resolvePublicPackAssetStoreReference(resource);
+                if (!listing) return unavailable('plugin_surface_resource_open_unavailable');
+                const { showHostedPackListingCallout } = await import('@/components/expressions/PackListingCallout');
+                const retired = preflight(input, options, 'plugin_surface_resource_open_cancelled');
+                if (retired) return retired;
+                await showHostedPackListingCallout({ listing, accountLifetime, mountSignal, anchor, signal: options.signal });
+                return preflight(input, options, 'plugin_surface_resource_open_cancelled') ?? null;
+            }
             if (resource.kind === 'artifact_shared_folder') {
                 const scope = input.deviceScope;
                 if (!scope) return unavailable('plugin_surface_resource_open_unavailable');

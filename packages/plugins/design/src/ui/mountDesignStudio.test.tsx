@@ -314,7 +314,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
         } : {}),
         ...(scenario.resolveExpression ? {
           resolveExpression: scenario.resolveExpression,
-          version: () => ({ apiVersion: '1.6.0', wireVersion: 1, methods: ['resolveExpression', 'watchContext'] }),
+          version: () => ({ apiVersion: '1.6.0', wireVersion: 1, methods: ['resolveExpression', 'watchContext', 'openResource'] }),
           watchResource: async () => ({ dispose() {} }),
         } : {}),
         ...(scenario.browseMedia ? {
@@ -616,6 +616,53 @@ it('selects an installed shortcode in a cold Studio comment, sends it and reopen
   const reopened = await open();
   await vi.waitFor(() => expect(reopened.root.querySelectorAll('.dce-thread .msg')).toHaveLength(2));
   expect(reopened.root.querySelector('.dce-thread .msg:last-child')?.textContent).toContain(':shipit:');
+});
+
+it('opens a posted sticker pack from the same saved comment after reopening Studio', async () => {
+  const expression = { kind: 'pack_asset', packId: 'published-icons', assetId: 'shipit', version: '2', label: 'Ship it' } as const;
+  const privateSticker = { ...expression, packId: '7d858a53-4679-41b5-ade6-58ca8e9ae465', label: 'Private sticker' };
+  const emoji = { ...expression, label: 'Custom emoji', expressionItemType: 'emoji' } as const;
+  const { comments, messagePage } = anchoredStudioComment(buildDesignCommentParts({ text: '', expressions: [expression, privateSticker, emoji] }));
+  const resolveExpression = vi.fn<NonNullable<PluginUiHostApi['resolveExpression']>>(async ({ expression: ref, includePackAction }) =>
+    ref.kind === 'pack_asset' && ref.label === expression.label && includePackAction ? { kind: 'unavailable', canOpenPack: true }
+      : { kind: 'pack_asset', mediaType: 'image/gif', contentBase64: 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' });
+  const scenario = { subPath: 'work/scratch', comments, resolveExpression,
+    workAction: async (id: string) => {
+      if (id === 'discussion.read') return messagePage;
+      throw new Error(id);
+    },
+  };
+  const open = async (viewer: StudioScenario) => {
+    const studio = await mountStudio(viewer);
+    await act(async () => studio.root.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+    return studio;
+  };
+  for (const visit of ['first', 'reopened'] as const) {
+    const studio = await open(scenario);
+    const thread = studio.root.querySelector<HTMLElement>('.dce-thread')!;
+    const sticker = await vi.waitFor(() => button(thread, ':Ship it:'));
+    expect(sticker.type).toBe('button');
+    sticker.focus();
+    expect(document.activeElement).toBe(sticker);
+    await vi.waitFor(() => {
+      expect(thread.querySelector('img[alt=":Private sticker:"]')?.closest('button')).toBeNull();
+      expect(thread.querySelector('img[alt=":Custom emoji:"]')?.closest('button')).toBeNull();
+    });
+    const rect = new DOMRect(30, 40, 50, 60);
+    vi.spyOn(sticker, 'getBoundingClientRect').mockReturnValue(rect);
+    await act(async () => sticker.click());
+    expect(studio.openResource, visit).toHaveBeenCalledExactlyOnceWith(
+      { kind: 'expression_pack', packId: 'published-icons', version: '2' },
+      { anchor: { rect: { x: 30, y: 40, width: 50, height: 60 },
+        viewport: { width: window.innerWidth, height: window.innerHeight } }, signal: expect.any(AbortSignal) },
+    );
+    await studio.unmount();
+  }
+  const guest = await open({ ...scenario, resolveExpression: undefined });
+  const guestThread = guest.root.querySelector('.dce-thread');
+  expect(guestThread?.textContent).toContain(':Ship it:');
+  expect(guestThread?.querySelector('button[aria-label=":Ship it:"]')).toBeNull();
+  expect(guest.openResource).not.toHaveBeenCalled();
 });
 
 it('withdraws a posted GIF in the same Studio thread on a pushed Host availability change', async () => {
