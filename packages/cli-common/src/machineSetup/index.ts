@@ -168,6 +168,14 @@ export function isMachineSetupPackageManagerUnavailableV1(step: MachineRecipeSte
         && fact.reason === 'required_fact_unavailable' && fact.facts.requiredFact === 'packageManager'
         && fact.facts.manager === step.manager;
 }
+/** A matching jail file can use its reviewed restart handler before the live probe is verified. */
+function canStartBeforeFail2banProbe(plan: Pick<MachineSetupEffectPlanV1, 'steps' | 'nativeFacts'>,
+    step: MachineRecipeStepV1 | undefined, fact: MachineSetupStepObservationV1): boolean {
+    if (step?.kind !== 'file' || step.probe?.kind !== 'fail2ban' || step.onChange?.action !== 'restart'
+        || fact.status !== 'unavailable' || fact.facts.requiredFact !== 'fail2banLiveJail') return false;
+    return plan.steps.some((service, index) => service.id === step.onChange?.serviceStepId && service.kind === 'serviceUnit'
+        && service.running && plan.nativeFacts[index]?.status === 'drifted' && plan.nativeFacts[index]?.facts.activeState === 'inactive');
+}
 /** Ordered source/package effects can establish later package/tool availability.
  * Missing tools stay unavailable until re-observed after the earlier install. */
 function stepsAwaitingEarlierEffects(plan: Pick<MachineSetupEffectPlanV1, 'steps' | 'nativeFacts'>): ReadonlySet<string> {
@@ -201,7 +209,8 @@ export function findMachineSetupBlockingObservationV1(plan: Pick<MachineSetupEff
     'steps' | 'nativeFacts' | 'checks' | 'checkFacts' | 'selectedCheckIds'>): MachineSetupStepObservationV1 | undefined {
     const selected = plan.selectedCheckIds === undefined ? undefined : new Set(plan.selectedCheckIds);
     const awaiting = stepsAwaitingEarlierEffects(plan);
-    return plan.nativeFacts.find(fact => (fact.status === 'unsupported' || fact.status === 'unavailable') && !awaiting.has(fact.stepId))
+    return plan.nativeFacts.find((fact, index) => (fact.status === 'unsupported' || fact.status === 'unavailable')
+        && !awaiting.has(fact.stepId) && !canStartBeforeFail2banProbe(plan, plan.steps[index], fact))
         ?? plan.checkFacts?.find((fact, index) => {
             if (fact.status !== 'unsupported' && fact.status !== 'unavailable') return false;
             const check = plan.checks?.[index];
@@ -486,7 +495,8 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
                     if (isUnconfirmedNativeProcessStop(error)) throw error;
                     return result('outcome_unknown', step.id, input.signal?.aborted ? 'cancelled' : 'required_fact_unavailable');
                 }
-                if (observed.status === 'unsupported' || observed.status === 'unavailable') {
+                const startBeforeProbe = canStartBeforeFail2banProbe({ steps: plan.steps, nativeFacts }, step, observed);
+                if (observed.status === 'unsupported' || observed.status === 'unavailable' && !startBeforeProbe) {
                     const failure = readMachineSetupObservationFailureV1(observed);
                     return result(observed.status, step.id, observed.reason, failure?.requiredFact, failure);
                 }
@@ -505,8 +515,8 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
                         if (handler && (service?.kind !== 'serviceUnit' || !input.backend.onChange)) {
                             throw new MachineSetupEffectError('required_fact_unavailable');
                         }
-                        const applied = accountStep === step ? await input.backend.apply(accountStep, observed)
-                            : await input.backend.apply(accountStep);
+                        const applied = startBeforeProbe ? undefined
+                            : accountStep === step ? await input.backend.apply(accountStep, observed) : await input.backend.apply(accountStep);
                         createdUser = applied?.createdUser === true;
                         completedStepIds.push(step.id);
                         if (handler && service?.kind === 'serviceUnit') await input.backend.onChange!(service, handler.action);

@@ -137,7 +137,8 @@ async function observeFail2ban(stepId: string, probe: Extract<SecurityProbe, { k
                 return observation(stepId, 'drifted');
             }
             const failure = commandFailure(stepId, 'fail2ban-client', result);
-            if (failure) return failure;
+            if (failure) return failure.status === 'unavailable'
+                ? { ...failure, facts: { requiredFact: 'fail2banLiveJail' } } : failure;
             if (!/^\d+$/.test(result.stdout.trim())) return unavailable(stepId);
             if (Number(result.stdout.trim()) !== expected) return observation(stepId, 'drifted');
         }
