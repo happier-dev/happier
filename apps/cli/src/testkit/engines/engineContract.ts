@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { compareTranscriptMessagesOldestFirst, type Message } from '@happier-dev/session-core/messages';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
@@ -491,10 +491,18 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
   'Kilo, background Run: shows the drafted plan (conversation recorded': '5',
 };
 
-/** The processes that were started for this conversation's folder: the Agent and what holds it. */
-const readProcesses = (folder: string) => process.platform === 'win32'
-  // Windows refuses to remove a folder a process still works in, so the end of each scenario checks it there.
-  ? [] : execFileSync('ps', ['-Aww', '-o', 'args='], { encoding: 'utf8', maxBuffer: 1 << 28 }).split('\n').filter(line => line.includes(folder));
+const checkedFolders: { folder: string; scenario: string }[] = [];
+
+/** One search of all processes for all the cases of this test file; repeated only while one of them is still ending. */
+const readProcesses = () => execFileSync('ps', ['-Aww', '-o', 'args='], { encoding: 'utf8', maxBuffer: 1 << 28 });
+afterAll(async () => {
+  // On Windows the per-case folder check covers folders still held open.
+  if (process.platform === 'win32' || checkedFolders.length === 0) return;
+  await waitFor(() => {
+    const processes = readProcesses();
+    expect(checkedFolders.filter(({ folder }) => processes.includes(folder)), 'processes left behind after the end').toEqual([]);
+  });
+});
 
 /** Names the process that made a private folder; it lies beside the folder. */
 const MARKER = '.owner.json';
@@ -555,12 +563,13 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       const fault = Object.entries(OPEN_FAULTS).find(([scenarioStart]) => `${agent}, ${surface}: ${name}`.startsWith(scenarioStart.replace('*', agent)))?.[1];
       return (fault ? it.fails : it)(fault ? `${name} [open fault ${fault}]` : name,
         context => fixture(async engine => {
+          checkedFolders.push({ folder: engine.cwd, scenario: `${agent}, ${surface}: ${context.task.name}` });
           const folders = readTemporaryFolders();
           readStage = () => ({ running: engine.vendor.running, messages: engine.vendor.prompts.length, stops: engine.vendor.stops,
             folders: readTemporaryFolders().filter(name => !folders.includes(name)) });
           await act(engine, why => context.skip(`doesn't apply: ${why}`));
-          await waitFor(() => expect({ running: engine.vendor.running, processes: readProcesses(engine.cwd), folders: readTemporaryFolders() },
-            'left behind after the end').toEqual({ running: 0, processes: [], folders }));
+          await waitFor(() => expect({ running: engine.vendor.running, folders: readTemporaryFolders() },
+            'left behind after the end').toEqual({ running: 0, folders }));
         }));
     };
     /** Starts the conversation with one message and waits until the vendor runs it. */
