@@ -4,7 +4,7 @@ import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machine
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { readManagedLaunchName } from '@/components/approvals/approvalReferenceReading';
-import type { ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
+import { isManagedMachineAsleep, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
 import { presentManagedCreationRun } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
 import { isManagedMachineResourceAbsent } from '@/components/settings/machines/managed/managedMachineResource';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
@@ -32,10 +32,14 @@ function readComputerStartProgress(machine: ManagedMachineReadSnapshotV1): Manag
         : { kind: 'ready', managedId, machineId };
 }
 
-/** The step a computer that a Run waits for is at ("Starting Always on · Install Happier"); being made is what starting says already. Null once it is no longer on its way. */
+/** The current wait for a Run's cloud computer, including a Start interrupted by Suspend. */
 export function describeComputerStart(machine: ManagedMachineReadSnapshotV1): string | null {
     const progress = readComputerStartProgress(machine);
-    const start = progress && presentManagedCreationRun(readManagedLaunchName(machine) ?? t('common.machine'), progress);
+    if (!progress) return null;
+    const name = readManagedLaunchName(machine) ?? t('common.machine');
+    if (machine.desired === 'stop') return t('workflows.run.waitsForMachineOnline', { machine: name });
+    if (isManagedMachineAsleep(machine)) return t('managedWake.starting', { machine: name });
+    const start = presentManagedCreationRun(name, progress);
     return start ? joinHappierFacts(start.title, start.steps.find(step => step.state === 'running' && step.id !== 'create')?.label) : null;
 }
 

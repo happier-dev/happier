@@ -80,7 +80,18 @@ it('follows the computer made for a waiting Run through each step as the Home pu
         expect(noRoom.getCurrent()).toBe(t('workflows.run.waitsForPresetRoom'));
         expect(ended.getCurrent()).toBeNull();
         for (const hook of [full, noRoom, ended]) await hook.unmount();
-        await push(row({ creationState: 'canceled', allocation: 'confirmed-absent' }));
+        await push(row({ allocation: 'bound', resource, desired: 'stop', intentRevision: 2,
+            observation: { observedAt: 2, availability: 'present', power: 'suspended' } }));
+        await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(t('workflows.run.waitsForMachineOnline', { machine: 'Always on' })));
+        await push(row({ allocation: 'bound', resource, intentRevision: 3 }));
+        await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(joinHappierFacts(starting, t('managedMachines.creation.install'))));
+        const asleep = { observedAt: 4, availability: 'present', power: 'suspended' } as const;
+        const enrolled = { allocation: 'bound', resource, enrolledMachineId: 'guest', preset, observation: asleep } as const;
+        await push(row({ ...enrolled, desired: 'stop', intentRevision: 4 }));
+        await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(t('workflows.run.waitsForMachineOnline', { machine: 'Always on' })));
+        await push(row({ ...enrolled, intentRevision: 5 }));
+        await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(t('managedWake.starting', { machine: 'Always on' })));
+        await push(row({ creationState: 'canceled', allocation: 'confirmed-absent', intentRevision: 6 }));
         await waitForHomeGovernance(() => expect(shown.getCurrent()).toBeNull());
         expect(other.getCurrent()).toBeNull();
         expect(running.getCurrent()).toBeNull();

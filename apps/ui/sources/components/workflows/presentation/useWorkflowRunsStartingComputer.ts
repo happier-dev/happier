@@ -2,9 +2,7 @@ import * as React from 'react';
 import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { useShallow } from 'zustand/react/shallow';
 
-import { readManagedLaunchName } from '@/components/approvals/approvalReferenceReading';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
-import { isManagedMachineAsleep } from '@/components/settings/machines/managed/managedMachineCreation';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { isArtifactInventoryLoaded } from '@/sync/domains/artifacts/artifactInventory';
@@ -125,8 +123,8 @@ export function useWorkflowRunsStartingComputer(serverId: string | null | undefi
                 ...(run.errorCode === 'approval_required' ? { state: 'asks', mark: describeWorkflowRunState('waiting_for_review'),
                     line: t('workflows.destination.now.newComputerAsks'), detail: t('workflows.destination.now.newComputerAsksWhere') }
                     : run.errorCode ? { state: 'failed', mark: describeWorkflowRunState('failed'), line: describeFailure(run.errorCode, 'start') }
-                    : { state: 'queued', mark: describeWorkflowRunState('claimed'), line: (isManagedMachineAsleep(machine) ? t('managedWake.starting', { machine: readManagedLaunchName(machine) ?? t('common.machine') }) : null)
-                        ?? describeComputerStart(machine) ?? describeWorkflowRunState('queued').label }),
+                    : { state: 'queued', mark: describeWorkflowRunState('claimed'),
+                        line: describeComputerStart(machine) ?? describeWorkflowRunState('queued').label }),
                 route: run.errorCode === 'approval_required' ? '/inbox?view=needs_you' : `/settings/machines/managed/${encodeURIComponent(machine.id)}?serverId=${encodeURIComponent(serverId!)}`,
                 ...(run.errorCode ? {} : { cancel: () => fireAndForget(cancel(machine, run.runId), { tag: 'workflowRunComputer.cancel' }) }),
                 cancelling: cancelling === machine.id,
