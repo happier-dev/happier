@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -182,6 +183,26 @@ describe('AppRailMachines', () => {
             expect(machinesRailSeenState.read(railScopeKey())!.guardSeenAt).toBeGreaterThan(at);
             expect(screen.findByTestId('app-rail-machines-badge')).toBeNull();
         } finally { storage.setState(previous); }
+    });
+
+    it('clears the Guard notice on press where no hover preview can show it', async () => {
+        const previous = storage.getState();
+        const platform = Platform.OS;
+        const guard = machine('guard-machine', { daemonState: { resources: { ...published('calm', []),
+            lastAutomaticAction: { kind: 'stopped_session', at: Date.now() - 1000, entryId: 'idle-session', undoable: true, facts: { rule: 'idle_sessions' } },
+        } } });
+        try {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+            await setHomeMachines([guard]);
+            const { AppRailMachines } = await import('./AppRailMachines');
+            const screen = await renderScreen(<AppRailMachines destination={destination} />);
+            expect(screen.findByTestId('app-rail-machines-badge')).not.toBeNull();
+            await screen.pressByTestIdAsync('app-rail-machines');
+            expect(screen.findByTestId('app-rail-machines-badge')).toBeNull();
+        } finally {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+            storage.setState(previous);
+        }
     });
 
     it('forgets a seen look reason on closed recovery so the same reason badges on recurrence', async () => {

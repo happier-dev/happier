@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 
 import { writeMachinesRailSeen } from '@/sync/domains/state/machineAdministrationUiState';
 import { t } from '@/text';
@@ -43,6 +44,8 @@ export const AppRailMachines = React.memo(function AppRailMachines(props: Readon
     // "Since you last looked" compares against the opening before this one, read before this one records itself.
     const seenRef = React.useRef(seen);
     seenRef.current = seen;
+    const levelRef = React.useRef(rail.level);
+    levelRef.current = rail.level;
     const previousFleetRef = React.useRef(rail.fleet);
     React.useEffect(() => {
         const previous = previousFleetRef.current;
@@ -64,7 +67,9 @@ export const AppRailMachines = React.memo(function AppRailMachines(props: Readon
         ...props.destination,
         onOpen: () => {
             const fleet = fleetRef.current;
-            writeMachinesRailSeen(fleet.accountScope, buildMachinesRailSeen(fleet, seenRef.current.guardSeenAt));
+            // Only the web has the hover preview that shows the guard's notice; elsewhere this press is the look.
+            const looksAtGuard = Platform.OS !== 'web' && levelRef.current === 'guard';
+            writeMachinesRailSeen(fleet.accountScope, buildMachinesRailSeen(fleet, looksAtGuard ? Date.now() : seenRef.current.guardSeenAt));
             props.destination.onOpen();
         },
     }), [props.destination]);
