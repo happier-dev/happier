@@ -15,7 +15,7 @@ vi.mock("@sentry/node", () => ({
     flush: sentry.flush,
 }));
 
-const processHandlerEnvKeys = ["NODE_ENV", "HAPPY_EXIT_ON_FATAL", "HAPPIER_SERVER_LOG_LEVEL"] as const;
+const processHandlerEnvKeys = ["NODE_ENV", "HAPPY_EXIT_ON_FATAL", "HAPPIER_SERVER_LOG_LEVEL", "HAPPIER_SERVER_SHUTDOWN_DEADLINE_MS"] as const;
 const processEvents = ["uncaughtException", "unhandledRejection", "warning", "exit", "SIGINT", "SIGTERM"] as const;
 type ProcessEvent = typeof processEvents[number];
 // Snapshot heterogeneous process events through their shared, real EventEmitter boundary.
@@ -126,6 +126,22 @@ describe("registerProcessHandlers", () => {
         }
         expect(order).toEqual(["hook:start", "hook:done", "exit"]);
         expect(exitSpy).toHaveBeenCalledWith(1);
+    });
+
+    it("still reports a failure when the clean-up after a fatal error exceeds the deadline", async () => {
+        applyEnvValues({ NODE_ENV: "production", HAPPY_EXIT_ON_FATAL: "1", HAPPIER_SERVER_SHUTDOWN_DEADLINE_MS: "25" });
+        const exited = Promise.withResolvers<unknown>();
+        vi.spyOn(process, "exit").mockImplementation((code) => {
+            exited.resolve(code);
+            return undefined as never;
+        });
+        const { onShutdown } = await loadRegisteredHandlers();
+        onShutdown("hung", () => new Promise<void>(() => {}));
+
+        invokeFatal("uncaughtException", new Error("fatal"));
+
+        // A supervisor starts a Home again only when it ended with a failure.
+        await expect(exited.promise).resolves.toBe(1);
     });
 
     it("runs real cleanup for an unhandled rejection without hard-exiting in test mode", async () => {

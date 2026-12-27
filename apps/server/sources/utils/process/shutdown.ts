@@ -123,7 +123,8 @@ async function runShutdownHandlers(trigger: string): Promise<void> {
             { module: "shutdown", level: "error", deadlineMs, trigger },
             "Shutdown deadline exceeded; forcing process exit",
         );
-        process.exit(0);
+        // A fatal error has recorded its status; only an ordinary shutdown ends with 0.
+        process.exit(process.exitCode ?? 0);
     }, deadlineMs);
     deadlineTimer.unref?.();
 
