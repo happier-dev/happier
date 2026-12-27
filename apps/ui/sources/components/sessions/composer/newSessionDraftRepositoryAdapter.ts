@@ -154,7 +154,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         ? localState.targetServerId
         : null;
     const automationDraft = authoring.automation
-        ? readSyncedSessionAutomationDraft(authoring.automation, localState?.entryIntent === 'composer')
+        ? readSyncedSessionAutomationDraft(authoring.automation, localState?.entryIntent === 'composer', localState?.pendingAutomationId)
         : undefined;
     const draft: NewSessionDraft = {
         ...(localState?.intro === undefined ? {} : { intro: localState.intro }),

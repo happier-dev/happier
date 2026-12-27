@@ -141,7 +141,6 @@ export function useNewSessionAutomationCreation(params: Readonly<{
     const replaceTriggers = React.useCallback((triggers: readonly NewSessionAutomationTriggerDraft[]) => {
         setDraft((current) => triggers.length === 0 ? DEFAULT_NEW_SESSION_AUTOMATION_DRAFT : {
             ...current, triggers, enabled: true, creationMode: 'composer',
-            // The saved draft keeps the rows, so the definition's identity comes from the first one (`readSyncedSessionAutomationDraft`).
             pendingAutomationId: current.pendingAutomationId ?? triggers[0]?.clientId ?? null,
         });
     }, [setDraft]);

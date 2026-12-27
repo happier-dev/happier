@@ -1514,6 +1514,9 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             expect(composer().promptStore?.getPrompt()).toBe(savedPrompt);
             expect(composer().automationSubmit).toBeUndefined();
 
+            const monday = { ...thursday, clientId: 'monday-1417' };
+            await act(async () => { controls().replaceTriggers([monday, thursday]); });
+            await settleAutosave();
             await act(async () => { controls().replaceTriggers([thursday]); });
             expect(composer().automationSubmit).toBeDefined();
             await settleAutosave();
@@ -1523,7 +1526,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             expect(composer().promptStore?.getPrompt()).toBe(savedPrompt);
             expect(controls().triggers).toEqual([thursday]);
             expect(composer().automationSubmit).toBeDefined();
-            expect(adapter.readNewSessionDraftFromRepository({ scope, draftId })?.automationDraft?.pendingAutomationId).toBe(thursday.clientId);
+            expect(adapter.readNewSessionDraftFromRepository({ scope, draftId })?.automationDraft?.pendingAutomationId).toBe(monday.clientId);
 
             await settleAutosave();
             await act(async () => { controls().replaceTriggers([]); });

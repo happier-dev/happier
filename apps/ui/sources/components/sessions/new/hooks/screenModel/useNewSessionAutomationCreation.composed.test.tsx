@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 
 import { buildNewSessionAuthoringDraftFromTempData } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
+import { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { renderHook } from '@/dev/testkit';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -25,7 +26,8 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-const { getWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+const { getWorkflowDefinition, updateWorkflowDefinition, listWorkflowDefinitions } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
 const { createNewSessionPromptStore } = await import('./newSessionPromptStore');
 const { useNewSessionAutomationCreation } = await import('./useNewSessionAutomationCreation');
 const { useNewSessionComposerDocument } = await import('./useNewSessionComposerDocument');
@@ -61,7 +63,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { await home.reset(); storage.setState(previous); publishAppliedActiveServerSnapshot(applied, available); });
 
-async function renderComposer(prompt: string, placementUnavailableReason?: string) {
+async function renderComposer(prompt: string, placementUnavailableReason?: string, initialDraft = automation) {
     const promptStore = createNewSessionPromptStore(prompt);
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     expect(accountLifetime).not.toBeNull();
@@ -75,11 +77,12 @@ async function renderComposer(prompt: string, placementUnavailableReason?: strin
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
     });
     const hook = await renderHook(() => {
-        const [draft, setDraft] = React.useState(automation);
+        const [draft, setDraft] = React.useState(initialDraft);
         const composerDocument = useNewSessionComposerDocument({ promptStore, persistedAttachments: attachments,
             composerAttachmentEntriesById: attachmentEntries, scopeKey: 'schedule-owner', canSubmitRef, isSubmitting: false });
-        return useNewSessionAutomationCreation({ availability: 'available', draft, setDraft, accountLifetime,
+        const creation = useNewSessionAutomationCreation({ availability: 'available', draft, setDraft, accountLifetime,
             buildAuthoringDraft, placementUnavailableReason, readComposer: composerDocument.readCurrentDocumentSnapshot, composerDocument, router });
+        return { ...creation, draft };
     });
     return { hook, router, write: async (text: string) => { await act(async () => { promptStore.setPrompt(text); }); await hook.rerender(); },
         create: async () => { await act(async () => { await hook.getCurrent().automationSubmit?.submit(); }); } };
@@ -135,6 +138,38 @@ describe('Create automation from the New Session composer', () => {
         expect(await savedPrompt()).toContain('Check everything');
         expect([...automations.rows.values()]).toMatchObject([{ workflowDefinitionId: definitionId, enabled: true }]);
         await hook.unmount();
+    });
+
+    it('reopens the same saved Workflow after removing its first schedule', async () => {
+        await prepareSessionDraftPersistenceStorage();
+        const secondSchedule = { clientId: '33333333-3333-4333-8333-333333333333', definition: { kind: 'schedule' as const, enabled: true,
+            schedule: { kind: 'cron' as const, scheduleExpr: '0 11 * * 2', everyMs: null, timezone: 'UTC' } } };
+        const startingDraft = { ...automation, triggers: [...automation.triggers, secondSchedule] };
+        const first = await renderComposer('Check the inbox', undefined, startingDraft);
+        refuseSchedule();
+        await first.create();
+        expect(first.hook.getCurrent().status).toMatchObject({ kind: 'failed' });
+        const scope = captureActiveServerAccountScopeLifetime()!.scope;
+        const address = { scope, draftId: 'schedule-composer-reopen' };
+        await act(async () => { first.hook.getCurrent().controls.replaceTriggers?.([secondSchedule]); });
+        writeNewSessionDraftToRepository({ ...address, draft: {
+            input: 'Check the inbox', selectedMachineId: 'machine-1', selectedPath: '/workspace', selectedProfileId: null,
+            selectedSecretId: null, agentType: 'claude', permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
+            automationDraft: first.hook.getCurrent().draft,
+        } });
+        await first.hook.unmount();
+
+        automations.respondWith(undefined);
+        const saved = readNewSessionDraftFromRepository(address);
+        if (!saved?.automationDraft) throw new Error('Expected the saved schedules');
+        const resumed = await renderComposer(saved.input, undefined, saved.automationDraft);
+        try {
+            await resumed.create();
+            expect(resumed.hook.getCurrent().status).toMatchObject({ kind: 'created' });
+            expect((await listWorkflowDefinitions({ definitionIds: [definitionId, secondSchedule.clientId] })).definitions).toHaveLength(1);
+            expect([...automations.rows.values()]).toMatchObject([{ workflowDefinitionId: definitionId,
+                triggers: [{ id: secondSchedule.clientId }] }]);
+        } finally { await resumed.hook.unmount(); }
     });
 
     it('leaves the saved Workflow alone when somebody edited it in between', async () => {
