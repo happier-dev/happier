@@ -1410,7 +1410,7 @@ describe('PluginAgentSettingsScreen', () => {
         await flushHookEffects({ cycles: 3, turns: 2 });
         expect(findAgentHeader(screen)?.props.title).toBe('Acme Review Provider');
 
-        machineContributionRegistryProjectionDescribeMock.mockRejectedValueOnce(new Error('projection unavailable'));
+        machineContributionRegistryProjectionDescribeMock.mockResolvedValueOnce({ supported: false, reason: 'transport-error' });
         const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
         await act(async () => {
             publishMachineContributionRegistryProjectionInvalidation({ machineId: 'm1', serverId: 'server1' }, 'refresh');
