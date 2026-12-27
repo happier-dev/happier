@@ -117,11 +117,12 @@ describe('erasing the Personal Home disconnects this computer from it first (R15
         expect(answer).toEqual({ confirmed: true });
     });
 
-    it('stops the erase before any data is destroyed when the service could not be uninstalled', async () => {
+    it.each([false, true])('asks before erasing when the service could not be uninstalled (go ahead: %s)', async (goAhead) => {
+        modalSpies.confirm.mockResolvedValueOnce(goAhead);
         const { answer, disconnects } = await eraseAndConfirm(createHarness({ ok: false, code: 'service_uninstall_failed' }));
         expect(disconnects).toHaveLength(1);
-        expect(modalSpies.alert).toHaveBeenCalledTimes(1);
-        expect(answer).toEqual({ confirmed: false });
+        expect(modalSpies.confirm).toHaveBeenCalledTimes(1);
+        expect(answer).toEqual({ confirmed: goAhead });
     });
 
     it('asks before erasing anyway when this computer\'s services could not be read', async () => {

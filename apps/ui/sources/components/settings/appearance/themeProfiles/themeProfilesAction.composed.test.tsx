@@ -27,7 +27,7 @@ import { getThemePresetSourceReferenceId } from './themeProfilePresetOptions';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { Modal } from '@/modal';
 import type { createThemePluginShareForm } from './themePluginShareForm';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ActionInputFormModal, type ActionInputFormModalProps } from '@/components/plugins/actions/ActionInputFormModal';
 import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
 import { useThemePluginShare } from './useThemePluginShare';
@@ -212,11 +212,14 @@ describe('theme profile library Action ingress', () => {
     });
 
     it('resolves Share Machine choices in the captured Home without treating its local form fields as Action fields', async () => {
-        const machine = createPlainMachineRowFixture({ id: 'theme-author', accountId: 'account-a' });
+        const machine = createPlainMachineRowFixture({ id: 'theme-author', accountId: 'account-a',
+            machine: createMachineFixture({ id: 'theme-author', activeAt: Date.now(), presenceProtocolVersion: 1 }) });
         const account = await createSecretSettingsTestHarness({
             settings: settingsParse({}),
-            handleRequest: async path => path === '/v1/machines' || path === '/v1/machines?includeRevoked=true'
-                ? Response.json([machine]) : null,
+            handleRequest: async (path, init) => path === '/v1/machines' || path === '/v1/machines?includeRevoked=true'
+                ? Response.json([machine])
+                : path === '/v1/machines/read-batch' && init?.method === 'POST'
+                    ? createMachineReadBatchResponseFixture(init.body, id => id === machine.id ? machine : null) : null,
         });
         let share: ReturnType<typeof useThemePluginShare> | undefined;
         function ShareLauncher() {
@@ -340,9 +343,9 @@ describe('theme profile library Action ingress', () => {
                 return ArtifactReadHeadersBatchInputV1Schema.safeParse(body).success ? [] : [{ path, body }];
             })).toEqual([]);
             // The real visual grid reveals an unselected theme's operations on hover.
-            const frame = screen.tree.findAll(node => typeof node.props.onHoverIn === 'function' && node.props.accessible === false
+            const frame = screen.tree.findAll(node => typeof node.props.onMouseEnter === 'function'
                 && node.findAll(child => child.props.testID === `settings-theme-light:${key}`).length > 0)[0]!;
-            await act(async () => { frame.props.onHoverIn(); });
+            await act(async () => { frame.props.onMouseEnter(); });
             const share = screen.findAllByProps({ testID: `settings-theme-tile-menu-${key}` })
                 .flatMap(node => (node.props.actions ?? []) as readonly { id: string; onSelect: () => void }[])
                 .find(action => action.id === 'share-plugin');
