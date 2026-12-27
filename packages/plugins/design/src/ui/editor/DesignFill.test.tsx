@@ -452,6 +452,13 @@ describe('Design Fill', () => {
     work.assets = [];
     work.parameters = (work.parameters ?? []).filter(parameter => parameter.kind === 'text');
     const frameId = 'og';
+    if (flow === 'Bulk') {
+      delete work.frames.og!.viewportId;
+      work.frames = { og: work.frames.og! };
+      delete work.nodes.portrait;
+      delete work.nodes.story;
+      work.nodes.kit!.children = ['og'];
+    }
     const logo = Object.entries(work.frames[frameId]!.layerTree.nodes)
       .find(([, node]) => node.kind === 'element' && node.attributes['data-name'] === 'Logo')!;
     const snapshots = new Map([[revision.bodyVersion, work]]);
@@ -535,6 +542,9 @@ describe('Design Fill', () => {
       await kit.press('Paste rows');
       await kit.type(kit.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!, 'headline\nSaved\nRetry');
       await kit.press('Use rows');
+      await kit.press('Format: Open Graph');
+      await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+        .find(button => button.textContent?.includes('Story / Reel'))!.click());
       await kit.press('One design per row');
       await kit.press('Create 2 designs');
     } else {
@@ -567,6 +577,9 @@ describe('Design Fill', () => {
     await kit.press('Fill');
     await kit.press('Retry 1 failed row');
     expect([...outputs.keys()]).toEqual(['Saved', 'Retry']);
+    for (const output of outputs.values()) {
+      expect(Object.values(output.frames).map(frame => frame.viewportId)).toEqual([work.viewports[2]!.id]);
+    }
     expect(kit.host.textContent).toContain('2 designs created');
     expect(logoCount(outputs.get('Retry')!)).toBe(logoCount(outputs.get('Saved')!));
     expect(logoCount(snapshots.get(current.bodyVersion)!)).toBe(initialLogoCount + 2);
@@ -577,6 +590,33 @@ describe('Design Fill', () => {
     expect(logoCount(await readSavedWork())).toBe(initialLogoCount + 1);
     await key('z', true);
     expect(logoCount(await readSavedWork())).toBe(initialLogoCount + 2);
+  });
+
+  it('keeps the Project width source on a Fill copy', async () => {
+    const work = createFillTemplate();
+    work.assets = [];
+    delete work.parameters;
+    work.viewports = [];
+    for (const frame of Object.values(work.frames)) delete frame.viewportId;
+    const source = { kind: work.kind, title: 'Launch kit', projectKey: 'launch', projectSourceId: 'launch-widths' };
+    const created: unknown[] = [];
+    const context = {
+      accountScope: { serverId: 'home', accountId: 'designer' },
+      services: { actions: { async execute(id: string, value: unknown) {
+        if (id === 'artifact.get') return { artifact: { artifactId: 'kit', revision, header: source, body: JSON.stringify(work) } };
+        if (id !== 'artifact.create') throw new Error(id);
+        const { header } = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
+        created.push(header);
+        return { artifactId: 'copy', revision };
+      } } },
+    } as unknown as PluginAccountActionContext;
+    const apply = designActions[DESIGN_ACTION_IDS.templateApply].run;
+    const input = { ref: { artifactId: 'kit', serverId: 'home' }, revision, title: 'Copy', rows: [{ values: {} }] };
+    await apply({ ...input, projectKey: 'launch' }, context);
+    await apply({ ...input, projectKey: 'other' }, context);
+    expect(created[0]).toMatchObject({ projectKey: 'launch', projectSourceId: 'launch-widths' });
+    expect(created[1]).toMatchObject({ projectKey: 'other' });
+    expect(created[1]).not.toHaveProperty('projectSourceId');
   });
 
   it('starts a manual Bulk draft and hands its parameter keys to Side Chat', async () => {
@@ -597,7 +637,7 @@ describe('Design Fill', () => {
     expect(kit.applied).toEqual([]);
   });
 
-  it('adds a format to the editable template through the frame Action', async () => {
+  it.each(['fixed', 'linked'] as const)('adds a format to a %s editable template', async kind => {
     let source = createFillTemplate();
     let stored = JSON.stringify(source);
     let persistedRevision = revision;
@@ -621,20 +661,35 @@ describe('Design Fill', () => {
     const kit = await mountKit('studio', work => {
       work.parameters = work.parameters?.filter(parameter => parameter.kind !== 'image');
       work.assets = [];
+      if (kind === 'linked') {
+        delete work.frames.og!.viewportId;
+        work.frames = { og: work.frames.og! };
+        delete work.nodes.portrait;
+        delete work.nodes.story;
+        work.nodes.kit!.children = ['og'];
+      }
       source = work;
       stored = JSON.stringify(work);
     }, {
       dispatch: async (id, value) => {
-        if (id === DESIGN_ACTION_IDS.frame) return designActions[id].run(value, context);
+        if (id === DESIGN_ACTION_IDS.frame || id === DESIGN_ACTION_IDS.viewports) return designActions[id].run(value, context);
         if (id === DESIGN_ACTION_IDS.read) return { header, revision: persistedRevision, work: JSON.parse(stored) };
         throw new Error(id);
       },
     });
     await kit.press('Fill');
     await kit.press('Add a format');
+    if (kind === 'linked') {
+      expect([...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).not.toContain('Story / Reel');
+    }
     await kit.press('Square carousel');
     await act(async () => vi.waitFor(() => expect(kit.drawn()).toHaveLength(4)));
     const saved = DesignWorkV1Schema.parse(JSON.parse(stored));
+    if (kind === 'linked') {
+      expect(saved.frames).toEqual(source.frames);
+      expect(saved.viewports.at(-1)).toEqual({ id: 'social-carousel-square', name: 'Square carousel', width: 1080, height: 1080 });
+      return;
+    }
     expect(saved.viewports).toEqual([...source.viewports,
       { id: 'social-carousel-square', name: 'Square carousel', width: 1080, height: 1080, frameOnly: true }]);
     expect(Object.values(saved.frames).find(frame => frame.viewportId === 'social-carousel-square')?.layerTree)
@@ -714,7 +769,7 @@ describe('Design Fill', () => {
     } finally { await archive.close(); }
     expect(kit.applied).toEqual([]);
     await kit.press('Create 2 slides');
-    expect(kit.applied).toEqual([expect.objectContaining({ frameIds: ['og'] })]);
+    expect(kit.applied).toEqual([expect.objectContaining({ frameIds: ['og'], viewportId: 'story' })]);
   });
 
   it('sends the filled formats in preview order to Social with matching ALT and no new Design Work', async () => {

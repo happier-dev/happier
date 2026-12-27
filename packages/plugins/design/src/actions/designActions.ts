@@ -771,7 +771,10 @@ export const designActions = {
         // Existing checkout assets are validated by the manifest and saved against the caller's file hashes.
         const existingAssets = 'assetMimes' in basis && basis.assetMimes
             ? new Map(Object.entries(basis.assetMimes).map(([id, mime]) => [id, { mime }] as const)) : undefined;
-        const results = applyDesignParameters(work, media, batch, existingAssets);
+        const viewports = batch.viewportId !== undefined && !work.viewports.some(viewport => viewport.id === batch.viewportId)
+            ? designViewports(work, await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis))
+            : undefined;
+        const results = applyDesignParameters(work, media, batch, existingAssets, viewports);
         if ('expectedRepoSaveBasis' in basis) {
             if (results.length !== 1) fail('design_invalid_edit', 'Apply one combined output to this repository Work.');
             const result = results[0]!;
@@ -781,8 +784,11 @@ export const designActions = {
         }
         const { serverId } = context.accountScope ?? {};
         if (!serverId) fail('design_content_unavailable', 'Open Happier Home to save a Design copy.');
+        const source = basis.artifact.header;
+        const copyProjectSourceId = projectSourceId ?? (projectKey && projectKey === source.projectKey
+            && typeof source.projectSourceId === 'string' ? source.projectSourceId : undefined);
         const create = async (result: typeof results[number], workTitle: string) => {
-            const saved = await createDesignWork(context, { title: workTitle, projectKey, projectSourceId,
+            const saved = await createDesignWork(context, { title: workTitle, projectKey, projectSourceId: copyProjectSourceId,
                 work: result.work, media: result.media });
             return { ref: { serverId, artifactId: saved.artifactId }, revision: saved.revision,
                 title: workTitle, frames: result.frames };

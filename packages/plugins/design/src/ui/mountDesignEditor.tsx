@@ -64,6 +64,7 @@ import { designLockEdits, type DesignLayerInsertTarget } from './editor/designLa
 import {
   DesignLayerEditV1Schema,
   DesignWorkV1Schema,
+  collectDesignSceneAssetIds,
   designLayerEditChangesBrandLock,
   setDesignWorkViewports,
   type DesignLayerEditV1,
@@ -114,7 +115,7 @@ import { errorMessage, failureText, isDesignNetworkFailure, refusalText, present
 import { designCanvasNodeRef, postDesignComment, prepareDesignComment, tellDesignAgent } from './designFeedback.js';
 import { DesignBulkRowOutcomesSchema, settleDesignBulkWriteFailure } from '../actions/designBulkApplyResult.js';
 import {
-  DESIGN_WORK_CONTEXT_KIND, designFormatRows, designMarkupHandoff, designPanelFrames, designSelectionAttachment, designUiContext, designPanelStartInput,
+  DESIGN_WORK_CONTEXT_KIND, designFormatRows, designMarkupHandoff, designPanelFrames, designSelectionAttachment, designUiContext, designPanelStartInput, designToggledViewports,
   designCaptureAltText, designSocialLaunch, designThemeModesWithDark, readDesignCaptureReceipt, SOCIAL_POSTS_SURFACE, type DesignPanelProject, type DesignViewportsChange,
 } from './designWorkIntents.js';
 import { designPanelNewSessionPrompt } from '../artifacts/designExplore.js';
@@ -481,7 +482,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let loadingPage = false;
   const emptyProjection = { comments: [] as NonNullable<Parameters<typeof DesignCanvasEditor>[0]['comments']>,
     proposals: [] as NonNullable<Parameters<typeof DesignCanvasEditor>[0]['proposals']> };
-  let projected: typeof emptyProjection | undefined = emptyProjection;
+  let projected: (typeof emptyProjection & { checkoutWork?: DesignWorkV1 }) | undefined = emptyProjection;
   let projectedWork = work;
   let projectedRevision = artifact?.revision;
   // Guest comments on all associated preview links of this Work: read when the comment list opens and after the owner acts on one.
@@ -2250,12 +2251,27 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             title: request.title,
             rows: request.rows as unknown as JsonValue,
             ...(request.frameIds ? { frameIds: [...request.frameIds] } : {}),
+            ...(request.viewportId ? { viewportId: request.viewportId } : {}),
           }, options);
           if (awaitingApproval(result, 'design', refuse)) return;
           await adoptMutation(result);
           if (committed) {
-            work = committed;
+            if (!root || input.signal.aborted) return;
             title = request.title;
+            if ([...collectDesignSceneAssetIds(committed)].some(id => !media?.assets.has(id))) {
+              const { basis, revision } = repo;
+              try {
+                const current = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal);
+                if (!root || input.signal.aborted) return;
+                const matches = matchesRepoSceneBasis(basis, current.repoSaveBasis);
+                installRepoWork(current, undefined, matches ? basis : undefined);
+                if (matches) repo.revision = revision;
+              } catch (error) {
+                await presentActionFailure(error, say('plugins.design.ui.couldNotRefreshTheCheckout', 'Could not refresh the checkout.'));
+                return;
+              }
+            }
+            work = committed;
             repo.failure = undefined;
             render();
           }
@@ -2280,6 +2296,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           ref, revision, title: request.title, rows: request.rows as unknown as JsonValue,
           ...(request.output ? { output: request.output } : {}),
           ...(request.frameIds ? { frameIds: [...request.frameIds] } : {}),
+          ...(request.viewportId ? { viewportId: request.viewportId } : {}),
           ...(sourceProjectKey ? { projectKey: sourceProjectKey } : {}),
         }, options);
         if (awaitingApproval(result, 'design')) return;
@@ -2305,6 +2322,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     await enqueue(async (snapshot, refuse) => {
       const source = snapshot.frames[sourceFrameId];
       if (!source) throw new Error(say('plugins.design.ui.theFormatToCopyIs', 'The format to copy is unavailable.'));
+      if (source.viewportId === undefined) {
+        const viewports = designToggledViewports(designWorkWithEffectiveViewports(snapshot, breakpointProjection), viewport.id, 'enable');
+        if (viewports) await writeViewports(snapshot, viewports, refuse);
+        return;
+      }
       const frame = { ...source, frameId: globalThis.crypto.randomUUID(), viewportId: viewport.id };
       const { frameRevision: _frameRevision, ...scene } = frame;
       const parentId = Object.entries(snapshot.nodes).find(([, node]) => node.children.includes(sourceFrameId))?.[0] ?? null;
@@ -2378,11 +2400,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function exportBasis() {
     const saved = await savedWork();
     input.signal.throwIfAborted();
-    if (restoredCheckoutDraft()) {
-      offerSaveRestoredDraft();
+    if (restoredCheckoutDraft() || repo?.failure) {
       throw new Error(say('plugins.design.ui.saveTheCurrentDesignChanges', 'Save the current Design changes before exporting or checking the frame.'));
     }
-    if (repo?.failure) throw new Error(say('plugins.design.ui.saveTheCurrentDesignChanges', 'Save the current Design changes before exporting or checking the frame.'));
     if (!saved) throw new Error(say('plugins.design.ui.theExportCouldNotBe', 'The export could not be generated.'));
     return saved;
   }
@@ -2593,7 +2613,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         displayWork = nextDisplayWork;
       }
     }
-    if (!projected) {
+    const checkoutWork = repo && linkReview.length ? work : undefined;
+    if (!projected || projected.checkoutWork !== checkoutWork) {
       const projection = Array.from(discussions.values(), discussion => ({
         ...discussion.projection,
         proposals: discussion.resolved ? [] : discussion.projection.proposals,
@@ -2603,6 +2624,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         } : null,
       }));
       projected = {
+        checkoutWork,
         comments: [...projection.flatMap(item => item.thread ? [item.thread] : []),
           ...linkReview.flatMap(review => projectDesignLinkReview(review.comments, review.link, work, review.discussionId))]
           .sort((left, right) => (right.startedAt ?? 0) - (left.startedAt ?? 0)),
@@ -2652,7 +2674,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           } } : {})}
           {...(input.hostApi && !input.frozenPreview ? {
             currentUiContext: { hostApi: input.hostApi, recordId, workRef, ...(projectKey ? { projectKey } : {}),
-              ...(actionResults && editable() && canWrite() ? proposing && artifact
+              ...(actionResults && editable() && canWrite() && !restoredCheckoutDraft() ? proposing && artifact
                 ? { proposalBasis: { ref: artifact.ref, baseRevision: artifact.revision },
                     ...(typeof input.startRefinement === 'object' ? { proposalParent: input.startRefinement.parentMessageRef } : {}) }
                 : { editBasis: mutationBasis(), ...(agentEdit ? { agentEdit: agentEdit.published } : {}) } : {}),
@@ -2960,25 +2982,28 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   function updateViewports(change: (work: DesignWorkV1) => ReturnType<DesignViewportsChange>) {
     enqueue(async (snapshot, refuse) => {
       const viewports = change(snapshot);
-      if (!viewports) return;
-      const result = await input.executeAction(DESIGN_ACTION_IDS.viewports, { ...mutationBasis(), viewports }, options);
-      if (!root || input.signal.aborted) return;
-      if (repo || viewports.length === 0) {
-        // Empty explicit viewports return to inherited widths. Reopen to read that external projection.
-        await adoptMutation(result, 'viewport', undefined, refuse);
-        return;
-      }
-      if (awaitingApproval(result, 'viewport', refuse)) {
-        await reopen();
-        return;
-      }
-      const revision = readRevision(result);
-      const next = setDesignWorkViewports(snapshot, viewports, revision.bodyVersion);
-      layerHistory.invalidate(entry => historyLost(entry, snapshot, next));
-      committed = next;
-      artifactBasis().revision = revision;
-      await input.onSavedRevision?.(revision);
+      if (viewports) await writeViewports(snapshot, viewports, refuse);
     });
+  }
+
+  async function writeViewports(snapshot: DesignWorkV1, viewports: DesignWorkV1['viewports'], refuse: RefuseSave) {
+    const result = await input.executeAction(DESIGN_ACTION_IDS.viewports, { ...mutationBasis(), viewports }, options);
+    if (!root || input.signal.aborted) return;
+    if (repo || viewports.length === 0) {
+      // Empty explicit viewports return to inherited widths. Reopen to read that external projection.
+      await adoptMutation(result, 'viewport', undefined, refuse);
+      return;
+    }
+    if (awaitingApproval(result, 'viewport', refuse)) {
+      await reopen();
+      return;
+    }
+    const revision = readRevision(result);
+    const next = setDesignWorkViewports(snapshot, viewports, revision.bodyVersion);
+    layerHistory.invalidate(entry => historyLost(entry, snapshot, next));
+    committed = next;
+    artifactBasis().revision = revision;
+    await input.onSavedRevision?.(revision);
   }
 
   /** Add Dark mode: one `modes/update` with a Dark mode that starts from the light values. */
@@ -3091,6 +3116,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const [queuedRefusal, backgroundRefusal] = await Promise.all([waiting || writes > 0 ? pending : undefined, backgroundRemoval]);
     const refusal = queuedRefusal ?? backgroundRefusal;
     if (!root || input.signal.aborted) return undefined;
+    if (restoredCheckoutDraft()) {
+      if (!repo?.failure) offerSaveRestoredDraft();
+      return undefined;
+    }
     if (refusal) throw new Error(errorMessage(refusal.cause, say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.')), { cause: refusal.cause });
     if (!committed) throw new Error(say('plugins.design.ui.thisDesignCouldNotBeReloaded', 'This design could not be reloaded. Open it again, then try once more.'));
     const savedArtifact = artifact ? { ...artifact } : undefined;

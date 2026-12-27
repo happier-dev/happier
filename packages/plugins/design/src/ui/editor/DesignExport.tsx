@@ -540,7 +540,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
   const socialFile = selected.length === 1
     ? `${fileStem(selected[0]!.title)}.png` : `${fileStem(placement.title)}-${selected.length}-images.zip`;
   const downloadSocialPngs = () => run(say('plugins.design.ui.preparing3', 'Preparing {socialFile}…', { socialFile }), async scene => {
-    const png: RasterOptions = { scale, type: 'image/png', transparent: false, quality };
+    const png: RasterOptions = { scale: checkScale, type: 'image/png', transparent: false, quality };
     const ordered = selected.map(frame => ({ frameId: frame.frameId, viewportId: frame.viewport.id, name: `${frame.frameId}-${frame.viewport.id}` }));
     saveDesignFile(socialFile, ordered.length === 1
       ? await raster(scene, ordered[0]!.frameId, ordered[0]!.viewportId, png) : await archive(scene, ordered, png));

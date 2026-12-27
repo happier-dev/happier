@@ -677,10 +677,16 @@ describe('DesignCanvasEditor', () => {
     if (!hadDecode) image.decode = async () => undefined;
     const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
       .mockReturnValue({ drawImage: vi.fn(), fillRect: vi.fn() } as unknown as CanvasRenderingContext2D);
+    const sizes: number[][] = [];
     const toBlob = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob')
-      .mockImplementation((done, type) => done(new Blob(['png'], { type })));
+      .mockImplementation(function (this: HTMLCanvasElement, done, type) {
+        sizes.push([this.width, this.height]);
+        done(new Blob(['png'], { type }));
+      });
     try {
       await act(async () => editor.button('Export / Code')!.click());
+      await act(async () => editor.button('Image')!.click());
+      await act(async () => editor.button('3×')!.click());
       await act(async () => editor.button('Send to Social')!.click());
       const tiles = () => [...editor.container.querySelectorAll<HTMLButtonElement>('[aria-label="Frames to attach"] [role="checkbox"]')];
       expect(tiles().map(tile => tile.dataset.exportPlacement)).toEqual([
@@ -697,6 +703,10 @@ describe('DesignCanvasEditor', () => {
         .find(button => button.textContent === label)!;
       await act(async () => action('Download PNGs').click());
       await vi.waitFor(() => expect(saved).toEqual(['pricing-2-images.zip']));
+      expect(sizes.slice(-2)).toEqual(['desktop', 'mobile'].map(id => {
+        const { width, height } = work.viewports.find(viewport => viewport.id === id)!;
+        return [width, height];
+      }));
       await act(async () => action('Open in Social Composer').click());
       expect(sendToSocial).toHaveBeenCalledWith([
         expect.objectContaining({ frameId: 'pricing-page', viewportId: 'desktop' }),

@@ -143,12 +143,13 @@ export function designFormatRows(work: Pick<DesignWorkV1, 'viewports' | 'frames'
 export function designToggledViewports(
   work: DesignSizes,
   id: string,
+  intent: 'toggle' | 'enable' = 'toggle',
 ): DesignWorkV1['viewports'] | null {
   const current = work.viewports.find(viewport => viewport.id === id);
   if (current) {
     const { used, on, kept } = viewportUse(work, id);
     if (!on && isPreset(id)) return work.viewports.map(viewport => viewport === current ? designViewportSize(viewport) : viewport);
-    if (kept) return null;
+    if (kept || intent === 'enable') return null;
     return used
       ? work.viewports.map(viewport => viewport === current ? { ...viewport, frameOnly: true as const } : viewport)
       : work.viewports.filter(viewport => viewport !== current);

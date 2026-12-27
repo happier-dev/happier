@@ -64,6 +64,29 @@ it('refreshes at the same sibling position, preserves content slots and placemen
     expect(Object.values(editLayers(frame, reset.operations, 2).frame.layerTree.nodes)).toContainEqual({ kind: 'text', text: 'Default' });
 });
 
+it.each(['crop', 'picture'] as const)('merges a local %s change with independent upstream image fields', edited => {
+    const source = elementWithSlot('<img data-design-param="photo" alt="Original" style="object-position:50% 50%">', 'original');
+    const before = { id: 'hero', title: 'Hero', revision: 1, layerTree: source };
+    const placed = placeDesignBlock(before, 'system', id => `placed-${id}`).layerTree;
+    const rootId = placed.roots[0]!;
+    const layer = placed.nodes[rootId]!;
+    if (layer.kind !== 'element') throw new Error('Expected a photo');
+    if (edited === 'crop') layer.styles['object-position'] = '0% 50%';
+    else layer.assetId = 'local';
+    const latest = elementWithSlot(
+        `<img data-design-param="photo" alt="Updated" style="object-position:${edited === 'crop' ? '50% 50%' : '100% 50%'}">`,
+        edited === 'crop' ? 'updated' : 'original',
+    );
+    const refresh = refreshDesignBlockInstance(placed, rootId, { ...before, revision: 2, layerTree: latest }, 'system');
+    const frame = { frameId: 'frame', frameRevision: 1, layerTree: placed, stylesheet: '', styles: {} };
+    const result = editLayers(frame, refresh.operations, 2);
+    expect(result.frame.layerTree.nodes[rootId]).toMatchObject({
+        assetId: edited === 'crop' ? 'updated' : 'local', attributes: { alt: 'Updated' },
+        styles: { 'object-position': edited === 'crop' ? '0% 50%' : '100% 50%' },
+    });
+    expect(editLayers(result.frame, result.inverse, 3).frame.layerTree).toEqual(placed);
+});
+
 it('DESIGN-R2: does not copy a surviving sibling text into a deleted base child positionally on refresh', () => {
     const v1Tree = importDesignHtml('<section><h1 data-design-param="headline">Default</h1><p>Footer</p></section>');
     const v1Block = { id: 'card', title: 'Card', revision: 1, layerTree: v1Tree };

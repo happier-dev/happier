@@ -2,6 +2,7 @@ import { z } from 'zod/v4';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { RenderGeometryObservationV1 } from '@happier-dev/plugin-sdk/ui/client';
+import { designFrameViewports, designViewports } from '../ui/editor/designWorkProjection.js';
 import { designBlockParameterKey, readDesignBlockBaseline, readDesignBlockProvenance } from './designBlocks.js';
 import { DESIGN_TARGET_ATTRIBUTE, designId, isDesignCssProperty, isDesignCssValue } from './designMarkup.js';
 import { isDesignColorValue } from './designParameterSchema.js';
@@ -26,6 +27,7 @@ const parameterRow = z.strictObject({
 export const DesignParameterBatchInputSchema = z.strictObject({
     rows: z.array(parameterRow).min(1),
     frameIds: z.array(designId).min(1).optional(),
+    viewportId: z.optional(designId),
     output: z.enum(['single-work', 'per-row']).optional(),
 });
 
@@ -564,12 +566,23 @@ function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typ
 
 /** Instantiate the whole batch before the caller writes any new Artifacts. */
 export function applyDesignParameters(work: DesignWorkV1, media: DesignParameterMedia | undefined,
-    input: DesignParameterBatchInput, existingAssets: DesignParameterAssets | undefined = media?.assets): DesignParameterWork[] {
-    const { rows, frameIds, output } = DesignParameterBatchInputSchema.parse(input);
+    input: DesignParameterBatchInput, existingAssets: DesignParameterAssets | undefined = media?.assets,
+    projectedViewports?: readonly DesignWorkV1['viewports'][number][]): DesignParameterWork[] {
+    const { rows, frameIds, viewportId: selectedViewportId, output } = DesignParameterBatchInputSchema.parse(input);
     const selected = frameIds === undefined ? Object.keys(work.frames) : [...new Set(frameIds)];
     if (!selected.length || selected.some(id => !Object.hasOwn(work.frames, id))) {
         invalidValue(0, 'frameIds', 'Select at least one existing frame.');
     }
+    let viewport: DesignWorkV1['viewports'][number] | undefined;
+    if (selectedViewportId !== undefined) {
+        const viewports = projectedViewports ?? designViewports(work);
+        viewport = viewports.find(candidate => candidate.id === selectedViewportId);
+        if (!viewport || selected.some(id => !designFrameViewports(work, id, viewports).some(size => size.id === selectedViewportId))) {
+            invalidValue(0, 'viewportId', 'Select a size available on the selected frames.');
+        }
+    }
+    const outputViewports = viewport && !work.viewports.some(candidate => candidate.id === viewport.id)
+        ? [...work.viewports, viewport] : work.viewports;
     const parameters = new Map(work.parameters?.map(parameter => [parameter.key, parameter]));
     const modes = new Set(work.themeModes.map(mode => mode.id));
     const workAssets = new Set(work.assets);
@@ -579,7 +592,7 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
     const group = !perRow && rows.length > 1;
     const outputWorks: DesignParameterWork[] = [];
     function newWork(title?: string): DesignParameterWork {
-        const generated = { title, work: { ...work, assets: [...work.assets], roots: [], nodes: {}, frames: {} }, media, frames: [] };
+        const generated = { title, work: { ...work, viewports: outputViewports, assets: [...work.assets], roots: [], nodes: {}, frames: {} }, media, frames: [] };
         outputWorks.push(generated);
         return generated;
     }
@@ -608,6 +621,7 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
         }
         for (const [sourceFrameId, frameId] of ids) {
             const frame = fillFrame(framePlans.get(sourceFrameId)!, frameId, resolved, rowIndex, ids);
+            if (viewport) frame.viewportId = viewport.id;
             const { frameRevision, viewportId, modeId } = frame;
             result.work.frames[frameId] = frame;
             result.work.nodes[frameId] = { kind: 'frame', title: work.nodes[sourceFrameId]!.title, children: [] };

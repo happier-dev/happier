@@ -62,6 +62,7 @@ export type DesignFillCreateRequest = Readonly<{
   title: string;
   rows: readonly DesignBulkRow[];
   frameIds?: readonly string[];
+  viewportId?: string;
   output?: 'per-row';
 }>;
 export type DesignFilledFormat = Readonly<{
@@ -1353,7 +1354,7 @@ export function DesignFill(props: {
   };
   const createBulk = () => {
     const source = bulk.bulk?.source;
-    if (!source) return;
+    if (!source || !bulkFormat) return;
     const rows = bulk.collectRows();
     const sent = rows.flatMap((_row, index) => bulk.failedByIndex.has(index) ? [] : [index]);
     const request: DesignFillCreateRequest = {
@@ -1361,6 +1362,7 @@ export function DesignFill(props: {
       title: perRow ? props.title : say('plugins.design.ui.copy2', '{title} copy', { title: props.title }),
       rows: sent.map(index => rows[index]!),
       frameIds: [formatFrameId],
+      viewportId: bulkFormat.viewport.id,
       ...(perRow ? { output: 'per-row' } : {}),
     };
     draft.set({ creating: true });
@@ -1539,9 +1541,13 @@ export function DesignFill(props: {
   const preview = shown ?? { work };
   const sourceFrameId = props.sourceFrameId ?? source[0]?.sourceFrameId;
   const availableFormats = useMemo(() => {
+    const formats = designFormatRows(work);
+    if (sourceFrameId && work.frames[sourceFrameId]?.viewportId === undefined) {
+      return formats.filter(row => !row.on && !row.custom);
+    }
     const fixed = new Set(Object.values(work.frames).map(frame => frame.viewportId));
-    return designFormatRows(work).filter(row => !fixed.has(row.id));
-  }, [work]);
+    return formats.filter(row => !fixed.has(row.id));
+  }, [work, sourceFrameId]);
   const onAddFormat = controls.onAddFormat;
   const addFormat = onAddFormat && sourceFrameId && availableFormats.length ? (
     <DesignMenu label={say('plugins.design.ui.addAFormat', 'Add a format')} trigger={say('plugins.design.ui.addAFormat', 'Add a format')} triggerClassName="dce-btn secondary"

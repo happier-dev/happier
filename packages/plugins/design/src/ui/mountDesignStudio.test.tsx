@@ -266,6 +266,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
   const openSurface = vi.fn<PluginUiHostApi['openSurface']>(async () => undefined);
   const openResource = vi.fn(async () => undefined);
   const publishCurrentUiContext = vi.fn<PluginUiHostApi['publishCurrentUiContext']>();
+  const openSideChat = vi.fn<PluginUiHostApi['openSideChat']>();
   let surface = createSurfaceContextFixture({
     mount: scenario.fileViewer ? {
       kind: 'destination',
@@ -303,6 +304,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
         openSurface,
         openResource,
         publishCurrentUiContext,
+        openSideChat,
         ...(scenario.watchCurrentUiAction ? { watchCurrentUiAction: scenario.watchCurrentUiAction } : {}),
         ...(scenario.actionControl ? { actionControl: scenario.actionControl } : {}),
         ...(scenario.selectActionInput ? { selectActionInput: scenario.selectActionInput } : {}),
@@ -359,6 +361,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
     openSurface,
     openResource,
     publishCurrentUiContext,
+    openSideChat,
     binaryRequest,
     setColorScheme,
     /** Another page was in front; this one comes back. */
@@ -1132,7 +1135,7 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
 it.each(['save the draft', 'delete after Undo',
   'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'a paragraph put in front of a hand-written one',
   'refresh after replacing a photo beside a changed frame', 'two conflicts in a row', 'an edit beside a frame somebody else changed',
-  'save text over a replaced photo', 'edit text over a replaced photo', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
+  'save text over a replaced photo', 'edit text over a replaced photo', 'fill with a replacement photo', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
   'FC1 and FC2: edits a checkout Work opened from its exact manifest (%s)', async recovery => {
   const checkChrome = recovery === 'opens the exact manifest in Files and shows the acknowledged checkout revision';
   const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-checkout-'));
@@ -1155,29 +1158,36 @@ it.each(['save the draft', 'delete after Undo',
   } };
   const conflictingOrder = recovery === 'conflicting layer order';
   const extraLayer = conflictingOrder ? '<span data-node-id="extra" data-name="Extra">Extra</span>' : '';
+  const fillPhoto = recovery === 'fill with a replacement photo';
   const photoRecovery = recovery === 'save text over a replaced photo' || recovery === 'edit text over a replaced photo';
   const originalPhoto = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
   const replacementPhoto = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC';
   const originalAsset = createDesignPackageAssetV1('image/png', decodeBase64(originalPhoto));
   const initialWork = repoWork('From Git', 58, '<span data-node-id="subtitle">In the checkout</span>' + extraLayer);
-  if (photoRecovery) {
+  if (photoRecovery || fillPhoto) {
     initialWork.assets.push(originalAsset.assetId);
     const tree = initialWork.frames[FRAME]!.layerTree;
     tree.roots.push('picture');
     tree.nodes.picture = {
       kind: 'element', namespace: 'html', tag: 'img', children: [],
-      attributes: {}, styles: {}, assetId: originalAsset.assetId,
+      attributes: fillPhoto ? { 'data-design-param': 'photo' } : {}, styles: {}, assetId: originalAsset.assetId,
     };
   }
+  if (fillPhoto) {
+    initialWork.roots = [FRAME];
+    initialWork.nodes = { [FRAME]: initialWork.nodes[FRAME]! };
+    initialWork.parameters = [{ kind: 'image', key: 'photo', label: 'Photo', defaultAssetId: originalAsset.assetId }];
+  }
   const otherFrame = Object.keys(initialWork.frames).find(id => id !== FRAME)!;
-  initialWork.frames[otherFrame] = { ...initialWork.frames[otherFrame]!, layerTree: repoWork('Launch', 58).frames[FRAME]!.layerTree };
+  if (fillPhoto) initialWork.frames = { [FRAME]: initialWork.frames[FRAME]! };
+  else initialWork.frames[otherFrame] = { ...initialWork.frames[otherFrame]!, layerTree: repoWork('Launch', 58).frames[FRAME]!.layerTree };
   await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Checkout Work', work: initialWork,
-    ...(photoRecovery ? { media: { assets: [originalAsset] } } : {}) });
+    ...(photoRecovery || fillPhoto ? { media: { assets: [originalAsset] } } : {}) });
   const manifestPath = join(directory, REPO.path);
   const manifestBytes = await readFile(manifestPath);
   const manifest = decodeDesignRepoManifest(manifestBytes).value;
   const framePath = join(dirname(manifestPath), manifest.frames[FRAME]!.file);
-  const otherPath = join(dirname(manifestPath), manifest.frames[otherFrame]!.file);
+  const otherPath = fillPhoto ? framePath : join(dirname(manifestPath), manifest.frames[otherFrame]!.file);
   const handWritten = recovery === 'a paragraph put in front of a hand-written one';
   if (handWritten) await writeFile(framePath, '<p>AAA</p><p>BBB</p>');
   const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
@@ -1227,7 +1237,7 @@ it.each(['save the draft', 'delete after Undo',
   const mountedEdit = recovery === 'a mounted agent edit after Refresh';
   type MountedAction = Parameters<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>[0];
   let receiveMountedAction: MountedAction | undefined;
-  const openStudio = () => mountStudio({ width: 1440, ...(mountedEdit ? {
+  const openStudio = () => mountStudio({ width: 1440, ...(mountedEdit || recovery === 'save the draft' ? {
     watchCurrentUiAction: async listener => {
       receiveMountedAction = listener;
       return { dispose() { receiveMountedAction = undefined; } };
@@ -1294,6 +1304,36 @@ it.each(['save the draft', 'delete after Undo',
   expect(studio.executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: 'scene' }, expect.anything());
   await expect(pending).resolves.toMatchObject({ title: 'Checkout Work' });
   expect(studio.root.querySelector('#work')?.getAttribute('data-design-open'), studio.root.querySelector('#status')?.textContent ?? '').toBe('');
+  if (fillPhoto) {
+    await act(async () => button(studio.root, 'Fill').click());
+    const picker = studio.root.querySelector<HTMLInputElement>('input[aria-label="Replace Photo"]')!;
+    const file = new File([Uint8Array.from(decodeBase64(replacementPhoto))], 'replacement.png', { type: 'image/png' });
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => Uint8Array.from(decodeBase64(replacementPhoto)).buffer });
+    await act(async () => {
+      Object.defineProperty(picker, 'files', { value: [file] });
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const create = button(studio.root, 'Create design');
+    expect(create.disabled, studio.root.querySelector('#work')?.textContent ?? '').toBe(false);
+    await act(async () => create.click());
+    await expect(written).resolves.toMatchObject({ repoSaveBasis: expect.anything() });
+    const reopened = await readCheckout();
+    const sceneMedia = decodeDesignRepoActionMedia(DesignRepoActionMediaSchema.parse(reopened.media));
+    const replacement = createDesignPackageAssetV1('image/png', decodeBase64(replacementPhoto));
+    expect(sceneMedia.assets.has(replacement.assetId)).toBe(true);
+    const [frameId] = Object.keys(reopened.work.frames);
+    expect(Object.values(reopened.work.frames[frameId!]!.layerTree.nodes)
+      .some(layer => layer.kind === 'element' && layer.tag === 'img' && layer.assetId === replacement.assetId)).toBe(true);
+    await act(async () => button(studio.root, 'Design').click());
+    const canvasPhoto = () => studio.root.querySelector(`[data-dce-placement^="${frameId}:"]`)
+      ?.shadowRoot?.querySelector('img[data-sc-layer]');
+    await vi.waitFor(() => expect(canvasPhoto()?.getAttribute('src'), studio.root.querySelector('#work')?.textContent ?? '')
+      .toBe('data:image/png;base64,' + replacementPhoto));
+    await studio.unmount();
+    studio = await openStudio();
+    expect(canvasPhoto()?.getAttribute('src')).toBe('data:image/png;base64,' + replacementPhoto);
+    return;
+  }
   if (photoRecovery) {
     holdReceipt = false;
     const opened = DesignRepoWorkReadResultSchema.parse(await pending);
@@ -1734,6 +1774,11 @@ it.each(['save the draft', 'delete after Undo',
     expect(reopenedFrame?.querySelector('[data-sc-layer="subtitle"]')).toBeNull();
     return;
   }
+  await act(async () => button(studio.root, 'Edit with an agent').click());
+  expect.soft(studio.openSideChat).not.toHaveBeenCalled();
+  expect.soft(studio.publishCurrentUiContext.mock.calls.at(-1)?.[0]).not.toHaveProperty('commands');
+  expect(button(studio.root, 'Save draft').disabled).toBe(false);
+
   const pressExport = (label: string) => act(async () => button(studio.root, label).click());
   const exportCalls = () => studio.executeAction.mock.calls.filter(([id]) =>
     id === DESIGN_ACTION_IDS.exportCode || id === DESIGN_ACTION_IDS.exportTokens || id === DESIGN_ACTION_IDS.lint);
@@ -1758,6 +1803,14 @@ it.each(['save the draft', 'delete after Undo',
   await act(async () => button(studio.root, 'Save draft').click());
   await act(async () => { await expect(pending).resolves.toMatchObject({ repoSaveBasis: expect.anything() }); });
   const saved = await pending;
+  studio.openSideChat.mockClear();
+  await act(async () => button(studio.root, 'Edit with an agent').click());
+  expect(studio.openSideChat.mock.calls.at(-1)?.[0]).toMatchObject({
+    kind: 'seed', seed: { currentUiContext: { detail: { ref: REPO, repoSaveBasis: (saved as { repoSaveBasis: JsonValue }).repoSaveBasis } } },
+  });
+  expect(studio.publishCurrentUiContext.mock.calls.at(-1)?.[0]).toMatchObject({
+    commands: [{ command: { action: DESIGN_ACTION_IDS.edit, input: { repoSaveBasis: (saved as { repoSaveBasis: JsonValue }).repoSaveBasis } } }],
+  });
   await sharePreview();
   expect(studio.openResource).toHaveBeenCalledWith(
     { kind: 'design_repo_work', presentation: 'share', ref: REPO,
@@ -2994,7 +3047,25 @@ it('follows the first guest pin on an open checkout Design and sends the reply b
 
   const reopenedAgain = await open();
   await openComments(reopenedAgain);
-  const reopenedPin = reopenedAgain.root.querySelector<HTMLButtonElement>('.dce-pin')!;
+  const manifestPath = join(directory, REPO.path);
+  const manifest = decodeDesignRepoManifest(await readFile(manifestPath)).value;
+  const framePath = join(dirname(manifestPath), manifest.frames[FRAME]!.file);
+  const markup = await readFile(framePath, 'utf8');
+  expect(markup).toContain('data-node-id="headline"');
+  await writeFile(framePath, markup.replace('data-node-id="headline"', 'data-node-id="new-headline"'));
+  await act(async () => button(reopenedAgain.root, 'Refresh checkout').click());
+  await vi.waitFor(() => expect(repoHeadline(reopenedAgain.root).getAttribute('data-sc-layer')).toBe('new-headline'));
+  expect.soft(reopenedAgain.root.textContent).toContain('On an earlier version');
+  expect(reopenedAgain.root.querySelector('.dce-pin')).toBeNull();
+
+  await writeFile(framePath, markup);
+  await act(async () => button(reopenedAgain.root, 'Refresh checkout').click());
+  const reopenedPin = await vi.waitFor(() => {
+    const pin = reopenedAgain.root.querySelector<HTMLButtonElement>('.dce-pin');
+    expect(pin).not.toBeNull();
+    return pin!;
+  });
+  expect(reopenedAgain.root.textContent).not.toContain('On an earlier version');
   await act(async () => reopenedPin.click());
   expect(reopenedAgain.root.querySelector('.dce-thread')?.textContent).toContain('Yes, I will add it.');
   await reopenedAgain.unmount();

@@ -793,7 +793,15 @@ it('names an edited color or number whose layer a library update removes', async
         if (layer?.kind === 'element') for (const child of layer.children) delete layerTree.nodes[child];
         delete layerTree.nodes[removed];
     }
-    seed('system', { ...system, blocks: [{ ...block, revision: 2, parameters: [block.parameters[2]!], layerTree }] } as typeof system);
+    const replacement = { ...block, id: 'replacement', revision: 2, parameters: [block.parameters[2]!], layerTree };
+    seed('system', { ...system, blocks: [{ ...block, ...replacement, id: block.id }, replacement] } as typeof system);
+    const change = await invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        frameId: 'frame', nodeId: placed, systemRef: ref('system'), mode: 'swap', blockId: replacement.id });
+    expect(change).toMatchObject({ droppedSlots: ['Accent', 'Rounding'] });
+    const { inverse } = change as { inverse: Parameters<typeof editDesignWorkLayers>[2] };
+    await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        mutationId: 'undo-swap', edits: [{ frameId: 'frame', operations: inverse }] }, context);
+    expect(readWork('target').frames.frame!.layerTree).toEqual(before.frames.frame!.layerTree);
     await expect(invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
         placements: [{ frameId: 'frame', nodeId: placed, systemRef: ref('system') }] }))
         .resolves.toMatchObject({ droppedSlots: ['Accent', 'Rounding'] });

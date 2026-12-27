@@ -399,9 +399,9 @@ export const designBlockActions = {
             const { saved, frames, localChangesKept, droppedSlots } = await refreshWorkBlocks(context, basis, input.placements);
             return { ...saved, frames, localChangesKept, droppedSlots };
         }
-        const { saved, frames, detail, localChangesKept } = await refreshWorkBlocks(context, basis, [input], input.mode, input.blockId);
+        const { saved, frames, detail, localChangesKept, droppedSlots } = await refreshWorkBlocks(context, basis, [input], input.mode, input.blockId);
         const change = frames[0];
-        return { ...saved, ...detail, ...(input.mode !== 'detach' ? { localChangesKept } : {}), frameRevision: change?.frameRevision ?? workFrame(basis.work, input.frameId).frameRevision,
+        return { ...saved, ...detail, ...(input.mode !== 'detach' ? { localChangesKept, droppedSlots } : {}), frameRevision: change?.frameRevision ?? workFrame(basis.work, input.frameId).frameRevision,
             ...(change ? { inverse: change.inverse } : {}) };
     }, { invokingUi: true }),
 } as const;

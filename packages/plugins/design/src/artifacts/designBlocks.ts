@@ -469,8 +469,21 @@ export function refreshDesignBlockInstance(
     for (const [key, { visible }] of editedVisibility) slots.set(key, { kind: 'boolean', visible });
     const visibility = new Set(parameters.filter(parameter => parameter.kind === 'boolean').map(parameter => parameter.key));
     const alreadyMerged = base ? readSlots(replacement, visibility) : undefined;
-    const merged = new Set([...slots].flatMap(([key, value]) => value.kind !== 'boolean'
-        && sameSlotValue(alreadyMerged?.get(key), value) ? [key] : []));
+    const merged = new Set<string>();
+    for (const [key, value] of slots) {
+        const initial = baseValues?.get(key);
+        const next = alreadyMerged?.get(key);
+        // A moved image binding carries only the edited fields. Unchanged fields come from the replacement.
+        if (value.kind === 'image' && initial?.kind === 'image' && next?.kind === 'image') {
+            slots.set(key, {
+                kind: 'image',
+                assetId: value.assetId === initial.assetId ? next.assetId : value.assetId,
+                alt: value.alt === initial.alt ? next.alt : value.alt,
+                objectPosition: value.objectPosition === initial.objectPosition ? next.objectPosition : value.objectPosition,
+            });
+        }
+        if (value.kind !== 'boolean' && sameSlotValue(next, slots.get(key))) merged.add(key);
+    }
     const preserved = applySlots(replacement, new Map([...slots].filter(([key]) => !merged.has(key))), visibility, allocateId);
     for (const key of merged) preserved.add(key);
     const operations: DesignLayerEditV1[] = [
