@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
@@ -25,7 +26,7 @@ import {
 test.use(secretBearingBrowserCapturePolicy);
 
 import { sessionListRowTestId } from '../../src/testkit/uiE2e/sessionListRowTestId';
-import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFoldersDrag';
+import { createPlainSession, resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFoldersDrag';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 const DIFF_SYNTAX_TOGGLE_ID = 'settings-feature-toggle-files.diffSyntaxHighlighting';
@@ -40,16 +41,39 @@ async function createAccountWithoutDaemon(params: Readonly<{
 }
 
 async function createAccountIfNeeded(page: Page): Promise<void> {
-  const createAccountByTestId = page.getByTestId('welcome-create-account');
-  if (await createAccountByTestId.count()) {
-    await createAccountAndReachConnectMachineState({ page });
-    return;
-  }
+  await createAccountAndReachConnectMachineState({ page });
+}
 
-  const createAccountByRole = page.getByRole('button', { name: 'Create account' });
-  if (await createAccountByRole.count()) {
-    await createAccountAndReachConnectMachineState({ page });
-  }
+async function addAndEnterSecondaryHome(page: Page, uiBaseUrl: string, server: StartedServer): Promise<void> {
+  await gotoDomContentLoadedWithPathFallback(page, `${uiBaseUrl}/settings/server`, '/settings/server', 120_000);
+  const addMenu = page.getByTestId('settings.homes.addMenu.trigger').filter({ visible: true });
+  await expect(addMenu).toBeVisible({ timeout: 60_000 });
+  await addMenu.click();
+  await page.getByTestId('dropdown-option-home').click();
+  await page.getByTestId('add-home-sheet.choice:direct').click();
+  await page.getByTestId('already-use-happier.home-address').fill(server.baseUrl);
+  const primary = page.getByTestId('add-home-sheet.primary');
+  await primary.click();
+  const newAccount = page.getByTestId('welcome-way-new-account');
+  await expect(newAccount).toBeVisible({ timeout: 60_000 });
+  await newAccount.click();
+  await primary.click();
+  const open = page.getByTestId('add-home.open-home');
+  await expect(open).toBeVisible({ timeout: 60_000 });
+  await open.click();
+  await expect(open).toBeHidden({ timeout: 60_000 });
+}
+
+async function switchToPrimaryHome(page: Page, uiBaseUrl: string, server: StartedServer): Promise<void> {
+  const id = await resolveCanonicalServerIdForUi(server.baseUrl);
+  await gotoDomContentLoadedWithPathFallback(page, `${uiBaseUrl}/settings/server`, '/settings/server', 120_000);
+  const row = page.getByTestId(`settings.homes.row.${id}`).filter({ visible: true });
+  await expect(row).toBeVisible({ timeout: 60_000 });
+  await row.click();
+  const select = page.getByTestId('settings.homes.home.switch');
+  await expect(select).toBeVisible({ timeout: 60_000 });
+  await select.click();
+  await expect(page.getByTestId('settings.homes.home.header')).toContainText('In use here', { timeout: 60_000 });
 }
 
 function deriveServerIdFromUrl(serverUrl: string): string {
@@ -392,5 +416,53 @@ test.describe('ui e2e: server/account scoped settings', () => {
     await gotoDomContentLoadedWithPathFallback(page, `${uiBaseUrl}/server`, '/server', 120_000);
     await page.getByTestId(`saved-server-switch-${primaryServerId}`).click();
     await expectDiffSyntaxToggleChecked(page, uiBaseUrl, true);
+  });
+
+  test('two saved Homes make no HTTP requests during a quiet minute', async ({ page }) => {
+    test.setTimeout(720_000);
+    if (!primaryServer || !secondaryServer || !uiBaseUrl) throw new Error('missing server/ui fixtures');
+
+    const primary = primaryServer;
+    const secondary = secondaryServer;
+    const baseUrl = uiBaseUrl;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await createAccountWithoutDaemon({ page, uiBaseUrl: baseUrl });
+    const seed = async (server: StartedServer, title: string) => {
+      await createPlainSession({
+        baseUrl: server.baseUrl,
+        token: await resolveServerAccountToken(page, server),
+        title,
+        rootPath: join(suiteDir, 'project'),
+        machineId: 'quiet-home-fixture',
+        tagPrefix: 'quiet-home',
+      });
+    };
+    await seed(primary, 'Quiet Home A');
+    await addAndEnterSecondaryHome(page, baseUrl, secondary);
+    await seed(secondary, 'Quiet Home B');
+    await gotoDomContentLoadedWithRetries(page, `${baseUrl}/?happier_hmr=0`, 180_000);
+    await expect(page.getByRole('button', { name: /^Quiet Home B\b/ }).filter({ visible: true }).first()).toBeVisible({ timeout: 120_000 });
+
+    await switchToPrimaryHome(page, baseUrl, primary);
+    await gotoDomContentLoadedWithRetries(page, `${baseUrl}/?happier_hmr=0`, 180_000);
+    await expect(page.getByRole('button', { name: /^Quiet Home A\b/ }).filter({ visible: true }).first()).toBeVisible({ timeout: 120_000 });
+    await expect(page.getByRole('button', { name: /^Quiet Home B\b/ }).filter({ visible: true }).first()).toBeVisible({ timeout: 120_000 });
+
+    // Exclude the initial projection and connection setup. Engine.IO WebSocket
+    // heartbeats are outside this HTTP assertion.
+    await sleep(60_000);
+    const origins = new Set([new URL(primary.baseUrl).origin, new URL(secondary.baseUrl).origin]);
+    const requests: string[] = [];
+    const observe = (request: import('@playwright/test').Request) => {
+      const url = new URL(request.url());
+      if (origins.has(url.origin)) requests.push(`${request.method()} ${url.origin}${url.pathname}`);
+    };
+    page.on('request', observe);
+    try {
+      await sleep(60_000);
+      expect(requests, 'HTTP requests to either Home after the Session list settles').toEqual([]);
+    } finally {
+      page.off('request', observe);
+    }
   });
 });
