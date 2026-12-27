@@ -4817,7 +4817,12 @@ describe('Account Action placement through the executable dispatcher', () => {
         await ask('notifications.notify_me', { message: 'News' });
         await ask('notifications.notify_me', { message: 'News' }, 'page-machine');
         await ask('projects.compute.exec', {});
-        expect(places).toEqual([[serverId, expected, expected], [serverId, 'page-machine', 'page-machine'], [serverId, 'page-machine', 'page-machine']]);
+        await ask('workflow.run.summaries', { automationIds: ['daily-sync'] });
+        await ask('workflow.run.summaries', { automationIds: ['daily-sync'] }, 'page-machine');
+        expect(places).toEqual([
+            [serverId, expected, expected], [serverId, 'page-machine', 'page-machine'], [serverId, 'page-machine', 'page-machine'],
+            [serverId, undefined, undefined], [serverId, 'page-machine', 'page-machine'],
+        ]);
     });
 
     it.each(['missing', 'unavailable', 'offline', 'none', 'cold', 'explicit', 'explicit-offline', 'guest-read', 'guest-explicit-read', 'guest-write', 'account-projection', 'account-projection-explicit',

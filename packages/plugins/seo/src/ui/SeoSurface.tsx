@@ -230,9 +230,10 @@ export function SeoSiteSurface(
     dailyAutomationId ? signal => hostApi.executeAction('workflow.run.summaries', { automationIds: [dailyAutomationId] }, { signal }) : null,
     [hostApi, dailyAutomationId, homeRevision],
   );
-  const dailySyncFailed = dailyAutomationId !== undefined && dailySync.kind === 'ready'
-    && 'automationSummaries' in dailySync.value && dailySync.value.automationSummaries
-      .find(summary => summary.automationId === dailyAutomationId)?.lastRun?.state === 'failed';
+  const lastDailyRunState = dailySync.kind === 'ready' && 'automationSummaries' in dailySync.value
+    ? dailySync.value.automationSummaries.find(summary => summary.automationId === dailyAutomationId)?.lastRun?.state
+    : undefined;
+  const dailySyncFailed = lastDailyRunState === 'failed' || lastDailyRunState === 'interrupted';
   const { crawls, latest, deploymentCrawlIds } = React.useMemo(() => {
     const crawls = cloud ? crawlsFromHome : crawlsFromHome ?? machineHistory;
     return {

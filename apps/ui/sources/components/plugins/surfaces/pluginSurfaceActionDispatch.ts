@@ -33,7 +33,7 @@ import { resolveAccountMessageActionReference } from '@/sync/api/session/session
 import { projectMarkdownFindText } from '@/components/markdown/rendering/markdownFindProjection';
 import { bindActionSessionTargetOperands, readActionSessionReadSetOperand, readActionSessionTargetField, readActionSessionTargetOperands, registerHostSelectedActionSessionAddressV1, validateActionSessionAddressV1, validateContributedActionSessionAddressV1 } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { isActionSessionReadSetV1, normalizeSessionTargetV1, type ActionSessionAddressV1, type ActionResolvedSessionTargetsV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
-import { ACTION_INVOKE_ACTION_ID_V1, COMPUTER_TARGETS_LIST_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isSessionListActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, COMPUTER_TARGETS_LIST_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isSessionListActionId, isWorkflowRunSummaryActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { createConfirmedSessionSendClaimV1, isPresentUserHostInvocation, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
@@ -3018,12 +3018,15 @@ function mountedHostActionContext(input: DispatchPluginSurfaceActionInput, calle
     const pageServerId = pageBinding?.accountLifetime?.scope.serverId ?? pageBinding?.serverId ?? hostContext.serverId;
     // Nobody chose the page's Machine for this call. The person's own Account work, with what it says and their
     // sign-in, goes there only when they are known to manage it; otherwise it finds one of their own Machines.
-    const sparesPageMachine = pageBinding !== undefined
-        && isOwnAccountWork(actionId === ACTION_INVOKE_ACTION_ID_V1 ? input.action : actionId, input.input, () => {
+    // Run summaries are Account reads at Home. The page's installation Machine is
+    // irrelevant; explicit targets and pages supplied by another person stay restricted.
+    const homeRunSummary = isWorkflowRunSummaryActionIdV1(actionId)
+        && foreignPage === undefined && !clientCaller && !resourceCaller;
+    const sparesPageMachine = pageBinding !== undefined && (homeRunSummary
+        || (isOwnAccountWork(actionId === ACTION_INVOKE_ACTION_ID_V1 ? input.action : actionId, input.input, () => {
             const identity = resolveContributedActionIdentity(input);
             return identity ? input.resolveContributedAction?.(identity) : null;
-        })
-        && !canManageMachine(resolveServerScopedMachine(getStorage().getState(), pageServerId, pageBinding.machineId));
+        }) && !canManageMachine(resolveServerScopedMachine(getStorage().getState(), pageServerId, pageBinding.machineId))));
     const context: ActionExecutorContext = {
         ...hostContext,
         ...(foreignPage ? { foreignPage } : {}),

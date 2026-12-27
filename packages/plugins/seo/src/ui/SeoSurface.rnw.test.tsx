@@ -123,7 +123,7 @@ describe('the site surface', () => {
     const site = { ...SITES[0]!, syncGscDaily: true,
       workflowTriggers: { daily: { automationId: 'auto-daily', triggerId: 'daily', placementKind } } };
     const boundary = handlers(false, []);
-    let state: 'failed' | 'succeeded' = 'failed';
+    let state: 'failed' | 'interrupted' | 'succeeded' = placementKind === 'machine' ? 'interrupted' : 'failed';
     const executeAction = async (call: { action: unknown; input?: unknown }) => {
       if (call.action === 'workflow.run.summaries') {
         expect(call.input).toEqual({ automationIds: ['auto-daily'] });
