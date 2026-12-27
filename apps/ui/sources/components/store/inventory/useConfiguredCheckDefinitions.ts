@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
-import { isHealthCheckEventSourceV1, isHealthCheckSourceMovedToHomeV1, isHomeMonitorEventSourceV1, isMachineHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { isHealthCheckEventSourceV1, isHealthCheckSourceMovedToHomeV1, isHomeMonitorEventSourceV1, isMachineHealthCheckEventSourceV1, readHealthCheckEventSubjectV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import type { HealthCheckSubjectV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { projectHomeServiceCheckDefinition, readServiceCheckDefinitions, type ServiceCheckDefinitionFacts } from '@/components/projects/deployments/serviceCheckPresentation';
 import { useDeploymentAccountController } from '@/components/projects/deployments/useDeploymentProject';
@@ -29,6 +30,8 @@ export type ConfiguredCheckDefinitionFacts =
     | Readonly<{ kind: 'available'; checks: readonly (Pick<ServiceCheckDefinitionFacts, 'checkId' | 'customName' | 'name' | 'targetLabel' | 'titleTarget' | 'periodMs' | 'domainId' | 'keyFlow'>
         & Readonly<{ collectorMachineId?: string; keyFlowEnvironmentName?: string }>)[];
         environmentNames?: ReadonlyMap<string, string>;
+        /** What the saved source watches; a check the Home runs carries its own in `home`. */
+        subject?: HealthCheckSubjectV1;
         /** The check the Home runs by itself, with what it last found: no Machine keeps results for it. */
         home?: HomeHealthCheckSeed;
         /** The Machine assigned to run the source's checks; null until assigned, or when results arrive by webhook. */
@@ -337,6 +340,7 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
                 const declaration = findHealthCheckKind(manifest, kind.localId);
                 return declaration ? resolvePluginLocalizedText({ projection, pluginId: kind.pluginId, value: declaration.title }) : null;
             } });
+            const subject = readHealthCheckEventSubjectV1(entry.source.sourceConfig);
             return [entry.key, checks ? { kind: 'available', checks: checks.map(({ checkId, customName, name, targetLabel, titleTarget, periodMs, domainId, keyFlow }) => {
                 const environment = keyFlow ? environmentLookup?.byId.get(keyFlow.environmentId) : undefined;
                 const collectorMachineId = environment?.environment.telemetryMachineId;
@@ -345,6 +349,7 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
                     ...(environment && environment.environment.contentRedacted !== true
                         ? { keyFlowEnvironmentName: environment.title } : {}) };
             }), environmentNames: environmentLookup?.names,
+                ...(subject ? { subject } : {}),
                 observerMachineId: entry.observation?.kind === 'durablePush' ? null : entry.observation?.watcher?.machineId ?? null } : UNAVAILABLE];
         }));
     }, [base, domains, reader, environmentLookup]);

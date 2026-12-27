@@ -193,9 +193,11 @@ async function mount(state: HomeState, provider: Readonly<{ name: string; canCon
     .map(({ path, input }) => ({ path, input }));
   const notice = () => screen.root.findAll(candidate => candidate.props.testID === 'machine-detail.alwaysOn.lookedAfterBy.notice'
     && typeof candidate.props.title === 'string')[0]?.props.title as string | undefined;
+  const choiceTitle = () => screen.root.findAll(candidate => candidate.props.testID === 'machine-detail.alwaysOn.choice'
+    && typeof candidate.props.title === 'string')[0]?.props.title as string | undefined;
   const offlineAlertMachineIds = () => settings.v.machineOfflineAlertsV1.machineIds;
   await settle(() => field());
-  return { offlineAlertMachineIds, serverId, serverUrl, scope: account.accountLifetime.scope, screen, settle, field, row, choose, has, text, apply, actionRequests, notice };
+  return { offlineAlertMachineIds, serverId, serverUrl, scope: account.accountLifetime.scope, screen, settle, field, row, choose, has, text, apply, actionRequests, notice, choiceTitle };
 }
 
 describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
@@ -439,7 +441,7 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     await view.choose({ kind: 'home' });
     expect(view.has('machine-detail.alwaysOn.apply')).toBe(false);
     expect(view.notice()).toBe(t('alwaysOnLookAfter.needsServerRoom', { home: 'Fathom Cloud' }));
-    expect(view.text('machine-detail.alwaysOn')).not.toContain('$4');
+    expect(view.text('machine-detail.alwaysOn.choice')).not.toContain('$4');
     expect(openURL).not.toHaveBeenCalled();
     expect(view.actionRequests()).toEqual([]);
   });
@@ -453,12 +455,13 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     expect(homes.requests.some(request => request.serverUrl === view.serverUrl && request.path === '/v1/billing/checkout')).toBe(false);
   });
 
-  it('opens on the current caretaker, under "Who looks after it", with no "Always-On" section (lab f-f1/f-f5)', async () => {
+  it('opens on the current caretaker, then "Who looks after it", with no "Always-On" section (lab f-f1/f-f5)', async () => {
     Platform.OS = 'web';
     const view = await mount('free');
     const section = view.screen.root.findAll(node => node.props.testID === 'machine-detail.alwaysOn' && typeof node.props.title === 'string')[0];
     expect(section?.props.title).toBe(t('alwaysOnLookAfter.lookedAfterBy', { who: 'hetzner-vps' }));
-    expect(section?.props.description).toBe(t('alwaysOnLookAfter.whoLooksAfterIt'));
+    expect(section?.props.description).toBe(t('alwaysOnLookAfter.lookedAfterByMachineLine', { machine: 'hetzner-vps' }));
+    expect(view.choiceTitle()).toBe(t('alwaysOnLookAfter.whoLooksAfterIt'));
     expect(view.screen.getTextContent()).not.toContain('Always-On');
     await view.choose({ kind: 'home' });
     // The purchase closes with its quiet billing note beside the press that names the charge.
@@ -561,14 +564,12 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     await view.settle(() => expect(view.offlineAlertMachineIds()).toEqual(['vps']));
   });
 
-  it('heads the choice sheet with the caretaker directly: no empty header-only section before it (D5-10)', async () => {
+  it('heads the choice sheet with its own label, not an empty header-only section (D5-10)', async () => {
     const view = await mount('free');
     // A title-only section with no rows left an empty band between "Looked after by" and the choices.
     expect(view.screen.root.findAll(candidate => candidate.props.testID === 'machine-detail.alwaysOn.current')).toHaveLength(0);
-    const section = view.screen.root.findAll(candidate => candidate.props.testID === 'machine-detail.alwaysOn'
-      && typeof candidate.props.title === 'string')[0];
-    // The chosen row's explanation is not repeated under the title (R3-17): the line only introduces the choices.
-    expect(section?.props.description).toBe(t('alwaysOnLookAfter.whoLooksAfterIt'));
+    // The chosen row's explanation is not repeated under the title (R3-17): the label only introduces the choices.
+    expect(view.choiceTitle()).toBe(t('alwaysOnLookAfter.whoLooksAfterIt'));
   });
 
   it('says the Home\'s typed refusal in place', async () => {

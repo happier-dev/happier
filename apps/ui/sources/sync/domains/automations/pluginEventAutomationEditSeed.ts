@@ -14,6 +14,7 @@ import {
     HealthCheckSourceConfigV1Schema, isHomeMonitorEventSourceV1,
     type HealthCheckSourceConfigV1, type HomeMonitorDefinitionV1,
 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import type { HealthCheckSubjectV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 
@@ -105,6 +106,8 @@ export type HealthCheckMonitorPlacementEditSeed = Readonly<{
 }> & (
     /** `machineSource`: the source this check came from, else one of the same Automation that is on. */
     | Readonly<{ placement: 'home'; definition: HomeMonitorDefinitionV1; state: HomeCheckState;
+        /** The Environment it was added for. */
+        subject?: HealthCheckSubjectV1;
         machineSource?: HealthCheckMachineSource & Readonly<{ cameFrom: boolean }> }>
     /** `homeChecks`: what the Home already runs for the same Automation. `sealed`: this device opened the source and the Home cannot. */
     | Readonly<{ placement: 'machine'; source: HealthCheckMachineSource; sealed?: true;
@@ -276,7 +279,7 @@ export function readHealthCheckMonitorPlacementEditSeed(
     const sources = siblings.flatMap(sibling => readHealthCheckMachineSource(definition, sibling, access) ?? []);
     const origin = sources.find(source => source.sourceSelectorId === trigger.sourceSelectorId);
     const machineSource = origin ?? sources.find(source => source.enabled);
-    return { ...identity, placement: 'home', definition: monitor,
+    return { ...identity, placement: 'home', definition: monitor, ...(stored.subject && { subject: stored.subject }),
         ...(machineSource && { machineSource: { ...machineSource, cameFrom: machineSource === origin } }), state: {
             ...(result && { result }),
             ...(pending && { waitingAlert: { failedAt: pending.dueMs, ...(pending.reason && { reason: pending.reason }) } }),

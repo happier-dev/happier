@@ -42,6 +42,7 @@ type Configured = Extract<Settlement, { kind: 'configured' }>;
 function MountedHealthCheckSetup(props: Readonly<{
   lifetime: ServerAccountScopeLifetime;
   seed: PluginUiOpenAutomationEventRequestV1;
+  deploymentEnvironment?: DeploymentEnvironmentRefV1;
   onClose: () => void;
 }>) {
   const { lifetime, onClose } = props;
@@ -53,10 +54,11 @@ function MountedHealthCheckSetup(props: Readonly<{
 }
 
 /** Present the same editor used inside Deployment settings from an existing Action surface. */
-export function showHealthCheckSetup(lifetime: ServerAccountScopeLifetime, seed: PluginUiOpenAutomationEventRequestV1): string {
+export function showHealthCheckSetup(lifetime: ServerAccountScopeLifetime, seed: PluginUiOpenAutomationEventRequestV1,
+  deploymentEnvironment?: DeploymentEnvironmentRefV1): string {
   return Modal.show({
     component: MountedHealthCheckSetup,
-    props: { lifetime, seed },
+    props: { lifetime, seed, ...(deploymentEnvironment ? { deploymentEnvironment } : {}) },
     closeOnBackdrop: false,
     chrome: { kind: 'card', title: t('projects.deployments.settingsSections.addCheck'), phonePresentation: 'sheet' },
   });
