@@ -1854,6 +1854,9 @@ importers:
       '@happier-dev/plugins-muse':
         specifier: 0.0.0
         version: link:../../packages/plugins/muse
+      '@happier-dev/plugins-ollama':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/ollama
       '@happier-dev/plugins-openai':
         specifier: 0.0.0
         version: link:../../packages/plugins/openai
@@ -1908,6 +1911,9 @@ importers:
       '@happier-dev/plugins-xai':
         specifier: 0.0.0
         version: link:../../packages/plugins/xai
+      '@happier-dev/plugins-zai':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/zai
       '@happier-dev/protocol':
         specifier: 0.0.0
         version: link:../../packages/protocol

@@ -78,3 +78,15 @@ describe('Account Provider Saved Secret materialization', () => {
         }
     });
 });
+
+describe('portable Account usage for bundled Providers', () => {
+    it.each([
+        ['happier.provider.zai/zai', false],
+        ['happier.provider.ollama/ollama-cloud', true],
+    ] as const)('publishes the Account parser and browser placement for %s', async (key, requiresMachineInBrowser) => {
+        const { BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
+        const definition = BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS[key]?.definition;
+        expect(definition?.accountParsers).toEqual({ artifactId: 'provider-parsers', exportName: 'activate' });
+        expect(definition?.usageSources?.map(source => source.requiresMachineInBrowser === true)).toEqual([requiresMachineInBrowser]);
+    });
+});
