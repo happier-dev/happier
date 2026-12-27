@@ -327,6 +327,14 @@ describe('anonymous public-profile delivery', () => {
                 status: 'restricted',
             },
         });
+        const storeWidget = {
+            kind: 'widget',
+            id: 'store-items',
+            title: 'Published in Store',
+            size: 'wide',
+            frameStyle: 'card',
+            presentation: { kind: 'store_published', widgetId: 'store_published', inputs: {} },
+        };
         const candidate = PublicProfilePublishBodyV1Schema.parse({
             policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1,
             metadata: {},
@@ -343,13 +351,9 @@ describe('anonymous public-profile delivery', () => {
             appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1,
             layout: {
                 v: 1,
-                items: [{
-                    kind: 'widget',
-                    id: 'store-items',
-                    title: 'Published in Store',
-                    size: 'wide',
-                    frameStyle: 'card',
-                    presentation: { kind: 'store_published', widgetId: 'store_published', inputs: {} },
+                // One page has the widget on its own, the other inside a group.
+                items: [home === 'cloud' ? storeWidget : {
+                    kind: 'group', id: 'store-group', width: 'full', frameStyle: 'card', dividers: 'none', children: [storeWidget],
                 }, {
                     kind: 'widget',
                     id: 'activity',

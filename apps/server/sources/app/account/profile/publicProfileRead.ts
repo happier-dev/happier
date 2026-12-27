@@ -164,7 +164,8 @@ async function resolvePublicProfileInTx(tx: Tx, handle: string, env: NodeJS.Proc
     if (!account) return { result: { kind: 'unavailable' } };
     const result = await readAdmittedPublicProfileInTx(tx, account.id, handle, env, deps);
     if (!includeStorePublished || result.kind !== 'published'
-        || !result.view.layout.items.some(item => item.kind === 'widget' && item.presentation.kind === 'store_published')) {
+        || !result.view.layout.items.some(item => (item.kind === 'widget' ? [item] : item.children)
+            .some(widget => widget.presentation.kind === 'store_published'))) {
         return { result, accountId: account.id };
     }
     const storePublished = await readStorePublishedInTx(tx, account.id, env, result.view.urls.page);
