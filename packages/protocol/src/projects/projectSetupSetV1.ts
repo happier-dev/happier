@@ -121,7 +121,8 @@ export async function setProjectSetupV1(deps: ProjectSetupSetOwnerDepsV1, input:
         effectiveDefinition = resolveProjectDefinitionV1({ repositoryManifest:
           inspection.definition.document?.manifest ?? null, ...content });
         // Equality belongs to the producer: unchanged refreshes create no detail or row write.
-        if (JSON.stringify(content) === JSON.stringify(before)) return organization;
+        // Saved content comes back in schema order, a publication in its own.
+        if (createCanonicalJsonSigningInput(content) === createCanonicalJsonSigningInput(before)) return organization;
         const next = { ...organization };
         if (content.acceptedSharedSetup) {
           const selection = projectSetupSelectionV1(content.acceptedSharedSetup);
