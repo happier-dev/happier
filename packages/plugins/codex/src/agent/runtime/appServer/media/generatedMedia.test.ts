@@ -3,14 +3,16 @@ import { describe, expect, it } from 'vitest';
 import { extractCodexGeneratedMediaCandidate } from './generatedMedia.js';
 
 describe('extractCodexGeneratedMediaCandidate', () => {
-  it('projects the strict completed app-server image-generation item saved path', () => {
+  it('projects a completed app-server image-generation item carried by a file id', () => {
     expect(extractCodexGeneratedMediaCandidate('img_1', {
       type: 'imageGeneration',
       id: 'img_1',
       status: 'completed',
-      result: 'iVBORw0KGgo=',
-      revisedPrompt: null,
+      fileId: 'image-file',
       savedPath: '/tmp/codex/generated.png',
+      generationId: 'generation-1',
+      transparentBackground: false,
+      failure: null,
     })).toEqual({
       itemId: 'img_1',
       origin: {
@@ -76,13 +78,13 @@ describe('extractCodexGeneratedMediaCandidate', () => {
       revisedPrompt: null,
       savedPath: '/tmp/codex/generated.png',
     }],
-    ['extra untrusted path alias', {
+    ['untrusted path alias without a saved path', {
       type: 'imageGeneration',
       id: 'img_2',
       status: 'completed',
       result: 'iVBORw0KGgo=',
       revisedPrompt: null,
-      savedPath: '/tmp/codex/generated.png',
+      savedPath: null,
       path: '/tmp/other/guessed.png',
     }],
   ])('rejects %s', (_name, item) => {

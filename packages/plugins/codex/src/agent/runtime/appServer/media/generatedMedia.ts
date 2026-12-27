@@ -19,14 +19,6 @@ export type CodexGeneratedMediaCandidate = Readonly<{
   }>;
 }>;
 
-const OFFICIAL_ITEM_KEYS = [
-  'id',
-  'result',
-  'revisedPrompt',
-  'savedPath',
-  'status',
-  'type',
-] as const;
 const MAX_PATH_CODE_UNITS = 4_096;
 const SUPPORTED_IMAGE_EXTENSIONS = new Set(['.gif', '.jpeg', '.jpg', '.png', '.webp']);
 
@@ -71,15 +63,10 @@ export function extractCodexGeneratedMediaCandidate(
   itemId: string,
   item: RecordLike,
 ): CodexGeneratedMediaCandidate | null {
-  const keys = Object.keys(item).sort();
   if (
-    keys.length !== OFFICIAL_ITEM_KEYS.length
-    || OFFICIAL_ITEM_KEYS.some((key, index) => keys[index] !== key)
-    || item.type !== 'imageGeneration'
+    item.type !== 'imageGeneration'
     || item.id !== itemId
     || item.status !== 'completed'
-    || typeof item.result !== 'string'
-    || (item.revisedPrompt !== null && typeof item.revisedPrompt !== 'string')
     || typeof item.savedPath !== 'string'
   ) {
     return null;

@@ -29,6 +29,7 @@ import { resolveAccountConfiguredAcpLaunch } from '@/agent/runtime/registry/engi
 import { resolveBackendRuntimeCore } from '@/agent/runtime/registry/engineRegistry/runtimeCore';
 import { resolveBackendRuntimeOwner } from '@/agent/runtime/registry/engineRegistry/runtimeOwnerResolution';
 import { createCurrentSessionTranscriptPort } from '@/api/session/createCurrentSessionTranscriptPort';
+import { commitSessionMediaForTranscript } from '@/api/session/client/transcript/sessionMediaBridge';
 import type { McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { AgentRuntime, AgentSessionRuntime, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -349,10 +350,15 @@ export async function openSession(
     turnOpen = false;
     outcomes.push({ status, reason: status === 'failed' ? lastMessage : '' });
   };
-  const session = homeSession?.client ?? createMutableApiSessionClientFixture({ sessionId: 'engine-session',
+  const fixtureSessionId = 'engine-session';
+  const session = homeSession?.client ?? createMutableApiSessionClientFixture({ sessionId: fixtureSessionId,
     metadata: stored ?? applySessionConfigOptionOverridesToMetadata(createTestMetadata({ permissionMode, permissionModeUpdatedAt: 0,
       ...(engine.providerBinding ? { machineId: ENGINE_MACHINE_ID, [SESSION_PROVIDER_BINDING_METADATA_KEY_V1]: engine.providerBinding } : {}) }), options(engine)), overrides: { ownAccountId: readAccountIdFromToken(credentials.token), rpcHandlerManager: rpc as never,
       enqueueAgentMessageCommitted: writeAgentRow as never, enqueueUserTextMessageCommitted: write, enqueueSessionEventCommitted: write, enqueueSessionTurnMutation: writeTurn,
+      sendAgentSessionMediaCommitted: (provider, request) => commitSessionMediaForTranscript({
+        sessionId: fixtureSessionId, workingDirectory: engine.cwd, provider, request,
+        enqueueAgent: write, enqueueUser: write, clearAssistantSnapshot: () => {},
+      }),
       reconcileSessionInputForProviderDispatch: async () => 'admitted', onUserMessage: next => { receive = next; } } });
   let stopTurn: (() => void | Promise<void>) | null = null;
   const permissionHandler = createProviderEnforcedPermissionHandler({ session, logPrefix: '[engine test]',

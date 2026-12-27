@@ -1,4 +1,6 @@
 import axios from 'axios';
+import { copyFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ExecutionRunCancelTurnResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
@@ -7,6 +9,8 @@ import { SessionSubagentCustodyMutationRequestV1Schema } from '@happier-dev/prot
 
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 
+import { readTranscriptSessionMediaMeta } from '../../../../ui/sources/components/sessions/transcript/structured/happierMetaEnvelope';
+import { resolveToolStatusIndicatorKind } from '../../../../ui/sources/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { installVitestRnShim } from '../../../../ui/sources/dev/vitestRnShim';
 
 import { withCodexEngine } from './codex';
@@ -578,6 +582,71 @@ describe.each(['Session', 'Run'] as const)('Codex in a %s', surface => {
     });
   });
 });
+
+// ItemStartedNotification and ItemCompletedNotification from codex-cli 0.177.3's
+// generated schema. The audit's replay supplies the lifecycle and failure values.
+const imageGeneration = {
+  type: 'imageGeneration', id: 'image-1', status: 'inProgress', result: '', revisedPrompt: null,
+  savedPath: null, generationId: null, transparentBackground: null, failure: null,
+};
+const imageTurn = { threadId: '$conversation', turnId: '$turn' };
+
+it('shows a completed Codex image in a Session with extended item fields', () => withCodexEngine(async engine => {
+  const savedPath = join(engine.cwd, 'generated.png');
+  await copyFile(new URL('../../../../../packages/tests/fixtures/plugin-platform/out-of-tree-channel-socket-provider/assets/brand.png', import.meta.url), savedPath);
+  const conversation = await openSession(engine, 'Generate a picture');
+  const readImages = () => {
+    const { rows, agentState } = conversation.readAppTranscriptSources();
+    const { messages } = reducer(createReducer(), rows, agentState, [], { mainHistoryStartLoaded: true });
+    return messages.flatMap(({ meta }) => readTranscriptSessionMediaMeta(meta)?.inlineImages ?? []);
+  };
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const legacy = { type: 'imageGeneration', id: 'legacy-image', status: 'completed', result: '', revisedPrompt: null, savedPath };
+    await engine.vendor.replay!([{ method: 'item/completed', params: { ...imageTurn, item: legacy } }]);
+    await vi.waitFor(() => expect(readImages()).toHaveLength(1));
+    await engine.vendor.replay!([
+      { method: 'item/started', params: { ...imageTurn, item: imageGeneration } },
+      { method: 'item/completed', params: { ...imageTurn, item: {
+        ...imageGeneration, status: 'completed', savedPath,
+      } } },
+    ]);
+    await engine.vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    await vi.waitFor(() => expect(readImages()).toMatchObject([
+      { category: 'generated', mimeType: 'image/png', status: 'available' },
+      { category: 'generated', mimeType: 'image/png', status: 'available' },
+    ]));
+  } finally { await conversation.dispose(); }
+}));
+
+it.each(['Session', 'Run'] as const)('shows a failed Codex image tool with its reason in a %s', surface => withCodexEngine(async engine => {
+  const conversation = surface === 'Session' ? await openSession(engine, 'Generate a picture')
+    : await startRun(engine, 'Generate a picture', { attached: createRunParentSession(engine) });
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.replay!([
+      { method: 'item/started', params: { ...imageTurn, item: imageGeneration } },
+      { method: 'item/completed', params: { ...imageTurn, item: {
+        ...imageGeneration, status: 'failed',
+        failure: { type: 'usageLimitExceeded', limitId: 'image_gen', resetsAt: 1798370000 },
+      } } },
+    ]);
+    await engine.vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    await vi.waitFor(() => {
+      const { rows, agentState, sidechainId } = conversation.readAppTranscriptSources();
+      const state = createReducer();
+      const { messages } = reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true });
+      const tools = (sidechainId ? projectSidechainMessages(state, sidechainId) : messages)
+        .filter(message => message.kind === 'tool-call');
+      expect(tools).toMatchObject([{ tool: { name: 'image_generation', state: 'error' } }]);
+      const { tool } = tools[0]!;
+      expect(resolveToolStatusIndicatorKind(tool)).toBe('error');
+      expect(tool.result).toMatch(/image generation.*usage limit/i);
+    });
+  } finally { await conversation.dispose(); }
+}));
 
 it('keeps the typed start refusal on the failed background Run, which the App reads instead of the text', async () => {
   await withCodexEngine(async engine => {

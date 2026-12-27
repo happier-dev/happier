@@ -267,6 +267,18 @@ function projectNativeCodexAppServerToolEvents(params: Readonly<{
   const item = readProviderEventItemRecord(params.notificationParams);
   if (!item) return [];
 
+  if (item.type === 'imageGeneration' && params.method === 'item/completed' && item.status === 'failed') {
+    const callId = trimStringValue(item.id);
+    if (!callId) return [];
+    const output = asRecord(item.failure)?.type === 'usageLimitExceeded'
+      ? 'Image generation usage limit reached.'
+      : 'Image generation failed.';
+    return [
+      { type: 'tool-call', callId, name: 'image_generation', input: {}, sidechainId: null },
+      { type: 'tool-result', callId, output, isError: true, sidechainId: null },
+    ];
+  }
+
   if (isFunctionToolItemType(itemType) && (params.method === 'item/started' || params.method === 'item/completed')) {
     return projectResponseItemToolEvents(item);
   }
