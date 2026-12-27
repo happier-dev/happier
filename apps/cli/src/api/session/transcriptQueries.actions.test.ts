@@ -67,7 +67,7 @@ describe('session transcript action query helpers', () => {
       truncated: false,
     });
 
-    expect(pageOlder).toHaveBeenCalledWith({ cursor: 'cursor-1', maxBytes: 4096, maxItems: 25 });
+    expect(pageOlder).toHaveBeenCalledWith({ cursor: 'cursor-1', maxBytes: 4096, maxItems: 25 }, undefined);
   });
 
   it('reads transcript deltas only after a cursor', async () => {
@@ -88,7 +88,7 @@ describe('session transcript action query helpers', () => {
       truncated: false,
     });
 
-    expect(readAfter).toHaveBeenCalledWith({ cursor: 'tail-1', maxBytes: 4096, maxItems: 25 });
+    expect(readAfter).toHaveBeenCalledWith({ cursor: 'tail-1', maxBytes: 4096, maxItems: 25 }, undefined);
   });
 
   it('resumes transcript search after the last examined row', async () => {

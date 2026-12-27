@@ -4,4 +4,5 @@ export type {
     FileBackedTranscriptSessionStore,
     FileBackedTranscriptSessionStoreLifecycleState,
     FileBackedTranscriptSubscriptionListener,
+    TranscriptReadLifetime,
 } from './fileBackedTranscriptSessionStoreTypes';

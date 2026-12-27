@@ -11968,8 +11968,11 @@ in private Machine state and submits it to the provider for validation. Only
 database stores expose the optional native `remove` operation. File stores
 use the existing Storage review, Trash and restore path.
 
-The External Sessions surface inherits caller cancellation and any caller deadline;
-the host does not add a shorter auxiliary-operation cutoff. Serialized-result
+The External Sessions surface inherits caller cancellation and any caller deadline.
+Machine and Session-host transcript reads carry that lifetime to the provider.
+The Session host sends an existing deadline over the private daemon request, whose
+connection carries cancellation. The host adds no shorter auxiliary-operation cutoff.
+Serialized-result
 budgets are optional for source and identity resolution, and required for paged
 candidate/transcript reads. Explicit caller paging budgets are preserved rather
 than clipped to a second host ceiling. Wire and persisted-data schemas still own

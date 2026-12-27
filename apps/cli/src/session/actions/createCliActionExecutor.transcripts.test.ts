@@ -243,8 +243,8 @@ describe('createCliActionExecutor transcript actions', () => {
       result: { ok: true, leaseId: 'lease-1' },
     });
 
-    expect(pageOlder).toHaveBeenCalledWith({ cursor: 'before-0', maxBytes: 4096, maxItems: 25 });
-    expect(readAfter).toHaveBeenCalledWith({ cursor: 'tail', maxBytes: 2048, maxItems: 10 });
+    expect(pageOlder).toHaveBeenCalledWith({ cursor: 'before-0', maxBytes: 4096, maxItems: 25 }, undefined);
+    expect(readAfter).toHaveBeenCalledWith({ cursor: 'tail', maxBytes: 2048, maxItems: 10 }, undefined);
   });
 
   it('preserves plain and encrypted transcript envelopes through page and import actions', async () => {

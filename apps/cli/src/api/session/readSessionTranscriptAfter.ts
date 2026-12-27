@@ -1,4 +1,4 @@
-import type { FileBackedTranscriptSessionStore } from './fileBackedTranscripts/store';
+import type { FileBackedTranscriptSessionStore, TranscriptReadLifetime } from './fileBackedTranscripts/store';
 import {
     normalizeBoundedInt,
     readOptionalString,
@@ -9,6 +9,8 @@ import {
 type ReadSessionTranscriptAfterParams<TItem> = Readonly<{
     store: FileBackedTranscriptSessionStore<TItem>;
     input?: unknown;
+    signal?: AbortSignal;
+    lifetime?: TranscriptReadLifetime;
 }>;
 
 export async function readSessionTranscriptAfter<TItem>(
@@ -27,7 +29,8 @@ export async function readSessionTranscriptAfter<TItem>(
         cursor,
         maxBytes: normalizeBoundedInt(input.maxBytes, 64 * 1024, 1024 * 1024),
         maxItems: normalizeBoundedInt(input.maxItems, 100, 500),
-    });
+        ...(params.signal ? { signal: params.signal } : {}),
+    }, params.lifetime);
     return {
         ok: true,
         items: read.items,

@@ -314,9 +314,11 @@ const SESSION_IDENTITY_OPERATIONS = [
   z.strictObject({ kind: z.literal('native_realtime.input.retire'), admission: NativeRealtimeInputAdmissionV1Schema }),
   z.strictObject({ kind: z.literal('agent_start.policy.read') }),
   z.strictObject({ kind: z.literal('own_conversation.page'), request: asHostProtocolZod(ExternalSessionTranscriptPageRequestSchema),
-    materialization: OWN_CONVERSATION_MATERIALIZATION, agentRunsAsAnotherUser: z.optional(z.literal(true)) }),
+    materialization: OWN_CONVERSATION_MATERIALIZATION, agentRunsAsAnotherUser: z.optional(z.literal(true)),
+    deadlineAtMs: z.optional(z.int().check(z.positive())) }),
   z.strictObject({ kind: z.literal('own_conversation.read_after'), request: asHostProtocolZod(ExternalSessionTranscriptReadAfterRequestSchema),
-    materialization: OWN_CONVERSATION_MATERIALIZATION, agentRunsAsAnotherUser: z.optional(z.literal(true)) }),
+    materialization: OWN_CONVERSATION_MATERIALIZATION, agentRunsAsAnotherUser: z.optional(z.literal(true)),
+    deadlineAtMs: z.optional(z.int().check(z.positive())) }),
 ] as const;
 
 const ActionExecuteOperationSchema = z.strictObject({

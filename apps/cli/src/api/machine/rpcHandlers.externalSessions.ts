@@ -399,7 +399,10 @@ export function createExternalSessionRpcActionExecutor(
           deadlineAtMs: executionContext?.deadlineAtMs, ...(cloudRead ? { cloudRead } : {}),
         }) };
       case 'sessions.external.transcript.readAfter':
-        return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionTranscriptReadAfterAction(input, cloudRead ? { ...context, cloudRead } : context) };
+        return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionTranscriptReadAfterAction(input, {
+          ...context, signal: executionContext?.signal, deadlineAtMs: executionContext?.deadlineAtMs,
+          ...(cloudRead ? { cloudRead } : {}),
+        }) };
       case 'sessions.external.takeover':
         return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionTakeoverAction(input, context) };
       case 'sessions.external.takeover.start':

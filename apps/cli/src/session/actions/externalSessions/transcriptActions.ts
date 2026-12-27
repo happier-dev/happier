@@ -165,7 +165,10 @@ export async function executeExternalSessionTranscriptReadAfterAction(
     context?: Pick<
         ExternalSessionActionContext,
         'deviceLocalSecretStorage' | 'transientMediaReadAllowance'
-    > & Readonly<{ cloudRead?: ExternalSessionCloudReadScope;
+    > & Readonly<{
+        cloudRead?: ExternalSessionCloudReadScope;
+        signal?: AbortSignal;
+        deadlineAtMs?: number;
         recordedByAgent?: Parameters<typeof validateExternalMachineSource>[0]['recordedByAgent'] }>,
 ): Promise<ExternalSessionTranscriptReadAfterResponse | ExternalSessionTranscriptRefreshReadAfterResponseV1> {
     const refreshRequest = ExternalSessionTranscriptRefreshReadAfterRequestV1Schema.safeParse(raw);
@@ -233,6 +236,8 @@ export async function executeExternalSessionTranscriptReadAfterAction(
                 source: linked.source,
                 remoteSessionId: linked.remoteSessionId,
                 cursor: request.cursor,
+                signal: context?.signal,
+                deadlineAtMs: context?.deadlineAtMs,
                 maxBytes: EXTERNAL_SESSIONS_INVOCATION_POLICY.readAfterTranscript.maxSerializedBytes,
                 maxItems: EXTERNAL_SESSIONS_INVOCATION_POLICY.readAfterTranscript.maxItems,
             });
@@ -313,6 +318,8 @@ export async function executeExternalSessionTranscriptReadAfterAction(
             cursor,
             maxBytes,
             maxItems,
+            signal: context?.signal,
+            deadlineAtMs: context?.deadlineAtMs,
         });
         logReadAfterDiscontinuity(res, cursor);
         if (res.outcome === 'source_unavailable') {

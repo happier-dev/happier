@@ -1,4 +1,4 @@
-import type { FileBackedTranscriptSessionStore } from './fileBackedTranscripts/store';
+import type { FileBackedTranscriptSessionStore, TranscriptReadLifetime } from './fileBackedTranscripts/store';
 import type { TranscriptFollowChangeV1, TranscriptOpenedAgentStateV1, TranscriptOpenedSharedMetadataV1 } from '@happier-dev/protocol';
 import { waitForChange } from '@/utils/async/waitForChange';
 import { isRetryableHomeOperationError } from '@/api/client/retryHomeOperation';
@@ -54,6 +54,7 @@ type FollowSessionTranscriptParams<TItem> = Readonly<{
     sessionId: string;
     input?: unknown;
     signal?: AbortSignal;
+    lifetime?: TranscriptReadLifetime;
     onUpdate?: (update: Readonly<{
         items: readonly TItem[];
         nextCursor: string | null;
@@ -249,7 +250,7 @@ export async function followSessionTranscript<TItem>(
                 agentStateVersion: input.agentStateVersion,
                 sharedMetadataVersion: input.sharedMetadataVersion,
             } : {}),
-        });
+        }, params.lifetime);
     } catch (readError) {
         try {
             await params.registry.release(lease, lease);
@@ -331,7 +332,7 @@ async function followWaitingSessionTranscript<TItem>(params: FollowSessionTransc
             maxBytes: normalizeBoundedInt(params.input.maxBytes, 64 * 1024, 1024 * 1024),
             maxItems: normalizeBoundedInt(params.input.maxItems, 100, 500),
             ...(params.signal ? { signal: params.signal } : {}),
-        }).catch((error: unknown) => {
+        }, params.lifetime).catch((error: unknown) => {
             if (!params.signal?.aborted && isRetryableHomeOperationError(error)) {
                 changes.retryRead(readCursor, reported);
                 retryableReadFailure = true;

@@ -16981,6 +16981,12 @@ strict development readers reject the added fields, so matching Protocol,
 daemon and UI readers refresh together. This changes no launch input,
 authority, persisted format or wire epoch and adds no compatibility adapter.
 
+Unreleased 0.3 Session hosts forward the existing transcript read deadline in an
+optional `deadlineAtMs` field on private daemon page and read-after operations.
+Updated daemons accept earlier requests without the field. Earlier strict
+development daemons require a matching Session host when a deadline is present.
+The public transcript requests and stored transcript data retain their existing formats.
+
 Unreleased 0.3 Session creation preserves the Home's Team credential refusal
 through the daemon and the public Action. The HTTP response still carries the
 existing reason in `error`. A spawn Action that carries the refusal returns

@@ -41,7 +41,7 @@ export async function createSessionDaemonAuthorityFixture(input: Readonly<{
   agentStartPolicy?: RequesterAgentStartPolicyV1;
   /** Use the real admitted registry for runner lifecycle observers at the remote daemon boundary. */
   lifecycleHookRegistry?: Parameters<typeof dispatchPluginHookEvent>[0]['runtimeRegistry'];
-  dispatchService?: (request: AgentRuntimeDaemonServiceRequestV1) => Promise<unknown>;
+  dispatchService?: (request: AgentRuntimeDaemonServiceRequestV1, signal: AbortSignal) => Promise<unknown>;
   /** The daemon's own control route: an Action also needs its turn admitted there. Whose Session it is. */
   controlRoute?: Readonly<{ ownAccountId: string }>;
 }>) {
@@ -81,6 +81,8 @@ export async function createSessionDaemonAuthorityFixture(input: Readonly<{
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
       const parsed = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
       if (parsed.context.sessionId !== input.sessionId || parsed.context.token !== capability) throw new Error('Invalid daemon Action authority');
+      const caller = new AbortController();
+      response.once('close', () => { if (!response.writableEnded) caller.abort(); });
       if (parsed.operation.kind !== 'action.execute') {
         const lifecycleHook = parsed.operation.kind === 'turn_contributions.resolve'
           && parsed.operation.request.kind === 'lifecycleHook' ? parsed.operation.request : null;
@@ -89,7 +91,7 @@ export async function createSessionDaemonAuthorityFixture(input: Readonly<{
           throw new Error(`Unexpected daemon service: ${parsed.operation.kind}`);
         }
         const result = AgentRuntimeDaemonServiceResponseV1Schema.parse(input.dispatchService
-          ? await input.dispatchService(parsed)
+          ? await input.dispatchService(parsed, caller.signal)
           : lifecycleHook && input.lifecycleHookRegistry
             ? { ok: true, result: { kind: 'turn_contributions', status: 'resolved', contributions: {
               kind: 'lifecycleHook', result: await dispatchPluginHookEvent({ runtimeRegistry: input.lifecycleHookRegistry,
@@ -106,8 +108,6 @@ export async function createSessionDaemonAuthorityFixture(input: Readonly<{
         response.end(JSON.stringify(AgentRuntimeDaemonServiceResponseV1Schema.parse(input.actionServiceFailure)));
         return;
       }
-      const caller = new AbortController();
-      response.once('close', () => { if (!response.writableEnded) caller.abort(); });
       const outcome = await input.execute(parsed.operation, caller.signal);
       response.setHeader('Content-Type', 'application/json');
       response.end(JSON.stringify({ ok: true, result: { kind: 'action.execution', requestId: parsed.operation.requestId, outcome } }));

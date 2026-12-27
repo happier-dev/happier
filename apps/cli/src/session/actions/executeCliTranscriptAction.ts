@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
+import type { RpcHandlerContext } from '@/api/rpc/types';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { SessionMessageContentSchema } from '@/api/types';
 import {
@@ -119,7 +120,7 @@ export async function executeCliTranscriptAction(
     params: Readonly<{
         actionId: ActionId;
         input: unknown;
-        context?: ActionExecutorContext;
+        context?: ActionExecutorContext & Pick<RpcHandlerContext, 'deadlineAtMs'>;
         defaultSessionId: string;
         options: CliTranscriptActionExecutorOptions;
     }>,
@@ -182,17 +183,20 @@ export async function executeCliTranscriptAction(
         return unsupported(params.actionId, 'transcript_store_unavailable');
     }
 
+    const signal = params.context?.signal;
+    const deadlineAtMs = params.context?.deadlineAtMs;
+    const lifetime = deadlineAtMs === undefined ? undefined : { deadlineAtMs };
     if (params.actionId === 'transcript.page') {
-        return { ok: true, result: await pageSessionTranscript({ store, input }) };
+        return { ok: true, result: await pageSessionTranscript({ store, input, signal, lifetime }) };
     }
     if (params.actionId === 'transcript.readAfter') {
-        return { ok: true, result: await readSessionTranscriptAfter({ store, input }) };
+        return { ok: true, result: await readSessionTranscriptAfter({ store, input, signal, lifetime }) };
     }
     if (params.actionId === 'transcript.follow') {
         if (!registry) {
             return unsupported(params.actionId, 'transcript_follow_lease_registry_unavailable');
         }
-        const result = await followSessionTranscript({ store, registry, sessionId, input, signal: params.context?.signal }).catch((error: unknown) => {
+        const result = await followSessionTranscript({ store, registry, sessionId, input, signal, lifetime }).catch((error: unknown) => {
             const failure = classifyServerEndpointError(error);
             if (failure.kind !== 'rate_limited') throw error;
             return {

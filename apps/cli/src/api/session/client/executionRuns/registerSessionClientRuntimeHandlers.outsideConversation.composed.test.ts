@@ -58,9 +58,13 @@ it('answers a guest from the conversation its running Agent named, whatever conv
         const agents = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
         const startedSeparately: unknown[] = [];
+        const readAfterDeadlines: (number | undefined)[] = [];
         const daemon = await createSessionDaemonAuthorityFixture({ sessionId, execute: unexpected, dispatchService: async ({ operation }) => {
             if (operation.kind !== 'own_conversation.page' && operation.kind !== 'own_conversation.read_after') throw new Error(operation.kind);
             startedSeparately.push(operation.agentRunsAsAnotherUser);
+            if (operation.kind === 'own_conversation.read_after') {
+                readAfterDeadlines.push(operation.deadlineAtMs);
+            }
             return await readOwnConversation(operation);
         } });
         const environment = { ...process.env };
@@ -83,8 +87,8 @@ it('answers a guest from the conversation its running Agent named, whatever conv
             params: { sessionId, maxBytes: 1_000_000, ...input },
             authorization: { kind: 'session.read', sessionId },
         }, undefined, 'authenticated_home_socket'));
-        const follow = async (cursor: string) => await rpc.handleRequest({
-            method: `${sessionId}:${RPC_METHODS.TRANSCRIPT_FOLLOW}`, callerAuthority: 'present_user',
+        const follow = async (cursor: string, timeoutMs?: number) => await rpc.handleRequest({
+            timeoutMs, method: `${sessionId}:${RPC_METHODS.TRANSCRIPT_FOLLOW}`, callerAuthority: 'present_user',
             params: { sessionId, cursor, leaseId: 'history', maxBytes: 1_000_000 },
             authorization: { kind: 'session.read', sessionId },
         }, undefined, 'authenticated_home_socket');
@@ -113,7 +117,12 @@ it('answers a guest from the conversation its running Agent named, whatever conv
                 timestamp, type: 'response_item', payload: { type: 'message', role: 'user',
                     content: [{ type: 'input_text', text: 'question after attachment' }] },
             })}\n`);
-            const update = await follow(readCursor(attached));
+            const budgetMs = 5_000;
+            const earliestDeadline = Date.now() + budgetMs;
+            const update = await follow(readCursor(attached), budgetMs);
+            expect(readAfterDeadlines).toEqual([expect.any(Number)]);
+            expect(readAfterDeadlines[0]).toBeGreaterThanOrEqual(earliestDeadline);
+            expect(readAfterDeadlines[0]).toBeLessThanOrEqual(Date.now() + budgetMs);
             expect(JSON.stringify(update)).toContain('question after attachment');
             expect(JSON.stringify(update)).not.toContain('guest question');
             expect(await follow(readCursor(update))).toMatchObject({ ok: true, items: [] });
