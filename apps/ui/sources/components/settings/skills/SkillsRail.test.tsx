@@ -54,6 +54,18 @@ function groupOf(screen: Awaited<ReturnType<typeof renderScreen>>, rowId: string
 
 afterEach(() => { standardCleanup(); resetPromptLibraryCatalogEngineForTests(); resetPromptLibraryCatalogSnapshotsForTests(); navigation.params = {}; vi.clearAllMocks(); });
 
+it('announces the built-in skill reach default when the Account has no rule', async () => {
+    const builtIn = skill('happier:happier', { provenance: { kind: 'first_party' }, rules: [] });
+    const personal = skill('personal', { rules: [] });
+    const screen = await renderScreen(<SkillsList variant="page" library={library([builtIn, personal])} />);
+    try {
+        expect(screen.findHostByTestId(`skills.rail.row.${builtIn.skillId}`)?.props.accessibilityLabel)
+            .toContain(t('capabilities.where.everywhere'));
+        expect(screen.findHostByTestId(`skills.rail.row.${personal.skillId}`)?.props.accessibilityLabel)
+            .toContain(t('capabilities.where.off'));
+    } finally { await screen.unmount(); }
+});
+
 it.each(['rail', 'page'] as const)('shows one library failure and retry on the %s', async variant => {
     const home = await createSkillsSurfaceHarness(`https://skills-one-failure-${variant}.test`);
     const retry = vi.fn();

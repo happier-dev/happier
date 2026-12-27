@@ -11,7 +11,6 @@ import type { SkillListItemV1 } from '@happier-dev/protocol/prompts/library/skil
 
 import { CapabilityRow } from '@/components/capabilities/row/CapabilityRow';
 import { pickMostBlockingCapabilityStatus, type CapabilityStatusKind } from '@/components/capabilities/status/capabilityStatusPresentation';
-import { shortWhereItsOn } from '@/components/capabilities/where/whereItsOnPresentation';
 import { useWhereItsOnNames } from '@/components/capabilities/where/useWhereItsOnNames';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { SettingsCollectionPage } from '@/components/settings/shell/SettingsCollectionPage';
@@ -56,6 +55,7 @@ import {
   skillReachesMachine,
   hasOwnSkills,
   skillDisplayDescription,
+  skillReachSummary,
 } from './skillsCollectionModel';
 import { SKILLS_FOUND_ROUTE } from './found/foundSkillsModel';
 import { useSkillsNeedsALook } from './status/useSkillsNeedsALook';
@@ -122,7 +122,7 @@ const SkillListRow = React.memo(function SkillListRow(props: Readonly<{
       testID={`skills.rail.row.${item.skillId}`}
       title={item.name}
       description={skillDisplayDescription(item)}
-      whereSummary={shortWhereItsOn(item.rules, names)}
+      whereSummary={skillReachSummary(item, names)}
       mark={props.makerFace ? <SessionBotFace facts={props.makerFace} size={20} motion={false} /> : <SkillMark firstParty={item.provenance.kind === 'first_party'} />}
       // Source and cost live in the skill's detail; scripts stay on the row as a safety signal (lab k:home).
       lead={item.trust === 'runs_scripts' ? t('capabilities.facts.runsScripts') : null}

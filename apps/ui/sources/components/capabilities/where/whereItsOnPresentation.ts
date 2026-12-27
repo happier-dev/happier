@@ -137,11 +137,14 @@ export const whereItsOnControlLabels: HappierWhereItsOnControlLabels = {
   },
 };
 
-export function sayWhereItsOn(rules: readonly ReachRuleV1[], names: WhereItsOnNames, defaultEnabled = false): WhereItsOnSentence {
+function rulesWithDisplayDefault(rules: readonly ReachRuleV1[], defaultEnabled: boolean): readonly ReachRuleV1[] {
   // Presentation only: effects continue to receive the actual persisted rules.
-  const displayed = defaultEnabled && !rules.some(rule => rule.target.t === 'allMachines' && rule.agentId === undefined)
+  return defaultEnabled && !rules.some(rule => rule.target.t === 'allMachines' && rule.agentId === undefined)
     ? [{ id: 'implicit-default', target: { t: 'allMachines' as const }, enabled: true, createdAt: 0, updatedAt: 0 }, ...rules] : rules;
-  return sayHappierWhereItsOn(displayed, names, whereItsOnLabels, whereItsOnReach.group);
+}
+
+export function sayWhereItsOn(rules: readonly ReachRuleV1[], names: WhereItsOnNames, defaultEnabled = false): WhereItsOnSentence {
+  return sayHappierWhereItsOn(rulesWithDisplayDefault(rules, defaultEnabled), names, whereItsOnLabels, whereItsOnReach.group);
 }
 
 /** The sentence as one line; past `maxClauses` the rest folds into "· N more". */
@@ -153,8 +156,8 @@ export function formatWhereItsOnSentence(
 }
 
 /** Row summaries and composer scope words. */
-export function shortWhereItsOn(rules: readonly ReachRuleV1[], names: WhereItsOnNames): string {
-  return shortHappierWhereItsOn(rules, names, whereItsOnLabels, whereItsOnReach.group);
+export function shortWhereItsOn(rules: readonly ReachRuleV1[], names: WhereItsOnNames, defaultEnabled = false): string {
+  return shortHappierWhereItsOn(rulesWithDisplayDefault(rules, defaultEnabled), names, whereItsOnLabels, whereItsOnReach.group);
 }
 
 export function describeReachRule(

@@ -1,9 +1,11 @@
 import type { PromptFoldersV1 } from '@happier-dev/protocol/prompts/library/promptFoldersV1';
 import { isReadOnlySkillProvenanceV1, type SkillListItemV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
+import { resolveSkillReachV1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import { resolveSkillPlanKindV1 } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
 import { getAgentCore, isBundledAgentId } from '@happier-dev/agents';
 
 import type { HomeOrbitBody } from '@/components/atmosphere/orbit/homeOrbitScene';
+import { shortWhereItsOn, type WhereItsOnNames } from '@/components/capabilities/where/whereItsOnPresentation';
 import {
   projectReachOnMachines,
   type ReachMachine,
@@ -52,6 +54,14 @@ const FIRST_PARTY_DESCRIPTION_KEYS: Readonly<Record<string, TranslationKeyNoPara
 export function skillDisplayDescription(item: Pick<SkillListItemV1, 'skillId' | 'description' | 'provenance'>): string | null | undefined {
   const key = item.provenance.kind === 'first_party' ? FIRST_PARTY_DESCRIPTION_KEYS[item.skillId] : undefined;
   return key ? t(key) : item.description;
+}
+
+/** The library has already filtered feature availability for the displayed item. */
+export function skillReachSummary(item: SkillListItemV1, names: WhereItsOnNames): string {
+  const defaultReach = resolveSkillReachV1(item.skillId, [], {
+    machineId: '', machinePlatform: null, directory: null, projectKey: null, agentId: null,
+  }, () => true);
+  return shortWhereItsOn(item.rules, names, defaultReach.enabled);
 }
 
 /** The collection offers a search field only once it no longer fits at a glance (the Machines rule). */

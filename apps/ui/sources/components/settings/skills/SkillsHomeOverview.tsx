@@ -17,7 +17,6 @@ import {
 import { CapabilityRow } from '@/components/capabilities/row/CapabilityRow';
 import { SkillMark } from './SkillKindGlyph';
 import { pickMostBlockingCapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
-import { shortWhereItsOn } from '@/components/capabilities/where/whereItsOnPresentation';
 import { useWhereItsOnNames } from '@/components/capabilities/where/useWhereItsOnNames';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -40,6 +39,7 @@ import {
   SKILLS_COLLECTION_ROUTE,
   buildSkillsReach,
   skillDisplayDescription,
+  skillReachSummary,
   skillDisplayName,
   skillHref,
   skillSource,
@@ -385,7 +385,7 @@ function NeedsALookRow(
       // The same mark as the skill's column row (X3).
       mark={<SkillMark firstParty={item.provenance.kind === 'first_party'} />}
       description={description}
-      whereSummary={shortWhereItsOn(item.rules, props.names)}
+      whereSummary={skillReachSummary(item, props.names)}
       facts={{
         presentation: 'row',
         source: skillSource(
