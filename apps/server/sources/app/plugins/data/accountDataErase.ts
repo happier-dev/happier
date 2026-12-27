@@ -900,7 +900,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         return current;
     };
     const capturePreflight = async (tx: Tx) => {
-        await fenceAccounts(tx, actor.kind === "home_administration" ? actor.actorAccountId : null);
+        const erasureScope = await fenceAccounts(tx, actor.kind === "home_administration" ? actor.actorAccountId : null);
         const fence = await acquireAccountEncryptionTransitionFenceInTx(
             tx,
             input.accountId,
@@ -1004,7 +1004,10 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                 update: { value },
             });
         }
-        // Public disclosure retires with access, not with retryable physical IO.
+        // Public disclosure and other people's access retire with the Account, not after retryable physical IO.
+        await publishAccountNativeCredentialPolicyChangesInTx(tx, input.accountId);
+        await withdrawErasedAccountAccessInTx(tx, { accountId: input.accountId,
+            machineIds: erasureScope.machineIds, machineAccountIds: erasureScope.machineAccountIds });
         await withdrawPublicProfileInTx(tx, input.accountId);
         await eraseAccountSupporterProfileInTx(tx, input.accountId);
         // An administrator's erasure is audited when access is revoked and again when the
@@ -1063,8 +1066,8 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         return { status: "disabled_pending_completion", ...outsideNotice };
     }
 
-    // From here on the erasure commits in steps: other people's access ends, then
-    // the growing collections go in bounded rounds, then the Account itself.
+    // From here on the erasure commits in steps: what Deployments and releases still refer to goes,
+    // then the growing collections in bounded rounds, then the Account itself.
     // ReadCommitted lets late publication allocate current cursors for the wider
     // Home/Team/Session audience, including Accounts updated during this cleanup.
     const stopped = (result: StoppedErasure["result"]): StoppedErasure => ({ status: "stopped", result });
@@ -1132,7 +1135,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         return stopped({ status: "disabled_pending_completion" });
     };
 
-    const withdrawn = await inTx(async (tx) => {
+    const released = await inTx(async (tx) => {
         const admission = await admitDeletion(tx, preflight.retiringEnvironmentControllerIds, preflight.deploymentContentSourceIds);
         if (admission.status === "stopped") return admission;
         // The deployment owner validates closure before its first mutation, so a refusal changes nothing.
@@ -1140,19 +1143,16 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         if (deploymentCleanup.status === "rejected") {
             return stopped({ status: "failed", code: deploymentCleanup.code, blocker: deploymentCleanup.blocker });
         }
-        await publishAccountNativeCredentialPolicyChangesInTx(tx, input.accountId);
         // Before the Sessions and Automations these receipts point to are deleted.
         await detachTeamOwnedWorkflowReceiptsInTx(tx, input.accountId);
-        await withdrawErasedAccountAccessInTx(tx, { accountId: input.accountId,
-            machineIds: admission.erasureScope.machineIds, machineAccountIds: admission.erasureScope.machineAccountIds });
         await eraseProjectSourceAccountReferencesInTx(tx, input.accountId, deploymentCleanup.retiringSetups);
         // A release keeps its package Artifacts from being deleted.
         await tx.accountPluginUiArtifact.deleteMany({ where: { release: { accountId: input.accountId } } });
         await tx.accountPluginRelease.deleteMany({ where: { accountId: input.accountId } });
-        return { status: "withdrawn" as const,
+        return { status: "released" as const,
             retiringEnvironmentIds: deploymentCleanup.retiringEnvironments.map(environment => environment.id) };
-    }, { isolationLevel: "ReadCommitted", transactionClass: "account-erasure.withdraw-access" }).catch(stepFailed("withdraw-access"));
-    if (withdrawn.status === "stopped") return pendingWithNotice(withdrawn.result);
+    }, { isolationLevel: "ReadCommitted", transactionClass: "account-erasure.release-references" }).catch(stepFailed("release-references"));
+    if (released.status === "stopped") return pendingWithNotice(released.result);
 
     const rows = await deleteErasedAccountRows({
         accountId: input.accountId,
@@ -1292,7 +1292,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         { accountId: input.accountId, env: process.env }, purged.marker, purged.outside,
     );
     let analyticsUnconfirmed = false;
-    for (const environmentId of withdrawn.retiringEnvironmentIds) {
+    for (const environmentId of released.retiringEnvironmentIds) {
         if (!await finishHostedAnalyticsEnvironmentErasure(environmentId, process.env)) analyticsUnconfirmed = true;
     }
     if (analyticsUnconfirmed) unconfirmedExternalSteps.push('hosted_analytics');

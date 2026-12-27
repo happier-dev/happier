@@ -2820,11 +2820,11 @@ Home-administration and self-erasure routes return HTTP 409 with
 `account_erasure_transition_cleanup_pending`; this step leaves the
 Account's status and credentials unchanged, and the caller retries the same authenticated
 request. Once cleanup is ready, erasure uses the existing disable/revoke, idempotent object
-deletion, and then row deletion in committed steps. The first step ends every other
-person's access, including Session, Artifact, Discussion, Machine and saved-secret grants
-and public links; no content row is deleted before it commits. The [deployment erasure owner](deployment.md#account-erasure-03-development)
+deletion, and then row deletion in committed steps. Retirement itself ends other
+people's access, including Session, Artifact, shared-folder, Discussion, Machine and saved-secret grants
+and public links, so it stays ended when object deletion has to be retried. The [deployment erasure owner](deployment.md#account-erasure-03-development)
 also checks retirement and dependency closure before retirement, then purges its
-private graph in that first step, after blob deletion and before Artifacts and Machines.
+private graph in the first row-deletion step, after blob deletion and before Artifacts and Machines.
 Public-profile withdrawal commits with terminal disable before external object deletion.
 Pending physical cleanup retains object locators while the public edition is already
 withdrawn. An earlier transition-cleanup refusal leaves that edition unchanged alongside

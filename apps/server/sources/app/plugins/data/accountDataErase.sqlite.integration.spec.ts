@@ -1,4 +1,5 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { createHash } from 'node:crypto';
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -12,8 +13,12 @@ import {
     PluginAccountDataEraseServerOutputV1Schema,
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     MACHINE_PLAIN_DATA_KEY_MARKER,
+    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+    buildAccountStoredContentCompatibilityHttpHeadersV1,
+    encodePlainArtifactStoredContent,
     encodePlainMachineStoredContent,
 } from "@happier-dev/protocol";
+import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 import { pluginDataRoutes } from "@/app/api/routes/plugins/data/pluginDataRoutes";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
@@ -46,6 +51,9 @@ import { writeSessionTeamCredentialBindingsInTx, stampSessionTeamCredentialNativ
     submitSessionTeamCredentialNativeDeliveryInTx, completeSessionTeamCredentialNativeDeliveryInTx,
     readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx } from '@/app/teams/credentials/sessionBinding';
 import { readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
+import { publicShareRoutes } from '@/app/api/routes/share/publicShareRoutes';
+import { resolveArtifactAccessInTx } from '@/app/artifacts/artifactAccessService';
+import { prepareArtifactSignedInLinkJoin } from '@/app/share/artifactSignedInLink';
 import { beginHostedSandboxLeaseInTx, recordSandboxCreditEntryInTx, reserveHostedSandboxLease } from '@/app/sandboxes/sandboxLedger';
 
 const PLUGIN_ID = "example.erase";
@@ -403,6 +411,49 @@ describe("plugin Account data erasure", () => {
         expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true, tokenEpoch: true } })).toEqual(before);
         expect(await db.simpleCache.count({ where: { key: { endsWith: accountId } } })).toBe(0);
         expect(warn).toHaveBeenCalledWith(expect.objectContaining({ module: 'account-erasure', reason: 'retire_failed' }), expect.any(String));
+    });
+
+    it('ends links and shares with the Account, also while a failed file deletion keeps the erasure pending', async () => {
+        const accountId = 'pending-shares-owner';
+        const viewerId = 'pending-shares-viewer';
+        await createPlainAccount(accountId);
+        await createPlainAccount(viewerId);
+        const token = 'pending-shares-public-session';
+        const lookupId = crypto.randomUUID();
+        const digest = (value: string) => new Uint8Array(createHash('sha256').update(value, 'utf8').digest());
+        const session = await db.session.create({ data: { accountId, tag: 'pending-shares', encryptionMode: 'plain',
+            currentStorageState: 'hosted', metadata: JSON.stringify({ v: 1 }), metadataLayoutVersion: 1,
+            ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1 } }) }, select: { id: true } });
+        await db.publicSessionShare.create({ data: { sessionId: session.id, createdByUserId: accountId, tokenHash: digest(token) } });
+        const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId, headerVersion: 1, bodyVersion: 1,
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: 'Shared' })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: 'shared text' })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+        await db.artifactSignedInLink.create({ data: { artifactId: artifact.id, createdByUserId: accountId, tokenHash: digest(lookupId) } });
+        await db.artifactGrant.create({ data: { artifactId: artifact.id, principalKind: 'account', accountId: viewerId,
+            accessLevel: 'view', createdByAccountId: accountId } });
+        const folder = await db.artifactSharedFolder.create({ data: { accountId: viewerId, name: 'Shared folder' } });
+        const filed = await db.artifact.create({ data: { ...artifact, id: crypto.randomUUID(), sharedFolderId: folder.id,
+            kind: encodeArtifactKindV1({ kind: 'prompt', kindHint: null }) } });
+        await db.uploadedFile.create({ data: { accountId, path: 'pending-shares-file' } });
+        await withAuthenticatedTestApp(app => { publicShareRoutes(app); }, async app => {
+            const readAsOthers = async () => ({
+                publicSession: (await app.inject({ method: 'GET', url: `/v1/public-share/${token}`,
+                    headers: buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) })).statusCode,
+                signedInLink: await prepareArtifactSignedInLinkJoin({ actorAccountId: viewerId, lookupId }) !== null,
+                grant: await inTx(tx => resolveArtifactAccessInTx(tx, { actorAccountId: viewerId, artifactId: artifact.id })) !== null,
+                folder: await inTx(tx => resolveArtifactAccessInTx(tx, { actorAccountId: viewerId, artifactId: filed.id })) !== null,
+            });
+            expect(await readAsOthers()).toEqual({ publicSession: 200, signedInLink: true, grant: true, folder: true });
+            // The object store is the outside boundary: it refuses, so the erasure stops after retirement.
+            const removeFile = vi.spyOn(blobFiles, 'deletePublicFile').mockRejectedValueOnce(new Error('object store unavailable'));
+            expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'disabled_pending_completion' });
+            expect(await db.artifact.count({ where: { id: artifact.id } })).toBe(1);
+            expect(await readAsOthers()).toEqual({ publicSession: 404, signedInLink: false, grant: false, folder: false });
+            removeFile.mockResolvedValue(undefined);
+            await finishPendingAccountErasures();
+            expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
+        });
     });
 
     it('keeps a retired Account whole and pending when the purge transaction fails, then completes it on resume', async () => {

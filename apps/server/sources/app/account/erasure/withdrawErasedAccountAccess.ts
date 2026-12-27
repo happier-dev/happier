@@ -9,8 +9,9 @@ import type { Tx } from '@/storage/inTx';
 
 /**
  * Ends every other person's access to what an erased Account owns, and the
- * Account's own access to what others own. It commits before the first content
- * row goes, because the content itself is deleted over several transactions.
+ * Account's own access to what others own. It commits with the Account's
+ * retirement, because its files and content are deleted afterwards, in steps
+ * that can stop halfway.
  * Every write is keyed by what is still there, so a resumed erasure repeats it.
  */
 export async function withdrawErasedAccountAccessInTx(tx: Tx, input: Readonly<{
@@ -35,6 +36,8 @@ export async function withdrawErasedAccountAccessInTx(tx: Tx, input: Readonly<{
     await tx.artifactSignedInLink.deleteMany({ where: { createdByUserId: accountId } });
     await tx.artifactSignedInLink.deleteMany({ where: { artifact: { accountId } } });
     await tx.artifactGrant.deleteMany({ where: { artifact: { accountId } } });
+    // A document kept in someone else's shared folder is open to that folder's readers.
+    await tx.artifact.updateMany({ where: { accountId, sharedFolderId: { not: null } }, data: { sharedFolderId: null } });
     await tx.artifactSharedFolderGrant.deleteMany({ where: { folder: { accountId } } });
     await tx.dataView.deleteMany({ where: { accountId } });
     await tx.taskGrant.deleteMany({ where: { task: { accountId } } });
