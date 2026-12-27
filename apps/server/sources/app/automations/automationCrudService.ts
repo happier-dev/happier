@@ -5512,7 +5512,7 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
 }
 
 function isHostedDeploymentReceiptTrigger(
-    trigger: AutomationPluginEventDefinitionTriggerInput,
+    trigger: Parameters<typeof isCloudDeploymentReceiptTriggerV1>[0],
     environment: { serverId: string; environmentId: string; previewRole?: string },
 ): boolean {
     if (environment.previewRole !== undefined) return false;
