@@ -422,8 +422,8 @@ describe('happier session create (action executor)', () => {
       .mockResolvedValueOnce(sessionSpawnSuccess('sess-follow-failure'))
       .mockResolvedValueOnce({
         ok: false,
-        errorCode: 'server_unreachable',
-        error: 'follow daemon unavailable',
+        errorCode: 'session_not_found',
+        error: 'followed Session is gone',
       })
       .mockResolvedValueOnce({ ok: true, result: { ok: true, released: true } });
 
@@ -454,7 +454,7 @@ describe('happier session create (action executor)', () => {
           v: 1,
           ok: false,
           kind: 'session_create',
-          error: { code: 'server_unreachable', message: 'follow daemon unavailable' },
+          error: { code: 'session_not_found', message: 'followed Session is gone' },
         },
       ]);
     } finally {
