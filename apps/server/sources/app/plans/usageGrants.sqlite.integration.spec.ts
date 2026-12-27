@@ -34,10 +34,10 @@ describe('Bulk usage grants (SQLite integration)', () => {
         onDbClientQuery(client, event => statements.push(event.query));
         await client.$connect();
         try {
-            const input = { ownerKind: 'account' as const, ownerIds: accounts.map(account => account.id),
+            const input = { owners: accounts.map(account => ({ ownerKind: 'account' as const, ownerId: account.id })),
                 meter: 'growth_crawl_pages' as const, amount: 3, batchId: batch.id,
                 now: new Date('2026-12-15T00:00:00.000Z') };
-            expect(input.ownerIds.length).toBeLessThanOrEqual(USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE);
+            expect(input.owners.length).toBeLessThanOrEqual(USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE);
             await client.$transaction(tx => applyUsageGrantsInTx(tx, input));
             expect(statements.filter(query => /INSERT INTO "UsageGrant"/.test(query))).toHaveLength(1);
             await client.$transaction(tx => applyUsageGrantsInTx(tx, input));

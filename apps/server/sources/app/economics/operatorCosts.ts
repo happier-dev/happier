@@ -75,10 +75,6 @@ export async function readOperatorCostRateHistoryInTx(tx: Tx): Promise<HomeEcono
     return projectRateHistory(await readOperatorCostRateVersions(tx));
 }
 
-export async function readOperatorCostRateHistory(): Promise<HomeEconomicsRatesV1> {
-    return projectRateHistory(await readOperatorCostRateVersions());
-}
-
 function projectRateHistory(versions: readonly CostRateVersion[]): HomeEconomicsRatesV1 {
     return { versions: versions.map(version => ({ ...version, effectiveAt: version.effectiveAt.toISOString() })) };
 }

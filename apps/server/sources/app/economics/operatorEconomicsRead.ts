@@ -92,16 +92,6 @@ export async function readOperatorEconomicsAccountsWithPositiveRevenueInTx(
     return sqlNumber(rows[0]?.accountsWithPositiveRevenue ?? 0);
 }
 
-/** Single-statement count of Accounts with positive recognized gross revenue for analysis overview. */
-export async function readOperatorEconomicsAccountsWithPositiveRevenue(
-    fromDay: string, toDay: string,
-): Promise<number> {
-    return await inReadSnapshot(
-        tx => readOperatorEconomicsAccountsWithPositiveRevenueInTx(tx, fromDay, toDay),
-        { singleStatementRead: true },
-    );
-}
-
 async function readPeriod(
     fromDay: string, toDay: string, accountId: string | null | undefined,
 ): Promise<OperatorEconomicsPeriodRead> {

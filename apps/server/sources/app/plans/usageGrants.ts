@@ -57,15 +57,11 @@ export async function applyUsageGrantInTx(tx: Tx, input: Readonly<Omit<GrantInpu
     return grant;
 }
 
-type BatchGrantInput = Readonly<Pick<GrantInput, 'meter' | 'amount' | 'now'> & { batchId: string } & (
-    { owners: readonly GrantOwner[] }
-    | { ownerKind: GrantInput['ownerKind']; ownerIds: readonly string[] }
-)>;
+type BatchGrantInput = Readonly<Pick<GrantInput, 'meter' | 'amount' | 'now'> & { batchId: string; owners: readonly GrantOwner[] }>;
 
 /** One idempotent set insert for a provider-bound chunk, including mixed Account and Team owners. */
 export async function applyUsageGrantsInTx(tx: Tx, input: BatchGrantInput): Promise<readonly GrantOwner[]> {
-    const owners = 'owners' in input ? input.owners
-        : input.ownerIds.map(ownerId => ({ ownerKind: input.ownerKind, ownerId }));
+    const { owners } = input;
     if (owners.length === 0) return [];
     if (owners.length > USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE) {
         throw new Error('Usage grant chunk exceeds the portable SQL bind boundary');
