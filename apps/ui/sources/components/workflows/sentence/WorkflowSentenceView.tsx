@@ -62,6 +62,7 @@ export type WorkflowSentenceViewProps = Readonly<{
   selectedBlockId: string | null;
   onSelectBlock: (blockId: string | null) => void;
   requestPromptFocus?: (blockId: string) => void;
+  onOpenNestedStep?: (blockId: string, anchorRef: React.RefObject<View | null>) => void;
   /** The trigger owner's When clause (`WorkflowTriggerSection` presentation `sentence`). */
   whenClause?: React.ReactNode;
   /** Where it runs: the How card's Machine and folder owner. */
@@ -119,7 +120,8 @@ export function WorkflowSentenceView(
   const shownBlockId = (selectedBlockId === null ? undefined : cardBlocks.find(
     (block) => findWorkflowBlock({ blocks: [block] }, selectedBlockId) !== null,
   ))?.id ?? blocks[0]?.id ?? null;
-  const { onSelectBlock } = props;
+  const { onSelectBlock, onOpenNestedStep } = props;
+  const sentenceAnchorRef = React.useRef<View | null>(null);
   // Opening the view (or removing the selected step) selects the step it shows, in the editor's one selection:
   // its card is then the live selected row, and Steps and Flow show the same step.
   const selectionShown = selectedBlockId !== null
@@ -132,8 +134,9 @@ export function WorkflowSentenceView(
     (blockId: string) => {
       setCard('step');
       onSelectBlock(blockId);
+      if (!cardBlocks.some((block) => block.id === blockId)) onOpenNestedStep?.(blockId, sentenceAnchorRef);
     },
-    [onSelectBlock],
+    [cardBlocks, onSelectBlock, onOpenNestedStep],
   );
   const optionsShown =
     card === 'options' && props.renderOptionsCard !== undefined;
@@ -152,7 +155,7 @@ export function WorkflowSentenceView(
     />
   );
   return (
-    <View testID={`${props.testIDPrefix}-sentence`}>
+    <View ref={sentenceAnchorRef} testID={`${props.testIDPrefix}-sentence`}>
       <View
         accessibilityRole="none"
         accessibilityLabel={t('workflows.sentence.a11y')}

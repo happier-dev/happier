@@ -4949,7 +4949,7 @@ describe('the Sentence view (round 1116c)', () => {
         await screen.unmount();
     });
 
-    it('reads an If as its own clause with both branches, each opening its step inside the If card', async () => {
+    it('reads an If with both branches and returns to the selected step in its If card', async () => {
         const harness = await loadHarness();
         const base = buildDraft(harness);
         const step = (id: string, name: string) => ({ kind: 'step' as const, id, name,
@@ -4970,6 +4970,7 @@ describe('the Sentence view (round 1116c)', () => {
         await screen.pressByTestIdAsync('workflow-editor-sentence-step:quick');
         await flushHookEffects();
         expect(selections.at(-1)).toBe('quick');
+        await screen.pressByTestIdAsync('workflow-editor-step-io-close');
         expect(screen.findHostByTestId('workflow-editor-sentence-step:quick')?.props.accessibilityState?.selected).toBe(true);
         expect(screen.findHostByTestId('workflow-editor-sentence-if:gate')?.props.accessibilityState?.selected).toBe(false);
         const region = screen.findHostByTestId('workflow-editor-sentence-selection')!;

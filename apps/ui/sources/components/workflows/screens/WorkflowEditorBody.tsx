@@ -1722,6 +1722,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 selectedBlockId={props.selectedBlockId}
                 onSelectBlock={props.onSelectBlock}
                 requestPromptFocus={requestPromptFocus}
+                onOpenNestedStep={openStep}
                 {...(props.triggersSentence === undefined ? {} : { whenClause: props.triggersSentence })}
                 place={{
                     target: props.projectTarget,

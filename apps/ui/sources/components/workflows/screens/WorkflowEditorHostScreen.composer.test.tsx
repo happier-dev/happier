@@ -2071,6 +2071,29 @@ describe('editor workflow composer', () => {
         expect(definitionWrites()).toHaveLength(0);
     });
 
+    it('opens each nested Sentence step and returns to its selection on a phone', async () => {
+        viewport.width = 390;
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000004';
+        const definition = savedAgentDefinition();
+        const step = definition.blocks[0]!;
+        await seedSavedDefinition(definitionId, { ...definition, blocks: [{ ...step, onFailure: {
+            then: 'continue', steps: [{ ...step, id: 'first-handler', name: 'Report the failure' },
+                { ...step, id: 'second-handler', name: 'Record the failure' }],
+        } }] });
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>);
+        await screen.pressByTestIdAsync('workflow-editor-view:sentence');
+        for (const [id, name] of [['first-handler', 'Report the failure'], ['second-handler', 'Record the failure']]) {
+            const chip = `workflow-editor-sentence-step:${id}`;
+            await screen.pressByTestIdAsync(chip);
+            const back = screen.findByTestId('workflow-editor-step-io-close');
+            expect(back).not.toBeNull();
+            expect(screen.root.findAll(node => node.props.children === name && node.props.numberOfLines === 1).length).toBeGreaterThan(0);
+            await screen.pressByTestIdAsync('workflow-editor-step-io-close');
+            expect(screen.findByTestId(chip)?.props.accessibilityState?.selected).toBe(true);
+        }
+        await screen.unmount();
+    });
+
     it('carries the Test Run footer onto an editable agent step (REVIEW-2 R6)', async () => {
         const definitionId = '8fab3a81-5e64-4000-8000-000000000002';
         await seedSavedDefinition(definitionId);
