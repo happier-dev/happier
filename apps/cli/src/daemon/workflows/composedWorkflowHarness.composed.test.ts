@@ -89,7 +89,10 @@ import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workfl
 import { managedMachineActionEndpointPathV1, ManagedListOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectManagedMachinePresetForRecipientV1, replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1,
   transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
+import {
+  AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN,
+  AUTOMATION_TEMPLATE_V02_MCP_EXISTING_ENCRYPTED, AUTOMATION_TEMPLATE_V02_MCP_EXISTING_PLAIN, AUTOMATION_TEMPLATE_V02_MCP_SELECTION,
+} from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import { projectWorkflowPermissionRequests } from '../../../../../apps/ui/sources/components/workflows/run/workflowPermissionRequests';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createCredentialedWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
@@ -4461,7 +4464,9 @@ describe('composed Automation workflow claim and optional receipt', () => {
     freshSessionRecords.set(retainedSessionId, createSessionRecordFixture({ id: retainedSessionId, active: true,
       encryptionMode: mode, machineId, metadata: mode === 'plain' ? JSON.stringify(metadata)
         : encodeBase64(encryptLegacy(metadata, accountSecret)) }));
-    const templateCiphertext = mode === 'plain' ? AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN : AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED;
+    const templateCiphertext = causeKind === 'schedule'
+      ? (mode === 'plain' ? AUTOMATION_TEMPLATE_V02_MCP_EXISTING_PLAIN : AUTOMATION_TEMPLATE_V02_MCP_EXISTING_ENCRYPTED)
+      : (mode === 'plain' ? AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN : AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED);
     const row = { id: 'automation-old', name: 'Legacy', enabled: true, targetType: 'existing_session', templateVersion: 1,
       templateCiphertext, workflowDefinitionId: null, scopeSessionId: null };
     const originalRow = structuredClone(row);
@@ -4559,6 +4564,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
       executionTarget: { kind: 'session' },
       workspaceTarget: { project: { machineId, directory } },
       authoredDefinition: { defaults: { agentTarget: actualAgentTarget,
+        ...(causeKind === 'schedule' ? { capabilitySelection: { mcp: AUTOMATION_TEMPLATE_V02_MCP_SELECTION } } : {}),
         conversation: { kind: 'existing_session', sessionId: retainedSessionId, machineId } },
         blocks: [{ document: { text: 'Review the release' } }] },
       ...(retainedProfileId ? { materializedLeaves: [{ selection: { profileId: retainedProfileId,

@@ -141,20 +141,24 @@ export function encodeAutomationTemplate(template: AutomationTemplate): string {
     return JSON.stringify(parsed);
 }
 
+export function foldLegacyAutomationTemplateCapabilitySelection(input: unknown): unknown {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return input;
+    const { mcpSelection, ...canonical } = input as Record<string, unknown>;
+    const capabilitySelection = readCapabilitySelectionCarrierV1(input);
+    return {
+        ...canonical,
+        ...(capabilitySelection ? { capabilitySelection } : canonical.capabilitySelection === undefined && mcpSelection != null
+            ? { capabilitySelection: { mcp: mcpSelection } } : {}),
+    };
+}
+
 export function decodeAutomationTemplate(payload: string): AutomationTemplate | null {
     if (typeof payload !== 'string') return null;
     const trimmed = payload.trim();
     if (trimmed.length === 0) return null;
     try {
-        const parsed: unknown = JSON.parse(trimmed);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-        const { mcpSelection, ...canonical } = parsed as Record<string, unknown>;
-        const capabilitySelection = readCapabilitySelectionCarrierV1(parsed);
-        return createStoredReadSchema(AutomationTemplateSchema).parse({
-            ...canonical,
-            ...(capabilitySelection ? { capabilitySelection } : canonical.capabilitySelection === undefined && mcpSelection != null
-                ? { capabilitySelection: { mcp: mcpSelection } } : {}),
-        });
+        const input: unknown = JSON.parse(trimmed);
+        return createStoredReadSchema(AutomationTemplateSchema).parse(foldLegacyAutomationTemplateCapabilitySelection(input));
     } catch {
         return null;
     }

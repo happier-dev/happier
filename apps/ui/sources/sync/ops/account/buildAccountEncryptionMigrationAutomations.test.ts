@@ -6,7 +6,7 @@ import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, ope
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { AutomationOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1, deriveAutomationOccurrenceEvidenceEqualityTagV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
-import { openAutomationTemplateStoredForMigrationV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
+import { openAutomationTemplateStoredForMigrationV1, openAutomationTemplateStoredV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
 import { parseAutomationRunExecutionRecipeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationRunExecutionRecipeV1, serializeAutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import type { AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -15,6 +15,9 @@ import {
     AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
     AUTOMATION_TEMPLATE_V02_EXISTING_RAW_ENCRYPTED,
     AUTOMATION_TEMPLATE_V02_RAW_ENCRYPTED,
+    AUTOMATION_TEMPLATE_V02_MCP_PLAIN,
+    AUTOMATION_TEMPLATE_V02_MCP_ENCRYPTED,
+    AUTOMATION_TEMPLATE_V02_MCP_SELECTION,
 } from '../../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import {
     buildAccountEncryptionMigrationAutomations,
@@ -241,6 +244,29 @@ describe('Account transition Automation recovery', () => {
         if (on.action !== 'migrate') throw new Error('expected migration directive');
         expect(JSON.parse(JSON.parse(on.runs[0]!.executionInputEnvelope!).templateCiphertext).kind).toBe('happier_automation_template_encrypted_v1');
         expect(on.runs[0]!.executionInputEnvelope).not.toContain('Review the release');
+    });
+
+    it.each([
+        { fromMode: 'plain', toMode: 'e2ee', templateCiphertext: AUTOMATION_TEMPLATE_V02_MCP_PLAIN },
+        { fromMode: 'e2ee', toMode: 'plain', templateCiphertext: AUTOMATION_TEMPLATE_V02_MCP_ENCRYPTED },
+    ] as const)('preserves the released MCP choice when changing encryption from $fromMode to $toMode', async ({ fromMode, toMode, templateCiphertext }) => {
+        const credentials = { token: 'account', secret: Buffer.from(new Uint8Array(32).fill(7)).toString('base64url') };
+        const directive = await buildAccountEncryptionMigrationAutomations({
+            accountId: 'account-a', fromMode, toMode,
+            inventory: { templates: [{ ...row(templateCiphertext), triggerDefinitionEnvelopes: [] }], runs: [] },
+            sourceStorage: fromMode === 'e2ee' ? createE2eeAccountScopedStorageFixture(credentials) : PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE,
+            targetCredentials: toMode === 'e2ee' ? credentials : null,
+            ...(toMode === 'e2ee' ? { targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }) } : {}),
+            sourceEncryption: null, targetEncryption: null,
+        });
+        if (directive.action !== 'migrate') throw new Error('expected migration directive');
+        const result = openAutomationTemplateStoredV1({
+            accountMode: toMode, templateCiphertext: directive.templates[0]!.templateCiphertext,
+            ...(toMode === 'e2ee' ? { material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(7)) } } : {}),
+        });
+        expect(result).toMatchObject({ ok: true, template: {
+            capabilitySelection: { mcp: AUTOMATION_TEMPLATE_V02_MCP_SELECTION },
+        } });
     });
 
     it('converts the Action recipe a Run kept, with its evidence', async () => {
