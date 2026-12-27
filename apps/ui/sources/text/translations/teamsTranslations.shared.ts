@@ -939,6 +939,7 @@ export const english = {
                 repairRequired: 'Encrypted access needs repair',
                 repairBody: 'Some sessions you manage cannot be prepared from this device. Open those sessions to repair your own access.',
                 nonTransferableBody: 'Some sessions use an older encryption format that cannot be shared with new members. They stay readable for the people who already have them.',
+                missingTeamShareStatementBody: ({ count }: { count: number }) => `Share the affected sessions again with the same Team or Group to prepare their history (${count} skipped).`,
                 recipientKeyUnavailable: "This person can’t receive encrypted Session history right now.",
                 sessionKeyUnavailable: "This device couldn’t read a Session key it needs to prepare this history.",
                 recipientBindingInvalid: "This device couldn’t verify this person’s encryption key.",

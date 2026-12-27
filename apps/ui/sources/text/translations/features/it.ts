@@ -20873,6 +20873,7 @@ const italian: TeamsTranslationRoot = {
                 repairRequired: 'L’accesso cifrato va riparato',
                 repairBody: 'Alcune sessioni che gestisci non possono essere preparate da questo dispositivo. Aprile per riparare il tuo accesso.',
                 nonTransferableBody: 'Alcune sessioni usano un formato di cifratura precedente che non può essere condiviso con nuovi membri. Restano leggibili per chi vi ha già accesso.',
+                missingTeamShareStatementBody: ({ count }: { count: number }) => `Condividi di nuovo le sessioni interessate con lo stesso team o gruppo per prepararne la cronologia (sessioni saltate: ${count}).`,
                 recipientKeyUnavailable: "Al momento questa persona non può ricevere la cronologia crittografata delle sessioni.",
                 sessionKeyUnavailable: "Questo dispositivo non è riuscito a leggere una chiave di sessione necessaria per preparare la cronologia.",
                 recipientBindingInvalid: "Questo dispositivo non è riuscito a verificare la chiave di crittografia di questa persona.",

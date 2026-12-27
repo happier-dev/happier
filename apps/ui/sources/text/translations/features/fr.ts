@@ -20946,6 +20946,7 @@ const french: TeamsTranslationRoot = {
                 repairRequired: 'L’accès chiffré doit être réparé',
                 repairBody: 'Certaines sessions que tu gères ne peuvent pas être préparées depuis cet appareil. Ouvre-les pour réparer ton propre accès.',
                 nonTransferableBody: 'Certaines sessions utilisent un ancien format de chiffrement qui ne peut pas être partagé avec de nouveaux membres. Elles restent lisibles par les personnes qui y ont déjà accès.',
+                missingTeamShareStatementBody: ({ count }: { count: number }) => `Partage à nouveau les sessions concernées avec la même équipe ou le même groupe pour préparer leur historique (sessions ignorées : ${count}).`,
                 recipientKeyUnavailable: "Cette personne ne peut pas recevoir l’historique chiffré des sessions pour le moment.",
                 sessionKeyUnavailable: "Cet appareil n’a pas pu lire une clé de session nécessaire à la préparation de cet historique.",
                 recipientBindingInvalid: "Cet appareil n’a pas pu vérifier la clé de chiffrement de cette personne.",

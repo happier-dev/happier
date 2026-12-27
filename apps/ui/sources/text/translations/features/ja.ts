@@ -20809,6 +20809,7 @@ const japanese: TeamsTranslationRoot = {
                 repairRequired: '暗号化アクセスの修復が必要です',
                 repairBody: 'あなたが管理する一部のセッションはこのデバイスから準備できません。それらを開いてご自身のアクセスを修復してください。',
                 nonTransferableBody: '一部のセッションは以前の暗号化形式を使用しており、新しいメンバーと共有できません。既にアクセスできる人は引き続き読めます。',
+                missingTeamShareStatementBody: ({ count }: { count: number }) => `履歴を準備するには、対象のセッションを同じチームまたはグループともう一度共有してください（スキップ: ${count} 件）。`,
                 recipientKeyUnavailable: "現在、このユーザーは暗号化されたセッション履歴を受け取れません。",
                 sessionKeyUnavailable: "このデバイスは、履歴の準備に必要なセッションキーを読み取れませんでした。",
                 recipientBindingInvalid: "このデバイスは、このユーザーの暗号化キーを確認できませんでした。",

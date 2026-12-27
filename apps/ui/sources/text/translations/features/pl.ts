@@ -20901,6 +20901,7 @@ const polish: TeamsTranslationRoot = {
                 repairRequired: 'Zaszyfrowany dostęp wymaga naprawy',
                 repairBody: 'Niektórych sesji, którymi zarządzasz, nie można przygotować z tego urządzenia. Otwórz je, aby naprawić własny dostęp.',
                 nonTransferableBody: 'Niektóre sesje używają starszego formatu szyfrowania, którego nie można udostępnić nowym osobom. Pozostają czytelne dla osób, które już mają do nich dostęp.',
+                missingTeamShareStatementBody: ({ count }: { count: number }) => `Udostępnij ponownie te sesje temu samemu zespołowi lub tej samej grupie, aby przygotować ich historię (pominięto: ${count}).`,
                 recipientKeyUnavailable: "Ta osoba nie może teraz odebrać zaszyfrowanej historii sesji.",
                 sessionKeyUnavailable: "To urządzenie nie mogło odczytać klucza sesji potrzebnego do przygotowania historii.",
                 recipientBindingInvalid: "To urządzenie nie mogło zweryfikować klucza szyfrowania tej osoby.",

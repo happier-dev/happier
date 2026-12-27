@@ -20858,6 +20858,7 @@ const portuguese: TeamsTranslationRoot = {
                 repairRequired: 'O acesso cifrado precisa de reparação',
                 repairBody: 'Algumas sessões que gere não podem ser preparadas neste dispositivo. Abra-as para reparar o seu próprio acesso.',
                 nonTransferableBody: 'Algumas sessões usam um formato de criptografia antigo que não pode ser partilhado com novos membros. Continuam legíveis para quem já tem acesso.',
+                missingTeamShareStatementBody: ({ count }: { count: number }) => `Volte a partilhar as sessões afetadas com a mesma equipa ou o mesmo grupo para preparar o respetivo histórico (ignoradas: ${count}).`,
                 recipientKeyUnavailable: "De momento, esta pessoa não pode receber o histórico encriptado de sessões.",
                 sessionKeyUnavailable: "Este dispositivo não conseguiu ler uma chave de sessão necessária para preparar este histórico.",
                 recipientBindingInvalid: "Este dispositivo não conseguiu verificar a chave de encriptação desta pessoa.",

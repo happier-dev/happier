@@ -35,6 +35,7 @@ export const TeamMembershipHistoryPreparationResultV1Schema = z.strictObject({
   repairRequiredCount: z.number().check(z.int(), z.nonnegative()),
   /** Sessions whose served key did not prove it is that Session's, so nothing was sealed for them. */
   sessionKeyUnprovenCount: z.number().check(z.int(), z.nonnegative()),
+  missingTeamShareStatementCount: z.optional(z.number().check(z.int(), z.nonnegative())),
   recipientUnavailableReason: z.nullable(SessionDataKeyRecipientUnavailableReasonV1Schema),
   exceptions: z.nullable(MembershipSessionDataKeyEnvelopeExceptionsV1Schema),
 });

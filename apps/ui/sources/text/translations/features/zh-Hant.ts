@@ -20769,6 +20769,7 @@ const traditionalChinese: TeamsTranslationRoot = {
                 repairRequired: '加密存取需要修復',
                 repairBody: '你管理的部分對話無法在此裝置上準備。請打開它們以修復你自己的存取權。',
                 nonTransferableBody: '部分對話使用較早的加密格式，無法分享給新成員。已有存取權限的人仍可閱讀。',
+                missingTeamShareStatementBody: ({ count }: { count: number }) => `請將受影響的對話再次分享給同一團隊或群組，以準備其歷史記錄（已略過 ${count} 個）。`,
                 recipientKeyUnavailable: "此人目前無法接收加密的工作階段歷程。",
                 sessionKeyUnavailable: "此裝置無法讀取準備這段歷程所需的工作階段金鑰。",
                 recipientBindingInvalid: "此裝置無法驗證此人的加密金鑰。",

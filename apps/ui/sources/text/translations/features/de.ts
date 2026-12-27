@@ -20679,6 +20679,7 @@ const german: TeamsTranslationRoot = {
                 repairRequired: 'Verschlüsselter Zugriff muss repariert werden',
                 repairBody: 'Einige Sessions, die du verwaltest, lassen sich auf diesem Gerät nicht vorbereiten. Öffne sie, um deinen eigenen Zugriff zu reparieren.',
                 nonTransferableBody: 'Einige Sessions nutzen ein älteres Verschlüsselungsformat, das nicht mit neuen Mitgliedern geteilt werden kann. Für Personen mit bestehendem Zugriff bleiben sie lesbar.',
+                missingTeamShareStatementBody: ({ count }: { count: number }) => `Teile die betroffenen Sessions erneut mit demselben Team oder derselben Gruppe, um ihren Verlauf vorzubereiten (${count} übersprungen).`,
                 recipientKeyUnavailable: "Diese Person kann derzeit keinen verschlüsselten Session-Verlauf empfangen.",
                 sessionKeyUnavailable: "Dieses Gerät konnte einen Session-Schlüssel nicht lesen, den es zur Vorbereitung des Verlaufs benötigt.",
                 recipientBindingInvalid: "Dieses Gerät konnte den Verschlüsselungsschlüssel dieser Person nicht überprüfen.",

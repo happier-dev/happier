@@ -2422,8 +2422,9 @@ about Sessions; a Session is its first user. What each path asks:
   waiting for a share. Choosing that person names them first, then seals. People who got
   access before statements existed, including in 0.2, use the same action.
 - When preparing history for a new Team or Group member, the App seals keys only for Sessions
-  whose sealed statements name that Team. A Session carried over from 0.2 gets that statement
-  when a key holder shares it with the Team.
+  whose sealed statements name that Team. Member detail counts Sessions skipped for this reason
+  and asks the manager to share them again with the same Team or Group. A Session carried
+  over from 0.2 gets that statement when a key holder shares it with the Team or a Group.
 - The App's own pass at start, on reconnect and after an Embed changes delivers to Embeds with
   a valid binding and waiting people named in the sealed statement.
 

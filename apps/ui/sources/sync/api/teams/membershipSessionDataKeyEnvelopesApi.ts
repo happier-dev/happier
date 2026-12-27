@@ -73,7 +73,9 @@ export async function executeMembershipHistoryActionForScope(options: Readonly<{
         const outcome = await prepareMembershipHistoryEnvelopesDetached(request);
         return { status: outcome.status, preparedCount: outcome.preparedCount, skippedCount: outcome.skippedCount,
             repairRequiredCount: outcome.repairRequiredSessions.length,
-            sessionKeyUnprovenCount: outcome.sessionKeyUnprovenSessions.length, recipientUnavailableReason: outcome.recipientUnavailableReason,
+            sessionKeyUnprovenCount: outcome.sessionKeyUnprovenSessions.length,
+            missingTeamShareStatementCount: outcome.missingTeamShareStatementCount,
+            recipientUnavailableReason: outcome.recipientUnavailableReason,
             exceptions: outcome.exceptions };
     } catch (error) {
         if (error instanceof SessionAccessApiError) {
@@ -258,6 +260,7 @@ export async function prepareMembershipHistoryEnvelopesForScope(
         skippedCount: 0,
         repairRequiredSessions: [],
         sessionKeyUnprovenSessions: [],
+        missingTeamShareStatementCount: 0,
         recipientUnavailableReason: null,
         exceptions: null,
     });

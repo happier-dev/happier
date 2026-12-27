@@ -677,6 +677,7 @@ describe('membership history preparation host', () => {
         if (!result.ok) throw new Error(result.errorCode);
         expect(TeamMembershipHistoryPreparationResultV1Schema.parse(result.result)).toMatchObject({
             status: 'incomplete', preparedCount: 1, skippedCount: 2, repairRequiredCount: 0, sessionKeyUnprovenCount: 0,
+            missingTeamShareStatementCount: 2,
         });
         const { PatchMembershipSessionDataKeyEnvelopesV1Schema } =
             await import('@happier-dev/protocol/sessions/encryption/membershipSessionDataKeyEnvelopes');
@@ -696,7 +697,7 @@ describe('membership history preparation host', () => {
         expect(replay.ok).toBe(true);
         if (!replay.ok) throw new Error(replay.errorCode);
         expect(TeamMembershipHistoryPreparationResultV1Schema.parse(replay.result)).toMatchObject({
-            status: 'incomplete', preparedCount: 0,
+            status: 'incomplete', preparedCount: 0, missingTeamShareStatementCount: 2,
         });
         expect(writes).toHaveLength(1);
     });

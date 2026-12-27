@@ -20749,6 +20749,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
                 repairRequired: '加密访问需要修复',
                 repairBody: '你管理的部分会话无法在此设备上准备。请打开它们以修复你自己的访问权。',
                 nonTransferableBody: '部分会话使用较早的加密格式，无法共享给新成员。已有访问权限的人仍可阅读。',
+                missingTeamShareStatementBody: ({ count }: { count: number }) => `请将受影响的会话再次共享给同一团队或群组，以准备其历史记录（已跳过 ${count} 个）。`,
                 recipientKeyUnavailable: "此人目前无法接收加密的会话历史记录。",
                 sessionKeyUnavailable: "此设备无法读取准备这段历史记录所需的会话密钥。",
                 recipientBindingInvalid: "此设备无法验证此人的加密密钥。",

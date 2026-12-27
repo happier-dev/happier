@@ -20886,6 +20886,7 @@ const catalan: TeamsTranslationRoot = {
                 repairRequired: 'L’accés xifrat necessita reparació',
                 repairBody: 'Algunes sessions que gestiones no es poden preparar des d’aquest dispositiu. Obre-les per reparar el teu propi accés.',
                 nonTransferableBody: 'Algunes sessions fan servir un format de xifratge antic que no es pot compartir amb membres nous. Continuen sent llegibles per a qui ja hi té accés.',
+                missingTeamShareStatementBody: ({ count }: { count: number }) => `Torna a compartir les sessions afectades amb el mateix equip o grup per preparar-ne l’historial (omeses: ${count}).`,
                 recipientKeyUnavailable: "Ara mateix aquesta persona no pot rebre l’historial encriptat de sessions.",
                 sessionKeyUnavailable: "Aquest dispositiu no ha pogut llegir una clau de sessió necessària per preparar l’historial.",
                 recipientBindingInvalid: "Aquest dispositiu no ha pogut verificar la clau d’encriptació d’aquesta persona.",

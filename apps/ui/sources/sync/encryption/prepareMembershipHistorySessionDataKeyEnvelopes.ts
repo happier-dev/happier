@@ -85,6 +85,7 @@ export type MembershipHistoryPreparationOutcome = Readonly<{
      * Nothing was sealed for them.
      */
     sessionKeyUnprovenSessions: readonly SessionAddress[];
+    missingTeamShareStatementCount: number;
     recipientUnavailableReason: RecipientUnavailableReason | null;
     /** Truthful counts of manageable-but-not-actionable Sessions, as reported by the last page. */
     exceptions: MembershipSessionDataKeyEnvelopeExceptionsV1 | null;
@@ -157,6 +158,7 @@ export async function prepareMembershipHistorySessionDataKeyEnvelopes(
     let exceptions: MembershipSessionDataKeyEnvelopeExceptionsV1 | null = null;
     const repairRequiredSessions: SessionAddress[] = [];
     const sessionKeyUnprovenSessions: SessionAddress[] = [];
+    let missingTeamShareStatementCount = 0;
 
     const passResult = await runSessionDataKeyPreparationPass<
         MembershipSessionDataKeyEnvelopeItemV1,
@@ -263,6 +265,7 @@ export async function prepareMembershipHistorySessionDataKeyEnvelopes(
                     continue;
                 }
                 if (!shareStatementNamesRecipientV1(sharedMetadata.teamShareStatementV1, { kind: 'team', teamId: scope.teamId })) {
+                    missingTeamShareStatementCount += 1;
                     failedItemKeys.push(item.sessionId);
                     continue;
                 }
@@ -309,6 +312,7 @@ export async function prepareMembershipHistorySessionDataKeyEnvelopes(
         skippedCount: passResult.skippedCount,
         repairRequiredSessions,
         sessionKeyUnprovenSessions,
+        missingTeamShareStatementCount,
         recipientUnavailableReason: stopReason?.recipientUnavailableReason ?? null,
         exceptions,
     };

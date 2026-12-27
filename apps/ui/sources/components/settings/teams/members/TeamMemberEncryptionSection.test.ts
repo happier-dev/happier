@@ -195,6 +195,7 @@ describe('member encrypted-access state', () => {
             actionable: false,
             callerRepairRequired: true,
             nonTransferableHistory: true,
+            missingTeamShareStatementCount: 0,
         });
     });
 
@@ -215,6 +216,7 @@ describe('member encrypted-access state', () => {
             actionable: true,
             callerRepairRequired: true,
             nonTransferableHistory: true,
+            missingTeamShareStatementCount: 0,
         });
     });
 
@@ -236,6 +238,7 @@ describe('member encrypted-access state', () => {
             actionable: false,
             callerRepairRequired: true,
             nonTransferableHistory: true,
+            missingTeamShareStatementCount: 0,
         });
     });
 
@@ -254,6 +257,7 @@ describe('member encrypted-access state', () => {
             actionable: true,
             callerRepairRequired: false,
             nonTransferableHistory: true,
+            missingTeamShareStatementCount: 0,
         });
     });
 
@@ -686,6 +690,41 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
         await vi.waitFor(() => expect(screen.findGroup('Encrypted access')).toBeNull());
         expect(screen.findRow('team-member-encryption-retry')).toBeNull();
         expect(collectionPatches).toBe(1);
+    });
+
+    it('explains why a Session without a Team share statement was skipped', async () => {
+        const sessionKey = new Uint8Array(32).fill(7);
+        const metadata = encodeBase64((await new AES256Encryption(sessionKey).encrypt([{ v: 1 }]))[0]!, 'base64');
+        let managerKeys!: ReturnType<typeof tweetnacl.box.keyPair>;
+        const request = vi.fn(async (_url: string, init?: RequestInit) => {
+            if (init?.method === 'PATCH') return Response.json({ appliedCount: 1 });
+            return Response.json({
+                status: 'ready',
+                recipientAccountId: 'recipient-1',
+                currentRecipient: CURRENT_RECIPIENT,
+                contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
+                items: [{
+                    sessionId: 'session-without-team-statement',
+                    metadata,
+                    metadataLayoutVersion: 1,
+                    callerDataKeyEnvelope: encryptDataKeyForRecipientV0(
+                        sessionKey, encodeBase64(managerKeys.publicKey, 'base64'),
+                    ),
+                }],
+                exceptions: { callerEnvelopeRepairRequiredCount: 0, callerVisibleNonTransferableSessionCount: 0 },
+                nextCursor: null,
+            });
+        });
+        const setup = await setupMountedMemberRequest(request, { accountEncryption: 'e2ee' });
+        managerKeys = setup.managerKeys;
+        const screen = await renderSettingsView(React.createElement(TeamMemberEncryptionSection, {
+            context: createMountedContext(setup.profile.id, vi.fn(), 'membership-without-team-statement'),
+        }));
+        await vi.waitFor(() => expect(screen.findRow('team-member-encryption-prepare')).not.toBeNull());
+        await act(async () => { screen.pressRow('team-member-encryption-prepare'); });
+
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('1 skipped'));
+        expect(request.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
     });
 
     it('renders an inconsistent recipient binding as repair rather than setup', async () => {

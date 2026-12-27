@@ -59,6 +59,7 @@ type EncryptedAccess =
          */
         callerRepairRequired: boolean;
         nonTransferableHistory: boolean;
+        missingTeamShareStatementCount: number;
     }>
     | Readonly<{ kind: 'preparing'; preparedCount: number }>
     /** The membership now resolves to a different Account; the host reloads before retrying. */
@@ -157,6 +158,7 @@ export function projectTeamMemberEncryptionReadyState(
         actionable: page.actionable,
         callerRepairRequired: page.exceptions.callerEnvelopeRepairRequiredCount > 0,
         nonTransferableHistory: page.exceptions.callerVisibleNonTransferableSessionCount > 0,
+        missingTeamShareStatementCount: 0,
     };
 }
 
@@ -193,6 +195,7 @@ export function projectTeamMemberPreparationOutcome(
             // layout 0 until its owner upgrades it) is history this device cannot share either.
             nonTransferableHistory: (server?.callerVisibleNonTransferableSessionCount ?? 0) > 0
                 || outcome.sessionKeyUnprovenCount > 0,
+            missingTeamShareStatementCount: outcome.missingTeamShareStatementCount ?? 0,
         };
     }
     return { kind: 'refused', code: 'invalid_recipient_binding' };
@@ -497,6 +500,9 @@ export function TeamMemberEncryptionSection(props: Readonly<{
         t('teams.members.encryption.scopeBody'),
         state.callerRepairRequired ? t('teams.members.encryption.repairBody') : undefined,
         state.nonTransferableHistory ? t('teams.members.encryption.nonTransferableBody') : undefined,
+        state.missingTeamShareStatementCount > 0
+            ? t('teams.members.encryption.missingTeamShareStatementBody', { count: state.missingTeamShareStatementCount })
+            : undefined,
     ].filter((line): line is string => line !== undefined).join(' ');
 
     return (
