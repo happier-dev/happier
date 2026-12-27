@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { DatabaseSync, StatementSync } from 'node:sqlite';
 import { describe, expect, it, vi } from 'vitest';
 import { openHomeSearchDb } from './homeSearchDb';
@@ -16,10 +16,9 @@ describe('Home search FTS5 owner', () => {
             const entrypoint = join(root, 'entrypoint.ts');
             const executablePath = join(root, process.platform === 'win32' ? 'home-search-probe.exe' : 'home-search-probe');
             const homeSearchDbPath = fileURLToPath(new URL('./homeSearchDb.ts', import.meta.url));
-            const builder = join(
-                dirname(fileURLToPath(import.meta.url)),
-                '../../../../../packages/cli-common/scripts/buildServerBunBinary.mjs',
-            );
+            // The builder reads the workspace packages from its working folder.
+            const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+            const builder = join(repoRoot, 'packages/cli-common/scripts/buildServerBunBinary.mjs');
             await writeFile(entrypoint, [
                 `import { openHomeSearchDb } from ${JSON.stringify(homeSearchDbPath)};`,
                 `const db = await openHomeSearchDb({ dbPath: ${JSON.stringify(join(root, 'search.sqlite'))} });`,
@@ -38,7 +37,7 @@ describe('Home search FTS5 owner', () => {
                 `--target=bun-${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`,
                 `--entrypoint=${entrypoint}`,
                 `--outfile=${executablePath}`,
-            ], { encoding: 'utf8' });
+            ], { cwd: repoRoot, encoding: 'utf8' });
             expect(compiled.status, compiled.stderr).toBe(0);
 
             const runtime = spawnSync(executablePath, [], { encoding: 'utf8' });
