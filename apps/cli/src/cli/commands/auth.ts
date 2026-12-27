@@ -140,14 +140,14 @@ export async function handleAuthCliCommand(context: CommandContext): Promise<voi
       // enrollment consumes only this credential-free diagnostic projection.
       const { classifyServerEndpointError } = await import('@/api/client/classifyServerEndpointError');
       const availability = classifyServerEndpointError(error);
-      const signInRefusal = (await import('@/api/machine/machineRegistrationErrors')).readMachineSignInRefusal(error);
+      const registrationRefusal = (await import('@/api/machine/machineRegistrationErrors')).readMachineRegistrationRefusal(error);
       const homeUnavailable = phase === 'wait' && ['network', 'timeout', 'server_error', 'dependency_unavailable', 'rate_limited'].includes(availability.kind);
       await writeJsonStdout({ v: 1, ok: false, kind: `auth_${phase}`, error: {
         code: homeUnavailable ? 'AUTH_WAIT_HOME_UNAVAILABLE'
           : readGuestAuthErrorCode(diagnostic.code) ?? (phase === 'wait' ? 'AUTH_WAIT_FAILED' : 'AUTH_REQUEST_FAILED'),
         category,
         // These texts are the CLI's own next step, never Home or credential data.
-        ...(signInRefusal ? { message: signInRefusal.message }
+        ...(registrationRefusal ? { message: registrationRefusal.message }
           : diagnostic.code === 'HOME_TOO_OLD' ? { message: diagnostic.message } : {}),
         ...(carrierFailure ? { carrierFailure } : {}),
         ...(diagnostic.status !== undefined ? { status: diagnostic.status } : {}),

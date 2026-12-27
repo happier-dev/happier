@@ -37,7 +37,7 @@ import {
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { useServerProfile } from '@/server/serverProfiles';
 import { resolveApprovedMachineSignInRePair } from '@/ui/auth';
-import { readMachineSignInRefusal } from '@/api/machine/machineRegistrationErrors';
+import { readMachineRegistrationRefusal } from '@/api/machine/machineRegistrationErrors';
 import { retryHomeOperation, TERMINAL_AUTH_POLL_INTERVAL_MS, type HomeOperationRetry } from '@/api/client/retryHomeOperation';
 
 type PendingAuthState = Readonly<{
@@ -221,7 +221,7 @@ async function completeClaimedCredentialHandoff(params: Readonly<{
     return await registerTerminalEnrollmentMachine(params.credentials, params.runtimeOrigin, undefined, params.homeRetry);
   } catch (cause) {
     // The Home's own refusal names the next step; this summary would replace it with one that fails the same way.
-    if (readMachineSignInRefusal(cause)) throw cause;
+    if (readMachineRegistrationRefusal(cause)) throw cause;
     throw new Error(
       'Authentication credentials were saved, but machine registration is incomplete. '
       + 'Run `happier auth login` to retry machine registration.',

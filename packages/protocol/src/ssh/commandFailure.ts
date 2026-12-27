@@ -1,4 +1,4 @@
-import { MACHINE_REGISTRATION_SIGN_IN_CONFLICT, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from '../machines/identity/machineSignInReasons.js';
+import { MACHINE_REGISTRATION_LIMIT_REACHED, MACHINE_REGISTRATION_SIGN_IN_CONFLICT, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from '../machines/identity/machineSignInReasons.js';
 import type { ManagedBootstrapFailureDetailsV1 } from '../actions/operations/v1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -44,7 +44,7 @@ const authCodes = ['AUTH_ENROLL_REMOTE_FAILED', 'AUTH_ENROLL_REMOTE_CANCELLED', 
     'HOME_FEATURES_ENDPOINT_MISSING', 'HOME_IDENTITY_MISSING', 'HOME_CREDENTIAL_DESTINATION_UNVERIFIED',
     'HOME_AUTHORITY_MISMATCH', 'HOME_LEGACY_ORIGIN_MISMATCH', 'HOME_RUNTIME_ORIGIN_INVALID',
     MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_REGISTRATION_SIGN_IN_CONFLICT, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE,
-    'ERR_BAD_REQUEST', 'ERR_BAD_RESPONSE', 'ERR_NETWORK', 'ECONNABORTED', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT',
+    MACHINE_REGISTRATION_LIMIT_REACHED, 'ERR_BAD_REQUEST', 'ERR_BAD_RESPONSE', 'ERR_NETWORK', 'ECONNABORTED', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT',
     'ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND', 'ERR_REQUIRE_ESM', 'ERR_DLOPEN_FAILED', 'ENOENT', 'EACCES', 'EPERM'] as const;
 const serviceSteps = ['preflight', 'cleanup_bootout', 'bootstrap', 'kickstart', 'wait', 'command'] as const;
 const serviceStatuses = ['failed', 'deadline_elapsed', 'unavailable'] as const;
@@ -321,4 +321,10 @@ export function readRemoteEnrollmentCommandFailure(code: unknown, message?: unkn
     if (code === 'cancelled') return null;
     return { code, message: code === 'auth_enrollment_timeout' ? 'Remote Home enrollment timed out. Retry setup to request fresh approval.'
         : code === 'auth_request_expired' ? 'Remote machine pairing approval expired. Retry setup to request fresh approval.' : 'Remote command failed.' };
+}
+
+/** The guest's own refusal inside an enrollment failure: a System Task result carries only its code and this message. */
+export function readRemoteEnrollmentGuestErrorCode(code: unknown, message: unknown): typeof authCodes[number] | undefined {
+    const known = readRemoteEnrollmentCommandFailure(code, message)?.message;
+    return readGuestAuthErrorCode(known === undefined ? undefined : /; (?:guestCliCode|code) ([A-Za-z0-9_.-]+)/u.exec(known)?.[1]);
 }

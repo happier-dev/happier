@@ -1,4 +1,4 @@
-import { MACHINE_REGISTRATION_SIGN_IN_CONFLICT, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MACHINE_REGISTRATION_LIMIT_REACHED, MACHINE_REGISTRATION_SIGN_IN_CONFLICT, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
 /** The way out when this computer can't be paired again as the Machine it was. */
 export const MACHINE_START_OVER_MESSAGE = 'To add this computer as a new Machine, run `happier auth logout`, then `happier auth login`.';
@@ -26,9 +26,27 @@ export class MachineSignInRePairUnavailableError extends Error {
     }
 }
 
-/** The Home's refusal of this computer's sign-in, whose own message names the next step. */
-export function readMachineSignInRefusal(error: unknown): Readonly<{ code: string; message: string }> | null {
-    return isMachineSignInRePairRequiredError(error)
+/** The Home's limit on connected Machines is reached, so this computer has no place until another one is freed. */
+export class MachineLimitReachedError extends Error {
+    readonly code = MACHINE_REGISTRATION_LIMIT_REACHED;
+    readonly response = { status: 403 } as const;
+
+    constructor(limit: number | null) {
+        super(`${limit === null ? 'This Account has no place left for another Machine on this Home.'
+            : `This Home allows this Account ${limit} connected Machines, and no place is left.`}`
+            + ' Open Machines → Details → Remove machine in the signed-in Happier app, then run `happier auth login` again on this computer.');
+        this.name = 'MachineLimitReachedError';
+    }
+}
+
+export function isMachineLimitReachedError(error: unknown): error is MachineLimitReachedError {
+    return error instanceof Error && error.name === 'MachineLimitReachedError'
+        && 'code' in error && error.code === MACHINE_REGISTRATION_LIMIT_REACHED;
+}
+
+/** The Home's refusal to register this computer, whose own message names the next step. */
+export function readMachineRegistrationRefusal(error: unknown): Readonly<{ code: string; message: string }> | null {
+    return isMachineSignInRePairRequiredError(error) || isMachineLimitReachedError(error)
         || (error instanceof Error && error.name === 'MachineSignInRePairUnavailableError' && 'code' in error
             && error.code === MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE)
         ? { code: String(error.code), message: error.message } : null;

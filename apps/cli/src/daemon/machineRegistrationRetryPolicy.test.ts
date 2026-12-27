@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { MachineContentPublicKeyMismatchError } from '@/api/machine/machineRegistrationErrors';
+import { MachineContentPublicKeyMismatchError, MachineLimitReachedError } from '@/api/machine/machineRegistrationErrors';
 
 import { readMachineRegistrationTerminalFailure } from './machineRegistrationRetryPolicy';
 
@@ -8,6 +8,11 @@ describe('readMachineRegistrationTerminalFailure', () => {
   it('retains the Home reason for a terminal content-key mismatch', () => {
     const error = new MachineContentPublicKeyMismatchError('m1', 'content_public_key_mismatch');
     expect(readMachineRegistrationTerminalFailure(error)).toMatchObject({ reason: 'content_public_key_mismatch' });
+  });
+
+  it('gives up with the sentence that names the limit when no Machine place is left', () => {
+    const error = new MachineLimitReachedError(15);
+    expect(readMachineRegistrationTerminalFailure(error)).toEqual({ message: error.message });
   });
 
   it('leaves unknown errors eligible for retry', () => {

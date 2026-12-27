@@ -54,7 +54,7 @@ import { formatDifferentHomeRefusal, getServerProfile, ServerProfileIdentityMism
 import { isInteractiveTerminal, promptSecretInput } from '@/terminal/prompts/promptInput';
 import { confirmKeepEncryptionKeys } from './keepEncryptionKeys';
 import { logger } from '@/ui/logger';
-import { isMachineSignInRefusedError } from '@/api/machine/machineRegistrationErrors';
+import { isMachineLimitReachedError, isMachineSignInRefusedError } from '@/api/machine/machineRegistrationErrors';
 import { projectSafeAuthError } from './errorDiagnostic';
 import { expandAuthSecretsFromStdin } from './stdinSecrets';
 
@@ -135,7 +135,7 @@ function throwAccountSecurityResponseFailure(data: unknown, fallback = 'authenti
 }
 
 function projectNativeCommandFailure(error: unknown, fallback: string): Readonly<{ code: string; message: string }> {
-  if (error instanceof NativeEmailCommandError || isMachineSignInRefusedError(error)) return { code: error.code, message: error.message };
+  if (error instanceof NativeEmailCommandError || isMachineSignInRefusedError(error) || isMachineLimitReachedError(error)) return { code: error.code, message: error.message };
   if (
     (error instanceof Error && error.name === 'AbortError')
     || (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ERR_CANCELED')
@@ -1434,7 +1434,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
     const reason = error instanceof AccountRecipientKeyUnavailableError ? error.reason : undefined;
     const message = error instanceof NativeEmailCommandError || error instanceof RestrictedMachineRecoveryKeySignInError
       || error instanceof ServerProfileIdentityMismatchError
-      || isMachineSignInRefusedError(error)
+      || isMachineSignInRefusedError(error) || isMachineLimitReachedError(error)
       ? error.message
       : `Recovery-key login failed during ${phase} (${reason ? `${code}: ${reason}` : code}).`;
     // Only describe the real error's text and actionable fields. Never hand

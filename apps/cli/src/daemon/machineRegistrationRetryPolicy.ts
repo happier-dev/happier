@@ -1,10 +1,10 @@
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 
 import { isAuthenticationError } from '@/api/client/httpStatusError';
-import { isMachineContentPublicKeyMismatchError, isMachineSignInRePairRequiredError } from '@/api/machine/machineRegistrationErrors';
+import { isMachineContentPublicKeyMismatchError, isMachineLimitReachedError, isMachineSignInRePairRequiredError } from '@/api/machine/machineRegistrationErrors';
 
 export function readMachineRegistrationTerminalFailure(error: unknown): Readonly<{ message: string; reason?: string }> | null {
-  if (isMachineSignInRePairRequiredError(error) || error instanceof PairingContentRelinkRequiredError) {
+  if (isMachineSignInRePairRequiredError(error) || isMachineLimitReachedError(error) || error instanceof PairingContentRelinkRequiredError) {
     return { message: error.message };
   }
   const message = 'Machine registration rejected (non-retryable); giving up';

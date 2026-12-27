@@ -28,7 +28,7 @@ import { readRestrictedMachineStartup } from './machine/readRestrictedMachineSta
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { MACHINE_INSTALLATION_BINDING_STALE, MACHINE_REGISTRATION_SIGN_IN_CONFLICT, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MACHINE_INSTALLATION_BINDING_STALE, MACHINE_REGISTRATION_LIMIT_REACHED, MACHINE_REGISTRATION_SIGN_IN_CONFLICT, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineRegistrationReplacementResultSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
 import { MachineKeyBasisV1Schema, MachinePublishedRowV1Schema, MachineContentKeyTransitionResultV1Schema, MachineContentKeyTransitionSnapshotV1Schema, prepareMachineContentKeyV1, MachineContentKeyPreparationErrorV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { decodeJwtPayload, readAccountIdFromToken, sameAccountSignIn } from '@/cloud/decodeJwtPayload';
@@ -190,6 +190,7 @@ import {
 import {
   MachineContentPublicKeyMismatchError,
   MachineIdConflictError,
+  MachineLimitReachedError,
   MachineReplacedError,
   MachineRevokedError,
   MachineSignInRePairRequiredError,
@@ -2001,6 +2002,12 @@ export class ApiClient {
           throw new MachineSignInRePairUnavailableError('The Home could not re-pair this sign-in to the existing Machine.');
         }
       }
+      if (axios.isAxiosError<Record<string, unknown>>(error) && error.response?.status === 403
+        && error.response.data?.error === MACHINE_REGISTRATION_LIMIT_REACHED) {
+        const { limit } = error.response.data;
+        throw new MachineLimitReachedError(typeof limit === 'number' ? limit : null);
+      }
+
       if (
         axios.isAxiosError(error)
         && error.response?.status === 409

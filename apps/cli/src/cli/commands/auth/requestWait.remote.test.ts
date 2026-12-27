@@ -32,7 +32,7 @@ describe('buffered normal auth request/wait', () => {
   afterEach(() => { env.restore(); reloadConfiguration(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
   it.each([
-    ...(['current', 'retired', 'invalid-response', 'expired', 'invalid-status', 'denied', 'transport'] as const)
+    ...(['current', 'retired', 'limit', 'invalid-response', 'expired', 'invalid-status', 'denied', 'transport'] as const)
       .map(admission => ({ admission, enrollment: managedEnrollment, source: 'managed' })),
     { admission: 'current' as const, enrollment: deploymentAppEnrollment, source: 'deploymentApp' },
   ])('retains the $source tuple privately and saves the Account bearer only for a $admission normal registration', async ({ admission, enrollment }) => {
@@ -85,6 +85,8 @@ describe('buffered normal auth request/wait', () => {
             return httpResult({ machine: { id: input.id, metadata: input.metadata, dataEncryptionKey: input.dataEncryptionKey,
               metadataVersion: 0, daemonState: null, daemonStateVersion: 0, storageMode: 'plain' } });
           }
+          if (admission === 'limit') throw new AxiosError('no place left', 'ERR_BAD_REQUEST', undefined, undefined,
+            { ...httpResult({ error: 'registered_persistent_machines_limit', limit: 15, current: 15 }), status: 403 });
           throw new AxiosError('retired managed row', 'ERR_BAD_REQUEST', undefined, undefined,
             { ...httpResult({ error: 'invalid-params', reason: 'managed_intent_changed' }), status: 409 });
         }
@@ -129,8 +131,8 @@ describe('buffered normal auth request/wait', () => {
       reloadConfiguration();
       if (admission === 'expired') vi.spyOn(Date, 'now').mockReturnValue(request.pairing.expiresAtMs + 1);
       const waitArgs = ['--json', '--remote-enrollment', '--server', request.remoteProfileId, '--no-persist', '--public-key', request.publicKey];
-      if (admission === 'retired') vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('process_exit'); });
-      const wait = admission === 'retired'
+      if (admission === 'retired' || admission === 'limit') vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('process_exit'); });
+      const wait = admission === 'retired' || admission === 'limit'
         ? handleAuthCliCommand({ args: ['auth', 'wait', ...waitArgs], rawArgv: [], terminalRuntime: null })
         : handleAuthWait(waitArgs);
       if (admission === 'current') {
@@ -160,10 +162,17 @@ describe('buffered normal auth request/wait', () => {
           processIO: 'buffered', homeTargetInput: homeTarget, managedEnrollment: enrollment, approvePairingRequest: async () => {},
         }).catch((error: unknown) => error);
         if (!(failure instanceof Error) || !('code' in failure)) throw failure;
-        expect(readRemoteEnrollmentCommandFailure(failure.code, failure.message)?.message).toContain('HTTP 409');
+        expect(readRemoteEnrollmentCommandFailure(failure.code, failure.message)?.message)
+          .toContain(admission === 'limit' ? 'code registered_persistent_machines_limit' : 'HTTP 409');
+        if (admission === 'limit') {
+          // The App reads the refusal from the typed cause; the computer being connected reads its sentence.
+          expect(failure).toMatchObject({ details: { nativeCause: { failureCause: { nativeErrorCode: 'registered_persistent_machines_limit' } } } });
+          expect(JSON.parse(outputs.at(-1)!).error).toMatchObject({ code: 'registered_persistent_machines_limit',
+            message: expect.stringContaining('15') });
+        }
         expect(outputs.at(-1)).not.toContain('retired managed row');
       }
-      if (admission !== 'current' && admission !== 'retired') expect(registration).toBeUndefined();
+      if (admission !== 'current' && admission !== 'retired' && admission !== 'limit') expect(registration).toBeUndefined();
       else expect(registration).toMatchObject({ managedEnrollment: enrollment });
       if (admission === 'current') {
         if (!registration || typeof registration !== 'object' || !('metadata' in registration)
