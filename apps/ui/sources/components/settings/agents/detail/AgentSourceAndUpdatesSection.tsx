@@ -71,7 +71,7 @@ export function AgentSourceAndUpdatesSection(
     definition: AcpBackendDefinitionV1;
     check: AgentUpdateCheckState;
     onCheckNow: () => void;
-    /** Present when the registry lists a newer version: re-adds it (one confirm) on the machines it's on. */
+    /** Present when the registry lists a newer version: re-adds it on the machines it's on. */
     onUpdate: ((version: string) => void) | null;
     updating: boolean;
     testID: string;

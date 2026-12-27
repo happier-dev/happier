@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { AcpBackendDefinitionV1Schema, type AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import { AcpCatalogRowMutationV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { DEFAULT_CURATED_MARKETPLACE_SOURCE_URL } from '@happier-dev/protocol/marketplace';
 
@@ -46,13 +47,13 @@ function observeReads() {
     return calls;
 }
 
-async function setup(suffix: string) {
+async function setup(suffix: string, definitions: readonly AcpBackendDefinitionV1[] = []) {
     const sourceUrl = `https://agent-add-${suffix}.test/plugins.json`;
     const plugins = createRegistryPluginCatalogFixture({ sourceUrl, entries: [{ pluginId: 'sample.agent', title: 'Plugin Agent' }] });
     const curated = createRegistryPluginCatalogFixture({ sourceUrl: DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, kind: 'curated', entries: [] });
     const agents = Array.from({ length: 100 }, (_, index) => ({ id: `agent-${index}`, name: `Agent ${index}`, version: '1.2.3',
         description: 'An executable coding agent.', distribution: { npx: { package: `agent-${index}@1.2.3`, args: ['--acp'] } } }));
-    let acpContent: unknown = { t: 'plain', v: { v: 1, definitions: [] } };
+    let acpContent: unknown = { t: 'plain', v: { v: 1, definitions } };
     let acpRevision = 1;
     let acpWrites = 0;
     let pendingAck: Promise<void> | null = null;
@@ -78,7 +79,7 @@ async function setup(suffix: string) {
                 : url.startsWith('https://registry.npmjs.org/-/v1/search') ? Response.json({ total: 0, objects: [] }) : null,
     });
     onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
-    return { fixture, plugins, acpWrites: () => acpWrites, holdAcpAck: (pending: Promise<void> | null) => { pendingAck = pending; },
+    return { fixture, plugins, acpWrites: () => acpWrites, acpContent: () => acpContent, holdAcpAck: (pending: Promise<void> | null) => { pendingAck = pending; },
         holdPluginRead: (pending: Promise<void> | null) => { pendingPluginRead = pending; } };
 }
 
@@ -344,4 +345,43 @@ it('offers first use when every compatible machine is offline, including a reque
     expect(choice?.props.value).toBe('firstUse');
     expect(choice?.props.options.find((option: { id: string }) => option.id === 'now').disabled).toBe(true);
     expect(onDraft.mock.lastCall?.[0].choice).toBe('firstUse');
+});
+
+it.each(['default', 'allow', 'decline'] as const)('updates a registry Agent using the saved Action policy (%s)', async (decision) => {
+    const definition = AcpBackendDefinitionV1Schema.parse({
+        id: 'agent-0', name: 'agent-0', title: 'Agent 0',
+        launch: { kind: 'npm', package: 'agent-0', version: '1.0.0', args: ['--acp'] },
+        createdAt: 1, updatedAt: 1,
+        origin: { kind: 'registry', provenance: {
+            sourceId: ACP, format: 'acp-registry', sourceUrl: ACP_URL, itemId: 'agent-0',
+            ref: { kind: 'version', version: '1.0.0' }, importedAt: 1,
+        }, upstream: { state: 'update_available', latest: { kind: 'version', version: '1.2.3' } } },
+    });
+    const boundary = await setup(`update-${decision}`, [definition]);
+    const { storage } = await import('@/sync/domains/state/storage');
+    if (decision !== 'default') await act(async () => {
+        storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: { v: 1, actions: {
+            'agents.acp.backends.installFromRegistry': { approvalRequiredSurfaces: ['ui'] },
+        } } } });
+    });
+    const { Modal } = await import('@/modal');
+    const { RegistryAgentDetailScreen } = await import('../detail/RegistryAgentDetailScreen');
+    const screen = await renderSettingsView(<RegistryAgentDetailScreen definition={definition} />);
+    const update = 'settings.agents.registryDetail.source:update';
+    await waitForHomeGovernance(() => expect(screen.findByTestId(update)).not.toBeNull());
+    const confirm = vi.mocked(Modal.confirm);
+    const before = confirm.mock.calls.length;
+    vi.mocked(Modal.alert).mockClear();
+    if (decision === 'decline') confirm.mockResolvedValueOnce(false);
+    await screen.pressByTestIdAsync(update);
+    if (decision === 'decline') {
+        expect(boundary.acpWrites()).toBe(0);
+    } else {
+        await waitForHomeGovernance(() => expect(boundary.acpWrites()).toBe(1));
+        expect(boundary.acpContent()).toMatchObject({ v: { definitions: [{ launch: { version: '1.2.3' } }] } });
+    }
+    const questions = confirm.mock.calls.slice(before);
+    expect(questions).toHaveLength(decision === 'default' ? 0 : 1);
+    expect(questions.map(([title]) => title)).not.toContain('capabilities.agentAdd.confirm.title');
+    expect(Modal.alert).not.toHaveBeenCalled();
 });

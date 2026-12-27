@@ -15,7 +15,6 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { useAcpCatalogActionExecution } from '@/components/settings/acpCatalog/useAcpCatalogActionExecution';
 import { useAgentsAdministrationTargetSelection } from '@/components/settings/agents/collection/useAgentAdministrationCatalog';
-import { confirmAgentInstallChange } from '@/components/settings/agents/install/agentInstallChangeConfirm';
 import { useAgentPreferenceWriter } from '@/components/settings/agents/useAgentPreferenceWriter';
 import {
   ExpandableItem,
@@ -151,14 +150,7 @@ export function RegistryAgentDetailScreen(
   const [updating, setUpdating] = React.useState(false);
   const update = React.useCallback(
     async (version: string) => {
-      if (!origin) return;
-      const confirmed = await confirmAgentInstallChange({
-        name: projection.title,
-        version,
-        nowMachines: installedOnline.map((machine) => machine.sentenceName),
-        firstUseMachines: [],
-      });
-      if (!confirmed || !mounted.isCurrent()) return;
+      if (!origin || !mounted.isCurrent()) return;
       setUpdating(true);
       try {
         const result = await mounted.execute(
@@ -178,10 +170,10 @@ export function RegistryAgentDetailScreen(
               : {}),
           },
           {
-            confirmed: true,
+            presentUserConfirmation: { actionId: 'agents.acp.backends.installFromRegistry' },
           },
         );
-        if (!result.ok)
+        if (!result.ok && !isActionApprovalDeclinedErrorCode(result.errorCode))
           Modal.alert(
             t('common.error'),
             result.error ?? t('common.unavailable'),
@@ -190,7 +182,7 @@ export function RegistryAgentDetailScreen(
         setUpdating(false);
       }
     },
-    [mounted, installedOnline, origin, projection.title],
+    [mounted, installedOnline, origin],
   );
 
   const [removing, setRemoving] = React.useState(false);
