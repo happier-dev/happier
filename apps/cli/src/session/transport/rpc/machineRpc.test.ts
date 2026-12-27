@@ -119,6 +119,9 @@ import { callExactMachineRpc, callMachineRpc, readMachineRpcRequestDisposition }
 import { prepareSessionFollowSourceKey } from '@/agent/runtime/session/follow/prepareSessionFollowSourceKey';
 import { createSpawnedSession } from '@/session/services/createSpawnedSession';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
+import { buildTrackedSessionHandoffMachineCall } from '@/daemon/actionOperations/trackedSessionHandoffMachineCall';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { waitForSessionWebhook } from '@/daemon/spawn/waitForSessionWebhook';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachineSessionHandoffRpcHandlers } from '@/api/machine/sessionHandoff/handlers';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -619,6 +622,61 @@ describe('callMachineRpc', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(['target webhook timeout', 'socket disconnect'] as const)(
+    'settles a tracked handoff resume on %s after time spent reaching the target',
+    async outcome => {
+      vi.useFakeTimers();
+      vi.stubEnv('HAPPIER_DAEMON_SESSION_WEBHOOK_TIMEOUT_MS', '100');
+      const controller = new AbortController();
+      axiosGet.mockResolvedValueOnce({ data: { machine: { id: 'machine-plain', storageMode: 'plain',
+        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } } });
+      socket.emit.mockImplementationOnce(async (_event, _packet, ack) => {
+        // Time spent sending and setting up the launch precedes the target's webhook wait.
+        await new Promise(resolve => setTimeout(resolve, 60));
+        const pid = 42;
+        const result = await waitForSessionWebhook({
+          trackingKey: legacyPidSessionTrackingKey(pid),
+          pid,
+          spawnAwaiterByKey: new Map(),
+          spawnResultResolverByKey: new Map(),
+          spawnWebhookTimeoutByKey: new Map(),
+          timeoutErrorMessage: 'Target webhook did not arrive',
+        });
+        ack({ ok: true, result });
+      });
+      const pending = callMachineRpc(buildTrackedSessionHandoffMachineCall({
+        credentials: { token: 'plain-token', encryption: null },
+        machineId: 'machine-plain',
+        method: RPC_METHODS.SPAWN_HAPPY_SESSION,
+        request: { type: 'resume-session', sessionId: 'session-1', directory: '/target', resume: 'native-original' },
+        signal: controller.signal,
+      })).then(value => ({ value }), (error: unknown) => ({ error }));
+      try {
+        await vi.advanceTimersByTimeAsync(100);
+        expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.CALL, expect.objectContaining({
+          method: 'machine-plain:spawn-happy-session',
+        }), expect.any(Function));
+        if (outcome === 'socket disconnect') {
+          socketHandlers.get('disconnect')?.();
+          const result = await pending;
+          expect(result).toMatchObject({ error: { message: 'Machine RPC socket disconnected before acknowledgement' } });
+          expect('error' in result && readMachineRpcRequestDisposition(result.error)).toBe('outcomeUnknown');
+        } else {
+          await vi.advanceTimersByTimeAsync(60);
+          expect(await pending).toMatchObject({
+            value: { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT },
+          });
+        }
+      } finally {
+        controller.abort();
+        await pending;
+        await vi.advanceTimersByTimeAsync(60);
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it.each(['unavailable', 'denied', 'unsupported'] as const)('preserves V3 handoff preflight failure meaning through real machine RPC (%s)', async failure => {
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };

@@ -1822,7 +1822,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       workspaceRootPath: '/target/workspace',
       workspaceSessionRelativeCwd: 'packages/app',
     }));
-    expect(calls[4]!.timeoutMs).toBe(5 * 60_000);
+    expect(calls[4]!.timeoutMs).toBeNull();
     expect(refreshProjectSnapshot).not.toHaveBeenCalled();
     expect(prepareCreate).toHaveBeenCalledTimes(1);
     expect(prepareCreate).toHaveBeenCalledWith(expect.objectContaining({
