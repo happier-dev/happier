@@ -207,6 +207,56 @@ describe('built-in Happier tools', () => {
     expect(changeTitle).not.toHaveBeenCalled();
   });
 
+  it('advertises both memory window scopes with the Machine supplied by the invoking Session', async () => {
+    const { executeActionByToolName } = createActionToolExecutorBridge({
+      surface: 'agent', executor: createActionExecutor(createUnavailableActionTransportDeps()),
+    });
+    const describeMemoryTool = async (id: string, sessionMachineId?: string) => {
+      const discover = async (schemaPath?: string) => {
+        const response = await dispatchBuiltInHappierTool({
+          toolName: 'action_spec_get', args: { id, schemaPath, includeOutputSchema: false },
+          sessionId: 'invoking-session', sessionMachineId,
+          deps: { changeTitle: async () => ({ success: true }), executeActionByToolName },
+        });
+        if (!response.ok) throw new Error(`Action discovery failed: ${response.errorCode}`);
+        return PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(response.result);
+      };
+      const root = await discover();
+      const schema = ActionDefinitionV1Schema.parse(root.actionSpec).inputSchema;
+      const definitions: Record<string, unknown> = {};
+      for (const section of root.schemaSections ?? []) {
+        if (!section.path.startsWith('/inputSchema/')) continue;
+        const fetched = (await discover(section.path)).schemaSection;
+        if (!fetched) throw new Error('Missing input schema section');
+        definitions[section.path.split('/').at(-1)!.replace(/~1/g, '/').replace(/~0/g, '~')] = fetched.schema;
+      }
+      return new Ajv({ strict: false, validateFormats: false }).compile({
+        ...schema, ...(Object.keys(definitions).length ? { definitions } : {}),
+      });
+    };
+
+    const historical = { sessionId: 'historical-session', seqFrom: 1, seqTo: 2 };
+    const native = { source: { type: 'external_transcript', agentId: 'pi', sourceKey: 'local', nativeSessionId: 'native' },
+      sourceItemId: 'message', cursor: 'older' };
+    const machineId = 'session-machine';
+    const window = await describeMemoryTool('memory.get_window', machineId);
+    for (const input of [historical, native]) {
+      expect(window(input), JSON.stringify(window.errors)).toBe(true);
+      expect(window({ ...input, machineId: 'explicit-machine' })).toBe(true);
+    }
+    expect(window({ seqFrom: 1, seqTo: 2 })).toBe(false);
+    expect(window({ ...native, seqFrom: 1, seqTo: 2 })).toBe(false);
+    const unbound = await describeMemoryTool('memory.get_window');
+    for (const input of [historical, native]) {
+      expect(unbound(input)).toBe(false);
+      expect(unbound({ ...input, machineId })).toBe(true);
+    }
+
+    const searchInput = { query: { v: 1, query: 'handoff', scope: { type: 'global' }, mode: 'hints' } };
+    expect((await describeMemoryTool('memory.search', machineId))(searchInput)).toBe(true);
+    expect((await describeMemoryTool('memory.search'))(searchInput)).toBe(false);
+  });
+
   it.each(['template.draft', 'subagents.plan.start', 'session.spawn_new'] as const)('uses canonical Action executor discovery and projects Session-bound schemas (%s)', async (actionId) => {
     const { executeActionByToolName } = createActionToolExecutorBridge({
       surface: 'agent',

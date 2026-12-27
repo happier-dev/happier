@@ -217,11 +217,17 @@ function projectSchemaWithOptionalFields(inputSchema: unknown, optionalFields: R
     return inputSchema;
   }
   const schema = inputSchema as Readonly<Record<string, unknown>>;
-  if (schema.type !== 'object' || !Array.isArray(schema.required)) return inputSchema;
+  let projected = schema;
+  if (Array.isArray(schema.anyOf)) {
+    const arms: readonly unknown[] = schema.anyOf;
+    const anyOf = arms.map((arm) => projectSchemaWithOptionalFields(arm, optionalFields));
+    if (anyOf.some((arm, index) => arm !== arms[index])) projected = { ...projected, anyOf };
+  }
+  if (schema.type !== 'object' || !Array.isArray(schema.required)) return projected;
   const required = schema.required.filter((field) => (
     typeof field !== 'string' || !optionalFields.has(field)
   ));
-  return required.length === schema.required.length ? inputSchema : { ...schema, required };
+  return required.length === schema.required.length ? projected : { ...projected, required };
 }
 
 export function projectSessionBoundActionToolInputSchema(params: Readonly<{
