@@ -24,6 +24,9 @@ export type RegistryStarterCatalogEntryV1 = z.infer<typeof RegistryStarterCatalo
 
 export const RegistryStarterCatalogV1Schema = lazyZodSchema(() => z.strictObject({
   schemaVersion: z.literal(1),
-  starters: z.array(RegistryStarterCatalogEntryV1Schema),
+  starters: z.array(RegistryStarterCatalogEntryV1Schema).check(z.refine(
+    entries => new Set(entries.map(entry => entry.itemId)).size === entries.length,
+    'Starter IDs must be unique within a catalog.',
+  )),
 }));
 export type RegistryStarterCatalogV1 = z.infer<typeof RegistryStarterCatalogV1Schema>;

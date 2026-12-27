@@ -157,6 +157,35 @@ describe('starter creation public Action', () => {
     expect(listedSources).toEqual(['chosen']);
     expect(reads).toEqual(['chosen']);
   });
+  it('refuses ambiguous starter IDs in one catalog before resolving a repository for cloning', async () => {
+    const source: RegistryRemoteSourceDescriptorV1 = { id: 'starters', title: 'Starters', format: 'happier-catalog',
+      kinds: ['starter'], url: 'https://catalog.test/starters.json', enabled: true, addedAt: 0,
+      origin: { kind: 'user' }, removable: true };
+    const catalogBody = { schemaVersion: 1, starters: [
+      { itemId: input.starterId, starter },
+      { itemId: input.starterId, starter: { ...starter, repository: 'https://github.com/happier/next-starter' } },
+    ] };
+    const forbidden = async (): Promise<never> => { throw new Error('Unexpected non-catalog fetch'); };
+    const registry = createRegistryHostV1({ host: 'node', readSources: async () => [source],
+      http: { getText: forbidden, getBytes: forbidden, getJson: async () => ({ ok: true, fetchedAt: 1, value: catalogBody }) },
+    });
+    const checkoutEffects: string[] = [];
+    const executor = createActionExecutor({
+      registryActionExecute: ({ actionId, input: value }) => registry.execute(actionId, value),
+      scmActionExecute: async ({ actionId }) => {
+        if (actionId === 'scm.hostingRepository.describePublishTargets') return {
+          success: true, auth: { state: 'authentication_required', profileKind: 'no_auth' },
+          defaultRepositoryName: 'bakery', targets: [],
+        };
+        checkoutEffects.push(actionId);
+        return resolvedStarterAddress;
+      },
+    });
+    expect(await startFromUi(executor, { ...input, starterSourceId: source.id }))
+      .toMatchObject({ ok: true, result: { kind: 'failed', phase: 'starter', code: 'starter_unavailable' } });
+    expect(checkoutEffects).toEqual([]);
+  });
+
   it('uses the reviewed Starter version after the registry makes a different version current', async () => {
     const sourceId = 'starters';
     const itemId = input.starterId;
