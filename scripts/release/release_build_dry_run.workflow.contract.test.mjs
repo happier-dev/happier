@@ -64,10 +64,13 @@ test('the weekly build does not stop because v0.3 has a source before its genera
 test('the weekly build does not compile the packages of the source Server during install', () => {
   const { steps } = workflow('release-build-dry-run').jobs.cli;
   const install = steps.findIndex(({ name }) => name === 'Install dependencies');
-  assert.equal(steps[install].env.HAPPIER_INSTALL_SCOPE, 'cli');
-  // That install does not write the channel's feature policies, which every program embeds.
-  const policies = steps.findIndex(({ run }) => run?.includes('generate-embedded-feature-policies.mjs'));
-  assert.ok(policies > install && policies < steps.findIndex(({ run }) => run?.includes('build-server-binaries.mjs')));
+  assert.equal(steps[install].env.HAPPIER_INSTALL_SCOPE, 'cli,release-runtime');
+  // That install does not write the generated sources the programs embed.
+  const server = steps.findIndex(({ run }) => run?.includes('build-server-binaries.mjs'));
+  for (const generator of ['generate-embedded-feature-policies.mjs', 'preparePublicRendererAssets.mjs']) {
+    const at = steps.findIndex(({ run }) => run?.includes(generator));
+    assert.ok(at > install && at < server, generator);
+  }
 });
 
 test('Docker uses the dispatched SHA or the weekly v0.3 ref without a source-resolution job', () => {
