@@ -40,6 +40,7 @@ type McpResourceSubscriptionRecord = {
     chain: Promise<void>;
     disposed: boolean;
     disposePromise: Promise<void> | null;
+    retire(): void;
     dispose(): Promise<void>;
 };
 
@@ -296,15 +297,17 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
             ready: Promise<void>;
             listeners: Set<McpResourceSubscriptionRecord>;
         }>();
-        client.onclose = () => {
+        const retireSubscriptions = () => {
             for (const watch of subscriptions.values()) {
                 for (const subscription of watch.listeners) {
-                    subscription.disposed = true;
+                    subscription.retire();
                     subscription.disposePromise ??= Promise.resolve();
                 }
+                watch.listeners.clear();
             }
             subscriptions.clear();
         };
+        client.onclose = retireSubscriptions;
         const dispatchSubscriptionUpdate = async (uri: string) => {
             await Promise.all([...(subscriptions.get(uri)?.listeners ?? [])].flatMap((subscription) => {
                 if (subscription.disposed) return [];
@@ -457,10 +460,13 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
                     chain: Promise.resolve(),
                     disposed: false,
                     disposePromise: null,
-                    dispose() {
-                        if (subscription.disposePromise !== null) return subscription.disposePromise;
+                    retire() {
                         subscription.disposed = true;
                         options.signal?.removeEventListener('abort', onAbort);
+                    },
+                    dispose() {
+                        if (subscription.disposePromise !== null) return subscription.disposePromise;
+                        subscription.retire();
                         currentWatch.listeners.delete(subscription);
                         if (currentWatch.listeners.size === 0) {
                             subscriptions.delete(uri);
@@ -505,14 +511,8 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
             },
             dispose() {
                 if (connectionDisposePromise !== null) return connectionDisposePromise;
-                connectionDisposePromise = (async () => {
-                    try {
-                        await Promise.allSettled([...subscriptions.values()].flatMap((watch) =>
-                            [...watch.listeners].map((subscription) => subscription.dispose())));
-                    } finally {
-                        await close();
-                    }
-                })();
+                retireSubscriptions();
+                connectionDisposePromise = close();
                 return connectionDisposePromise;
             },
         });

@@ -14,7 +14,7 @@ import { createMcpClientSep3415Transport, createSep3415EventObserverManager } fr
 import { resolveNodeBackedMcpServerCommand } from '@/mcp/runtime/resolveNodeBackedMcpServerCommand';
 import { createStableDeclaredMcpTransportConnector } from '@/plugins/runtime/invocation/services/mcpDeclaredTransport';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
-import type { DeclaredTransportConnector } from '@/plugins/runtime/invocation/services/mcp';
+import { createStablePluginMcpHost, type DeclaredTransportConnector } from '@/plugins/runtime/invocation/services/mcp';
 import { connectRemoteMcpClient, createRemoteMcpOutputRedaction } from './connectRemoteMcpClient';
 import { createOutboundMcpStdioTransport } from './outboundMcpTransport';
 
@@ -85,13 +85,18 @@ async function withMcpEndpoint(
     if (mode === 'legacy') {
       if (body.method === 'server/discover') return respond(400, { error: { code: -32600, message: 'Initialize first' } });
       if (body.method === 'initialize') return respond(200, {
-        result: { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'legacy-fixture', version: '1' } },
+        result: { protocolVersion: '2025-11-25', capabilities: { tools: {}, resources: { subscribe: true } }, serverInfo: { name: 'legacy-fixture', version: '1' } },
       });
       if (body.method === 'notifications/initialized') {
         reply.writeHead(202).end();
         return;
       }
       if (body.method === 'tools/list') return respond(200, { result: { tools: [fixtureTool] } });
+      if (body.method === 'resources/subscribe') return respond(200, { result: {} });
+      if (body.method === 'resources/unsubscribe') {
+        events.emit('legacy-unsubscribe', body.params.uri, () => respond(200, { result: {} }));
+        return;
+      }
     } else {
       const meta = body.params?._meta;
       if (request.headers['mcp-protocol-version'] !== version || request.headers['mcp-method'] !== body.method
@@ -208,9 +213,8 @@ it('keeps a watch open across the public stdio bridge and closes its upstream HT
   });
 });
 
-function connectPlugin(transport: Extract<Parameters<DeclaredTransportConnector>[0]['declaration']['definition'], { kind: 'static' }>['transport'],
-  resolveExecutable?: NonNullable<Parameters<typeof createStableDeclaredMcpTransportConnector>[0]>['resolveExecutable']) {
-  return createStableDeclaredMcpTransportConnector(resolveExecutable ? { resolveExecutable } : undefined)({
+function declaredPluginConnection(transport: Extract<Parameters<DeclaredTransportConnector>[0]['declaration']['definition'], { kind: 'static' }>['transport']): Parameters<DeclaredTransportConnector>[0] {
+  return {
     declaration: {
       provenance: 'external', source: { kind: 'path' }, pluginId: 'fixture.mcp',
       manifestPath: '/fixture/plugin.json', daemonEntryPath: '/fixture/daemon.js',
@@ -225,7 +229,12 @@ function connectPlugin(transport: Extract<Parameters<DeclaredTransportConnector>
       correlationId: 'fixture-request', surface: 'agent', signal: new AbortController().signal,
       isOccurrenceCurrent: () => true,
     },
-  });
+  };
+}
+
+function connectPlugin(transport: Parameters<typeof declaredPluginConnection>[0],
+  resolveExecutable?: NonNullable<Parameters<typeof createStableDeclaredMcpTransportConnector>[0]>['resolveExecutable']) {
+  return createStableDeclaredMcpTransportConnector(resolveExecutable ? { resolveExecutable } : undefined)(declaredPluginConnection(transport));
 }
 
 describe('outbound MCP wire era negotiation', () => {
@@ -350,6 +359,45 @@ describe('outbound MCP wire era negotiation', () => {
         expect(wire).toEqual(['server/discover', 'tools/list', 'tools/call', 'subscriptions/listen']);
       } finally {
         await client.dispose();
+      }
+    });
+  });
+
+  it('closes the plugin host without waiting for a legacy peer to unsubscribe active watches', async () => {
+    await withMcpEndpoint('legacy', async (url, wire, events) => {
+      const { declaration, ref, elicitation, seed } = declaredPluginConnection({ kind: 'http', url });
+      const host = createStablePluginMcpHost({
+        servers: [declaration], discoverySources: [],
+        async activateOnDemand() {},
+        readServer: () => null,
+        readDiscoverySource: () => null,
+        connectDeclaredTransport: createStableDeclaredMcpTransportConnector(),
+      });
+      try {
+        const client = await host.bind(seed).connect(ref, { elicitation });
+        const manual = await client.subscribeResource('file:///manual', () => {});
+        const active = await client.subscribeResource('file:///active', () => {});
+        const manualRequest = once(events, 'legacy-unsubscribe');
+        const manualDisposal = manual.dispose();
+        const [uri, reply] = await manualRequest;
+        expect(uri).toBe('file:///manual');
+        reply();
+        await manualDisposal;
+
+        const shutdownRequest = once(events, 'legacy-unsubscribe');
+        const shutdown = host.dispose();
+        const first = await Promise.race([
+          shutdown.then(() => 'closed'),
+          shutdownRequest.then(([requestedUri, reply]) => {
+            reply();
+            return requestedUri;
+          }),
+        ]);
+        expect(first).toBe('closed');
+        await active.dispose();
+        expect(wire.filter(method => method === 'resources/unsubscribe')).toHaveLength(1);
+      } finally {
+        await host.dispose();
       }
     });
   });
