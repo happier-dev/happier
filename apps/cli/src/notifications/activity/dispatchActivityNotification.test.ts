@@ -406,14 +406,17 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(JSON.stringify(outcomes)).not.toContain('PRIVATE_');
   });
 
-  it('records the HTTP refusal code from the real webhook sender without its id, destination or response content', async () => {
+  it.each(['response', 'transport'] as const)('records a webhook %s failure without its id, destination or content', async (failure) => {
     const settings = accountSettingsParse({ notificationChannelsV1: [{ id: 'webhook-hooks-example-test-private-endpoint', kind: 'webhook',
       enabled: true, url: 'https://hooks.example.test/PRIVATE_ENDPOINT' }] });
     const result = await dispatchActivityNotificationAsync({ settings, pluginNotifications: null,
       channels: ['webhook-hooks-example-test-private-endpoint'], event: { topic: 'notify_me', message: 'PRIVATE_BODY' },
-      webhookNetwork: { resolveAddresses: async () => ['93.184.216.34'], openPinnedStream: async () => ({
-        status: 503, headers: {}, contentLength: 0, read: async () => null, cancel() {},
-      }) },
+      webhookNetwork: { resolveAddresses: async () => ['93.184.216.34'], openPinnedStream: async request => {
+        if (failure === 'transport') {
+          throw createHttpStatusError(503, `Could not send webhook-hooks-example-test-private-endpoint to ${request.url}`);
+        }
+        return { status: 503, headers: {}, contentLength: 0, read: async () => null, cancel() {} };
+      } },
     });
     expect(result).toEqual({ attemptedChannels: 1, deliveredChannels: 0 });
     const outcomes = vi.mocked(logger.infoFile).mock.calls.filter(([message]) => message === '[activityNotifications] Dispatch outcome');
@@ -421,7 +424,8 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(outcomes[0]?.[1]).toMatchObject({ attemptedChannels: 1, deliveredChannels: 0, failedChannels: 1,
       channels: [{ kind: 'webhook', status: 'failed',
         cause: { errorCode: 'server_error', httpStatus: 503, retryable: true } }] });
-    expect(JSON.stringify(outcomes)).not.toMatch(/private[-_]/i);
+    const diagnostics = vi.mocked(logger.debug).mock.calls;
+    expect(JSON.stringify([...outcomes, ...diagnostics])).not.toMatch(/hooks[.-]example[.-]test|private[-_]/i);
   });
 
   it.each(['ready', 'follow_update'] as const)('records a quiet Important %s completion as zero attempted channels, not as an absent receipt', async topic => {

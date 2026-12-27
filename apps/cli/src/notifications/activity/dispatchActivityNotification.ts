@@ -733,12 +733,13 @@ async function dispatchActivityNotification(params: Readonly<{
         outcome.deliveredChannels += 1;
         recordChannel(channel.id, 'webhook');
       } catch (error) {
-        recordChannel(channel.id, 'webhook', notificationFailureCause(error));
+        const cause = notificationFailureCause(error);
+        recordChannel(channel.id, 'webhook', cause);
         if (error instanceof NotificationChannelCatalogUnavailableError) {
           webhookCatalogUnavailableError ??= error;
           return;
         }
-        logger.debug('[activityNotifications] Failed to dispatch outbound notification', serializeAxiosErrorForLog(error));
+        logger.debug('[activityNotifications] Failed to dispatch outbound notification', cause);
       }
     }));
   };
