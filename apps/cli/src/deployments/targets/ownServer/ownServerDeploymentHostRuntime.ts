@@ -143,7 +143,12 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
             const { content } = snapshot;
             if (content) requireDeploymentSavedForEnvironment(environment.content.secretAnchor, content);
             const hostSignal = host.signal ?? new AbortController().signal;
-            const signal = request.context.signal ? AbortSignal.any([hostSignal, request.context.signal]) : hostSignal;
+            const requestSignal = request.context.signal;
+            const signal = requestSignal ? AbortSignal.any([hostSignal, requestSignal]) : hostSignal;
+            const readSignal = () => {
+                const current = request.context.signal;
+                return current && current !== requestSignal ? AbortSignal.any([hostSignal, current]) : signal;
+            };
             signal.throwIfAborted();
             if (request.input.serverId !== host.serverId || request.input.environmentId !== environment.environment.id) return refuse('target_mismatch');
             const identity = readInstallationIdentityIfExistsSync();
@@ -161,6 +166,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     && member.installationId === identity.installationId))) return refuse('target_mismatch');
 
             const assertAuthority = async () => {
+                const signal = readSignal();
                 signal.throwIfAborted();
                 const authorization = request.context.externalActionExecutionAuthorization;
                 if (authorization && !authorization.requesterAccountProjection) return refuseDeploymentAuthorization('requester_account_projection_missing');
@@ -285,7 +291,8 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     registryConfigDirectory = await mkdtemp(join(registryRoot, 'native-'));
                 }
                 const { exec, nativeIo, settleNative } = createOwnServerNativeRuntime({ cwd: backupRepositoryDirectory ?? releasePath,
-                    ...(buildExecutionDirectory ? { buildExecutionDirectory } : {}), signal, nativeIoSignal: hostSignal,
+                    ...(buildExecutionDirectory ? { buildExecutionDirectory } : {}),
+                    get signal() { return readSignal(); }, nativeIoSignal: hostSignal,
                     isCurrent: () => !released });
                 const retainedLease = lease;
                 let referenceContainerNetwork: Parameters<NonNullable<OwnServerDeploymentRuntimeAcquisition['prepareReferenceContainerNetwork']>>[0] | undefined;

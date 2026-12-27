@@ -387,6 +387,7 @@ describe('own-server target at the Action host boundary', () => {
         { scenario: 'candidate_start_first_review_stateful' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_legacy_vault_over_quota' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_volume_upload_activation_failure' as const, sourceKind: 'repository' as const },
+        { scenario: 'standalone_public_restore_volume_upload_stop_after_writers' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_volume_upload_activation_failure_superseded' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_volume_after_edit' as const, sourceKind: 'repository' as const },
         { scenario: 'public_backup_verify_after_edit' as const, sourceKind: 'repository' as const },
@@ -4223,9 +4224,18 @@ describe('own-server target at the Action host boundary', () => {
                         operations.runner.cancel(scope, operation.operationId);
                     await Promise.allSettled([...restoreEffects]);
                 };
+                const stopAfterWriters = scenario === 'standalone_public_restore_volume_upload_stop_after_writers';
+                let stopRequested = false;
                 const runRestoreOperation: typeof operations.runActionOperation = value => operations.runActionOperation({ ...value,
                     execute: context => {
-                        const effect = value.execute(context);
+                        const effect = value.execute(stopAfterWriters ? { ...context, operationProgress: { update(progress) {
+                            context.operationProgress.update(progress);
+                            if (progress.phase === 'restore.stop.completed' && !stopRequested) {
+                                if (!context.operationAcceptance) throw new Error('Expected the admitted restore operation');
+                                stopRequested = true;
+                                operations.runner.cancel({ accountId, machineId: 'machine-a' }, context.operationAcceptance.operationId);
+                            }
+                        } } } : context);
                         restoreEffects.add(effect);
                         void effect.finally(() => restoreEffects.delete(effect)).catch(() => undefined);
                         return effect;
@@ -4482,6 +4492,30 @@ describe('own-server target at the Action host boundary', () => {
                             await writeFile(join(originalDirectory, 'original.txt'), 'MODIFIED1115\n');
                             await writeFile(statePath, JSON.stringify({ ...state,
                                 activationCommandFailure: restoreSuperseded ? true : 'afterCreate' }));
+                        }
+                        if (stopAfterWriters) {
+                            const restoredPreparation = isRecord(preparation.evidence) && isRecord(preparation.evidence.native)
+                                ? OwnServerRestorePreparationForHostSchema.parse(preparation.evidence.native).prepared : undefined;
+                            const destination = restoredPreparation?.destination;
+                            if (destination?.adapter !== 'volume-v1') throw new Error('Expected the original volume binding');
+                            const state = JSON.parse(await readFile(boundary.stateFile, 'utf8'));
+                            await writeFile(boundary.stateFile, JSON.stringify({ ...state, failVolumeActivation: true }));
+
+                            const accepted = await executor.execute('deployments.backups.restore', { ...confirm, snapshot: false },
+                                { ...context, actionRequestId: 'upload-continue' });
+                            await observeNativeAction(operations, accepted, accountId, caller.signal);
+                            await Promise.all([...restoreEffects]);
+
+                            expect(stopRequested).toBe(true);
+                            const events = (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+                            const dockerState = JSON.parse(await readFile(join(root, 'docker', 'docker-state.json'), 'utf8'));
+                            expect({
+                                failedStagedActivation: events.some(event => event.kind === 'volumeActivationFailure'),
+                                runningMounts: dockerState.containers
+                                    .filter((container: { State: { Status: string } }) => container.State.Status === 'running')
+                                    .flatMap((container: { Mounts: Array<{ Name?: string }> }) => container.Mounts.map(mount => mount.Name)),
+                            }).toMatchObject({ failedStagedActivation: true, runningMounts: expect.arrayContaining([destination.currentVolume]) });
+                            return;
                         }
                         const beforeRestoreService = uploadedVolume ? mounted.registry.projectManagedServices.listProjectServices()
                             .find(handle => handle.kind === 'environment' && handle.environmentId === environment.environment.id) : undefined;

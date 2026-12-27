@@ -472,9 +472,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         let stageOutput: StageOutput | undefined;
         try {
             const assertCurrent = async () => {
-                signal.throwIfAborted();
+                snapshot.signal.throwIfAborted();
                 await runtime.assertCurrent();
-                signal.throwIfAborted();
+                snapshot.signal.throwIfAborted();
             };
             await assertCurrent();
             const expectedIdentity = await resolveOwnServerDeploymentIdentityForHost({
@@ -496,7 +496,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 assertCurrent: runtime.assertSourceCurrent }),
                 ...(sourceOutput ? { onProgress: phase => recordDeploymentSourceProgress(sourceOutput, request.context, phase) } : {}),
             });
-            const source = await sourcePort.materialize({ environmentId: environment.environment.id, deploymentId: materializationId }, { signal });
+            const source = await sourcePort.materialize({ environmentId: environment.environment.id, deploymentId: materializationId },
+                { get signal() { return snapshot.signal; } });
             const custody = createDeploymentPhaseGrantCustodyForHost({ machineId: host.machineId,
                 installationId: source.installationId, installationXWingSeed: runtime.secrets.installationXWingSeed });
             try {
@@ -505,8 +506,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 let secretMaterial: Awaited<ReturnType<typeof prepareEnvironmentSecretBindingsForLaunch>> | undefined;
                 let deliveredTelemetry: { telemetryMachineId: string; telemetryTokenHash: string } | undefined;
                 let telemetrySampling: DeploymentMachineResultV1['telemetrySampling'];
-                const envPort = createDeploymentExecEnvPortForHost({ source, phase: 'runtime', signal,
-                    isCurrent: () => !signal.aborted,
+                const envPort = createDeploymentExecEnvPortForHost({ source, phase: 'runtime',
+                    get signal() { return snapshot.signal; },
+                    isCurrent: () => !snapshot.signal.aborted,
                     prepare: async ({ phase }: Readonly<{ phase: 'build' | 'runtime' }>) => secretMaterial = await prepareEnvironmentSecretBindingsForLaunch({ ...runtime.secrets,
                         environmentId: environment.environment.id, machineId: host.machineId, installationId: source.installationId,
                         phase, requirements: manifest?.status === 'valid' ? manifest.manifest.environmentVariables : [],
@@ -646,7 +648,13 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     ...input.snapshot.environment.content.bindings.filter(binding => binding.purpose === 'backupDestination')]
                 : generationBasis.bindings,
             ownServer: generationBasis.ownServer } };
-        const recovery = await prepare(input.request, { ...input.snapshot, environment,
+        // The reused Compose ports follow the native owner once admitted. Its
+        // signal defers ordinary Stop during the protected stage and still honors force-stop.
+        let nativeContext = input.context;
+        const readSignal = () => nativeContext?.operation.signal ?? input.snapshot.signal;
+        const actionContext = { ...input.request.context, get signal() { return readSignal(); } };
+        const recovery = await prepare({ ...input.request, context: actionContext }, { ...input.snapshot, environment,
+            get signal() { return readSignal(); },
             content: input.generation.content, servingReceipt: input.generation });
         const project = generationBasis.ownServer?.rollout === 'startFirst'
             ? recovery.project.createStartFirstCandidate() : recovery.project;
@@ -660,6 +668,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 throw refusal ? createActionExecuteFailureError(refusal) : error;
             });
             const run = async (context: MachineNativeEffectContext) => {
+                nativeContext = context;
                 const observed = await project.observeActivated({ render, signal: context.operation.signal, purpose: 'retire' });
                 if (observed.kind !== 'active') refuse(observed.kind === 'unknown' ? 'outcome_unknown' : 'deployment_generation_required');
                 const currentActivation = activation = observed.activation;
@@ -696,11 +705,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                         ? { ...row, adoptedComposeActivation: activated.project.removalInventory() } : row),
                                 ownServer: { ...generation.content.ownServer, approvedInputBasis: generationBasis,
                                     sources: replaceOwnServerDeploymentSource(generation.content.ownServer?.sources, source) } },
-                            input.request.context, host.writeTransition);
+                            actionContext, host.writeTransition);
                         const handles = await produceEnvironmentProjectServices({ owner: recovery.runtime.projectManagedServices,
                             serverId: recovery.homeServerIdentityId, release: recovery.source, specIdentity: generation.deployment.id,
                             appliedServiceExports: generationBasis.ownServer?.serviceExports,
-                            signal: input.snapshot.signal, isCurrent: () => activated.project.isCurrent(),
+                            signal: readSignal(), isCurrent: () => activated.project.isCurrent(),
                             nativeEffects: { keys: activated.render.keys, settleNative: project.settleNative },
                             io: recovery.runtime.nativeIo, project: activated.project });
                         recovery.runtime.retainServiceReferences?.(handles, activated.render.keys);
@@ -743,7 +752,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     readActivation: () => ({ deploymentId: generation.deployment.id, revision: generation.deployment.revision }),
                     async recordActivation() {
                         generation = await publishOwnServerDeploymentReceiptContentForHost(generation,
-                            generation.content, input.request.context, host.writeTransition);
+                            generation.content, actionContext, host.writeTransition);
                     },
                     async createUploadInput(upload, destination) { return { ...native, upload,
                         ...(destination.adapter !== 'postgres-v1' ? { runtimeImage: await project.prepareResticRuntime({ render, context }) } : {}), operationProgress: input.request.context.operationProgress,
