@@ -66,7 +66,7 @@ export default defineConfig({
                 'sources/app/api/routes/auth/authRoutes.signOutEverywhere.integration.spec.ts',
                 'sources/app/api/routes/actions/restrictedSessionWithdrawal.sqlite.composed.integration.spec.ts',
                 'sources/app/automations/automationScheduleOccurrenceProjection.integration.spec.ts',
-                'sources/app/automations/automationClaimService.integration.spec.ts',
+                'sources/app/automations/automationClaimService.composed.integration.spec.ts',
                 'sources/app/automations/automationScheduleTriggerFiring.feat.automations.integration.spec.ts',
                 'sources/app/automations/automationReplyHandoffWorker.integration.spec.ts',
             ] : []),

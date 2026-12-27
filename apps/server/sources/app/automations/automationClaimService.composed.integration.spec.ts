@@ -19,6 +19,7 @@ import { AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN, AUTOMATION_TEMPLATE_V02_EXISTIN
     AUTOMATION_TEMPLATE_V02_PLAIN, AUTOMATION_TEMPLATE_V02_ENCRYPTED } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 
 import { eventRouter, type ClientConnection, type UpdatePayload } from "@/app/events/eventRouter";
+import { getDbProviderFromEnv } from "@/config/databaseProvider";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -2854,13 +2855,16 @@ describe("automationClaimService (integration)", () => {
             await expect(db.automationRun.count({
                 where: { id: { in: invalidIds }, state: "failed" },
             })).resolves.toBe(25);
-            // A page of eight, then how many of it still wait (none), until the last page holds the Run.
-            expect(reads).toEqual([8, 0, 8, 0, 8, 0, 2]);
+            // SQLite reads each page once. Row-locking providers discover IDs, then
+            // read the same cohort under the publication locks. No invalid Run is left to skip.
+            expect(reads).toEqual(getDbProviderFromEnv(process.env, "postgres") === "sqlite"
+                ? [8, 0, 8, 0, 8, 0, 2]
+                : [8, 8, 0, 8, 8, 0, 8, 8, 0, 2, 2]);
         } finally { stopObserving(); }
 
     });
 
-    it("reads the waiting Runs once when the first page holds a Run to claim, or when fewer than a page wait", async () => {
+    it("does not scan another page when no Runs wait or the first page has a claimable Run", async () => {
         const machineId = randomUUID();
         const { accountId } = await createAccountWithMachine(machineId);
         const automation = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: "Ordinary backlog" });
@@ -2884,7 +2888,7 @@ describe("automationClaimService (integration)", () => {
                 } });
             }
             await expect(claim()).resolves.toMatchObject({ run: { state: "claimed" } });
-            expect(reads).toEqual([8]);
+            expect(reads).toEqual(getDbProviderFromEnv(process.env, "postgres") === "sqlite" ? [8] : [8, 8]);
         } finally { stopObserving(); }
     });
 
