@@ -737,13 +737,14 @@ describe('daemon managed policy census transport', () => {
             await runtime.stop();
         }
     });
-    it('schedules controller-free retention only on its enrolled guest without a remote private Machine read', async () => {
+    it.each(['start', 'stop', 'suspend'] as const)('schedules controller-free retention only on its enrolled guest without a remote private Machine read (admitted %s nobody carried out)', async desired => {
         const machine = ManagedMachineV1Schema.parse({ id: 'managed', homeId: 'home', custodianAccountId: 'owner',
             enrolledMachineId: 'guest',
             launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
             allocation: 'bound', resource: { contributionRef: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
-            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
-            retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }, wakeOnAcceptedMessage: false });
+            creationState: 'active', desired, desiredWhen: 'now', intentRevision: 0,
+            retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }, wakeOnAcceptedMessage: false,
+            observation: { observedAt: 1, availability: 'present', power: 'running' } });
         const operations = createHostActionOperationRuntime({ machineId: 'guest', resolveAccountId: async () => 'owner' });
         const adapter = createDaemonManagedMachineActionAdapter({ credentials: { token: 'owner-token', encryption: null },
             machineId: 'guest', serverId: 'home', serverBaseUrl: 'https://home.example', installationIdentity: null,

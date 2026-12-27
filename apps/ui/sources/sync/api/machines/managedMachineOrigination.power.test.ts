@@ -76,7 +76,7 @@ describe('Account native power through the original reviewed role port', () => {
         const launch = { provider, schemaVersion: 1, name: 'Retained', choices: {}, credentials: [{
             purpose: { consumer: provider, purpose: 'cloud-api' }, account: selectedAccount,
         }] };
-        let machine = ManagedMachineV1Schema.parse({ id: 'retained', homeId, custodianAccountId: accountId,
+        let machine = ManagedMachineV1Schema.parse({ id: 'retained', homeId, custodianAccountId: refused ? 'other-owner' : accountId,
             launch, allocation: 'bound', creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 2,
             resource: { contributionRef: provider, schemaVersion: 1, value: { id: 'same-native' } },
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
@@ -86,7 +86,8 @@ describe('Account native power through the original reviewed role port', () => {
         });
         const input = outcome === 'after-idle'
             ? { homeId, managedId: machine.id, when: 'after-idle' as const, intent: 'stop' as const }
-            : { homeId, managedId: machine.id, expectedRevision: machine.intentRevision, when: 'now' as const, intent: 'start' as const };
+            : { homeId, managedId: machine.id, expectedRevision: machine.intentRevision, when: 'now' as const,
+                intent: refused ? 'stop' as const : 'start' as const };
         const paths: string[] = [];
         const native: string[] = [];
         let inspections = 0;
@@ -165,6 +166,7 @@ describe('Account native power through the original reviewed role port', () => {
         if (refused) {
             expect(result).toMatchObject({ ok: false, errorCode: 'managed_power_required' });
             expect(native).toEqual([]);
+            expect(paths.some(path => path.endsWith('/submit-intent') || path.endsWith('/report-intent'))).toBe(false);
         } else if (dispatchFailed) {
             expect(result).toMatchObject({ ok: false, errorCode: 'provider_unavailable' });
             expect(native).toEqual(['inspect', 'power']);

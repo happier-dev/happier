@@ -414,12 +414,12 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                     return Response.json({ machine: managed, presetContent: admittedPresetContent,
                         resizeProvisioner: provisioner, replayed: false });
                 }
-                if (opaquePreset && body.action === 'machines.managed.power.set') {
+                if (body.action === 'machines.managed.power.set') {
                     const admitted = ManagedControlAdmissionInputV1Schema.parse(body);
                     if (admitted.action !== 'machines.managed.power.set') throw new Error('Expected power admission');
                     managed = ManagedMachineV1Schema.parse({ ...managed, desired: admitted.input.intent,
                         intentRevision: managed!.intentRevision + 1 });
-                    return Response.json({ machine: managed, presetContent: admittedPresetContent, replayed: false });
+                    return Response.json({ machine: managed, ...(opaquePreset ? { presetContent: admittedPresetContent } : {}), replayed: false });
                 }
                 expect(body).toMatchObject({ action: 'machines.managed.delete', input: { when: 'now', expectedRevision: managed!.intentRevision } });
                 managed = ManagedMachineV1Schema.parse({ ...managed, desired: 'delete', intentRevision: managed!.intentRevision + 1,
@@ -1312,15 +1312,20 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
         expect.soft(allocations).toBe(1);
         expect.soft(approvals).toBe(1);
         expect.soft(JSON.stringify({ inspect, retried })).not.toContain(secret);
+        const stopInput = { homeId, managedId: 'managed-1', when: 'now' as const,
+            expectedRevision: managed!.intentRevision, intent: 'stop' as const };
+        const stopped = await executor.execute('machines.managed.power.set', stopInput,
+            bindPresentUserActionConfirmation('machines.managed.power.set', stopInput, {
+                ...context, actionRequestId: 'native-managed-stop', presentUserConfirmation: undefined,
+            }));
+        expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true, result: { kind: 'accepted' } });
+        expect(stops).toBe(1);
+        const stoppedRead = await executor.execute('machines.managed.inspect', { homeId, managedId: 'managed-1' }, {
+            ...context, actionRequestId: undefined, presentUserConfirmation: undefined,
+        });
+        expect(stoppedRead, JSON.stringify(stoppedRead)).toMatchObject({ ok: true, result: { machine: { id: 'managed-1',
+            observation: { availability: 'present', power: 'stopped' } } } });
         if (opaquePreset) {
-            const stopInput = { homeId, managedId: 'managed-1', when: 'now' as const,
-                expectedRevision: managed!.intentRevision, intent: 'stop' as const };
-            const stopped = await executor.execute('machines.managed.power.set', stopInput,
-                bindPresentUserActionConfirmation('machines.managed.power.set', stopInput, {
-                    ...context, actionRequestId: 'native-managed-opaque-stop', presentUserConfirmation: undefined,
-                }));
-            expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true, result: { kind: 'accepted' } });
-            expect(stops).toBe(1);
             const deleteInput = { homeId, managedId: 'managed-1', when: 'now' as const,
                 expectedRevision: managed!.intentRevision, intent: 'delete' as const, reviewedDependencies: true as const };
             const deleted = await executor.execute('machines.managed.delete', deleteInput,

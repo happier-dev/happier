@@ -610,13 +610,6 @@ describe('Account-owned managed control without a controller', () => {
             expect(denied.json()).toEqual({ code: 'permission_denied' });
             expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ intentRevision: 0 });
             const admitted = await post('admit-control', { action, input, requestId });
-            if (intent === 'stop') {
-                expect(admitted.statusCode, admitted.body).toBe(409);
-                expect(admitted.json()).toEqual({ code: 'controller_unavailable' });
-                expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } }))
-                    .toMatchObject({ intentRevision: 0, desired: row.desired });
-                return;
-            }
             expect(admitted.statusCode, admitted.body).toBe(200);
             expect(admitted.json().machine).toMatchObject({ id: row.id, intentRevision: 1 });
             expect(admitted.json().machine.controller).toBeUndefined();
@@ -630,12 +623,14 @@ describe('Account-owned managed control without a controller', () => {
                 const submitted = await post('submit-intent', correlation);
                 expect(submitted.statusCode, submitted.body).toBe(200);
                 expect(submitted.json()).toMatchObject({ submitted: true, machine: { desired: intent } });
-                const observation = { observedAt: 1, availability: 'absent' };
+                const observation = intent === 'stop'
+                    ? { observedAt: 1, availability: 'present', power: 'stopped' }
+                    : { observedAt: 1, availability: 'absent' };
                 expect((await post('report-intent', { ...correlation, result: { kind: 'confirmed' }, observation }, stranger.id)).statusCode).toBe(403);
                 const reported = await post('report-intent', { ...correlation, result: { kind: 'confirmed' }, observation });
                 expect(reported.statusCode, reported.body).toBe(200);
                 expect(reported.json().machine).toMatchObject({ desired: intent, observation,
-                    allocation: 'confirmed-absent' });
+                    allocation: intent === 'stop' ? row.allocation : 'confirmed-absent' });
                 expect(reported.json().machine.submittedNativeEffect).toBeUndefined();
             }
         } finally { await app.close(); }

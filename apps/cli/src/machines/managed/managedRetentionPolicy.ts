@@ -1,7 +1,7 @@
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 
-type RetentionPolicyMachine = Pick<ManagedMachineV1, 'retention' | 'submittedNativeEffect' | 'desired' | 'creationScopeRetention'>;
+type RetentionPolicyMachine = Pick<ManagedMachineV1, 'controller' | 'retention' | 'submittedNativeEffect' | 'desired' | 'creationScopeRetention'>;
 
 /** Why the scheduler ends a retention wait whose computer is off already: the wait is met, not withdrawn. */
 export const MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT = Object.freeze({
@@ -39,6 +39,8 @@ export function canPrepareManagedRetentionPolicy(machine: RetentionPolicyMachine
     // was manually parked. Pending native work keeps its existing owner.
     if (!machine.submittedNativeEffect && machine.creationScopeRetention?.endedAt !== undefined
         && machine.creationScopeRetention.effect === 'delete') return true;
+    // Without a controller nobody else finishes a Stop its App left undone.
     return !machine.submittedNativeEffect
-        && (continuationRequestId !== undefined || machine.desired !== 'stop' && machine.desired !== 'suspend');
+        && (continuationRequestId !== undefined || !machine.controller
+            || machine.desired !== 'stop' && machine.desired !== 'suspend');
 }

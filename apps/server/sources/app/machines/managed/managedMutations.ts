@@ -294,6 +294,8 @@ export async function admitManagedControl(params: Readonly<{
     admittedHomeOperator?: true;
     /** The computer that manages this one signed the request, so the answer goes there and not to the person who asked. */
     signedController?: true;
+    /** The App's present-user request carries out the provider effect through Account control. */
+    accountPowerExecutor?: true;
     input: ManagedControlAdmissionInputV1;
 }>) {
     const request = params.input;
@@ -391,7 +393,7 @@ export async function admitManagedControl(params: Readonly<{
             if ((await readHostedNativeTarget(row))?.resource === undefined) throw new ManagedMachineError('computer_unreadable');
             if (await openMadeComputerCredentialInTx(tx, row) === null) throw new ManagedMachineError('computer_key_unavailable');
         }
-        if (!controller && immediateStop && !homePower) {
+        if (!controller && immediateStop && !homePower && !params.accountPowerExecutor) {
             throw new ManagedMachineError('controller_unavailable');
         }
         await requireManagedControllerInTx(tx, { homeId: row.homeId, custodianAccountId: row.custodianAccountId, controller });
