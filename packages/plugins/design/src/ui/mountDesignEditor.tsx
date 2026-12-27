@@ -1973,10 +1973,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return destinationPage(orderDefaultLibraries(rows, projectSystemId), cursor ? nextPage(cursor) : undefined);
   }
 
-  /** Save to library reads the saved Work, so it runs after this Work's pending writes. */
+  /** Save to library publishes the layer from the Work version the person chose it in. */
   async function saveToLibrary(request: DesignLibrarySaveRequest) {
-    await pending;
-    const { library, blockId } = request;
+    const { library, blockId, source } = request;
     const artifactId = library?.artifactId;
     const destination: Record<string, JsonValue> = library ? {
       ref: { serverId: input.serverId, artifactId: library.artifactId }, expectedRevision: library.revision,
@@ -1989,7 +1988,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       ...destination, blockId: blockId ?? globalThis.crypto.randomUUID(), title: request.title,
       ...(request.category ? { category: request.category } : {}),
       fromWork: {
-        ref: artifactBasis().ref, frameId: request.frameId, nodeId: request.nodeId,
+        ref: artifactBasis().ref, revision: source.revision, frameId: request.frameId, nodeId: request.nodeId,
         ...(request.editableParameterKeys === undefined ? {} : { editableParameterKeys: [...request.editableParameterKeys] }),
       },
     }, options);
@@ -2020,8 +2019,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     if (blockId && artifactId) {
       // The copy that was just published is the new revision: link it to that one, so it does not ask to be updated.
-      const own = projectDesignLibraryPlacements(committed ?? work, libraries).behind.filter(row =>
-        row.frameId === request.frameId && row.nodeId === request.nodeId && row.blockId === blockId);
+      // A copy somebody changed since, or one placed from another library, keeps its update waiting.
+      const latest = committed ?? work;
+      const own = latest.frames[request.frameId]?.frameRevision !== source.work.frames[request.frameId]?.frameRevision ? []
+        : projectDesignLibraryPlacements(latest, libraries).behind.filter(row => row.systemId === artifactId
+          && row.frameId === request.frameId && row.nodeId === request.nodeId && row.blockId === blockId);
       if (own.length) await updateLibraryPlacements(own, true);
     }
     input.onStatus(savedMessage);
@@ -2071,6 +2073,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (refresh) libraryReads.delete(artifactId);
       const { blocks, revision } = await readLibrary(artifactId);
       return { artifactId, blocks, revision };
+    },
+    async source() {
+      const saved = await savedWork();
+      return saved?.artifact && { revision: saved.artifact.revision, work: saved.work };
     },
     onSave: saveToLibrary,
   };

@@ -258,7 +258,7 @@ describe('Studio component library', () => {
       accountScope: { serverId: 'home', accountId: 'designer' },
       services: { actions: { async execute(id: string, value: unknown) {
         if (id === 'artifact.get') {
-          expect(value).toEqual({ artifactId: 'work' });
+          expect(value).toEqual({ artifactId: 'work', revision });
           return { artifact: { artifactId: 'work', revision, body: JSON.stringify(work),
             header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Pricing' } } };
         }
@@ -608,6 +608,118 @@ describe('Studio component library', () => {
     } else {
       expect(sheet.querySelector('select[aria-label="Component"]')?.textContent).toContain('Collaborator component');
     }
+  });
+
+  /** A Home that keeps every version, behind the real library Actions. */
+  function versionedHome(work: DesignWorkV1, systems: Readonly<Record<string, readonly { title: string; html: string; revision: number }[]>>) {
+    const system = (blocks: readonly { title: string; html: string; revision: number }[]) => JSON.stringify({
+      v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [], provenance: [], specimens: [], assets: [],
+      blocks: blocks.map(({ title, html, revision }) => ({ id: 'cta', title, revision, layerTree: importDesignHtml(html) })),
+    });
+    const bodies = new Map([['work', [JSON.stringify(work)]],
+      ...Object.entries(systems).map(([id, blocks]) => [id, [system(blocks)]] as const)] as [string, string[]][]);
+    const head = (artifactId: string) => ({ headerVersion: 1, bodyVersion: bodies.get(artifactId)!.length });
+    const header = (artifactId: string) => artifactId === 'work'
+      ? { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Pricing' } : { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: artifactId };
+    const context = {
+      signal: new AbortController().signal, accountScope: { serverId: 'home', accountId: 'designer' },
+      services: { actions: { async execute(id: string, value: unknown) {
+        if (id === 'artifact.get') {
+          const { artifactId, revision } = ArtifactActionInputSchemasV1['artifact.get'].parse(value);
+          const bodyVersion = revision?.bodyVersion ?? head(artifactId).bodyVersion;
+          return { artifact: { artifactId, ownerAccountId: 'designer', access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
+            revision: { headerVersion: 1, bodyVersion }, header: header(artifactId), body: bodies.get(artifactId)![bodyVersion - 1] } };
+        }
+        if (id !== 'artifact.update') throw new Error(id);
+        const update = ArtifactActionInputSchemasV1['artifact.update'].parse(value);
+        expect(update.expectedRevision).toEqual(head(update.artifactId));
+        if (!('body' in update) || typeof update.body !== 'string') throw new Error('Expected an inline body');
+        bodies.get(update.artifactId)!.push(update.body);
+        return { artifactId: update.artifactId, revision: head(update.artifactId) };
+      } } },
+    } as unknown as PluginAccountActionContext;
+    return {
+      bodies, head,
+      blocks: (artifactId: string) => JSON.parse(bodies.get(artifactId)!.at(-1)!).blocks as { title: string; layerTree: unknown }[],
+      async execute(id: string, value: unknown) {
+        if (id === 'discussion.list') return emptyDiscussions;
+        if (id === 'artifact.list') return { items: Object.keys(systems).map(artifactId => ({ artifactId, access: 'owner', header: header(artifactId) })), nextCursor: null };
+        const action = designBlockActions[id as keyof typeof designBlockActions];
+        if (!action) throw new Error(id);
+        return action.run(value as never, context);
+      },
+      reopen: async () => ({ artifactId: 'work', revision: head('work'), title: 'Pricing', work: JSON.parse(bodies.get('work')!.at(-1)!) as DesignWorkV1 }),
+    };
+  }
+  async function openLibrarySheet(host: HTMLElement) {
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
+    await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
+    return host.querySelector(librarySheet)!;
+  }
+
+  it.each(['has not heard of', 'already shows'] as const)('publishes the layer the sheet was opened on when Studio %s a newer edit by somebody else', async (heard) => {
+    const work = createPricingWork();
+    const server = versionedHome(work, { acme: [] });
+    let announce: ((revision: { headerVersion: number; bodyVersion: number }) => void) | undefined;
+    const { host, statuses } = await mount(work, server.execute, {
+      reopen: server.reopen,
+      watchRevision: async (_id, changed) => { announce = changed; return { dispose() {} }; },
+    });
+    const sheet = await openLibrarySheet(host);
+    server.bodies.get('work')!.push(JSON.stringify(work).replaceAll('Plans that grow with your agents', 'Words nobody here has seen').replaceAll('"Tiers"', '"Their tiers"'));
+    if (heard === 'already shows') {
+      await act(async () => announce!(server.head('work')));
+      await vi.waitFor(() => expect(host.querySelector('button[aria-label="Actions for Their tiers"]')).not.toBeNull());
+    }
+    await act(async () => button(sheet, 'Save to library')!.click());
+    await vi.waitFor(() => expect(statuses.at(-1)).toBe('Saved Hero to acme.'));
+    const published = JSON.stringify(server.blocks('acme'));
+    expect(published).toContain('Plans that grow with your agents');
+    expect(published).not.toContain('Words nobody here has seen');
+  });
+
+  it('leaves the library alone when the edit on the opened layer was not saved, and publishes the saved layer on the next press', async () => {
+    const work = createPricingWork();
+    const server = versionedHome(work, { acme: [] });
+    const held = Promise.withResolvers<unknown>();
+    const { host, statuses } = await mount(work, async (id, value) => id === DESIGN_ACTION_IDS.edit ? held.promise : server.execute(id, value),
+      { reopen: server.reopen });
+    const row = host.querySelector('button[aria-label="Actions for Hero"]')!.closest('[role=treeitem]')!;
+    await act(async () => row.querySelector<HTMLButtonElement>('button[aria-label="Hide layer"]')!.click());
+    const sheet = await openLibrarySheet(host);
+    await act(async () => button(sheet, 'Save to library')!.click());
+    await act(async () => held.resolve({ kind: 'approval_request_created', artifactId: 'approval', actionId: DESIGN_ACTION_IDS.edit }));
+    await vi.waitFor(() => expect(sheet.querySelector('[role=alert]')?.textContent ?? '').toContain('Approve the request'));
+    expect(server.blocks('acme')).toEqual([]);
+    await act(async () => button(sheet, 'Save to library')!.click());
+    await vi.waitFor(() => expect(statuses.at(-1)).toBe('Saved Hero to acme.'));
+    expect(server.blocks('acme')).toHaveLength(1);
+  });
+
+  it('keeps an update from one library waiting when the copy is published to another with the same component', async () => {
+    const source = createPricingWork();
+    const work = placed(source, layerIdByName(source, frameId, 'Hero'), 3);
+    const server = versionedHome(work, {
+      acme: [{ title: 'Hero CTA', html: '<p>Newer in acme</p>', revision: 4 }],
+      fork: [{ title: 'Hero CTA', html: '<p>Fork</p>', revision: 3 }],
+    });
+    const { host, statuses } = await mount(work, server.execute, { reopen: server.reopen });
+    const waiting = () => host.querySelector('button[aria-label$="from your libraries"]');
+    await vi.waitFor(() => expect(waiting()).not.toBeNull());
+    const sheet = await openLibrarySheet(host);
+    await act(async () => sheet.querySelector<HTMLButtonElement>('button[aria-label="Save to: acme"]')!.click());
+    await act(async () => [...sheet.querySelectorAll<HTMLButtonElement>('[role=radio]')].find(row => row.textContent === 'fork')!.click());
+    const component = sheet.querySelector<HTMLSelectElement>('select[aria-label="Component"]')!;
+    await act(async () => {
+      component.value = 'cta';
+      component.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => button(sheet, 'Publish update')!.click());
+    await vi.waitFor(() => expect(statuses.at(-1)).toContain('Updated Hero CTA in fork.'));
+    expect(JSON.stringify(server.blocks('fork'))).toContain('Plans that grow with your agents');
+    expect(server.head('acme').bodyVersion).toBe(1);
+    expect(server.head('work').bodyVersion).toBe(1);
+    expect(waiting()).not.toBeNull();
   });
 
   it('opens the attached library before paging through other Systems on demand', async () => {

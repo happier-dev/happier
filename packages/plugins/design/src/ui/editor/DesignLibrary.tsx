@@ -44,7 +44,11 @@ type DesignLibrarySaveSnapshot = Readonly<{
   blocks: DesignLibrarySnapshot['blocks'];
 }>;
 
+/** The saved Work a layer is published from, at the version it had when the person chose the layer. */
+export type DesignLibrarySaveSource = Readonly<{ revision: ArtifactRevisionV1; work: DesignWorkV1 }>;
+
 export type DesignLibrarySaveRequest = Readonly<{
+  source: DesignLibrarySaveSource;
   destination: DesignLibraryDestination;
   library?: DesignLibrarySaveSnapshot;
   forkFromId?: string;
@@ -121,6 +125,8 @@ export type DesignLibraryControls = Readonly<{
     catalog(signal: AbortSignal): Promise<DesignLibrarySaveCatalog>;
     /** A library's components, for publishing an update to one of them. */
     blocks(artifactId: string, refresh?: boolean): Promise<DesignLibrarySaveSnapshot>;
+    /** The Work as shown now, once its edits are saved; undefined when the editor closed. */
+    source(): Promise<DesignLibrarySaveSource | undefined>;
     /** False means the shared folder picker was cancelled; keep this draft open. */
     onSave(request: DesignLibrarySaveRequest): Promise<void | false>;
   }>;
@@ -241,7 +247,7 @@ const PARAMETER_GLYPH = {
 /** Save to library: the selected layer becomes a reusable block in a Design system; the source stays unlinked. */
 export function DesignSaveToLibrary({
   save,
-  work,
+  work: shown,
   source,
   open,
   onClose,
@@ -252,6 +258,19 @@ export function DesignSaveToLibrary({
   open: boolean;
   onClose(): void;
 }) {
+  // The sheet keeps the Work it was opened on: a newer edit by somebody else is not what this person chose to publish.
+  const readSource = () => {
+    const reading = save.source();
+    void reading.catch(() => undefined); // The press reports it.
+    return reading;
+  };
+  const [saved, setSaved] = useState(readSource);
+  const [work, setWork] = useState(shown);
+  useEffect(() => {
+    let current = true;
+    saved.then(result => { if (current && result) setWork(result.work); }, () => undefined);
+    return () => { current = false; };
+  }, [saved]);
   const [catalog, setCatalog] = useState<DesignLibrarySaveCatalog | null>(null);
   const [mode, setMode] = useState<'existing' | 'new' | 'fork'>('existing');
   const [draft, setDraft] = useState<{ name: string; folder?: { id: string; name?: string } }>({ name: '' });
@@ -348,8 +367,9 @@ export function DesignSaveToLibrary({
     if (!target || !canSave) return;
     setSaving(true);
     setFailed(undefined);
-    save
-      .onSave({
+    saved
+      .then(result => result ? save.onSave({
+        source: result,
         destination: target,
         ...(library ? { library } : {}),
         ...(mode === 'fork' ? { forkFromId } : {}),
@@ -362,6 +382,10 @@ export function DesignSaveToLibrary({
         ...(editableParameters.length === parameters.length
           ? {}
           : { editableParameterKeys: editableParameters.map(({ key }) => key) }),
+      }) : false, (error: unknown) => {
+        // The edit on this layer was not saved: say why, and the next press publishes the saved design.
+        setSaved(readSource());
+        throw error;
       })
       .then((result) => {
         if (result === false) setSaving(false);

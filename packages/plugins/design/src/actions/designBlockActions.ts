@@ -15,7 +15,7 @@ import { collectDesignLayerSubtree, editDesignWorkLayers, type DesignLayerEditV1
 import { openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import {
     completed, conflict, createDesignSnapshotArtifact, defineDesignAccountAction, designArtifactRef, designArtifactRevision,
-    openWork, readMutation, save, saveDesignPackageContent, type OpenArtifactWork,
+    openDesignWorkRevision, readMutation, save, saveDesignPackageContent, type OpenArtifactWork,
 } from './designActions.js';
 
 import { DESIGN_BLOCK_ACTION_IDS as ids } from './designActionIds.js';
@@ -32,7 +32,7 @@ const metadata = {
     category: DesignBlockV1Schema.shape.category,
     description: DesignBlockV1Schema.shape.description,
 };
-const fromWork = z.strictObject({ ref, frameId: designId, nodeId: designId, editableParameterKeys: DesignParameterKeyV1Schema.array().optional() });
+const fromWork = z.strictObject({ ref, revision: designArtifactRevision.optional(), frameId: designId, nodeId: designId, editableParameterKeys: DesignParameterKeyV1Schema.array().optional() });
 const putInput = z.union([
     z.strictObject({ ...blockMutation, ...metadata, parameters: DesignBlockV1Schema.shape.parameters, layerTree: DesignLayerTreeV1Schema }),
     z.strictObject({ ...blockMutation, ...metadata, fromWork }),
@@ -314,7 +314,7 @@ export const designBlockActions = {
         let added: Parameters<typeof mergeDesignPackageMedia>[1];
         let parameters = 'parameters' in input ? input.parameters : undefined;
         if ('fromWork' in input) {
-            const source = await openWork(context, input.fromWork.ref);
+            const source = await openDesignWorkRevision(context, input.fromWork.ref, input.fromWork.revision);
             const frame = workFrame(source.work, input.fromWork.frameId);
             tree = projectDesignBlockLayer(source.work, frame, input.fromWork.nodeId);
             if (input.fromWork.editableParameterKeys !== undefined) tree = selectDesignBlockParameters(tree, input.fromWork.editableParameterKeys);
