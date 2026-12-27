@@ -459,8 +459,10 @@ export async function readAutomationActionIndex(input: Readonly<{
             admitted.push(...await tx.automation.findMany({ where: { id: { in: [...ids] } }, select: automationActionIndexSelect }));
         }
         const revisions = await readAutomationActionWorkflowRevisionsInTx(tx, admitted, artifactAccess.revisions);
-        return { v: 1 as const, rows: admitted.flatMap(row => projectAutomationActionIndexRows(row, revisions,
-            row.accountId !== input.accountId)) };
+        const rows = admitted.flatMap(row => projectAutomationActionIndexRows(row, revisions, row.accountId !== input.accountId));
+        const actionId = input.actionId;
+        return { v: 1 as const, rows: actionId === undefined ? rows
+            : rows.filter(row => 'actionIds' in row && row.actionIds.includes(actionId)) };
     });
 }
 

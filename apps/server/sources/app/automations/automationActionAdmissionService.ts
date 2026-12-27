@@ -27,7 +27,7 @@ export async function selectProtectedSessionSendAutomations(input: Readonly<{
         role: 'operand', subject: { kind: 'session', serverId: input.serverIdentityId, sessionId: input.sessionId },
     }];
     const needsPrivateMatching = rows.some(row => {
-        if (!('actionIds' in row) || !row.actionIds.includes(input.actionId)) return false;
+        if (!('actionIds' in row)) return false;
         // Only the signed Session is known here. Other subject facts still belong to the private matcher.
         if (row.subjectKind !== 'session' || !row.subjectKey) return true;
         const sharedWorkflow = row.ownerAccountId === input.accountId ? undefined : row.workflowId;

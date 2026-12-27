@@ -6,10 +6,13 @@ import nacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema,
     SessionPendingEnqueueByMachineResponseV1Schema, encodePlainMachineStoredContent, signExternalActionMachineRpcRequestV1, signMachineInstallationProof } from '@happier-dev/protocol';
+import { AutomationActionTriggerSchema, projectAutomationActionTriggerStructuralV1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isApprovalDecisionReviewerBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -603,13 +606,25 @@ it("refuses a start the person's own check must allow first", async () => {
     const j = await createGuestJourney('full');
     try {
         const automationId = randomUUID();
+        const actionTrigger = (id: string, phase: 'before' | 'after') => {
+            const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+            const definition = AutomationActionTriggerSchema.parse({ kind: 'action', phase, actionIds: [id],
+                ...(phase === 'before' ? { mode: 'wait', onFailure: 'refuse' } : {}) });
+            const { actionIds, ...structural } = projectAutomationActionTriggerStructuralV1(definition);
+            return { id: triggerId, enabled: true, ...structural, actionId: id, actionIdsJson: JSON.stringify(actionIds),
+                definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+                    binding: { v: 1, automationId, triggerId, triggerRevision: 0, triggerKind: 'action' }, definition })) };
+        };
         await db.automation.create({ data: { id: automationId, accountId: j.guest.id, name: 'Check a start', enabled: true,
-            templateVersion: 1, templateCiphertext: 'workflow', triggers: { create: { id: randomUUID(), kind: 'action', enabled: true,
-                actionIdsJson: JSON.stringify([actionId]), phase: 'before', mode: 'wait', onFailure: 'refuse', definitionEnvelope: JSON.stringify({ t: 'plain', v: {
-                    kind: 'action', phase: 'before', actionIds: [actionId], mode: 'wait', onFailure: 'refuse' } }) } } } });
-        expect((await j.start((await j.createKey()).token)).json()).toMatchObject({ execution: { ok: false,
+            templateVersion: 1, templateCiphertext: 'workflow', triggers: { create: [
+                actionTrigger(actionId, 'after'), actionTrigger(SESSION_STOP_ACTION_ID_V1, 'before'),
+            ] } } });
+        const key = await j.createKey();
+        expect((await j.start(key.token)).json()).toMatchObject({ execution: { ok: true } });
+        await db.automationTrigger.create({ data: { ...actionTrigger(actionId, 'before'), automationId } });
+        expect((await j.start(key.token)).json()).toMatchObject({ execution: { ok: false,
             failureCause: { nativeErrorReason: 'action_automation_selection_unavailable' } } });
-        expect(j.received).toEqual([]);
+        expect(j.received).toHaveLength(1);
     } finally { await j.app.close(); }
 });
 
