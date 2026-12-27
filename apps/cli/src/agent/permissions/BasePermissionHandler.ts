@@ -447,6 +447,22 @@ function projectRemoteMediatedQuestion(
     };
 }
 
+function projectInlineRemoteMediatedQuestions(
+    semanticQuestions: readonly AgentRequestQuestionSummary[],
+): MediatedPendingUserActionQuestion[] | null {
+    if (semanticQuestions.length === 0 || requiresFullFormForRemoteUserAction(semanticQuestions)) return null;
+    const answerKeys = new Set<string>();
+    const questions: MediatedPendingUserActionQuestion[] = [];
+    for (const question of semanticQuestions) {
+        if (answerKeys.has(question.answerKey)) return null;
+        answerKeys.add(question.answerKey);
+        const projectedQuestion = projectRemoteMediatedQuestion(question);
+        if (!projectedQuestion) return null;
+        questions.push(projectedQuestion);
+    }
+    return questions;
+}
+
 function projectRemoteMediatedRequestSummary(params: Readonly<{
     kind: 'permission' | 'user_action';
     toolName: string;
@@ -479,46 +495,31 @@ function projectRemoteMediatedRequestSummary(params: Readonly<{
 
     const semantic = buildAgentRequestSemanticSummary(params);
     if (semantic.questions.length === 0) return null;
-    if (requiresFullFormForRemoteUserAction(semantic.questions)) {
-        if (!params.resolveFullFormUrl) return null;
-        return {
-            kind: 'user_action',
-            questions: [],
-            fullForm: { questionCount: semantic.questionCount, url: params.resolveFullFormUrl() },
-        };
-    }
-    const answerKeys = new Set<string>();
-    const questions: MediatedPendingUserActionQuestion[] = [];
-    for (const question of semantic.questions) {
-        if (answerKeys.has(question.answerKey)) return null;
-        answerKeys.add(question.answerKey);
-        const projectedQuestion = projectRemoteMediatedQuestion(question);
-        if (!projectedQuestion) return null;
-        questions.push(projectedQuestion);
-    }
+    const questions = projectInlineRemoteMediatedQuestions(semantic.questions);
+    if (questions) return { kind: 'user_action', questions };
+    if (!params.resolveFullFormUrl) return null;
     return {
         kind: 'user_action',
-        questions,
+        questions: [],
+        fullForm: { questionCount: semantic.questionCount, url: params.resolveFullFormUrl() },
     };
 }
 
 function resolveRemoteMediatedQuestionValues(params: Readonly<{
     question: AgentRequestQuestionSummary;
+    choiceLabels: readonly string[];
     values: readonly string[];
 }>): readonly string[] | null {
-    const { question, values } = params;
+    const { question, choiceLabels, values } = params;
     if (question.selection !== 'multiple' && values.length !== 1) return null;
     const resolved: string[] = [];
     const identityKeys = new Set<string>();
     let customCount = 0;
     for (const value of values) {
         const normalizedValue = value.normalize('NFC');
-        const matchingChoices = question.choices.filter((choice) => (
-            normalizeRedactedRemoteMediationText(choice.label) === normalizedValue
-        ));
-        if (matchingChoices.length > 1) return null;
-        if (matchingChoices.length === 1) {
-            const resolvedValue = matchingChoices[0]!.value;
+        const choiceIndex = choiceLabels.indexOf(normalizedValue);
+        if (choiceIndex !== -1) {
+            const resolvedValue = question.choices[choiceIndex]!.value;
             const identity = `choice:${resolvedValue}`;
             if (identityKeys.has(identity)) return null;
             identityKeys.add(identity);
@@ -2813,12 +2814,8 @@ export abstract class BasePermissionHandler {
             toolInput: params.context.toolInput,
             questionV1: params.context.questionV1,
         });
-        if (
-            semantic.questions.length === 0
-            || requiresFullFormForRemoteUserAction(semantic.questions)
-        ) {
-            return null;
-        }
+        const inlineQuestions = projectInlineRemoteMediatedQuestions(semantic.questions);
+        if (!inlineQuestions) return null;
         const answersByQuestionIndex = new Map<number, readonly string[]>();
         for (const answer of params.input.answers) {
             if (
@@ -2831,13 +2828,16 @@ export abstract class BasePermissionHandler {
         }
         const answers: Record<string, readonly string[]> = Object.create(null);
         for (const [questionIndex, question] of semantic.questions.entries()) {
-            if (answers[question.answerKey] !== undefined) return null;
             const values = answersByQuestionIndex.get(questionIndex);
             if (!values) {
                 if (question.required) return null;
                 continue;
             }
-            const resolvedValues = resolveRemoteMediatedQuestionValues({ question, values });
+            const resolvedValues = resolveRemoteMediatedQuestionValues({
+                question,
+                choiceLabels: inlineQuestions[questionIndex]!.choices,
+                values,
+            });
             if (!resolvedValues) return null;
             answers[question.answerKey] = resolvedValues;
         }

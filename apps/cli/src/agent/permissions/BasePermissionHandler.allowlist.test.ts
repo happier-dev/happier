@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { SESSION_REMOTE_PERMISSION_ACTIVE_GRANTS_MAX } from '@happier-dev/protocol';
 import type { SessionPermissionMediationRecordStored } from '@happier-dev/protocol';
 import type { SessionClientPort } from '@/api/session/sessionClientPort';
-import { SessionPermissionRemotePendingListOutputV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
+import { SESSION_PERMISSION_REMOTE_QUESTION_CHOICE_UTF8_BYTES, SessionPermissionRemotePendingListOutputV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createAcpNativePermissionChoices } from '@/agent/acp/permissions/permissionMapping';
 import type { NativePermissionChoiceAnswerV1, NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
@@ -711,9 +711,11 @@ describe('BasePermissionHandler allowlist', () => {
   });
 
   it.each([
-    { questionCount: 5, choiceCount: 2 },
-    { questionCount: 1, choiceCount: 9 },
-  ])('keeps an above-cap form locally answerable and refuses remote partial answers: %o', async ({ questionCount, choiceCount }) => {
+    { constraint: 'question count', questionCount: 5, choiceCount: 2 },
+    { constraint: 'choice count', questionCount: 1, choiceCount: 9 },
+    { constraint: 'multibyte choice label', questionCount: 1, choiceCount: 2,
+      longChoice: '界'.repeat(Math.floor(SESSION_PERMISSION_REMOTE_QUESTION_CHOICE_UTF8_BYTES / 3) + 1) },
+  ])('keeps a full form locally answerable and refuses inline answers beyond $constraint', async ({ questionCount, choiceCount, longChoice }) => {
     const session = new FakeSession();
     const handler = new TestPermissionHandler(session as any);
     const sourceAuthority = {
@@ -727,7 +729,7 @@ describe('BasePermissionHandler allowlist', () => {
     const pending = handler.request('remote-overbound-question', 'AskUserQuestion', {
       questions: Array.from({ length: questionCount }, (_, index) => ({
         question: `Question ${index + 1}?`,
-        options: Array.from({ length: choiceCount }, (_, choice) => ({ label: `Choice ${choice + 1}` })),
+        options: Array.from({ length: choiceCount }, (_, choice) => ({ label: (choice === 1 && longChoice) || `Choice ${choice + 1}` })),
       })),
     }, {
       causalPermissionContext: {
@@ -769,7 +771,7 @@ describe('BasePermissionHandler allowlist', () => {
       expect(await settledState(pending)).toBe('pending');
       expect(session.agentState.requests['remote-overbound-question'].arguments.questions).toHaveLength(questionCount);
       const answers = Object.fromEntries(Array.from({ length: questionCount }, (_, index) => [
-        `Question ${index + 1}?`, ['Choice 1'],
+        `Question ${index + 1}?`, [longChoice ?? 'Choice 1'],
       ]));
       const answerInHappier = session.rpcHandlerManager.handlers.get('session.user_action.answer');
       await answerInHappier!({
