@@ -205,9 +205,9 @@ export function useAnyMachineResourceSummary(
             const machine = resolveServerScopedMachine(storage.getState(), key.serverId, key.machineId);
             const daemonState: unknown = machine?.daemonState;
             const publication = readVitalsPublication(isRecord(daemonState) ? daemonState.resources : null);
-            const { unsupported } = readMachineResourceObservation(state, publication);
+            const observation = readMachineResourceObservation(state, publication);
             return readNonReportingAvailability(state, readMachineMonitoringMode(machine?.metadata ?? null),
-                readMachineEnrollmentRecovery(machine?.operationProtocolCapabilities), unsupported) === null;
+                readMachineEnrollmentRecovery(machine?.operationProtocolCapabilities), observation) === null;
         };
         let measured: Set<Key> | undefined;
         return {
