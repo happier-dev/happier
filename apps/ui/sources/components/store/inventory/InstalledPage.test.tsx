@@ -135,6 +135,51 @@ it('waits for the saved Machine filter on a cold link, then distinguishes remova
         node.props.primaryAction?.label === t('storeInstalled.clear'))).toBe(true);
 });
 
+it('keeps the active Machine filter clearable when only an included skill remains', async () => {
+    const { InstalledBody } = await import('./InstalledPage');
+    const { FilteredManagedInventorySections } = await import('./ManagedInventorySections');
+    const { inventoryMachineKey } = await import('./inventoryRows');
+    const { createSkillsSurfaceItem } = await import('@/dev/testkit/harness/skillsSurfaceHarness');
+    const { ItemList } = await import('@/components/ui/lists/ItemList');
+    const serverIdentityId = 'srv_inventory_included_only';
+    const machine = { serverIdentityId, machineId: 'filtered' };
+    await account.restore({ serverIdentityId, machines: [createMachineFixture({ id: machine.machineId })] });
+    const scope = storage.getState().settingsScope!;
+    const input = { scope, machine, projectKey: null };
+    const field = { label: 'Filter', icon: 'board' as const, valueLabel: (value: string) => value };
+    const fields = { kind: field, status: field, machine: field, project: field };
+    const empty = { rows: [], coverage: 'available' } as const;
+    const navigation = { hasNextPage: false, hasPreviousPage: false, nextPage() {}, previousPage() {}, refresh: async () => {} };
+    const rows = [{ kind: 'skill' as const, key: 'included', scope, reach: [],
+        native: createSkillsSurfaceItem('bundled', { provenance: { kind: 'first_party' } }) }];
+    const inventory: import('./useManagedInventory').ManagedInventoryView = {
+        rows, attention: [], noticeSource: null, coverage: 'complete', loading: false,
+        families: { app: { ...empty, navigation }, theme: { ...empty, appliesToScope: true },
+            asset: { ...empty, appliesToScope: true }, browserExtension: empty, mcpServer: empty, agent: empty,
+            provider: empty, plugin: empty, software: empty, skill: { ...empty, rows } },
+        operationalFamilies: { watchedService: empty, setup: empty, configuredCheck: empty,
+            configuredBackup: { ...empty, navigation } },
+    };
+    function FilteredPage() {
+        const [query, setQuery] = React.useState('');
+        const [filters, setFilters] = React.useState<import('@/components/settings/shell/settingsCollectionAdapter').SettingsCollectionFilter>(
+            { machine: { include: [inventoryMachineKey(scope, machine)], exclude: [] } });
+        const draft = { query, setQuery, filters, setFilters };
+        return <ItemList><FilteredManagedInventorySections inventory={inventory} input={input} groupBy="kind"
+            openKey={null} onOpenChange={() => {}} draft={draft} fields={fields} presented>
+            {state => <InstalledBody state={state} pendingMachine={false} input={input} draft={draft} groupBy="kind" onGroupBy={() => {}} />}
+        </FilteredManagedInventorySections></ItemList>;
+    }
+    const page = await renderScreen(<FilteredPage />);
+    expect(page.findByTestId('store.installed.search')).not.toBeNull();
+    expect(page.findByTestId('store.installed.empty')).toBeNull();
+    await act(async () => page.changeTextByTestId('store.installed.search', 'no matching skill'));
+    const noMatch = page.findAllByTestId('store.installed.noMatch').find(node => 'primaryAction' in node.props);
+    expect(noMatch?.props.primaryAction.label).toBe(t('storeInstalled.clear'));
+    await act(async () => noMatch!.props.primaryAction.onPress());
+    expect(page.findByTestId('store.installed.empty')).not.toBeNull();
+});
+
 it('summarizes all-Machine membership once and keeps a subset explicit in the actual Installed rows', async () => {
     const { createSkillsSurfaceHarness } = await import('@/dev/testkit/harness/skillsSurfaceHarness');
     const home = await createSkillsSurfaceHarness('https://store-every-machine.test');

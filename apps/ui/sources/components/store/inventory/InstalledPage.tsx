@@ -240,7 +240,7 @@ type BodyState = ManagedInventorySectionsState &
     }>;
   }>;
 
-function InstalledBody(
+export function InstalledBody(
   props: Readonly<{
     state: BodyState;
     pendingMachine: boolean;
@@ -316,7 +316,7 @@ function InstalledBody(
           .filter(Boolean)
           .join(' ');
   const empty =
-    !props.pendingMachine && allLoaded && !partial && added === 0 && state.attention.length === 0;
+    !props.pendingMachine && !filtering && allLoaded && !partial && added === 0 && state.attention.length === 0;
   const cold = props.pendingMachine || (loading && !filtering && state.rows.length === 0 && state.attention.length === 0);
   const inventoryDirectory = <ManagedInventoryDirectory
     state={state}
