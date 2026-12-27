@@ -740,10 +740,19 @@ describe('WorkspaceSyncController', () => {
   });
 
   it('projects accepted Sync preparation and queued flush, settling a clean watcher without material custody', async () => {
+    let startPreparation!: () => void;
+    let finishPreparation!: () => void;
+    let startFlush!: () => void;
+    const preparationStarted = new Promise<void>(resolve => { startPreparation = resolve; });
+    const preparation = new Promise<void>(resolve => { finishPreparation = resolve; });
+    const flushStarted = new Promise<void>(resolve => { startFlush = resolve; });
     let release!: () => void;
     const completion = new Promise<void>(resolve => { release = resolve; });
     const controller = new WorkspaceSyncController({
-      adapter: completeAdapter({ flush: async () => { await completion; return status; } }),
+      adapter: completeAdapter({
+        ensure: async () => { startPreparation(); await preparation; return status; },
+        flush: async () => { startFlush(); await completion; return status; },
+      }),
       lifecycle: lifecycle(), rootOwnershipManager: rootOwnership(), localMachineId: 'm1',
       resolveWorkspaceRef: fixtureWorkspaceRef, resolveAllRelationshipDefinitions: () => [definition],
     });
@@ -751,14 +760,17 @@ describe('WorkspaceSyncController', () => {
     const unsubscribe = controller.activity.subscribe(() => edges.push(true));
     try {
       const preparing = controller.ensure(definition);
+      await preparationStarted;
       expect(await controller.activity.read()).toMatchObject({ coverage: 'complete', items: expect.arrayContaining([
         expect.objectContaining({ category: 'sync', state: 'active' }),
       ]) });
+      finishPreparation();
       await preparing;
       expect(await controller.activity.read()).toMatchObject({ coverage: 'complete', items: [
         { category: 'sync', ownerRef: 'r1', state: 'settled' },
       ] });
       const flushing = controller.flush('r1');
+      await flushStarted;
       expect(await controller.activity.read()).toMatchObject({ items: [
         { category: 'sync', ownerRef: 'r1', state: 'active' },
       ] });
@@ -772,7 +784,7 @@ describe('WorkspaceSyncController', () => {
       await controller.shutdown();
       expect(await controller.activity.read()).toMatchObject({ coverage: 'unknown' });
       expect(edges.length).toBeGreaterThan(edgesBeforeShutdown);
-    } finally { release(); unsubscribe(); await controller.shutdown(); }
+    } finally { finishPreparation(); release(); unsubscribe(); await controller.shutdown(); }
   });
 
   it('cannot prove Sync inactivity without its current relationship scope', async () => {
@@ -3550,7 +3562,7 @@ describe('WorkspaceSyncController', () => {
 
     await controller.flush(definition.relationshipId);
 
-    expect(events).toEqual(['fence', 'target', 'fence', 'start', 'ensure', 'start', 'flush']);
+    expect(events).toEqual(['start', 'fence', 'target', 'fence', 'ensure', 'flush']);
     await controller.shutdown();
   });
 

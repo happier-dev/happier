@@ -2,6 +2,9 @@ import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/proje
 import { MUTAGEN_ENGINE_VERSION } from '@happier-dev/cli-common/firstPartyRuntime';
 import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { MachineWorkSummaryV1Schema } from '@happier-dev/protocol/machines/machineWorkSummaryV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { registerMachineWorkspaceSyncRpcHandlers } from '@/api/machine/rpcHandlers.workspaceSync';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { access, mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -184,6 +187,7 @@ function boundaries(options: Readonly<{
       listener?.(previous, next);
     },
     command, closeBroker, stopSidecar, spawnSidecar, createBroker, unsubscribeProjects,
+    exitSidecar: () => terminateActiveSidecar?.({ type: 'exited', code: 1 }),
     resolveInstalledComponentPaths, ensureInstalledComponent, resolveArtifactPaths, assertArtifactPayload, resolveDataLayout,
     readFileAtTarget, brokerBootstrapDescriptor,
     prepareRelationshipTarget,
@@ -936,6 +940,70 @@ describe('createDaemonWorkspaceSyncRuntime', () => {
     } finally {
       if (restartReconciled) await runtime.stop();
       else void runtime.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['restarting', 'lost after admission'] as const)('settles Sync now when the sidecar is %s', async (state) => {
+    vi.useFakeTimers();
+    const harness = boundaries();
+    harness.activateRelationships();
+    let authenticateReplacement!: () => void;
+    const authentication = new Promise<void>(resolve => { authenticateReplacement = resolve; });
+    const createBroker = harness.createBroker.getMockImplementation()!;
+    harness.createBroker.mockImplementation(async input => {
+      const broker = await createBroker(input);
+      return harness.createBroker.mock.calls.length === 1 ? broker : { ...broker, waitForReady: () => authentication };
+    });
+    let admit!: () => void;
+    const admission = new Promise<void>(resolve => { admit = resolve; });
+    const runtime = createDaemonWorkspaceSyncRuntime({
+      ...harness.deps,
+      admitRelationshipTransfer: async () => { if (state === 'lost after admission') await admission; },
+    });
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine-1', encryptionMode: 'plain', logger: () => {} });
+    const unused = async (): Promise<never> => { throw new Error('Unexpected RPC'); };
+    registerMachineWorkspaceSyncRpcHandlers({ rpcHandlerManager: rpc, service: {
+      controller: runtime.managedWorkspaceSync,
+      relationshipOwner: { create: unused, setEnabled: unused, stop: unused },
+      prepareBetween: unused, readFileAtTarget: unused, observeEntryAtTarget: unused,
+      preflightHandoffTargetReplacement: unused, prepareBootstrapAtTarget: unused,
+      releaseBootstrapAtTarget: unused, inspectRetiredState: unused,
+    } });
+
+    let settled = false;
+    try {
+      await runtime.start();
+      if (state === 'restarting') {
+        harness.exitSidecar();
+        await vi.advanceTimersByTimeAsync(600);
+        expect(harness.spawnSidecar).toHaveBeenCalledTimes(2);
+      }
+      const request = rpc.handleRequest({ method: `machine-1:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_FLUSH}`,
+        params: { relationshipId: relationship.relationshipId } });
+      let response: unknown;
+      void request.then(result => { response = result; });
+      await vi.advanceTimersByTimeAsync(0);
+      if (state === 'lost after admission') {
+        harness.exitSidecar();
+        await vi.advanceTimersByTimeAsync(0);
+        admit();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(response).toMatchObject({ errorCode: 'engine_unavailable' });
+        await vi.advanceTimersByTimeAsync(600);
+      }
+      authenticateReplacement();
+      await vi.advanceTimersByTimeAsync(0);
+      if (state === 'restarting') {
+        expect(response).toMatchObject({ status: { relationshipId: relationship.relationshipId } });
+      }
+      await runtime.whenProjectsSettled();
+      settled = true;
+    } finally {
+      admit();
+      authenticateReplacement();
+      if (settled) await runtime.stop();
+      else void runtime.stop().catch(() => undefined);
       vi.useRealTimers();
     }
   });
