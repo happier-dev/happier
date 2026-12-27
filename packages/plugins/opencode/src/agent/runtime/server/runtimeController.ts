@@ -78,6 +78,7 @@ import {
   buildOpenCodeRuntimeTranscriptLocalId,
 } from './transcript/identity.js';
 import { completeOpenCodeTurnIfReady } from './turnCompletion.js';
+import { readOpenCodeV1CompactionHistory } from './v1CompactionHistory.js';
 import { createOpenCodeHappierAuthoredProviderUserMessageIds } from './happierAuthoredProviderUserMessages.js';
 import type { OpenCodeRuntimeContext } from './runtimeContext.js';
 import { buildOpenCodeSessionScopedPermissionRuleset, type OpenCodeToolPolicy, readOpenCodePermissionIntentChangeRefusal } from '../../permissions/policy.js';
@@ -770,9 +771,13 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       }>
     | Readonly<{ status: 'missing' | 'ambiguous' }>;
 
+  const readV1Compactions = (messages: readonly unknown[]) => dialect === 'v1'
+    ? readOpenCodeV1CompactionHistory(messages, state.providerSessionId) : null;
+
   const resolveCurrentProviderUserMessageAnchor = (
     messages: readonly unknown[],
     pendingSteer = false,
+    compactions = readV1Compactions(messages),
   ): CurrentProviderUserMessageAnchorResolution => {
     const messageIdMatches: number[] = [];
     const promptFallbackMatches: number[] = [];
@@ -781,7 +786,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       publishPaidUsage(asRecord(asRecord(message)?.info));
       if (readNonBlankOpaqueIdentifier(asRecord(asRecord(message)?.info)?.sessionID) !== state.providerSessionId) continue;
       const projection = classifyOpenCodeMessageForProjection(message);
-      if (projection.kind !== 'user_transcript') continue;
+      if (projection.kind !== 'user_transcript' || compactions?.continuations.has(projection.messageId)) continue;
       const messageIdMatchesCurrentTurn = Boolean(
         projection.messageId && state.currentTurnProviderUserMessageIds.has(projection.messageId),
       );
@@ -810,12 +815,13 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     hostTurnId: string,
     pendingSteer = false,
     onIdentified?: (providerUserMessageId: string) => void,
+    compactions = readV1Compactions(messages),
   ): Promise<
     | Readonly<{ status: 'resolved'; providerUserMessageId: string }>
     | Readonly<{ status: 'missing' | 'ambiguous' }>
   > => {
     if (!ownsActiveHostTurn(hostTurnId)) return { status: 'missing' };
-    const resolution = resolveCurrentProviderUserMessageAnchor(messages, pendingSteer);
+    const resolution = resolveCurrentProviderUserMessageAnchor(messages, pendingSteer, compactions);
     if (resolution.status !== 'resolved') return resolution;
     const projection = classifyOpenCodeMessageForProjection(messages[resolution.index]);
     if (projection.kind !== 'user_transcript' || !projection.messageId) {
@@ -1082,8 +1088,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
     if (!isCurrent()) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
 
-    const providerUserMessageResolution =
-      await adoptCurrentProviderUserMessageFromAuthoritativeInventory(messages, hostTurnId);
+    const compactions = readV1Compactions(messages);
+    const providerUserMessageResolution = await adoptCurrentProviderUserMessageFromAuthoritativeInventory(
+      messages, hostTurnId, false, undefined, compactions,
+    );
     if (!isCurrent()) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
     if (providerUserMessageResolution.status === 'resolved') {
       providerUserMessageId = providerUserMessageResolution.providerUserMessageId;
@@ -1094,7 +1102,6 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     // The first admitted user anchors the V2 execution, even after a steer updates the latest id.
     const firstProviderUserMessageId = state.currentTurnProviderUserMessageIds.values().next().value ?? providerUserMessageId;
     let inExecution = false;
-    let v1CompactionPending = false;
     let v1ContinuationParentId: string | null = null;
     let terminalAttemptStart = 0;
     for (const message of messages) {
@@ -1112,19 +1119,13 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         if (projection.messageId === providerUserMessageId) {
           inExecution = true;
         } else if (inExecution) {
-          const parts = asRecord(message)?.parts;
-          // V1 inserts a compaction request and a synthetic user message in the same execution.
-          if (Array.isArray(parts) && parts.some(part => asRecord(part)?.type === 'compaction' && asRecord(part)?.auto === true)) {
-            v1CompactionPending = true;
-          } else if (v1CompactionPending && Array.isArray(parts) && parts.length > 0
-            && parts.every(part => asRecord(part)?.type === 'text' && asRecord(part)?.synthetic === true)) {
+          if (compactions?.requests.has(projection.messageId)) continue;
+          if (compactions?.continuations.get(projection.messageId) === providerUserMessageId) {
             v1ContinuationParentId = projection.messageId;
-            v1CompactionPending = false;
             // The interrupted attempt can have a completion timestamp without an answer.
             terminalAttemptStart = currentTurnAssistantMessages.length;
           } else {
             inExecution = false;
-            v1CompactionPending = false;
             v1ContinuationParentId = null;
           }
         }
@@ -1141,10 +1142,13 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       terminalAttemptStart === 0 ? currentTurnAssistantMessages : currentTurnAssistantMessages.slice(terminalAttemptStart),
       'inventory', executionSucceeded,
     );
-    // V1 refuses some messages, such as one for an unknown model, before it stores any answer.
-    if (!isV2 && currentTurnSessionError && currentTurnAssistantMessages.length === 0
-      && providerUserMessageResolution.status === 'resolved' && providerStatus?.type === 'idle') {
-      return { ...EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT, providerSessionError: currentTurnSessionError.error };
+    if (!isV2 && providerUserMessageResolution.status === 'resolved' && providerStatus?.type === 'idle') {
+      const error = compactions?.summaryErrors.get(providerUserMessageId) ?? currentTurnSessionError?.error;
+      // An overflow can leave a completed, empty assistant row even though its execution failed.
+      if (error != null && !terminalAssistant?.text && (currentTurnAssistantMessages.length === 0
+        || compactions?.summaryErrors.has(providerUserMessageId) || asRecord(error)?.name === 'ContextOverflowError')) {
+        return { ...EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT, providerSessionError: error };
+      }
     }
     if (!executionFailed && !terminalAssistant) {
       return { ...EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT, ...(executionSucceeded ? { executionSucceeded: true } : {}) };
@@ -1278,6 +1282,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           return false;
         }
         if (!scopeCurrent()) return false;
+        const compactions = readV1Compactions(messages);
         observeNativeModelFromHistory(messages);
         for (const message of messages) publishPaidUsage(asRecord(asRecord(message)?.info));
         if (historicalIdentityReconciliationPending) {
@@ -1288,6 +1293,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             for (const message of messages) {
               const projection = classifyOpenCodeMessageForProjection(message);
               if (!projection.messageId || (projection.kind !== 'user_transcript' && projection.kind !== 'assistant_transcript')) continue;
+              if (compactions?.continuations.has(projection.messageId)) continue;
               if (projection.kind === 'assistant_transcript' && classifyOpenCodeAssistantCompletion(message).kind !== 'terminal_success') continue;
               const hostAuthored = projection.kind === 'user_transcript'
                 && await happierAuthoredProviderUserMessageIds.markIfHappierAuthoredProviderUserMessage({
@@ -1327,7 +1333,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           if (!scopeCurrent()) return false;
           const projection = classifyOpenCodeMessageForProjection(message);
           const messageId = projection.messageId;
-          if (!messageId) continue;
+          if (!messageId || compactions?.continuations.has(messageId)) continue;
           if (projection.kind === 'assistant_transcript' && nativeToolParts.size > 0) {
             const parts = asRecord(message)?.parts;
             if (Array.isArray(parts)) {
@@ -1661,6 +1667,11 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     historyProjection: AssistantHistoryProjectionResult,
   ): Promise<boolean> => {
     if (historyProjection.providerSessionError === null) return false;
+    if (dialect === 'v1' && asRecord(historyProjection.providerSessionError)?.name === 'ContextOverflowError'
+      && providerStatus?.type !== 'idle') {
+      currentTurnSessionError ??= { error: historyProjection.providerSessionError };
+      return false;
+    }
     return await failCurrentTurnForProviderSessionError(
       historyProjection.providerSessionError,
       { reconcileInputIdentity: false, providerId: historyProjection.providerSessionErrorProviderId },

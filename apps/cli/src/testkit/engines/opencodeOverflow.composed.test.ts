@@ -1,0 +1,90 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { describe, expect, it, vi } from 'vitest';
+
+import { openSession, startRun } from './host';
+import { withOpenCodeEngine } from './opencode';
+import recording from './recordings/opencode-overflow-copy.json';
+
+const completed = { status: 'completed', reason: '' };
+const recovery = 'SESSION RECOVERED: The retained note is amber.';
+const idle = recording.recovered.slice(-2);
+
+function replayAt(frames: readonly unknown[], start: number): readonly unknown[] {
+  return JSON.parse(JSON.stringify(frames), (_key, value: unknown) =>
+    typeof value === 'number' && value >= 1798359583184 ? start + value - 1798359583184 : value);
+}
+
+describe.each([['Session', openSession], ['Run', startRun]] as const)('attached OpenCode 1.19.6 in a %s', (_surface, open) => {
+  it('keeps the original fourth turn when overflow compaction copies its input', () => withOpenCodeEngine(async ({ vendor, ...engine }) => {
+    const warmUp = (index: number) => `Note ${index}: amber. ${'Inventory items. '.repeat(600)}`;
+    const conversation = await open({ ...engine, vendor }, warmUp(1));
+    try {
+      for (let index = 1; index <= 3; index++) {
+        if (index > 1) await conversation.send(warmUp(index));
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(index));
+        await vendor.say('The retained note is amber.');
+        await vendor.finishTurn();
+        expect(await conversation.outcome()).toEqual(completed);
+        await vi.waitFor(() => expect(conversation.working).toBe(false));
+      }
+      const history = vendor.holdNextHistoryRead();
+      const sending = conversation.send('Answer with the color retained from the inventory.');
+      void sending.catch(() => undefined);
+      try {
+        await Promise.race([history.requested, sending.then(() => history.requested)]);
+        const start = Date.now();
+        const clock = performance.now();
+        // Keep the relative SSE event times and move provider row timestamps together.
+        // Release the blocked history GET once both prompt rows are visible, before idle.
+        const replay = async (frames: readonly { offsetMs: number }[]) => {
+          for (const frame of frames) {
+            const remaining = clock + frame.offsetMs - performance.now();
+            if (remaining > 0) await delay(remaining);
+            await vendor.replay!(replayAt([frame], start));
+          }
+        };
+        await replay(recording.beforeCompaction);
+        await replay(recording.compaction);
+        await replay(recording.recovered.slice(0, -idle.length));
+        history.release();
+        await replay(idle);
+        await sending;
+        expect(await conversation.outcome()).toEqual(completed);
+        if ('readOutcomes' in conversation) expect(conversation.readOutcomes()).toEqual(Array(4).fill(completed));
+        const historyRows = JSON.stringify(conversation.readAppTranscriptSources().rows);
+        expect(historyRows.split(recovery)).toHaveLength(2);
+        expect(historyRows).not.toContain('SESSION INTERNAL COMPACTION');
+      } finally {
+        history.release();
+      }
+    } finally {
+      await conversation.dispose();
+    }
+  }, 'attached-healthy'), 20_000);
+
+  it.each([
+    ['never starts', 'Context too long: maximum context length exceeded.'],
+    ['fails', 'The model refused the compaction summary.'],
+  ] as const)('reports the provider reason when compaction %s and OpenCode goes idle', (result, reason) => withOpenCodeEngine(async engine => {
+    const conversation = await open(engine, 'Remember the inventory.');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      const start = Date.now();
+      const frames: unknown[] = [...recording.beforeCompaction];
+      if (result === 'fails') {
+        frames.push(...recording.compaction.slice(0, 4));
+        const summary = recording.compaction[3]!.properties.info!;
+        const error = { name: 'UnknownError', data: { message: reason } };
+        frames.push(
+          { type: 'session.error', properties: { sessionID: '$conversation', error } },
+          { type: 'message.updated', properties: { info: { ...summary, error, time: { ...summary.time, completed: 1798359583277 } } } },
+        );
+      }
+      await engine.vendor.replay!(replayAt([...frames, ...idle], start));
+      expect(await conversation.outcome()).toMatchObject({ status: 'failed', reason: expect.stringContaining(reason) });
+      if ('readOutcomes' in conversation) expect(conversation.readOutcomes()).toHaveLength(1);
+    } finally {
+      await conversation.dispose();
+    }
+  }, 'attached-healthy'), 20_000);
+});

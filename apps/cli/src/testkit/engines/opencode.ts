@@ -27,6 +27,7 @@ export type OpenCodeVendor = SimulatedVendor & {
   /** Hold back what the event stream still reports about a stopped turn; it is a connection of its own. */
   holdStopEvents(): void;
   holdNextCommandCatalog(until: () => Promise<void>): void;
+  holdNextHistoryRead(): { requested: Promise<void>; release(): void };
   finishTurnAndDrainEvents(): Promise<void>;
   readHistory: AgentExternalSessionsManagedEndpointRead;
   dropNextPromptResponse(): void;
@@ -48,7 +49,7 @@ export type OpenCodeQuestion = Readonly<{ header: string; question: string; mult
 /** OpenCode's own server: requests over HTTP, and one event stream for everything that happens. */
 export const withOpenCodeEngine = (
   run: (engine: SimulatedEngine & { vendor: OpenCodeVendor }) => Promise<void>,
-  dualSurfaceV1?: 'attached' | 'managed',
+  dualSurfaceV1?: 'attached' | 'managed' | 'attached-healthy',
 ) => withTempDir('happier-engine-opencode-', async cwd => {
   const baseUrl = 'http://127.0.0.1:4096';
   const prompts: VendorPrompt[] = [];
@@ -64,6 +65,7 @@ export const withOpenCodeEngine = (
   let refusal: string | null = null;
   let answerLost = false;
   let holdCommandCatalog: (() => Promise<void>) | undefined;
+  let holdHistoryRead: (() => Promise<void>) | undefined;
   let onTodoRead: (() => void) | undefined;
   let dropPromptResponse = false;
   let failPromptWithServerError = false;
@@ -222,7 +224,7 @@ export const withOpenCodeEngine = (
       if (!alive) throw new Error('The connection was refused');
       const path = pathAndQuery.split('?')[0]!;
       if (dualSurfaceV1 && path === '/global/health') {
-        if (spec.mode.kind === 'attach') throw new DOMException('The operation timed out', 'TimeoutError');
+        if (dualSurfaceV1 === 'attached' && spec.mode.kind === 'attach') throw new DOMException('The operation timed out', 'TimeoutError');
         return answer({ healthy: true, version: '1.19.6' });
       }
       if (dualSurfaceV1 && path === '/api/health') return answer({ healthy: true });
@@ -261,7 +263,13 @@ export const withOpenCodeEngine = (
         return answer({ id: sessionID, directory: cwd });
       }
       if (path === '/session/status') return answer(turn && status.type !== 'idle' ? { [turn.sessionID]: status } : {});
-      if (area === 'session' && action === 'message') return method === 'POST' ? prompt(server, id!, read<PromptBody>()) : answer(conversations.get(id!));
+      if (area === 'session' && action === 'message') {
+        if (method === 'POST') return prompt(server, id!, read<PromptBody>());
+        if (turn?.sessionID === id && holdHistoryRead) {
+          await holdHistoryRead();
+        }
+        return answer(conversations.get(id!));
+      }
       if (path === '/command') {
         const hold = holdCommandCatalog;
         holdCommandCatalog = undefined;
@@ -319,7 +327,7 @@ export const withOpenCodeEngine = (
   } };
   await run({ agentId: 'opencode', cwd, runtime: await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
     agent: { id: 'opencode' }, signal: new AbortController().signal }), services: { exec: engineExec, logger, settings: unsetAccountSettings, storage, connectedAccounts, managedServices: { supervise } },
-    ...(dualSurfaceV1 === 'attached' ? { configOptions: { opencodeServerBaseUrl: baseUrl } } : {}),
+    ...(dualSurfaceV1?.startsWith('attached') ? { configOptions: { opencodeServerBaseUrl: baseUrl } } : {}),
     model: `${MODEL.providerID}/${MODEL.modelID}`, effort: 'high', effortOption: 'reasoning_effort', vendor: {
       prompts, steers, get stops() { return stops; }, get running() { return running; },
       freeze() {
@@ -330,6 +338,14 @@ export const withOpenCodeEngine = (
         return { stopRequested, release: () => server.stop() };
       },
       say,
+      holdNextHistoryRead() {
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const requested = new Promise<void>(resolve => {
+          holdHistoryRead = () => { resolve(); return held; };
+        });
+        return { requested, release() { holdHistoryRead = undefined; release(); } };
+      },
       reportUnreadEvents: unreadEvents.report,
       async replay(frames, onStop) {
         unreadEvents.start();
@@ -341,6 +357,7 @@ export const withOpenCodeEngine = (
         const running = readTurn();
         const recorded = fillRecording<{ type: string; properties: Row }>(frames, {
           conversation: running.sessionID, workspace: cwd, user: running.user.info.id, assistant: running.assistant.info.id,
+          userPart: String(running.user.parts[0]?.id ?? ''), prompt: String(running.user.parts[0]?.text ?? ''),
         });
         const emit = () => {
           for (const { type, properties } of recorded) {
