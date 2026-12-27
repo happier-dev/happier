@@ -1048,6 +1048,29 @@ describe('MachineProcessesTab', () => {
     });
   });
 
+  it('reports the exact cleanup counts when skipped processes have different outcomes', async () => {
+    retirePresentationNotice();
+    const answer = createProcessesAnswer();
+    answer.leftBehind.push({ ...answer.leftBehind[0]!, pid: 8150, ref: 'left-unreadable', rowId: 'left-unreadable' });
+    const { screen } = await mount({ answer, reply: rpc => {
+      if (rpc.method !== RPC_METHODS.MACHINES_PROCESSES_LEFT_BEHIND_CLEAN_UP) return undefined;
+      const refs = rpc.payload!.refs as string[];
+      return { ended: [{ ref: refs[0], freedBytes: 150 * 1024 * 1024 }], skipped: [
+        { ref: refs[1], reason: 'gone_before' },
+        { ref: refs[2], reason: 'identity_changed' },
+        { ref: refs[3], reason: 'ownership_unavailable' },
+      ] };
+    } });
+    try {
+      await screen.pressByTestIdAsync('machine-processes-tile-left-behind');
+      await vi.waitFor(() => expect(screen.findByTestId('machine-processes-review-confirm')).not.toBeNull());
+      await screen.pressByTestIdAsync('machine-processes-review-confirm');
+      await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({
+        key: 'machine-processes:clean-up', message: 'Cleaned up 1 · 3 skipped',
+      }));
+    } finally { await screen.unmount(); }
+  });
+
   it('lists a Session of the shared process and says how many would end with that process', async () => {
     const answer = createProcessesAnswer();
     const happier = answer.owners.find(row => row.owner.kind === 'happier')!;
@@ -1302,6 +1325,21 @@ describe('MachineProcessesTab', () => {
     await act(async () => { await vi.waitFor(() => expect(effects).toEqual([RPC_METHODS.MACHINES_PROCESSES_STOP])); });
   });
 
+  it('does not claim the preview count after a tree Kill returns only the target outcome', async () => {
+    retirePresentationNotice();
+    const { screen } = await mount({ reply: rpc => {
+      if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_KILL)
+        return { status: 'ended', outcomes: [{ ref: 'runner', outcome: 'ended' }] };
+      return undefined;
+    } });
+    try {
+      await act(async () => { chooseMenuItem(screen, 'o:session:refactor', 'kill-tree'); });
+      await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({
+        key: 'machine-processes:kill:o:session:refactor', message: 'Ended Session',
+      }));
+    } finally { await screen.unmount(); }
+  });
+
   it('says a conversation is kept only when the tree it kills belongs to a Session', async () => {
     // A terminal tree rooted at its shell, as the daemon reports a linked terminal.
     const answer = terminalPortsAnswer();
@@ -1414,6 +1452,34 @@ describe('MachineProcessesTab', () => {
         },
       ],
     });
+  });
+
+  it.each(['ended', 'gone_before'] as const)('leaves the memory reading as measured when Stop returns %s with no freed bytes', async outcome => {
+    const answer = createProcessesAnswer();
+    answer.owners = answer.owners.map(owner => owner.owner.kind === 'service' ? { ...owner, canStartAgain: true } : owner);
+    const { screen } = await mount({ answer, prefetchVitals: true, reply: rpc => {
+      if (rpc.method === RPC_METHODS.MACHINES_VITALS_GET) return {
+        state: 'reporting', sample: { v: 1, sampledAt: Date.now(), intervalMs: 15_000,
+          cpu: { reported: true, busyPct: 20 },
+          memory: { reported: true, totalBytes: 16 * GB, availableBytes: 10 * GB, usedBytes: 6 * GB, pressure: { level: 'calm', source: 'psi' } },
+          disk: { reported: true, volumes: [] }, network: { reported: true, rxBps: 0, txBps: 0 } },
+        series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: { level: 'calm', reasons: [] },
+      };
+      if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_STOP)
+        return { status: 'ended', outcomes: [{ ref: 'website', outcome }] };
+      return undefined;
+    } });
+    try {
+      const readMemory = () => screen.findByTestId('machine-processes-memory-meter')?.props.accessibilityLabel;
+      await vi.waitFor(() => expect(readMemory()).toContain('10 GiB'));
+      const before = readMemory();
+      await act(async () => { chooseMenuItem(screen, 'o:service:website', 'stop'); });
+      await vi.waitFor(() => expect(screen.findByTestId('machine-processes-start-again')).not.toBeNull());
+      expect(readMemory()).toBe(before);
+      const note = textOf(screen.findByTestId('machine-processes-freed'));
+      if (outcome === 'gone_before') expect(note).toContain('already quit');
+      else expect(note).toContain(' stopped');
+    } finally { await screen.unmount(); }
   });
 
   it('shows failure when the retained service start is refused', async () => {

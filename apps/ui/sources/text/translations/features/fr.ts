@@ -14244,14 +14244,14 @@ const machineDetailPageTranslations = { fr: translated({
             },
             results: {
                 ended: ({ name }) => `${name} arrêté`,
-                endedTree: ({ name, count }) => `${name} et ${count} ${count === 1 ? 'processus' : 'processus'} arrêtés`,
+                alreadyGone: ({ name }) => `${name} est déjà arrêté`,
                 survived: ({ name }) => `Happier n’a pas pu confirmer l’arrêt de ${name}`,
                 missingTopologyProof: ({ name }) => `Happier n’a pas pu vérifier quel terminal correspond à ${name}`,
                 terminalControlsRemain: "Les commandes du terminal n’ont pas pu être retirées.",
                 terminalAttachmentRemains: "L’enregistrement de la connexion au terminal n’a pas pu être supprimé.",
                 refused: ({ name }) => `Impossible d’arrêter ${name}`,
                 cleanedUp: ({ count }) => `${count} ${count === 1 ? 'nettoyé' : 'nettoyés'}`,
-                skipped: ({ count, reason }) => `${count} ${count === 1 ? 'ignoré' : 'ignorés'} : ${reason}`,
+                skipped: ({ count, reason }) => `${count} ${count === 1 ? 'ignoré' : 'ignorés'}${reason ? ` : ${reason}` : ''}`,
                 skipReasons: {
                     restarted: "il avait redémarré",
                     gone: "il était déjà arrêté",

@@ -57,7 +57,7 @@ export type ProcessesMeterNote =
   | Readonly<{
       kind: 'freed';
       bytes: number | null;
-      name: string;
+      unmeasuredLabel: string;
       startAgain: (() => void) | null;
     }>;
 
@@ -162,20 +162,33 @@ function presentProcessTargetOutcome(
   name: string,
   endedMessage: string,
   refusedMessage: string,
-): Readonly<{ ended: boolean; notice: Omit<PresentationNotice, 'key'> }> {
-  const ended = target.outcome === 'ended' || target.outcome === 'gone_before';
+): Readonly<{ gone: boolean; freedBytes: number | null; notice: Omit<PresentationNotice, 'key'> }> {
+  const alreadyGone = target.outcome === 'gone_before';
+  const gone = target.outcome === 'ended' || alreadyGone;
   const code = target.reasonCode;
   const reason = code ? describeProcessTargetReason(code, name) : '';
+  const completionMessage = alreadyGone ? t('machineProcesses.results.alreadyGone', { name }) : endedMessage;
   return {
-    ended,
+    gone,
+    freedBytes: target.outcome === 'ended' ? target.freedBytes ?? null : null,
     notice: {
-      severity: ended && !code ? 'info' : 'warning',
-      message: ended
-        ? reason ? `${endedMessage}. ${reason}` : endedMessage
+      severity: gone && !code ? 'info' : 'warning',
+      message: gone
+        ? reason ? `${completionMessage}. ${reason}` : completionMessage
         : reason || (target.outcome === 'survived' ? t('machineProcesses.results.survived', { name }) : refusedMessage),
       ...(code ? { code } : {}),
     },
   };
+}
+
+function describeCleanupSkipReason(code: string | undefined): string | undefined {
+  switch (code) {
+    case 'identity_changed': return t('machineProcesses.results.skipReasons.restarted');
+    case 'expectation_changed': return t('machineProcesses.results.skipReasons.changed');
+    case 'gone_before': return t('machineProcesses.results.skipReasons.gone');
+    case 'ownership_unavailable': return t('machineProcesses.detail.reasons.required_fields_unreadable');
+    default: return undefined;
+  }
 }
 
 /**
@@ -213,7 +226,7 @@ export function useProcessesController(
   const titleOf = React.useCallback((item: ProcessesItem) =>
     describeProcessesItemTitle(item, latest.current.titles, latest.current.listIdentity), []);
 
-  // A newer answer measures what was freed: the meter stops borrowing the optimistic amount.
+  // A newer answer takes over from the action's reported memory credit.
   const capturedAt = input.answer?.capturedAtMs ?? null;
   const settledAt = React.useRef<number | null>(null);
   React.useEffect(() => {
@@ -330,7 +343,6 @@ export function useProcessesController(
       if (!captured || latest.current.unavailableReason) return;
       const { machineId, actionScope, isCurrent } = captured;
       const name = titleOf(item);
-      const optimistic = item.memoryBytes ?? 0;
       setMeterNote(null);
       setNotes((current) => {
         const next = new Map(current);
@@ -359,19 +371,19 @@ export function useProcessesController(
               : resolveActionExecutionErrorMessage(outcome, refusedMessage));
             return;
           }
-          const { ended, notice } = presentProcessTargetOutcome(
+          const { gone, freedBytes, notice } = presentProcessTargetOutcome(
             targetOutcome, name, t('machineProcesses.results.ended', { name }), refusedMessage,
           );
-          if (ended) {
-            const freed = targetOutcome.freedBytes ?? null;
+          if (gone) {
             leave(item.key);
-            // The freed amount is the measured drop, never the row's last number.
-            setPendingFreed((current) => current + (freed ?? optimistic));
+            if (freedBytes !== null) setPendingFreed((current) => current + freedBytes);
             settledAt.current = Date.now();
             setMeterNote({
               kind: 'freed',
-              bytes: freed,
-              name,
+              bytes: freedBytes,
+              unmeasuredLabel: targetOutcome.outcome === 'gone_before'
+                ? notice.message
+                : t('machineProcesses.tiles.stopped', { name }),
               startAgain: item.owner.canStartAgain === true
                 ? () => startAgain(target.ref, name)
                 : null,
@@ -473,7 +485,6 @@ export function useProcessesController(
       name: string,
       target: MachineProcessTargetV1,
       tree: boolean,
-      count: number,
       content: ProcessConfirmContent,
       alternative?: () => void,
     ) => {
@@ -516,13 +527,12 @@ export function useProcessesController(
             });
             return;
           }
-          const endedMessage = tree
-            ? t('machineProcesses.results.endedTree', { name, count })
-            : t('machineProcesses.results.ended', { name });
-          const { ended, notice } = presentProcessTargetOutcome(targetOutcome, name, endedMessage, refusedMessage);
-          if (ended) {
+          const { gone, freedBytes, notice } = presentProcessTargetOutcome(
+            targetOutcome, name, t('machineProcesses.results.ended', { name }), refusedMessage,
+          );
+          if (gone) {
             leave(key);
-            setPendingFreed((current) => current + (targetOutcome.freedBytes ?? 0));
+            if (freedBytes !== null) setPendingFreed((current) => current + freedBytes);
             settledAt.current = Date.now();
           }
           publishPresentationNotice({ key: noticeKey, ...notice });
@@ -551,7 +561,7 @@ export function useProcessesController(
         }),
       };
       if (item.kind === 'appMember') {
-        runKill(item.key, name, { ref: item.row.ref, expect: { level: 'not_happier' } }, false, 1, {
+        runKill(item.key, name, { ref: item.row.ref, expect: { level: 'not_happier' } }, false, {
             testID: 'machine-processes-kill-not-happier',
             title: t('machineProcesses.kill.processTitle', { name }),
             paragraphs: [
@@ -634,7 +644,7 @@ export function useProcessesController(
             ]
           : []),
       ];
-      runKill(item.key, name, { ref: row.ref, expect: { level: row.level, owner: ownerRef } }, false, 1, {
+      runKill(item.key, name, { ref: row.ref, expect: { level: row.level, owner: ownerRef } }, false, {
           testID: proven
             ? 'machine-processes-kill-process'
             : 'machine-processes-kill-ask-first',
@@ -659,7 +669,7 @@ export function useProcessesController(
       if (!item.rootRef || latest.current.unavailableReason) return;
       const name = titleOf(item);
       const session = item.owner.owner.kind === 'session';
-      runKill(item.key, name, { ref: item.rootRef, expect: { level: item.rootLevel, owner: item.owner.owner } }, true, item.processCount, {
+      runKill(item.key, name, { ref: item.rootRef, expect: { level: item.rootLevel, owner: item.owner.owner } }, true, {
           testID: 'machine-processes-kill-tree',
           title: t('machineProcesses.kill.treeTitle', {
             name,
@@ -759,13 +769,10 @@ export function useProcessesController(
           );
           settledAt.current = Date.now();
           const skipped = result.value.skipped;
-          const reason =
-            skipped[0]?.reason === 'identity_changed' ||
-            skipped[0]?.reason === 'expectation_changed'
-              ? t('machineProcesses.results.skipReasons.restarted')
-              : skipped[0]?.reason === 'gone_before'
-                ? t('machineProcesses.results.skipReasons.gone')
-                : t('machineProcesses.results.skipReasons.changed');
+          const firstSkipReason = skipped[0]?.reason;
+          const reason = skipped.every((entry) => entry.reason === firstSkipReason)
+            ? describeCleanupSkipReason(firstSkipReason)
+            : undefined;
           publishPresentationNotice({
             key: 'machine-processes:clean-up',
             severity: 'info',

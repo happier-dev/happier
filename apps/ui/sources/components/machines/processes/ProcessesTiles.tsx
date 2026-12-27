@@ -118,7 +118,7 @@ function MeterNoteLine(props: Readonly<{ note: ProcessesMeterNote | null }>) {
     >
       <Text style={[styles.note, styles.noteStrong]}>
         {note.bytes === null
-          ? t('machineProcesses.tiles.stopped', { name: note.name })
+          ? note.unmeasuredLabel
           : t('machineProcesses.tiles.freed', {
               amount: formatMachineBytes(note.bytes, 'memory'),
             })}

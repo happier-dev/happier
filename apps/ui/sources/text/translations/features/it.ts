@@ -14219,14 +14219,14 @@ const machineDetailPageTranslations = { it: translated({
             },
             results: {
                 ended: ({ name }) => `${name} terminato`,
-                endedTree: ({ name, count }) => `${name} e ${count} ${count === 1 ? 'processo' : 'processi'} terminati`,
+                alreadyGone: ({ name }) => `${name} è già terminato`,
                 survived: ({ name }) => `Happier non ha potuto confermare l’arresto di ${name}`,
                 missingTopologyProof: ({ name }) => `Happier non ha potuto verificare quale terminale appartenga a ${name}`,
                 terminalControlsRemain: "Non è stato possibile rimuovere i controlli del terminale.",
                 terminalAttachmentRemains: "Non è stato possibile eliminare il record di collegamento al terminale.",
                 refused: ({ name }) => `Impossibile fermare ${name}`,
                 cleanedUp: ({ count }) => `${count} ${count === 1 ? 'ripulito' : 'ripuliti'}`,
-                skipped: ({ count, reason }) => `${count} ${count === 1 ? 'saltato' : 'saltati'}: ${reason}`,
+                skipped: ({ count, reason }) => `${count} ${count === 1 ? 'saltato' : 'saltati'}${reason ? `: ${reason}` : ''}`,
                 skipReasons: {
                     restarted: "si era riavviato",
                     gone: "era già terminato",

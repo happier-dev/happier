@@ -14106,14 +14106,14 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             },
             results: {
                 ended: ({ name }) => `已结束 ${name}`,
-                endedTree: ({ name, count }) => `已结束 ${name} 及 ${count} 个进程`,
+                alreadyGone: ({ name }) => `${name} 已经退出`,
                 survived: ({ name }) => `Happier 无法确认 ${name} 已停止`,
                 missingTopologyProof: ({ name }) => `Happier 无法验证哪个终端属于 ${name}`,
                 terminalControlsRemain: "未能清除终端的控制信息。",
                 terminalAttachmentRemains: "未能清除终端连接记录。",
                 refused: ({ name }) => `无法停止 ${name}`,
                 cleanedUp: ({ count }) => `已清理 ${count} 个`,
-                skipped: ({ count, reason }) => `跳过 ${count} 个：${reason}`,
+                skipped: ({ count, reason }) => `跳过 ${count} 个${reason ? `：${reason}` : ''}`,
                 skipReasons: {
                     restarted: "它已重新启动",
                     gone: "它已经退出",

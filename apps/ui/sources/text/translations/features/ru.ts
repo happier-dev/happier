@@ -14255,14 +14255,14 @@ const machineDetailPageTranslations = { ru: translated({
             },
             results: {
                 ended: ({ name }) => `Завершено: ${name}`,
-                endedTree: ({ name, count }) => `Завершено: ${name} и процессы (${count})`,
+                alreadyGone: ({ name }) => `${name} уже завершился`,
                 survived: ({ name }) => `Happier не удалось подтвердить, что ${name} остановлен`,
                 missingTopologyProof: ({ name }) => `Happier не удалось проверить, какой терминал принадлежит ${name}`,
                 terminalControlsRemain: "Не удалось отключить управление терминалом.",
                 terminalAttachmentRemains: "Не удалось удалить запись о подключении к терминалу.",
                 refused: ({ name }) => `Не удалось остановить: ${name}`,
                 cleanedUp: ({ count }) => `Очищено: ${count}`,
-                skipped: ({ count, reason }) => `Пропущено: ${count} (${reason})`,
+                skipped: ({ count, reason }) => `Пропущено: ${count}${reason ? ` (${reason})` : ''}`,
                 skipReasons: {
                     restarted: "он перезапустился",
                     gone: "он уже завершился",

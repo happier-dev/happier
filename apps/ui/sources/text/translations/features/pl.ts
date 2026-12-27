@@ -14246,14 +14246,14 @@ const machineDetailPageTranslations = { pl: translated({
             },
             results: {
                 ended: ({ name }) => `Zakończono: ${name}`,
-                endedTree: ({ name, count }) => `Zakończono: ${name} i procesy (${count})`,
+                alreadyGone: ({ name }) => `${name} już się zakończył`,
                 survived: ({ name }) => `Happier nie mógł potwierdzić zatrzymania ${name}`,
                 missingTopologyProof: ({ name }) => `Happier nie mógł sprawdzić, który terminal należy do ${name}`,
                 terminalControlsRemain: "Nie udało się usunąć dostępu do sterowania terminalem.",
                 terminalAttachmentRemains: "Nie udało się usunąć wpisu połączenia z terminalem.",
                 refused: ({ name }) => `Nie można zatrzymać: ${name}`,
                 cleanedUp: ({ count }) => `Posprzątano: ${count}`,
-                skipped: ({ count, reason }) => `Pominięto: ${count} (${reason})`,
+                skipped: ({ count, reason }) => `Pominięto: ${count}${reason ? ` (${reason})` : ''}`,
                 skipReasons: {
                     restarted: "uruchomił się ponownie",
                     gone: "już się zakończył",

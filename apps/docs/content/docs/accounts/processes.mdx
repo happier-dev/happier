@@ -159,6 +159,9 @@ in it, and killing it asks first because they all end with it.
 Action approval setting. If a service definition changes, review the updated
 effect through the service launcher.
 
+The outcome distinguishes a process that already quit from one Happier ended.
+The memory meter credits freed memory when the machine reports how much was freed.
+
 When your Action approval setting asks, **Kill process…** and **Kill tree…**
 show the consequences, including unsaved work. A session tree offers **Stop
 session instead** as the gentler choice. For a process whose ownership is
@@ -178,8 +181,9 @@ may end work running there. Both flows honor your saved Action approval setting.
 For **Left behind**, search or filter first, choose **Clean up**, then review the
 selected rows. The displayed count describes that exact selection, not every
 process that might appear later. Cleanup sends only those process references;
-it checks each again and reports which ended and which were skipped. A restarted
-owner or changed process is not silently substituted. Cleanup cannot be undone.
+it checks each again and reports how many ended and how many were skipped. When
+all skips share a known reason, cleanup shows that reason. A restarted owner or
+changed process is not silently substituted. Cleanup cannot be undone.
 
 Process Stop, Kill and cleanup use their own Action approval settings. They
 default to **Ask first** on Agent, MCP and CLI surfaces; there is no inherited

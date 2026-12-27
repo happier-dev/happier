@@ -14220,14 +14220,14 @@ const machineDetailPageTranslations = { de: translated({
             },
             results: {
                 ended: ({ name }) => `${name} beendet`,
-                endedTree: ({ name, count }) => `${name} und ${count} ${count === 1 ? 'Prozess' : 'Prozesse'} beendet`,
+                alreadyGone: ({ name }) => `${name} ist bereits beendet`,
                 survived: ({ name }) => `Happier konnte nicht bestätigen, dass ${name} beendet wurde`,
                 missingTopologyProof: ({ name }) => `Happier konnte nicht überprüfen, welches Terminal zu ${name} gehört`,
                 terminalControlsRemain: "Die Terminalsteuerung konnte nicht entfernt werden.",
                 terminalAttachmentRemains: "Der Eintrag zur Terminalverbindung konnte nicht entfernt werden.",
                 refused: ({ name }) => `${name} konnte nicht beendet werden`,
                 cleanedUp: ({ count }) => `${count} aufgeräumt`,
-                skipped: ({ count, reason }) => `${count} übersprungen: ${reason}`,
+                skipped: ({ count, reason }) => `${count} übersprungen${reason ? `: ${reason}` : ''}`,
                 skipReasons: {
                     restarted: "er wurde neu gestartet",
                     gone: "er war schon beendet",

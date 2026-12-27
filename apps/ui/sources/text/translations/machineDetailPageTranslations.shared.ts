@@ -2481,14 +2481,14 @@ export const english = {
         },
         results: {
             ended: ({ name }: { name: string }) => `Ended ${name}`,
-            endedTree: ({ name, count }: { name: string; count: number }) => `Ended ${name} and ${count} ${count === 1 ? 'process' : 'processes'}`,
+            alreadyGone: ({ name }: { name: string }) => `${name} had already quit`,
             survived: ({ name }: { name: string }) => `Happier couldn’t confirm that ${name} stopped`,
             missingTopologyProof: ({ name }: { name: string }) => `Happier couldn’t verify which terminal belongs to ${name}`,
             terminalControlsRemain: "The terminal’s controls couldn’t be cleared.",
             terminalAttachmentRemains: "The terminal attachment record couldn’t be cleared.",
             refused: ({ name }: { name: string }) => `Couldn’t stop ${name}`,
             cleanedUp: ({ count }: { count: number }) => `Cleaned up ${count}`,
-            skipped: ({ count, reason }: { count: number; reason: string }) => `${count} skipped: ${reason}`,
+            skipped: ({ count, reason }: { count: number; reason?: string }) => `${count} skipped${reason ? `: ${reason}` : ''}`,
             skipReasons: {
                 restarted: 'it had restarted',
                 gone: 'it had already quit',
