@@ -1,4 +1,6 @@
 {
+  "plugins.seo.ui.country": "Land",
+  "plugins.seo.ui.allCountries": "Alle Länder",
   "plugins.seo.ui.severity": "Schweregrad",
   "plugins.seo.ui.pageShareImage": "Teilen-Bild der Seite",
   "plugins.seo.ui.howAShareLooks": "So sieht ein geteilter Link aus",

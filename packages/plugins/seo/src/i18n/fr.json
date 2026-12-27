@@ -1,4 +1,6 @@
 {
+  "plugins.seo.ui.country": "Pays",
+  "plugins.seo.ui.allCountries": "Tous les pays",
   "plugins.seo.ui.severity": "Gravité",
   "plugins.seo.ui.pageShareImage": "Image de partage de la page",
   "plugins.seo.ui.howAShareLooks": "Aperçu d’un partage",

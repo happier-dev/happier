@@ -1,4 +1,6 @@
 {
+  "plugins.seo.ui.country": "Country",
+  "plugins.seo.ui.allCountries": "All countries",
   "plugins.seo.ui.severity": "Severity",
   "plugins.seo.ui.pageShareImage": "Page share image",
   "plugins.seo.ui.howAShareLooks": "How a share looks",

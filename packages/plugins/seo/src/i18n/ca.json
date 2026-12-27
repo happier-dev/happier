@@ -1,4 +1,6 @@
 {
+  "plugins.seo.ui.country": "País",
+  "plugins.seo.ui.allCountries": "Tots els països",
   "plugins.seo.ui.severity": "Gravetat",
   "plugins.seo.ui.pageShareImage": "Imatge per compartir la pàgina",
   "plugins.seo.ui.howAShareLooks": "Com es veu en compartir-la",

@@ -51,14 +51,14 @@ export const gscAuditInput = defineProtocolObject({ siteId: text, connectedAccou
 }, { policy: 'closed' });
 export const gscReportInput = defineProtocolObject({ siteId: text, connectedAccount: gscAccountRef.optional(),
     compareDeployCrawlId: text.optional(), comparisonOnly: defineProtocolLiteral(true).optional(),
-    startDate: text.optional(), endDate: text.optional(),
+    countriesOnly: defineProtocolLiteral(true).optional(), startDate: text.optional(), endDate: text.optional(),
     device: text.optional(), country: text.optional(),
 }, { policy: 'closed' });
 
 type Metrics = { clicks: number; impressions: number; ctr: number; position: number };
 type SearchRow = Metrics & { keys: string[] };
 type Window = { startDate: string; endDate: string };
-type Dimension = 'date' | 'query' | 'page';
+type Dimension = 'date' | 'query' | 'page' | 'country';
 type SearchFilter = { dimension: 'device' | 'country'; operator: 'equals'; expression: string };
 // Search Analytics API allows at most 25,000 rows per request and returns its top rows.
 const SEARCH_ANALYTICS_ROW_LIMIT = 25_000;
@@ -393,6 +393,7 @@ type DeployComparison = { status: 'awaiting_final_data'; changes: [] }
 
 export type SeoReport = Awaited<ReturnType<typeof projectSearchReport>>;
 export type SeoDeployComparisonReport = { deployComparison: DeployComparison };
+export type SeoCountryChoices = { countries: string[] };
 
 async function getLatestFinalDate(db: DaemonDatabase, siteId: string, property: string, signal: AbortSignal) {
     const [{ latest }] = await db.query<{ latest: string | null }>(GSC_LATEST_FINAL_SQL, [siteId, property], { signal });
@@ -626,7 +627,18 @@ function projectCloudSearchCrawls(dimensions: Awaited<ReturnType<typeof readClou
             .sort((a, b) => a.startedAt - b.startedAt || a.crawlId.localeCompare(b.crawlId)) };
 }
 
-async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>, context: PluginAccountActionContext, site: Site): Promise<SeoReport | SeoDeployComparisonReport> {
+async function reportCountryChoices(
+    latestFinalDate: string | null,
+    search: (groupBy: Dimension[], window: Window) => Promise<SearchRow[]>,
+): Promise<SeoCountryChoices> {
+    if (!latestFinalDate) return { countries: [] };
+    const rows = await search(['country'], { startDate: backfillStart(latestFinalDate), endDate: latestFinalDate });
+    // Google returns the countries with the most clicks first; the list keeps that order.
+    const codes = rows.map(row => row.keys[0]!.toUpperCase()).filter(code => /^[A-Z]{3}$/.test(code));
+    return { countries: [...new Set(codes)] };
+}
+
+async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>, context: PluginAccountActionContext, site: Site): Promise<SeoReport | SeoDeployComparisonReport | SeoCountryChoices> {
     const start = searchDate(input.startDate);
     const end = searchDate(input.endDate);
     if (start && end && start > end) throw new PluginError({ code: 'gsc_invalid_date' });
@@ -643,6 +655,10 @@ async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>,
         client ??= searchClient(site, input.connectedAccount, context);
         return (await client)(groupBy, window, filters);
     };
+    if (input.countriesOnly) {
+        const history = await readCloudSearchHistory(service, site, 'gsc', context.signal, 'daily');
+        return reportCountryChoices(history.daily.at(-1)?.date ?? null, search);
+    }
     if (input.comparisonOnly) {
         const [history, selected] = await Promise.all([
             readCloudSearchHistory(service, site, 'gsc', context.signal, 'daily'),
@@ -686,7 +702,7 @@ async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>,
         unobserved, deploys, latestFinalDate }, search);
 }
 
-export async function reportSearch(input: ReturnType<typeof gscReportInput.parse>, context: PluginInvocationContext, db: DaemonDatabase, site: Site): Promise<SeoReport | SeoDeployComparisonReport> {
+export async function reportSearch(input: ReturnType<typeof gscReportInput.parse>, context: PluginInvocationContext, db: DaemonDatabase, site: Site): Promise<SeoReport | SeoDeployComparisonReport | SeoCountryChoices> {
     const start = searchDate(input.startDate);
     const end = searchDate(input.endDate);
     if (start && end && start > end) throw new PluginError({ code: 'gsc_invalid_date' });
@@ -699,6 +715,7 @@ export async function reportSearch(input: ReturnType<typeof gscReportInput.parse
     };
     const property = await gscStorageProperty(db, site.id, site.gscProperty ?? '', signal);
     const latestFinalDate = await getLatestFinalDate(db, site.id, property, signal);
+    if (input.countriesOnly) return reportCountryChoices(latestFinalDate, search);
     if (input.comparisonOnly) {
         const row = input.compareDeployCrawlId === undefined ? undefined
             : await readMachineDeployCrawlHeader(db, site.id, input.compareDeployCrawlId, signal);

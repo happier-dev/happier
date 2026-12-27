@@ -1,4 +1,6 @@
 {
+  "plugins.seo.ui.country": "Kraj",
+  "plugins.seo.ui.allCountries": "Wszystkie kraje",
   "plugins.seo.ui.severity": "Ważność",
   "plugins.seo.ui.pageShareImage": "Obraz udostępniania strony",
   "plugins.seo.ui.howAShareLooks": "Jak wygląda udostępnienie",

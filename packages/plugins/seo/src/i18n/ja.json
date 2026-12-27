@@ -1,4 +1,6 @@
 {
+  "plugins.seo.ui.country": "国",
+  "plugins.seo.ui.allCountries": "すべての国",
   "plugins.seo.ui.severity": "重大度",
   "plugins.seo.ui.pageShareImage": "ページの共有画像",
   "plugins.seo.ui.howAShareLooks": "共有したときの見え方",

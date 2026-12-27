@@ -200,8 +200,8 @@ export type SeoKpi = Readonly<{
 export type SeoChartDay = Readonly<{
   id: string;
   label: string;
-  clicks: number;
-  impressions: number;
+  clicks: number | null;
+  impressions: number | null;
 }>;
 export type SeoDeployMarker = Readonly<{
   id: string;
@@ -245,16 +245,19 @@ export function overviewKpis(
   daily: readonly Daily[],
   period: SeoPeriod,
   { text }: SeoWords = ENGLISH_WORDS,
+  retainedDays: readonly Daily[] = daily,
 ): SeoKpi[] {
   const days = PERIOD_DAYS[period];
-  const ordered = [...daily].sort((a, b) => compareIsoDate(a.date, b.date));
-  const current = ordered.slice(-days);
-  const previous = ordered.slice(-2 * days, -days);
+  const observations = new Map(daily.map(row => [row.date, row]));
+  const ordered = [...retainedDays].sort((a, b) => compareIsoDate(a.date, b.date))
+    .map(row => observations.get(row.date));
+  const current = ordered.slice(-days).filter(row => row !== undefined);
+  const previous = ordered.slice(-2 * days, -days).filter(row => row !== undefined);
   const now = sum(current);
   const before = previous.length ? sum(previous) : null;
-  const spark = (pick: (row: Daily) => number | null) => ordered.slice(-28).map(pick);
+  const spark = (pick: (row: Daily) => number | null) => ordered.slice(-28).map(row => row === undefined ? null : pick(row));
   const pct = (a: number, b: number | undefined) => {
-    const change = b === undefined ? null : relative(a, b);
+    const change = b === undefined || !current.length ? null : relative(a, b);
     return {
       change: change === null ? null : `${Math.abs(change)}%`,
       improved: change === null ? null : change >= 0,
@@ -309,15 +312,17 @@ export function chartDays(
   daily: readonly Daily[],
   period: SeoPeriod,
   { locale }: SeoWords = ENGLISH_WORDS,
+  retainedDays: readonly Daily[] = daily,
 ): SeoChartDay[] {
-  return [...daily]
+  const observations = new Map(daily.map(row => [row.date, row]));
+  return [...retainedDays]
     .sort((a, b) => compareIsoDate(a.date, b.date))
     .slice(-PERIOD_DAYS[period])
     .map((row) => ({
       id: row.date,
       label: formatDay(row.date, locale),
-      clicks: row.clicks,
-      impressions: row.impressions,
+      clicks: observations.get(row.date)?.clicks ?? null,
+      impressions: observations.get(row.date)?.impressions ?? null,
     }));
 }
 
@@ -326,6 +331,7 @@ export function deployMarkers(
   report: SeoReport,
   days: readonly SeoChartDay[],
   options: Readonly<{
+    hideImpressions?: boolean;
     labels?: Readonly<Record<string, SeoDeployLabel>>;
     critical?: Readonly<Record<string, number>>;
     now: number;
@@ -341,7 +347,7 @@ export function deployMarkers(
     const day = index.get(date);
     if (day === undefined) return [];
     const label = options.labels?.[deploy.deploymentId];
-    const change = deploy.impressionsChange ?? null;
+    const change = options.hideImpressions ? null : deploy.impressionsChange ?? null;
     return [
       {
         id: deploy.crawlId,

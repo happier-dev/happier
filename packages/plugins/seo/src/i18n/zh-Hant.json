@@ -1,4 +1,6 @@
 {
+  "plugins.seo.ui.country": "國家/地區",
+  "plugins.seo.ui.allCountries": "所有國家/地區",
   "plugins.seo.ui.severity": "嚴重性",
   "plugins.seo.ui.pageShareImage": "頁面分享圖片",
   "plugins.seo.ui.howAShareLooks": "分享後的樣子",

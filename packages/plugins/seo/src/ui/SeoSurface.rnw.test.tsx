@@ -52,6 +52,10 @@ const history = {
  * The surface through the host boundary: the SEO Actions and the history Resource are answered at the mounted Host API
  * transport, so the real reads, the view model and the pages stay under test.
  */
+function isCountryChoices(input: unknown): boolean {
+  return (input as { countriesOnly?: boolean } | undefined)?.countriesOnly === true;
+}
+
 function handlers(offline: boolean, sessions: unknown[]) {
   const offlineError = () =>
     new PluginError({
@@ -59,7 +63,7 @@ function handlers(offline: boolean, sessions: unknown[]) {
       details: { homeMachineId: 'machine-dev-box-2' },
     });
   return {
-    executeAction: async ({ action }: { action: unknown }) => {
+    executeAction: async ({ action, input }: { action: unknown; input?: unknown }) => {
       if (action === 'deployments.environments.get') return json({ ok: true, environment: { telemetryPlacement: 'hosted' } });
       const localId =
         typeof action === 'object' && action !== null && 'localId' in action
@@ -68,7 +72,7 @@ function handlers(offline: boolean, sessions: unknown[]) {
       if (localId === SEO_ACTION_IDS.sitesList)
         return json({ items: SITES, nextCursor: null });
       if (offline) throw offlineError();
-      if (localId === SEO_ACTION_IDS.gscReport) return json(REPORT);
+      if (localId === SEO_ACTION_IDS.gscReport) return json(isCountryChoices(input) ? { countries: [] } : REPORT);
       if (localId === SEO_ACTION_IDS.audit) return json(AUDIT);
       throw new PluginError({ code: 'unexpected_action' });
     },
@@ -407,13 +411,17 @@ describe('the site surface', () => {
   it('reads the selected deploy’s Search impact on demand and keeps missing top rows distinct', async () => {
     const boundary = handlers(false, []);
     const deployCrawlId = 'crawl-142';
+    const countryReport = Promise.withResolvers<JsonValue>();
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId?: string };
-      if (localId === SEO_ACTION_IDS.gscReport && (call.input as { compareDeployCrawlId?: string }).compareDeployCrawlId === deployCrawlId) {
+      const input = call.input as { countriesOnly?: boolean; country?: string; compareDeployCrawlId?: string };
+      if (localId === SEO_ACTION_IDS.gscReport && input.countriesOnly) return json({ countries: ['USA'] });
+      if (localId === SEO_ACTION_IDS.gscReport && input.country === 'USA' && !input.compareDeployCrawlId) return countryReport.promise;
+      if (localId === SEO_ACTION_IDS.gscReport && input.compareDeployCrawlId === deployCrawlId) {
         return json({ deployComparison: { status: 'comparable', incomplete: true,
           before: { startDate: '2026-03-16', endDate: '2026-03-22' },
           after: { startDate: '2026-03-23', endDate: '2026-03-29' },
-          changes: [{ url: 'https://fathom.dev/measured-drop', impressionsDelta: -26 },
+          changes: [{ url: 'https://fathom.dev/measured-drop', impressionsDelta: input.country ? -8 : -26 },
             { url: 'https://fathom.dev/unobserved', impressionsDelta: null, status: 'not_in_top_rows', beforeImpressions: 80 }],
         } });
       }
@@ -438,6 +446,27 @@ describe('the site surface', () => {
     expect(mounted.text()).toContain('−26');
     expect(mounted.text()).toContain('/unobserved');
     expect(mounted.text()).toContain('Outside the reported top pages');
+
+    await settle(mounted, 'All countries');
+    await mounted.pressByName('Country: All countries');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('menuitemradio', { name: 'USA' })));
+    expect(mounted.text()).not.toContain('11.7k');
+    await act(async () => countryReport.resolve(json({
+      ...REPORT, daily: [{ ...REPORT.daily.at(-1), clicks: 123, impressions: 456 }],
+    })));
+    await settle(mounted, '123');
+    expect(mounted.text()).toContain('123');
+    expect(mounted.text()).toContain('Search impact');
+    await settle(mounted, '−8');
+    expect(mounted.text()).toContain('−8');
+    expect(comparisonCalls().at(-1)?.[0].input).toMatchObject({ country: 'USA', device: 'mobile' });
+    await mounted.pressByName('Country: USA');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('menuitemradio', { name: 'All countries' })));
+    await settle(mounted, '−26');
+    expect(mounted.text()).toContain('−26');
+    expect(comparisonCalls().at(-1)?.[0].input).not.toHaveProperty('country');
+    expect(executeAction.mock.calls.filter(([call]) => isCountryChoices(call.input))).toHaveLength(1);
+
   });
 
   it('refreshes an open deploy’s Search impact when Search Console sync supplies final days', async () => {
@@ -505,6 +534,8 @@ describe('the site surface', () => {
     const boundary = handlers(false, []);
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       if (call.action === 'action.spec.get') throw new PluginError({ code: 'plugin_action_unavailable' });
+      if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.gscReport &&
+        (call.input as { countriesOnly?: boolean }).countriesOnly) return json({ countries: [] });
       return boundary.executeAction(call);
     });
     mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: 'site-fathom' });
@@ -1150,8 +1181,10 @@ describe('the site surface', () => {
     expect(mounted.text()).toContain('777 pages');
     expect(readResource.mock.calls.length - initialReads).toBe(1);
     for (const localId of [SEO_ACTION_IDS.gscReport, SEO_ACTION_IDS.audit]) {
-      expect(executeAction.mock.calls.filter(([call]) => (call.action as { localId: string }).localId === localId)).toHaveLength(2);
+      expect(executeAction.mock.calls.filter(([call]) =>
+        (call.action as { localId: string }).localId === localId && !isCountryChoices(call.input))).toHaveLength(2);
     }
+    expect(executeAction.mock.calls.filter(([call]) => isCountryChoices(call.input))).toHaveLength(1);
     await selectSiteAction(mounted, 'Sync Search Console now');
     await vi.waitFor(() => expect(readResource.mock.calls.length - initialReads).toBe(2));
     expect(executeAction.mock.calls.filter(([call]) =>
@@ -1215,7 +1248,7 @@ describe('the site surface', () => {
         watchResource: () => ({ digest: content.digest }) },
     );
     const requestCount = (id: string) => executeAction.mock.calls.filter(([call]) =>
-      (call.action as { localId: string }).localId === id).length;
+      (call.action as { localId: string }).localId === id && !isCountryChoices(call.input)).length;
     const previous = CRAWLS[0]!;
     const failed = { ...previous, crawlId: 'failed-crawl', deploymentId: null,
       startedAt: previous.startedAt + 3, state: 'failed' as const };
@@ -1293,7 +1326,9 @@ describe('the site surface', () => {
     const executeAction = async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId: string };
       if (localId === SEO_ACTION_IDS.audit) return audit();
-      if (localId === SEO_ACTION_IDS.gscReport) return report((call.input as { device?: string }).device);
+      if (localId === SEO_ACTION_IDS.gscReport) {
+        return isCountryChoices(call.input) ? json({ countries: [] }) : report((call.input as { device?: string }).device);
+      }
       return boundary.executeAction(call);
     };
     mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction, readResource: () => readHistory.promise },
@@ -1561,7 +1596,7 @@ describe('the site surface', () => {
     expect(mounted.text()).toContain('Fix 3 critical with agent');
     expect(mounted.text()).toContain('History on its home Machine');
     const reads = (localId: string) => executeAction.mock.calls.flatMap(([{ action, input }]) =>
-      typeof action === 'object' && 'localId' in action && action.localId === localId ? [{ action, input }] : []);
+      typeof action === 'object' && 'localId' in action && action.localId === localId && !isCountryChoices(input) ? [{ action, input }] : []);
     for (const localId of [SEO_ACTION_IDS.gscReport, SEO_ACTION_IDS.audit]) {
       expect(reads(localId)).toEqual([{ action: { pluginId: SEO_PLUGIN_ID, localId }, input: { siteId } }]);
     }

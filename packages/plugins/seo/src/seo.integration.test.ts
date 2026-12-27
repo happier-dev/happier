@@ -330,6 +330,7 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
                 const keys = input.dimensions.join(',');
                 const row = (keys: string[], impressions: number) => ({ keys, clicks: impressions ? 1 : 0, impressions, ctr: impressions ? 1 / impressions : 0, position: 11 });
                 const rows = keys === 'date' ? [row([input.endDate], input.dimensionFilterGroups ? 12 : 50)]
+                    : keys === 'country' ? [row(['usa'], 22), row(['can'], 17)]
                     : keys === 'query' ? (searchBoundary.queries ?? ['growth']).map(key => row([key], 50))
                     : keys === 'query,page' ? [row(['growth', `${baseUrl}/`], 70), row(['growth', `${baseUrl}/article`], 30), row(['single', `${baseUrl}/`], 90), row(['single', `${baseUrl}/article`], 10)]
                     : searchRequests.filter(call => (call.dimensions as string[]).join(',') === 'page').length === 2
@@ -2437,13 +2438,21 @@ describe('SEO backend with SQLite and HTTP', () => {
         cloudHistoryReads.length = 0;
         searchDimensionsUnavailable = true;
         const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
+        await expect(host.invokeAction(SEO_ACTION_IDS.gscReport, { siteId: site.id, countriesOnly: true, connectedAccount },
+            { surface: 'ui', requesterAccount: { accountId: 'requester' } }))
+            .resolves.toEqual({ countries: ['USA', 'CAN'] });
+        expect(searchRequests.slice(beforeFilteredDetail).map(input => input.dimensions)).toEqual([['country']]);
+        const beforeCountryImpact = searchRequests.length;
         const detail = (compareDeployCrawlId: string) => host.invokeAction(SEO_ACTION_IDS.gscReport, {
-            siteId: site.id, compareDeployCrawlId, comparisonOnly: true, device: 'mobile', connectedAccount,
+            siteId: site.id, compareDeployCrawlId, comparisonOnly: true, device: 'mobile', country: 'USA', connectedAccount,
         }, { surface: 'ui', requesterAccount: { accountId: 'requester' } });
         await expect(detail('cloud-deploy-crawl')).resolves.toMatchObject({ deployComparison: {
             status: 'comparable', after: { startDate: '2026-11-20' },
         } });
-        expect.soft(searchRequests.slice(beforeFilteredDetail).map(input => input.dimensions)).toEqual([['page'], ['page']]);
+        expect.soft(searchRequests.slice(beforeCountryImpact).map(input => input.dimensions)).toEqual([['page'], ['page']]);
+        expect(searchRequests.slice(beforeCountryImpact).every(input =>
+            input.dimensionFilterGroups[0].filters.some((filter: { dimension: string; expression: string }) =>
+                filter.dimension === 'country' && filter.expression === 'usa'))).toBe(true);
         await expect(detail('imported-deploy-crawl')).resolves.toMatchObject({ deployComparison: {
             status: 'comparable', after: { startDate: '2026-11-19' },
         } });
@@ -2970,14 +2979,22 @@ describe('SEO daemon Actions', () => {
             INSERT INTO crawls(id, site_id, trigger, deployment_id, serving_url, state, started_at)
             SELECT 'unrelated-' || n, ?, 'manual', 'other-' || n, ?, 'succeeded', n FROM unrelated`,
         [limits.maximumResultRows + 1, site.id, web.baseUrl]);
+        const beforeCountryRead = searchRequests.length;
+        await expect(action(SEO_ACTION_IDS.gscReport, { siteId: site.id, countriesOnly: true, connectedAccount: {
+            service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search',
+        } })).resolves.toEqual({ countries: ['USA', 'CAN'] });
+        expect(searchRequests.slice(beforeCountryRead).map(input => input.dimensions)).toEqual([['country']]);
         const beforeDetail = searchRequests.length;
         const beforeCompactRows = sqlite.queryRows.length;
         await expect(action(SEO_ACTION_IDS.gscReport, { siteId: site.id, compareDeployCrawlId: crawlId,
-            comparisonOnly: true, device: 'mobile', connectedAccount: {
+            comparisonOnly: true, device: 'mobile', country: 'USA', connectedAccount: {
                 service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search',
             },
         })).resolves.toMatchObject({ deployComparison: { status: 'comparable' } });
         expect.soft(searchRequests.slice(beforeDetail).map(input => input.dimensions)).toEqual([['page'], ['page']]);
+        expect(searchRequests.slice(beforeDetail).every(input =>
+            input.dimensionFilterGroups[0].filters.some((filter: { dimension: string; expression: string }) =>
+                filter.dimension === 'country' && filter.expression === 'usa'))).toBe(true);
         expect(sqlite.queryRows.slice(beforeCompactRows).every(rows => rows <= 1),
             'A chosen Machine deploy must not return unrelated crawl header rows').toBe(true);
         const { crawlId: pendingCrawl } = await action(SEO_ACTION_IDS.crawlRun, {

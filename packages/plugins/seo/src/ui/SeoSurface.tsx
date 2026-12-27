@@ -23,7 +23,7 @@ import {
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
-import type { SeoDeployComparisonReport } from '../gsc.js';
+import type { SeoCountryChoices, SeoDeployComparisonReport } from '../gsc.js';
 import type { Site } from '../sites.js';
 import { bingServiceRef, gscServiceRef, PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import {
@@ -171,6 +171,7 @@ export function SeoSiteSurface(
   const [keywordMetrics, setKeywordMetrics] = React.useState<Readonly<Record<string, SeoKeywordMetric>>>();
   const [period, setPeriod] = React.useState<SeoPeriod>('28d');
   const [device, setDevice] = React.useState<SeoDevice>('all');
+  const [country, setCountry] = React.useState('');
   const [auditMode, setAuditMode] = React.useState<SeoAuditMode>('audit');
   const [openIssueId, setOpenIssueId] = React.useState<string | null>(null);
   const [auditSearch, setAuditSearch] = React.useState('');
@@ -203,10 +204,10 @@ export function SeoSiteSurface(
   const readDeployImpact = React.useCallback(async (crawlId: string, signal: AbortSignal) => {
     const report = await exec<SeoDeployComparisonReport>(SEO_ACTION_IDS.gscReport, { siteId, compareDeployCrawlId: crawlId, comparisonOnly: true,
       connectedAccount: { service: gscServiceRef, accountId: searchAccountId },
-      ...(device !== 'all' ? { device } : {}),
+      ...(device !== 'all' ? { device } : {}), ...(country ? { country } : {}),
     }, signal);
     return report.deployComparison;
-  }, [device, exec, searchAccountId, siteId]);
+  }, [country, device, exec, searchAccountId, siteId]);
   const [machineRead] = useSeoRead(
     site ? (signal) => hostApi.readMachineDisplayName(
       { serverId: site.serverId, machineId: site.homeMachineId }, { signal },
@@ -263,11 +264,23 @@ export function SeoSiteSurface(
       : null,
     [exec, site?.id, historyBaseline.reportRevision],
   );
-  const [filteredReport, retryFilteredReport] = useSeoRead(
-    site && connectedAccount && device !== 'all'
-      ? signal => exec<SeoReport>(SEO_ACTION_IDS.gscReport, { siteId, connectedAccount, device }, signal)
+  const finalSearchDay = reportRead.kind === 'ready' ? reportRead.value.latestFinalDate : null;
+  const [countryChoices] = useSeoRead(
+    tab === 'overview' && site?.gscProperty && connectedAccount && finalSearchDay
+      ? signal => exec<SeoCountryChoices>(SEO_ACTION_IDS.gscReport, { siteId, connectedAccount, countriesOnly: true }, signal)
       : null,
-    [exec, site?.id, connectedAccount?.accountId, device, historyBaseline.reportRevision],
+    [exec, site?.id, site?.gscProperty, searchAccountId, finalSearchDay],
+    true,
+  );
+  const [filteredReport, retryFilteredReport] = useSeoRead(
+    site && connectedAccount && (device !== 'all' || country)
+      ? async signal => ({
+        country, device, report: await exec<SeoReport>(SEO_ACTION_IDS.gscReport, { siteId, connectedAccount,
+          ...(device !== 'all' ? { device } : {}), ...(country ? { country } : {}),
+        }, signal),
+      })
+      : null,
+    [exec, site?.id, searchAccountId, country, device, historyBaseline.reportRevision],
     true,
   );
   const [auditRead, retryAudit] = useSeoRead(
@@ -414,6 +427,7 @@ export function SeoSiteSurface(
       if (updated.id === siteId) {
         setSavedSite(updated);
         setDevice('all');
+        setCountry('');
         if (connectGscAccount) void readSource('gsc', updated);
       } else {
         void hostApi.openSurface({ pluginId: SEO_PLUGIN_ID, localId: 'growth' }, { siteId: updated.id });
@@ -439,15 +453,20 @@ export function SeoSiteSurface(
       ? 'cloud' : placement.read.kind === 'loading' ? null : 'machine',
     latestFinalDate: report?.latestFinalDate ?? null,
   }, words);
-  const hasSelection = device !== 'all';
-  const chartReport = hasSelection && filteredReport.kind === 'ready' ? filteredReport.value : report;
-  const days = chartReport ? chartDays(chartReport.daily, period, words) : [];
+  const hasSelection = device !== 'all' || !!country;
+  const selectedReport = filteredReport.kind === 'ready' && filteredReport.value.country === country
+    && filteredReport.value.device === device ? filteredReport.value.report : null;
+  const chartReport = (hasSelection ? selectedReport : null) ?? report;
+  const observations = country ? selectedReport?.daily ?? [] : chartReport?.daily ?? [];
+  const retainedDays = country ? report?.daily ?? observations : observations;
+  const days = chartDays(observations, period, words, retainedDays);
+  const comparedWith = (!country || observations.length) ? comparisonWindow(retainedDays, period, words) : null;
   const history: SeoOverviewHistory = chartReport
     ? {
         kind: 'ready',
-        kpis: overviewKpis(chartReport.daily, period, words),
+        kpis: overviewKpis(observations, period, words, retainedDays),
         days,
-        markers: deployMarkers(chartReport, days, { now }, words),
+        markers: deployMarkers(chartReport, days, { now, hideImpressions: !!country && !selectedReport }, words),
         finalThrough: chartReport.latestFinalDate ? formatDay(chartReport.latestFinalDate, words.locale) : null,
         health: audit ? siteHealth(audit, issues) : null,
         ...(auditRead.kind === 'failed' ? { healthRead: { kind: 'failed' as const, failure: auditRead.failure, onRetry: retryAudit } }
@@ -646,7 +665,10 @@ export function SeoSiteSurface(
           onDeviceChange={setDevice}
           searchFiltersEnabled={connectedAccount !== null && !!site.gscProperty}
           onConnectSearch={connectedAccount !== null && site.gscProperty ? undefined : () => void connectSource('gsc')}
-          {...(chartReport && comparisonWindow(chartReport.daily, period, words) ? { comparedWith: comparisonWindow(chartReport.daily, period, words)! } : {})}
+          {...(comparedWith ? { comparedWith } : {})}
+          {...(country || (finalSearchDay && countryChoices.kind === 'ready') ? { countryFilter: {
+            value: country, choices: countryChoices.kind === 'ready' ? countryChoices.value.countries ?? [] : [], onChange: setCountry,
+          } } : {})}
           history={history}
           running={
             crawl.execution.status === 'pending'

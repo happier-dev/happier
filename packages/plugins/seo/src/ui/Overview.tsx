@@ -77,6 +77,7 @@ export type SeoOverviewProps = Readonly<{
   device: SeoDevice;
   onDeviceChange: (device: SeoDevice) => void;
   searchFiltersEnabled?: boolean;
+  countryFilter?: Readonly<{ value: string; choices: readonly string[]; onChange: (value: string) => void }>;
   /** Set while Search Console isn't connected: with no retained days the page offers it in place of an empty chart. */
   onConnectSearch?: (() => void) | undefined;
   comparedWith?: string;
@@ -134,6 +135,21 @@ function FilterBar(props: SeoOverviewProps) {
         disabled={offline || props.searchFiltersEnabled === false}
         onChange={(value) => props.onDeviceChange(value as SeoDevice)}
       />
+      {props.countryFilter && (props.countryFilter.value || props.countryFilter.choices.length > 0) ? (
+        <Select
+          label={text('plugins.seo.ui.country', 'Country')}
+          presentation="menu"
+          options={[
+            { value: 'all', label: text('plugins.seo.ui.allCountries', 'All countries') },
+            ...(props.countryFilter.value && !props.countryFilter.choices.includes(props.countryFilter.value)
+              ? [{ value: props.countryFilter.value, label: props.countryFilter.value }] : []),
+            ...props.countryFilter.choices.map(code => ({ value: code, label: code })),
+          ]}
+          value={props.countryFilter.value || 'all'}
+          disabled={offline || props.searchFiltersEnabled === false}
+          onChange={value => props.countryFilter?.onChange(value === 'all' ? '' : String(value))}
+        />
+      ) : null}
       <Stack grow />
       {props.comparedWith ? (
         <Text
