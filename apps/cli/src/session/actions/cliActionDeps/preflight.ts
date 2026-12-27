@@ -33,6 +33,7 @@ export async function describeExecutionRunProtocolV2(
     const response = await callMachineAction({
       machineId,
       method: RPC_METHODS.CAPABILITIES_DESCRIBE,
+      exactMachine: true,
       request: { capabilityId: EXECUTION_RUN_CAPABILITY_ID } satisfies CapabilitiesDescribeRequest,
       ...(opts?.serverId ? { serverId: opts.serverId } : {}),
       ...(opts ? { context: { ...opts, callerPermissionMode: opts.effectiveCallerPermissionMode,
