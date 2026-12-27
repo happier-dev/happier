@@ -591,7 +591,8 @@ describe('public fly machine provisioner', () => {
     });
     expect(JSON.parse(new TextDecoder().decode(runtime.requests[0].body))).toEqual({ command: ['cat'], stdin, timeout: 16 });
     await runtime.handlers.get('exec')!({ ...input, timeoutMs: null }, runtime.context);
-    expect(JSON.parse(new TextDecoder().decode(runtime.requests[1].body))).toEqual({ command: ['cat'], stdin });
+    // Without a budget of its own the command gets all that Fly accepts.
+    expect(JSON.parse(new TextDecoder().decode(runtime.requests[1].body))).toEqual({ command: ['cat'], stdin, timeout: 60 });
     await expect(runtime.handlers.get('exec')!({ ...input, inputBase64: '/4A=' }, runtime.context)).rejects.toThrow();
     expect(runtime.requests).toHaveLength(2);
   });
