@@ -6,6 +6,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { deploymentTargetRoleWithNativeSelectorV1, DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema }
     from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
@@ -5697,12 +5698,19 @@ describe('installed deployment storage and target composition', () => {
                     ? DeploymentEnvironmentContentV1Schema.parse(content).name : 'Staging' }), body: encode({ body: JSON.stringify(content) }),
                 headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
             put(environment.environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, environment.content);
-            if (domain) put(domain.contentArtifactId, 'deployment-domain.v1', { hostname: 'app.example.test',
-                target: { service: 'app', containerPort: 8080, path: '/app' } });
+            if (domain) {
+                if (!hasDeploymentArtifactContentV1(domain)) throw new Error('Expected Domain fixture content');
+                put(domain.contentArtifactId, 'deployment-domain.v1', { hostname: 'app.example.test',
+                    target: { service: 'app', containerPort: 8080, path: '/app' } });
+            }
             put(environment.targetLinks[0].targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, {});
+            if (!hasDeploymentArtifactContentV1(receipt.deployment)) throw new Error('Expected Deployment fixture content');
             put(receipt.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, { ...receipt.content,
                 sourceIntent: { ...receipt.content.sourceIntent, sha: git('rev-parse', 'HEAD') }, images: [previousImage] });
-            if (!teamReceiptHistory) put(historical.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, historical.content);
+            if (!teamReceiptHistory) {
+                if (!hasDeploymentArtifactContentV1(historical.deployment)) throw new Error('Expected historical Deployment fixture content');
+                put(historical.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, historical.content);
+            }
             const boundaryFailures: unknown[] = [];
             const triggerDeployRequests: unknown[] = [];
             let pendingEnvelope: ReturnType<typeof DeploymentPendingDeployV1Schema.parse> | undefined;

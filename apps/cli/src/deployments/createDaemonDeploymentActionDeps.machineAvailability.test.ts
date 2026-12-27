@@ -6,6 +6,7 @@ import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import { requireDeploymentTargetLinkFixturesWithContent } from './deploymentEnvironmentForHost.testkit';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
 
 afterEach(() => vi.restoreAllMocks());
@@ -35,7 +36,7 @@ describe('native deployment builder availability', () => {
         environment.environment.buildMachineId = 'guest-builder';
         const documents = new Map<string, { kind: string; content: unknown }>([
             [environment.environment.contentArtifactId, { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, content: environment.content }],
-            ...environment.targetLinks.map(row => [row.targetLink.contentArtifactId,
+            ...requireDeploymentTargetLinkFixturesWithContent(environment.targetLinks).map(row => [row.targetLink.contentArtifactId,
                 { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, content: row.content }] as const),
         ]);
         // HTTP publication/storage and native acquisition are system boundaries;

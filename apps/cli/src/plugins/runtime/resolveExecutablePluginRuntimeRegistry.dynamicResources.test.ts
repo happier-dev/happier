@@ -961,7 +961,7 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
             runtime = lease.registry;
             expect(controller.getState().activeRegistry).toBe(runtime);
             if (cold) {
-                expect(runtime.targetActivationFacts.some(fact => fact.pluginId === PLUGIN_ID)).toBe(false);
+                expect(runtime.targetActivationFacts?.some(fact => fact.pluginId === PLUGIN_ID)).toBe(false);
             }
             const request = {
                 expectedCallerOccurrenceId: requirePluginOccurrenceId(runtime, PLUGIN_ID),

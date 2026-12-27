@@ -5,13 +5,13 @@ import { DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateRe
 import { DeploymentTemplateInstantiationPartialV1Schema, readDeploymentTemplateInstantiationPartialV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { EnvironmentSecretBindingV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createLiveDeploymentEnvironmentDetailFixture } from './deploymentEnvironmentForHost.testkit';
 import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { createEnvironmentWithCopyForHost } from './copyEnvironmentForHost';
 
 describe('Copy acknowledged step result', () => {
     it.each(['create only', 'bindings refused'] as const)('acknowledges the selected restore after %s', async mode => {
-        const base = createDeploymentEnvironmentDetailV1();
+        const base = createLiveDeploymentEnvironmentDetailFixture();
         const capture = { service: 'db', deploymentId: 'source-receipt', backupOperationId: 'verified-run', snapshotId: 'verified-snapshot' };
         const restore = { service: capture.service, deploymentId: capture.deploymentId, source: { kind: 'repository',
             backupOperationId: capture.backupOperationId, snapshotId: capture.snapshotId,
@@ -52,7 +52,7 @@ describe('Copy acknowledged step result', () => {
 
     it.each(['applied', 'changedValue', 'changedName', 'changedPhase', 'missing', 'extra'] as const)(
         'recognizes writer-minted references without accepting %s binding drift', async state => {
-            const base = createDeploymentEnvironmentDetailV1();
+            const base = createLiveDeploymentEnvironmentDetailFixture();
             const binding = createDeploymentVariableBindingV1({ name: 'PUBLIC', phase: 'runtime', source: { kind: 'value', value: 'reviewed' } });
             const stored = createDeploymentVariableBindingV1({ ...binding,
                 grantRef: 'a3706c68-cd7e-4201-a9b0-71df13984152',
@@ -84,7 +84,7 @@ describe('Copy acknowledged step result', () => {
         });
 
     it('carries a pre-grant stored reference through Create to the fresh bindings Action', async () => {
-        const base = createDeploymentEnvironmentDetailV1();
+        const base = createLiveDeploymentEnvironmentDetailFixture();
         const binding = { purpose: 'variable', name: 'DATABASE_URL', phase: 'runtime',
             source: { kind: 'reference', environmentId: 'source', export: 'DATABASE_URL', via: 'auto' } };
         const input = DeploymentEnvironmentCreateInputV1Schema.parse({ serverId: 'home', projectSourceId: 'destination',
@@ -113,7 +113,7 @@ describe('Copy acknowledged step result', () => {
     });
 
     it.each(['linkRefused', 'pending', 'created', 'outcomeUnknown', 'failedWithoutEffectEvidence', 'failedBeforeEffect', 'allocationMissing', 'allocationFresh', 'allocationReplay', 'noChild'] as const)('creates managed data with fresh Action custody and retains %s outcomes', async outcome => {
-        const base = createDeploymentEnvironmentDetailV1();
+        const base = createLiveDeploymentEnvironmentDetailFixture();
         const principal = { kind: 'account', accountId: 'owner',
             purpose: { consumer: { pluginId: 'com.example.data', localId: 'provision' }, purpose: 'manage' },
             target: { kind: 'account', account: { service: { pluginId: 'com.example.data', localId: 'account' }, accountId: 'new-account' } } };
@@ -229,7 +229,7 @@ describe('Copy acknowledged step result', () => {
         }
     });
     it('preserves the created Environment and binding continuation when the later binding Action is forbidden', async () => {
-        const base = createDeploymentEnvironmentDetailV1();
+        const base = createLiveDeploymentEnvironmentDetailFixture();
         const binding = { purpose: 'variable' as const, name: 'PUBLIC', phase: 'runtime' as const,
             source: { kind: 'value' as const, value: 'included' } };
         const input = DeploymentEnvironmentCreateInputV1Schema.parse({ serverId: 'home', projectSourceId: 'destination',
@@ -267,7 +267,7 @@ describe('Copy acknowledged step result', () => {
         expect(invocations).toHaveLength(1);
     });
     it('retains partial recovery and private sanitized issues for malformed binding child output', async () => {
-        const base = createDeploymentEnvironmentDetailV1();
+        const base = createLiveDeploymentEnvironmentDetailFixture();
         const binding = { purpose: 'variable' as const, name: 'PUBLIC', phase: 'runtime' as const,
             source: { kind: 'value' as const, value: 'included' } };
         const input = DeploymentEnvironmentCreateInputV1Schema.parse({ serverId: 'home', projectSourceId: 'destination',

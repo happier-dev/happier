@@ -1,10 +1,10 @@
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import type { DeploymentEnvironmentDetailV1, DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { isDeploymentTargetRuntimeRoleV1, type DeploymentTargetRoleV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol';
 import type { DeploymentTargetRoleAdmissionHost, DeploymentTargetRoleAdmissionRequest } from './admitDeploymentTargetRoleForHost';
-import type { OpenedDeploymentEnvironmentDetailV1 } from '../readEnvironmentForHost';
+import { requireDeploymentTargetLinkFixturesWithContent } from '../deploymentEnvironmentForHost.testkit';
 
 /** Actual admitted records; only the external stored-record readers are substituted. */
 export function createDeploymentTargetRoleAdmissionFixture(role: DeploymentTargetRoleV1 = 'inspect',
@@ -23,7 +23,7 @@ export function createDeploymentTargetRoleAdmissionFixture(role: DeploymentTarge
         : { kind: 'preview', gitBranch: 'main' } };
     const targetLinkId = dataRole ? 'data-link' : 'target-link';
     const baseline = createDeploymentEnvironmentDetailV1();
-    const environment = createDeploymentEnvironmentDetailV1({
+    const detail = createDeploymentEnvironmentDetailV1({
         environment: { ...baseline.environment, owner: { kind: 'account', accountId: 'custody-account' },
             controllerMachineId: 'controller', buildMachineId: undefined,
             ...(options.preview ?? role === 'branches.delete' ? { purpose: 'preview' as const,
@@ -37,6 +37,7 @@ export function createDeploymentTargetRoleAdmissionFixture(role: DeploymentTarge
                 credentialPrincipal, providerIdentity, providerEnvironment,
             } }, ...(dataRole ? baseline.targetLinks : [])],
     });
+    const environment = { ...detail, targetLinks: requireDeploymentTargetLinkFixturesWithContent(detail.targetLinks) };
     const native = createDeploymentReceiptDetailV1();
     if (native.content.sourceIntent.kind === 'folder') throw new Error('Expected repository or stored source intent');
     const receipt = createDeploymentReceiptDetailV1({ deployment: { ...createDeploymentReceiptHeaderV1({ state: 'queued',
@@ -46,7 +47,7 @@ export function createDeploymentTargetRoleAdmissionFixture(role: DeploymentTarge
             machineResults: [], steps: [], platform: { targetLinkRevision: 1, credentialPrincipal, providerIdentity,
                 providerEnvironment, observation: { v: 1, state: 'queued', observedAtMs: 1000 } } },
     });
-    const state: { environment: OpenedDeploymentEnvironmentDetailV1; receipt: DeploymentReceiptDetailV1; reads: number } = {
+    const state: { environment: typeof environment; receipt: DeploymentReceiptDetailV1; reads: number } = {
         environment, receipt, reads: 0,
     };
     const lifecycle = !role.includes('.') && role !== 'inspect' && role !== 'link';

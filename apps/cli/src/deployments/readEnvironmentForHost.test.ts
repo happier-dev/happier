@@ -11,7 +11,7 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { admitForkPreviewDeploymentForHost } from './forkPreviewCreateForHost';
-import { readDeploymentEnvironmentContentForHost, readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
+import { readDeploymentEnvironmentContentForHost, readDeploymentEnvironmentForHost, requireLiveDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 
 function fixture() {
     const detail = createDeploymentEnvironmentDetailV1();
@@ -113,8 +113,10 @@ describe('Environment backup occurrence projection', () => {
                 repository, headRepository: { ...repository, repository: 'contributor/app' }, pullRequestId: '17',
                 pullRequestNumber: 17, author: { id: 'contributor', login: 'contributor' } },
         };
-        const environment = { ...detail.environment, id: 'existing-preview', protection: 'nonProduction' as const,
-            previewTemplateEnvironmentId: 'template', previewPullRequestId: '17' };
+        const environment = requireLiveDeploymentEnvironmentForHost({
+            ...detail.environment, id: 'existing-preview', protection: 'nonProduction',
+            previewTemplateEnvironmentId: 'template', previewPullRequestId: '17',
+        });
         const context = { authority: 'account_automation' as const, hostReviewedChild: createHostReviewedChildPortV1({
             actionId: DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, input, context: {}, reviewAdmitted: true }) };
         const open = async (id: string, environmentId: string) => ({ artifactId: id,

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
-import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createLiveDeploymentEnvironmentDetailFixture } from '../deploymentEnvironmentForHost.testkit';
 import { DeploymentEnvironmentTemplateProvenanceV1Schema } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { resolveDeploymentCreationDefaultsV1 } from '@happier-dev/deployments';
@@ -24,7 +24,7 @@ const configuration: DeploymentBackupConfigurationV1 = {
 };
 
 function fixture() {
-    const environment = createDeploymentEnvironmentDetailV1();
+    const environment = createLiveDeploymentEnvironmentDetailFixture();
     configuration.ownership.environmentId = environment.environment.id;
     environment.content.bindings = [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword',
         source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('password'), resourceRevision: 1 } }];

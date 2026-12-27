@@ -367,7 +367,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
                 specIdentity: JSON.stringify(['source-release', [nativeContainerId]]), isCurrent: () => true,
                 releaseObservation: async () => {}, nativeEffects: { keys: [] }, processSpec: { mode: { kind: 'native', builtinLifecycle: {
                     async inspect() { return { phase: 'running', readiness: 'not_reported', endpoint: null }; },
-                    ...(referenceContainerName ? { nativeContainers: () => [{ containerId: 'source-container',
+                    ...(referenceContainerName ? { nativeContainers: () => [{ id: 'source-container', composeProject: 'source', service: 'db',
                         containerName: referenceContainerName, networkNames: ['source_default'] }] } : {}),
                     runtimeFacts(): ProjectNativeRuntimeFacts { return { observedAt: 1, freshness: 'current', configuration: {
                         name: 'db', replicas: null, resources: { cpus: null, memory: null }, restartPolicy: 'unless-stopped',

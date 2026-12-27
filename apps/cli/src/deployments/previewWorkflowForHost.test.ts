@@ -16,6 +16,7 @@ import { readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/wor
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { requireLiveDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { PLUGIN_MANIFEST as neon } from '../../../../packages/plugins/deployment-neon/src/manifest';
 import { PLUGIN_MANIFEST as supabase } from '../../../../packages/plugins/deployment-supabase/src/manifest';
@@ -92,7 +93,7 @@ function fixture(manifest: Parameters<typeof normalizePluginManifestV2>[0]) {
         sourceSpec: { kind: 'package', locator: parsed.id, trustPolicy: 'local_trusted', installPolicy: 'copy' }, manifest: parsed };
     const projected = projectLoadedPluginContributes({ loadResult: { loadedPlugins: [loaded], diagnosticsByPluginId: {} }, provenance: 'external' });
     const registry = createResolvedContributionRegistry({ ...projected, occurrenceIdsByPluginId: { [parsed.id]: createPluginRuntimeOccurrenceId(parsed.id) } });
-    const environment = createDeploymentEnvironmentHeaderV1();
+    const environment = requireLiveDeploymentEnvironmentForHost(createDeploymentEnvironmentHeaderV1());
     const header = createDeploymentTargetLinkHeaderV1({ id: 'template-database', role: 'data',
         source: { kind: 'plugin', contribution: { pluginId: parsed.id, localId: 'database' } },
         targetKind: parsed.contributes.deploymentTargets![0]!.targetKind, machines: [], members: [] });

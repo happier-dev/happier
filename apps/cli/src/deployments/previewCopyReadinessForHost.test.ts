@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createLiveDeploymentEnvironmentDetailFixture } from './deploymentEnvironmentForHost.testkit';
 import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1,
     DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -11,7 +11,7 @@ const unexpectedDefinition = async () => { throw new Error('The original graph s
 
 it.each(['restored', 'rolledBack', 'review-only', 'foreign-child', 'wrong-database'] as const)(
     'requires the original native copy result before a preview app may start again: %s', async outcome => {
-        const child = createDeploymentEnvironmentDetailV1();
+        const child = createLiveDeploymentEnvironmentDetailFixture();
         child.content.previewCreationRunId = 'creation-run';
         child.content.template = { templateRef: { sourceId: 'data', itemId: 'postgres', version: '1',
             ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },
@@ -44,12 +44,12 @@ it.each(['missing', 'not-created', 'review-only', 'main-incomplete', 'legacy-man
     'empty', 'empty-app-failed', 'empty-app-active', 'empty-wrong-target', 'empty-unconnected', 'connection-missing', 'connection-failed',
     'connection-review-only', 'connection-foreign-child', 'connection-wrong-set'] as const)(
     'keeps a required companion copy incomplete until its immutable creation and restore settle: %s', async outcome => {
-        const main = createDeploymentEnvironmentDetailV1();
+        const main = createLiveDeploymentEnvironmentDetailFixture();
         main.content.previewCreationRunId = 'creation-run';
         main.environment.purpose = 'preview';
         Object.assign(main.environment, { previewTemplateEnvironmentId: 'template', previewRepositoryId: main.environment.projectSourceId,
             previewPullRequestId: '17', previewTargetLinkId: 'template-runtime' });
-        const original = createDeploymentEnvironmentDetailV1();
+        const original = createLiveDeploymentEnvironmentDetailFixture();
         const companion = { ...original, environment: { ...original.environment, id: 'companion', runtimeTargetLinkId: 'companion-runtime',
             purpose: 'standard' as const, previewCompanionOfEnvironmentId: main.environment.id } };
         const preview = { templateEnvironmentId: 'template', expectedTemplateRevision: 1, pullRequestId: '17', runtimeTargetLinkId: 'template-runtime' };
@@ -117,7 +117,7 @@ it.each(['missing', 'not-created', 'review-only', 'main-incomplete', 'legacy-man
     });
 
 it('stops paging workflow invocations once appDeployAdmitted is found without a companion', async () => {
-    const child = createDeploymentEnvironmentDetailV1();
+    const child = createLiveDeploymentEnvironmentDetailFixture();
     child.content.previewCreationRunId = 'creation-run';
     const index = { id: 'preview-deploy', runId: 'creation-run', sequence: '1', parentRecordId: null, memberOrdinal: '0',
         attempt: '0', contentRevision: '0', lifecycle: 'completed', createdAt: '2026-11-10T00:00:00.000Z',
@@ -143,7 +143,7 @@ it('stops paging workflow invocations once appDeployAdmitted is found without a 
 });
 
 it('keeps a retained preview incomplete when its managed connection Save only partially settles', async () => {
-    const child = createDeploymentEnvironmentDetailV1();
+    const child = createLiveDeploymentEnvironmentDetailFixture();
     const runId = 'creation-run';
     child.content.previewCreationRunId = runId;
     Object.assign(child.environment, { purpose: 'preview', previewTemplateEnvironmentId: 'template',
@@ -194,7 +194,7 @@ it.each([
     ['the database may still be starting', 'interrupted', 'running', false], ['nobody knows whether the database started', 'interrupted', 'outcome_uncertain', false],
     ['the first Run still works', 'running', 'failed', false],
 ] as const)('continues a first preview Run once its steps have ended: %s', async (_name, state, provision, continues) => {
-    const child = createDeploymentEnvironmentDetailV1();
+    const child = createLiveDeploymentEnvironmentDetailFixture();
     child.content.previewCreationRunId = 'creation-run';
     const created = { environmentId: child.environment.id, runtimeTargetLinkId: child.environment.runtimeTargetLinkId, revision: 1,
         previewNativeData: [{ service: 'database', database: 'app' }] };
