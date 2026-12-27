@@ -337,7 +337,7 @@ export function createAutomaticApprovalContinuation(deps: Pick<ActionExecutorDep
       return failure.success ? failure.data : null;
     },
     refusal: (request, updatedAtMs, checks, failure) => ApprovalRequestV2Schema.parse({
-      ...settleApprovalRequestReplayInputs(request), status: 'failed', updatedAtMs, automaticChecks: checks,
+      ...settleApprovalRequestReplayInputs({ ...request, automaticChecks: checks }), status: 'failed', updatedAtMs,
       execution: projectApprovalExecutionFailureV2({ request, executedAtMs: updatedAtMs, effectAttempted: false, failure }),
     }),
     readFailure: readApprovalExecutionFailure,

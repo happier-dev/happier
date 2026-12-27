@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { ActionIdSchema } from './actionIds.js';
 import { ActionSpecSchema, getActionSpec } from './actionSpecs.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1 } from '../approvals/approvalArtifactHeaderV1.js';
+import { createApprovalRequestArtifact, decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
+import { ActionApprovalRequestCreatedResultSchema } from './actionExecutionResult.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
 import type { HappierStorageSummaryV1 } from '../storage/storageV1.js';
@@ -157,6 +160,65 @@ describe('machine storage Action front door', () => {
       { ...chosen, items: [{ ...chosen.items[0], ref: { ...ref, path: '/replacement' } }] },
       { ...chosen, items: [] }]) expect(narrow?.narrow(original, mutated)).toBeNull();
     expect(narrow?.narrow({ ...original, emptyAfter: false }, { ...chosen, emptyAfter: true })).toBeNull();
+  });
+
+  it('settles a refused Before check on a narrowed Trash approval without moving any items', async () => {
+    const actionId = 'machines.storage.trash.move';
+    const items = ['first', 'second'].map(itemId => ({
+      ref: { itemId, path: `/cache/${itemId}`, identity: { dev: '1', ino: itemId, kind: 'directory' },
+        collectedAt: 1, collectedBy: { accountId: 'owner', kind: 'agent' } },
+      expect: `review-${itemId}`, claimedVerdict: 'safe',
+    }));
+    const input = { machineId: 'machine', items };
+    const narrowedInput = { ...input, items: items.slice(0, 1) };
+    const check = { automationId: 'review', triggerId: 'before', triggerRevision: 1, workflowId: 'workflow', workflowRevision: 1,
+      ownerAccountId: 'owner', actionIds: [actionId], phase: 'before', mode: 'wait', onFailure: 'refuse' } as const;
+    const rows = new Map<string, { header: Record<string, unknown>; body: string }>();
+    const read = (artifactId: string) => {
+      const row = rows.get(artifactId);
+      const parsed = row && approvalArtifactBodyMatchesHeaderV1(row.header, row.body);
+      return parsed?.family === 'built_in' ? parsed.request : null;
+    };
+    let trashCalls = 0;
+    const executor = createActionExecutor({
+      actionAutomations: {
+        select: async () => ({ status: 'ready', subjects: [], before: [check], after: [] }),
+        start: async () => ({ runs: [{ automationId: check.automationId, triggerId: check.triggerId, runId: 'review-run' }], notices: [] }),
+        wait: async () => ({ state: 'failed', errorCode: 'command_failed' }),
+      },
+      approvalsCreate: async ({ request }) => createApprovalRequestArtifact({ request, accountId: 'owner',
+        newId: () => 'unused', read: async id => rows.get(id) ? { ...rows.get(id)!, access: 'owner' } : null,
+        create: async (id, header, body) => { rows.set(id, { header, body }); } }),
+      approvalsGet: async ({ artifactId }) => read(artifactId),
+      approvalsUpdate: async ({ artifactId, request, expectedStatus }) => {
+        const previous = read(artifactId)!;
+        const transition = decideApprovalRequestTransition(previous, request, { expectedStatus });
+        if (!transition.ok) return transition;
+        rows.set(artifactId, { header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) });
+        return { ok: true };
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+      machineStorageAction: async () => { trashCalls += 1; },
+    } as ActionExecutorDeps);
+
+    const opened = await executor.execute(actionId, input, {
+      surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' },
+      serverId: 'home', runtimeAccountId: 'owner', actionRequestId: 'trash-ask',
+    });
+    expect(opened).toMatchObject({ ok: true });
+    if (!opened.ok) throw new Error(opened.errorCode);
+    const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(opened.result);
+    expect(read(artifactId)).toMatchObject({ status: 'open', automaticChecks: { phase: 'consent' } });
+    const decided = await executor.execute('approval.request.decide', { artifactId, decision: 'approve', narrowedInput },
+      { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', runtimeAccountId: 'owner' });
+
+    expect(trashCalls).toBe(0);
+    expect(read(artifactId)).toMatchObject({ status: 'failed',
+      execution: { ok: false, errorCode: 'action_interception_rejected', effectAttempted: false },
+      automaticChecks: { phase: 'refused', humanDecision: { kind: 'approve', narrowedInput: null },
+        results: [{ runId: 'review-run', outcome: 'failed' }] },
+    });
+    expect(decided).toMatchObject({ ok: true });
   });
 
   it('narrows exact Trash entry identities without expanding an all-entry request', () => {
