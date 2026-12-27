@@ -144,24 +144,39 @@ function buildLocalPortForwardBaseInvocation(request: OpenSshLocalPortForwardInv
   });
 }
 
+type OpenSshForwardControlEndpoint = Pick<CloseOpenSshLocalPortForwardRequest, 'sshBin' | 'target' | 'controlPath'>;
+
+function runOpenSshForwardControl(
+  request: OpenSshForwardControlEndpoint,
+  operation: 'check' | 'exit',
+  deps: OpenSshLocalPortForwardDeps,
+): SpawnSyncReturns<string> {
+  const spawn = deps.spawnSync ?? (
+    (command, args, options) => spawnSync(command, [...args], options)
+  );
+  // Control commands go only to the local socket, even if the SSH configuration changed.
+  const invocation = buildLocalPortForwardBaseInvocation({ ...request, sshConfigFile: 'none', auth: { mode: 'agent' } });
+  const args = insertArgsBeforeTarget(invocation.args, request.target, [
+    '-o', `ControlPath=${request.controlPath}`,
+    '-O', operation,
+  ]);
+  return spawn(invocation.command, args, { encoding: 'utf8', windowsHide: true });
+}
+
+export function isOpenSshLocalPortForwardRunning(
+  request: OpenSshForwardControlEndpoint,
+  deps: OpenSshLocalPortForwardDeps = {},
+): boolean | undefined {
+  const result = runOpenSshForwardControl(request, 'check', deps);
+  if (result.error || result.status === null) return undefined;
+  return result.status === 0;
+}
+
 export function closeOpenSshLocalPortForward(
   request: CloseOpenSshLocalPortForwardRequest,
   deps: OpenSshLocalPortForwardDeps = {},
 ): void {
-  const spawn = deps.spawnSync ?? (
-    (command, args, options) => spawnSync(command, [...args], options)
-  );
-  const closeInvocation = buildLocalPortForwardBaseInvocation(request);
-  const closeArgs = insertArgsBeforeTarget(closeInvocation.args, request.target, [
-    '-o', `ControlPath=${request.controlPath}`,
-    '-O',
-    'exit',
-  ]);
-  const result = spawn(closeInvocation.command, closeArgs, {
-    encoding: 'utf8',
-    windowsHide: true,
-    ...(closeInvocation.env ? { env: closeInvocation.env } : {}),
-  });
+  const result = runOpenSshForwardControl(request, 'exit', deps);
   // An exited master has already removed its control socket; closing it is complete.
   if (!result.error && result.status === 255
     && statSync(request.controlPath, { throwIfNoEntry: false }) === undefined) return;

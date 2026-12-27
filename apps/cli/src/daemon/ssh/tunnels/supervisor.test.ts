@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import {
   clearTimeout as clearNodeTimeout,
   setTimeout as setNodeTimeout,
@@ -38,6 +42,53 @@ function createRegistry(entries: readonly SshTunnelRegistryEntry[] = []) {
 }
 
 describe('createSshTunnelSupervisor', () => {
+  it('isolates tunnel adoption and shutdown between daemon scopes sharing a data root', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-tunnel-scopes-'));
+    vi.stubEnv('HAPPIER_HOME_DIR', home);
+    const firstClose = vi.fn();
+    const secondClose = vi.fn();
+    const openForScope = async (scope: string, localPort: number, close: () => void) => {
+      vi.stubEnv('HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID', scope);
+      vi.resetModules();
+      const { createSshTunnelSupervisor } = await import('./supervisor');
+      return createSshTunnelSupervisor({
+        allocateLocalPort: async () => localPort,
+        openForward: async () => ({
+          localPort,
+          remoteHost: '127.0.0.1',
+          remotePort: 8787,
+          controlPath: join(home, scope + '.sock'),
+          close,
+        }),
+        isForwardRunning: () => true,
+        probeUrl: async () => ({ state: 'healthy', checkedAt: '2026-05-06T00:00:00.000Z' }),
+        closeForward: async () => { close(); },
+      });
+    };
+
+    try {
+      const first = await openForScope('scope-first', 49152, firstClose);
+      await first.ensureTunnel(createRequest());
+      const second = await openForScope('scope-second', 49153, secondClose);
+      await second.adoptPersistedTunnels();
+      expect(await second.listTunnels()).toEqual([]);
+      await second.ensureTunnel(createRequest());
+      await second.stopAllTunnels();
+      expect(secondClose).toHaveBeenCalledOnce();
+      expect(firstClose).not.toHaveBeenCalled();
+
+      const restarted = await openForScope('scope-first', 49152, firstClose);
+      await restarted.adoptPersistedTunnels();
+      expect(await restarted.listTunnels()).toEqual([expect.objectContaining({ localPort: 49152 })]);
+      await restarted.stopAllTunnels();
+      expect(firstClose).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('deduplicates concurrent ensure calls by deterministic tunnel key', async () => {
     const mod = await loadModule();
     expect(mod?.createSshTunnelSupervisor).toEqual(expect.any(Function));
@@ -315,7 +366,7 @@ describe('createSshTunnelSupervisor', () => {
         checkedAt: '2026-05-06T00:00:00.000Z',
       }),
       isProcessAlive: () => false,
-      controlPathExists: async (path: string) => path.includes('healthy'),
+      isForwardRunning: ({ controlPath }: { controlPath: string }) => controlPath.includes('healthy'),
       nowMs: () => 0,
     });
 
@@ -357,7 +408,7 @@ describe('createSshTunnelSupervisor', () => {
         checkedAt: '2026-05-06T00:00:00.000Z',
       }),
       isProcessAlive: (pid: number) => pid === liveOwnedEntry.ownerPid,
-      controlPathExists: async () => true,
+      isForwardRunning: () => true,
       ownerPid: 456,
       nowMs: () => 0,
     });
@@ -394,7 +445,7 @@ describe('createSshTunnelSupervisor', () => {
       isLocalPortAvailable: async () => true,
       probeUrl: async () => ({ state: 'healthy' as const, checkedAt: '2026-05-06T00:00:01.000Z' }),
       isProcessAlive: () => false,
-      controlPathExists: async () => true,
+      isForwardRunning: () => true,
       closeForward,
       nowMs: () => 0,
     };
@@ -407,6 +458,47 @@ describe('createSshTunnelSupervisor', () => {
       controlPath: '/tmp/adopted.sock',
     }));
     expect(registry.write).toHaveBeenLastCalledWith([]);
+  });
+
+  it('keeps a surviving SSH master stoppable when HTTP is down and drops dead endpoints', async () => {
+    const { createSshTunnelSupervisor } = await import('./supervisor');
+    const master: SshTunnelRegistryEntry = {
+      tunnelKey: 'surviving',
+      controlPath: '/tmp/surviving.sock',
+      localPort: 49152,
+      remoteHost: '127.0.0.1',
+      remotePort: 8787,
+      ownerPid: 123,
+      createdAt: '2026-05-06T00:00:00.000Z',
+      lastProbeAt: '2026-05-06T00:00:00.000Z',
+      purpose: 'remote-host-access',
+      httpBaseUrl: 'http://127.0.0.1:49152',
+      sshTarget: 'dev@example.test',
+    };
+    const registry = createRegistry([
+      master,
+      { ...master, tunnelKey: 'missing', controlPath: '/tmp/missing.sock', localPort: 49153, httpBaseUrl: 'http://127.0.0.1:49153' },
+      { ...master, tunnelKey: 'stale', controlPath: '/tmp/stale.sock', localPort: 49154, httpBaseUrl: 'http://127.0.0.1:49154' },
+    ]);
+    const closeForward = vi.fn(async () => {});
+    const deps = {
+      registry,
+      ownerPid: 456,
+      isForwardRunning: ({ controlPath }: { controlPath: string }) => controlPath === master.controlPath,
+      probeUrl: async (url: string) => ({
+        state: url === master.httpBaseUrl ? 'remote_runtime_unavailable' as const : 'healthy' as const,
+        checkedAt: '2026-05-06T00:00:01.000Z',
+      }),
+      closeForward,
+    };
+    const recovered = createSshTunnelSupervisor(deps);
+
+    await recovered.adoptPersistedTunnels();
+    expect(await recovered.listTunnels()).toEqual([expect.objectContaining({ tunnelKey: master.tunnelKey, status: 'unavailable' })]);
+    expect(await registry.read()).toEqual([expect.objectContaining({ tunnelKey: master.tunnelKey })]);
+    await recovered.stopTunnel(master.tunnelKey);
+    expect(closeForward).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ controlPath: master.controlPath }));
+    expect(await registry.read()).toEqual([]);
   });
 
   it('maps OpenSSH setup failures into SSH tunnel health taxonomy', async () => {

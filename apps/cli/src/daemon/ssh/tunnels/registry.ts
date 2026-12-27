@@ -31,7 +31,8 @@ const RegistryFileSchema = z.object({
 });
 
 export function createSshTunnelRegistry(params?: Readonly<{ registryPath: string }>): SshTunnelRegistry {
-  const registryPath = params?.registryPath ?? join(configuration.happyHomeDir, 'daemon', 'ssh-tunnels', 'registry.json');
+  const lifecycleDir = dirname(configuration.daemonStateFile);
+  const registryPath = params?.registryPath ?? join(lifecycleDir, 'ssh-tunnels', 'registry.json');
   return {
     async read(): Promise<readonly SshTunnelRegistryEntry[]> {
       try {
@@ -49,7 +50,7 @@ export function createSshTunnelRegistry(params?: Readonly<{ registryPath: string
         const stats = await lstat(registryPath).catch(() => null);
         if (stats?.isFile() && (process.platform === 'win32' || (stats.mode & 0o077) === 0)) return;
       }
-      if (!params) await ensureProtectedLocalStateDirectory(join(configuration.happyHomeDir, 'daemon'), { authority: 'owned' });
+      if (!params) await ensureProtectedLocalStateDirectory(lifecycleDir, { authority: 'owned' });
       await mkdir(dirname(registryPath), { recursive: true, mode: 0o700 });
       await writeFile(registryPath, serialized, { encoding: 'utf8', mode: 0o600 });
     },

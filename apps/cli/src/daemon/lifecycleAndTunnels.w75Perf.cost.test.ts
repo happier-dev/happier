@@ -47,7 +47,7 @@ describe('Daemon lifecycle & SSH tunnel supervisor W75 perf cost contract', () =
           writes += 1;
         },
       } as never,
-      controlPathExists: async () => true,
+      isForwardRunning: () => true,
       probeUrl: async () => {
         probeInFlight += 1;
         if (probeInFlight > maxProbeInFlight) maxProbeInFlight = probeInFlight;
