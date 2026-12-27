@@ -16,7 +16,7 @@ import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encry
 import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { openSessionDataKeyBundleV0, sealAesGcmPayloadWebCrypto, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { buildDiscussionMutationRequestBodyV1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_HTTP_PATHS_V1,
-    DiscussionCreateResponseV1Schema, DiscussionMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+    DiscussionAttentionResponseV1Schema, DiscussionCreateResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionAttachmentReadResponseV1Schema } from '@happier-dev/protocol/discussions/attachments';
 import { DiscussionMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
@@ -73,6 +73,7 @@ import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerD
 import { taskRoutes } from '@/app/api/routes/todos/taskRoutes';
 import { auth } from '@/app/auth/auth';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { listTaskResourcesInTx } from '@/app/todos/taskResourceService';
@@ -595,7 +596,10 @@ describe('Account recovery key rotation', () => {
                 accountId, key: `todo.${value.id}`, version: 1,
                 value: await sealSessionDataKeyBundleV0(value, legacySecret),
             }))) });
+            const collaborator = await createEnrolledE2eeFixtureAccount();
+            const collaboratorToken = await auth.createToken(collaborator.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
             const promoted = [];
+            let unreadMessageId = '';
             for (const value of prePromotion) {
                 const anchor = { kind: 'task' as const, entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(value.id, accountId) } };
                 const prepared = await prepareTaskDiscussionKeyV1(anchor.entry, taskClient);
@@ -642,12 +646,42 @@ describe('Account recovery key rotation', () => {
                     const envelope = promotion.ownerKeyEnvelope.encryptedDataKey;
                     expect(decodeBase64(envelope)[0]).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
                     expect(resource.encryptedDataKey === envelope).toBe(true);
+                    if (hasAttachment) {
+                        const taskDataKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope), purpose: 'task',
+                            recipient: await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot)), kem: await loadXWingDraft11() });
+                        if (!taskDataKey) throw new Error('Expected to open the Task key');
+                        const collaboratorKey = await sealEnrolledRecipientKey(collaborator.id, taskDataKey, 'task');
+                        taskDataKey.fill(0);
+                        const task = await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId, key: `todo.${value.id}` } } });
+                        await db.taskGrant.create({ data: { taskId: task.id, principalKind: 'account', accountId: collaborator.id,
+                            accessLevel: 'edit', createdByAccountId: accountId } });
+                        await db.taskKeyEnvelope.create({ data: { taskId: task.id, recipientAccountId: collaborator.id,
+                            encryptedDataKey: decodeBase64(collaboratorKey.encryptedDataKey),
+                            recipientContentPublicKeyFingerprint: collaboratorKey.recipientContentPublicKeyFingerprint } });
+                        const replyContent = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Unread collaborator comment' }] };
+                        const reply = { localId: randomUUID(), content: replyContent, mentionedAccountIds: [] };
+                        const response = await app.inject({ method: 'POST',
+                            url: DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', discussion.id),
+                            headers: { authorization: `Bearer ${collaboratorToken}` },
+                            payload: { ...reply, content: { t: 'encrypted', c: await seal(replyContent, dataKey) },
+                                requestEqualityEvidenceV1: evidence(serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...reply })) } });
+                        expect(response.statusCode, response.body).toBe(200);
+                        unreadMessageId = DiscussionPostResponseV1Schema.parse(response.json()).message.id;
+                    }
                     promoted.push({ address, path, resource, envelope, discussionId: discussion.id,
                         wrappedDiscussionKey: taskKey.wrappedDiscussionKey, firstMessage: request.firstMessage,
                         messageId: createdMessage.id, sealedAttachment });
                 } finally { dataKey.fill(0); }
             }
             const first = promoted[0]!;
+            const readInbox = async (viewerHeaders: typeof headers) => {
+                const response = await app.inject({ method: 'GET', url: DISCUSSION_HTTP_PATHS_V1.attention, headers: viewerHeaders });
+                expect(response.statusCode, response.body).toBe(200);
+                return DiscussionAttentionResponseV1Schema.parse(response.json());
+            };
+            const unreadComment = { discussion: { id: first.discussionId, keyReadiness: true },
+                occurrences: [{ message: { id: unreadMessageId } }] };
+            expect(await readInbox(headers)).toMatchObject({ incomplete: false, discussions: [unreadComment] });
             // Replay the stored BOX shape produced before the OTHER Task writer was activated.
             const old = todo('BOX Task from the previous writer');
             const oldDataKey = randomBytes(32);
@@ -759,6 +793,8 @@ describe('Account recovery key rotation', () => {
             expect(post.statusCode).toBe(409);
             expect(post.json()).toEqual({ error: 'discussion_content_unavailable' });
 
+            expect.soft(await readInbox(reopenedHeaders)).toMatchObject({ incomplete: false, discussions: [unreadComment] });
+
             const oldRead = await app.inject({ method: 'GET',
                 url: bindTaskResourcePathV1({ ownerAccountId: accountId, taskId: old.id }), headers: reopenedHeaders });
             expect(oldRead.statusCode).toBe(200);
@@ -779,7 +815,7 @@ describe('Account recovery key rotation', () => {
                 expect.soft(messages.keyContext?.keyReadiness, 'historical Task Discussion key readiness').toBe(true);
                 expect.soft(messages.keyContext?.taskKey?.encryptedTaskKey === first.envelope, 'historical Task Discussion envelope').toBe(true);
                 expect.soft(messages.keyContext?.taskKey?.wrappedDiscussionKey === first.wrappedDiscussionKey, 'preserved Discussion key wrap').toBe(true);
-                expect(messages.messages.map(message => message.localId)).toEqual([first.firstMessage.localId]);
+                expect(messages.messages.map(message => message.id)).toEqual([first.messageId, unreadMessageId]);
             }
             const attachmentUrl = DISCUSSION_HTTP_PATHS_V1.attachment.replace(':discussionId', first.discussionId)
                 .replace(':messageId', first.messageId).replace(':blobId', blobId);
@@ -806,6 +842,10 @@ describe('Account recovery key rotation', () => {
                 });
             }
             expect(queryCounts[1]).toEqual(queryCounts[0]);
+
+            const task = await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId, key: `todo.${first.address.taskId}` } } });
+            await db.taskKeyEnvelope.delete({ where: { taskId_recipientAccountId: { taskId: task.id, recipientAccountId: accountId } } });
+            expect(await readInbox(reopenedHeaders)).toMatchObject({ incomplete: true, discussions: [] });
         }, { authentication: 'real' });
     });
 

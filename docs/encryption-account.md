@@ -283,7 +283,9 @@ owed-key delivery. The thread adds no startup owed-key read.
 After recovery-key replacement, ordinary Task and Discussion reads return the
 stored recipient envelope for the Account that still has access. The client
 uses its authenticated Account recovery history to open retained content.
-Edits, grants and recipient repair still require current recipient custody.
+The Inbox uses the same read rules for unread comments and reports incomplete
+results if a required envelope is missing. Edits, grants and recipient repair
+still require current recipient custody.
 
 Account-mode conversion inventories a Task-linked Discussion against its owning
 Task, including unshared Plain Tasks with comments. The client uses the Task

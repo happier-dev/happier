@@ -652,7 +652,7 @@ export async function readDiscussionAttentionAccessInTx(tx: Tx, input: Discussio
         const unseen = [...new Set(ids)].filter(id => !checked.has(id));
         if (!unseen.length) return;
         const admitted = await resolveDiscussionContextsForViewerInTx(tx,
-            { ...input, discussionIds: unseen, includeActorAudience: true }, account, readiness, discussions);
+            { ...input, discussionIds: unseen, includeActorAudience: true, recipientEnvelopeUse: 'ordinary_read' }, account, readiness, discussions);
         for (const id of unseen) checked.add(id);
         for (const [id, context] of admitted) contexts.set(id, context);
     };
