@@ -4316,7 +4316,7 @@ function InspectorBody(props: InspectorProps) {
   ) : null;
   return (
     <div className="dce-ins">
-      <div className="dce-ih" hidden={props.phone}>
+      <div className="dce-ih" hidden={props.phone && (props.tab === 'tokens' || !(multi || layerFacts))}>
         <span className="g">
           <DesignIcon
             name={multi ? 'layers' : layerFacts ? GLYPH_ICON[layerFacts.glyph] : 'pages'}
@@ -4399,6 +4399,7 @@ function InspectorBody(props: InspectorProps) {
               previewLayer={props.previewLayer}
               previewGrading={props.previewGrading}
               resolveAsset={props.resolveAsset}
+              phone={props.phone}
               measure={props.measure}
               onReplaceImage={props.onReplaceImage}
               removeBackground={props.removeBackground}
@@ -4551,6 +4552,7 @@ function StyleSections({
   previewLayer,
   previewGrading,
   resolveAsset,
+  phone,
   measure,
   onReplaceImage,
   removeBackground,
@@ -4568,6 +4570,7 @@ function StyleSections({
   previewLayer: InspectorProps['previewLayer'];
   previewGrading: InspectorProps['previewGrading'];
   resolveAsset?: InspectorProps['resolveAsset'];
+  phone: boolean;
   measure: InspectorProps['measure'];
   onReplaceImage: InspectorProps['onReplaceImage'];
   removeBackground?: InspectorProps['removeBackground'];
@@ -4776,7 +4779,7 @@ function StyleSections({
         <StyleSectionHead title={say('plugins.design.ui.cornerRadius', 'Corner radius')} name="radius" open={open.has('effects')} onOpen={() => toggle('effects')} canAdd={effects.canAdd} />
         {render(effects.shown)}
       </section>
-      <DesignEffectsSection work={work} frameId={frameId} layerId={layerId} styles={styles} tokens={tokens} onEdit={styleEdit} resolveAsset={resolveAsset}
+      <DesignEffectsSection work={work} frameId={frameId} layerId={layerId} styles={styles} tokens={tokens} onEdit={styleEdit} resolveAsset={resolveAsset} phone={phone}
         onMaskLayer={styleEdit ? (use, sourceId) => onMaskLayer(frameId, layerId, use, sourceId) : undefined}
         onPreviewGrading={styleEdit ? operations => previewGrading(frameId, operations) : undefined}
         onFocusGradient={styleEdit ? kind => onFocusGradient(frameId, layerId, kind) : undefined} />

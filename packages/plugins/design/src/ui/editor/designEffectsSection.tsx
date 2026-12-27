@@ -4,7 +4,7 @@
  * (a dashed stroke lives in the Stroke section). Every control writes the layer's CSS through `set_styles`, or one atomic `layers/edit` batch for the grading
  * filter and the progressive blur band, so each change is one Undo and Export writes what the canvas shows.
  */
-import { useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type {
   DesignLayerEditV1,
   DesignWorkV1,
@@ -85,6 +85,8 @@ export type DesignEffectsProps = {
   onFocusGradient?: ((kind: 'mask' | 'progressive') => void) | undefined;
   /** The canvas renderer's asset URL owner, for the Levels histogram of an image layer. */
   resolveAsset?: ((assetId: string) => string | null) | undefined;
+  /** In the phone sheet Add effect is a page of the sheet; elsewhere it is a menu on its button. */
+  phone?: boolean;
 };
 
 const TEXT_SHADOW_INK = 'rgba(28, 27, 24, 0.45)';
@@ -304,6 +306,18 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
   const { work, frameId, layerId, styles, tokens, onEdit } = props;
   // Effects added from the menu with nothing written yet (Filters, Clip & mask) stay open; keyed by layer at the mount.
   const [added, setAdded] = useState<ReadonlySet<string>>(new Set());
+  const [adding, setAdding] = useState(false);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const effects = useRef<HTMLElement>(null);
+  // The page opens at its start. Back from it, or with a mask or clip added, the Effects list and what follows it come into view.
+  const reveal = useRef(false);
+  useLayoutEffect(() => {
+    const body = effects.current?.closest('.dce-ibody');
+    if (!reveal.current || !effects.current) return;
+    reveal.current = false;
+    addButton.current?.focus({ preventScroll: true });
+    if (body) body.scrollTop += effects.current.getBoundingClientRect().top - body.getBoundingClientRect().top;
+  }, [adding, styles['mask-image'], styles['clip-path']]);
   const tree = work.frames[frameId]!.layerTree;
   const layer = tree.nodes[layerId];
   if (layer?.kind !== 'element') return null;
@@ -480,14 +494,14 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
           hint: say('plugins.design.ui.insetOrEllipse', 'Inset or ellipse'),
           run:
             clip.kind === 'none'
-              ? () => patch?.(designClipPatch({ kind: 'inset', amount: 8 }))
+              ? () => { reveal.current = true; patch?.(designClipPatch({ kind: 'inset', amount: 8 })); }
               : undefined,
         },
         {
           icon: 'mask',
           title: say('plugins.design.ui.gradientFade', 'Gradient fade'),
           hint: say('plugins.design.ui.anAlphaMask', 'An alpha mask'),
-          run: maskAvailable ? () => patch?.(designMaskFadePatch(DEFAULT_FADE)) : undefined,
+          run: maskAvailable ? () => { reveal.current = true; patch?.(designMaskFadePatch(DEFAULT_FADE)); } : undefined,
         },
       ],
     ],
@@ -518,6 +532,50 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
   const gradientFill = designGradientTextOf(styles);
   const stroke = designTextStrokeOf(styles);
   const textShadow = parseDesignShadows(styles['text-shadow'])?.[0];
+
+  const addRows = (close: () => void) =>
+    groups.map(([group, items]) => (
+      <div key={group} role="group" aria-label={group}>
+        <div className="h" aria-hidden="true">
+          {group}
+        </div>
+        {items.map((item) => (
+          <button
+            key={item.title}
+            type="button"
+            role="menuitem"
+            className="dce-mi2 dce-fx-mi"
+            disabled={!item.run}
+            onClick={() => {
+              close();
+              item.run?.();
+            }}
+          >
+            <DesignIcon name={item.icon} />
+            <span className="x">
+              <b>{item.title}</b>
+              {item.hint ? <span>{item.hint}</span> : null}
+            </span>
+          </button>
+        ))}
+      </div>
+    ));
+  const closeAdd = () => { reveal.current = true; setAdding(false); };
+  if (adding && onEdit) return (
+    <div ref={(page) => { effects.current = page; }} className="dce-fx-page" onKeyDown={(event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      closeAdd();
+    }}>
+      <div className="dce-fx-pagehead">
+        <button type="button" className="dce-btn ghost" autoFocus onClick={closeAdd} aria-label={say('plugins.design.ui.style', 'Style')}>
+          <DesignIcon name="back" />{say('plugins.design.ui.style', 'Style')}
+        </button>
+        <b>{say('plugins.design.ui.addEffect', 'Add effect')}</b>
+      </div>
+      <div className="dce-fx-add" role="menu" aria-label={say('plugins.design.ui.addEffect', 'Add effect')}>{addRows(closeAdd)}</div>
+    </div>
+  );
 
   return (
     <>
@@ -580,10 +638,13 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
         </div>
       </section>
 
-      <section className="dce-sec">
+      <section className="dce-sec" ref={effects}>
         <div className="dce-sh">
           <span>{say('plugins.design.ui.effects', 'Effects')}</span>
-          <DesignMenu
+          {props.phone ? (
+            <button ref={addButton} type="button" className="dce-ib" aria-label={say('plugins.design.ui.addEffect', 'Add effect')} disabled={!onEdit}
+              onClick={() => { reveal.current = true; setAdding(true); }}><DesignIcon name="plus" /></button>
+          ) : <DesignMenu
             label={say('plugins.design.ui.addEffect', 'Add effect')}
             trigger={<DesignIcon name="plus" />}
             triggerClassName="dce-ib"
@@ -591,35 +652,8 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
             align="end"
             disabled={!onEdit}
           >
-            {(close) =>
-              groups.map(([group, items]) => (
-                <div key={group} role="group" aria-label={group}>
-                  <div className="h" aria-hidden="true">
-                    {group}
-                  </div>
-                  {items.map((item) => (
-                    <button
-                      key={item.title}
-                      type="button"
-                      role="menuitem"
-                      className="dce-mi2 dce-fx-mi"
-                      disabled={!item.run}
-                      onClick={() => {
-                        close();
-                        item.run?.();
-                      }}
-                    >
-                      <DesignIcon name={item.icon} />
-                      <span className="x">
-                        <b>{item.title}</b>
-                        {item.hint ? <span>{item.hint}</span> : null}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              ))
-            }
-          </DesignMenu>
+            {addRows}
+          </DesignMenu>}
         </div>
         <div className="dce-fx-list">
           {entries ? (
@@ -909,6 +943,32 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
             onPreview={props.onPreviewGrading}
             resolveAsset={props.resolveAsset}
           />
+          {clip.kind !== 'none' ? (
+            <EffectRow
+              icon="clipShape"
+              title={say('plugins.design.ui.clip', 'Clip')}
+              summary={clip.kind === 'inset' ? say('plugins.design.ui.inset', 'Inset') : clip.kind === 'ellipse' ? say('plugins.design.ui.ellipse', 'Ellipse') : label('custom')}
+              actions={
+                <RemoveButton
+                  name={inSentence(say('plugins.design.ui.clip', 'Clip'))}
+                  onRemove={patch ? () => patch(designClipPatch({ kind: 'none' })) : undefined}
+                />
+              }
+            />
+          ) : null}
+          {fade ? (
+            <EffectRow
+              icon="mask"
+              title={say('plugins.design.ui.mask', 'Mask')}
+              summary={say('plugins.design.ui.gradientFade', 'Gradient fade')}
+              actions={
+                <RemoveButton
+                  name={inSentence(say('plugins.design.ui.mask', 'Mask'))}
+                  onRemove={patch ? () => patch(designMaskFadePatch(null)) : undefined}
+                />
+              }
+            />
+          ) : null}
           {!filter ? (
             <Field
               lead={say('plugins.design.ui.filter', 'Filter')}
@@ -1321,6 +1381,17 @@ export const DESIGN_EFFECTS_CSS = `
 .dce-fx-link{font-size:var(--dce-meta-size);color:var(--dce-text);text-decoration:underline;text-underline-offset:2px}
 .dce-fx-add{min-width:264px;padding:6px}
 .dce-fx-add .h{padding:8px 10px 4px;font-size:var(--dce-meta-size);color:var(--dce-text3)}
+/* Phone: Add effect takes the sheet's place until a press or Back returns to the layer. */
+.dce-ins:has(.dce-fx-page)>:not(.dce-ibody),.dce-ibody:has(.dce-fx-page)>:not(:has(.dce-fx-page)),.dce-ibody :has(>.dce-fx-page)>:not(.dce-fx-page){display:none}
+.dce-fx-pagehead{position:sticky;top:0;z-index:1;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;min-height:44px;background:var(--dce-float)}
+.dce-fx-pagehead .dce-btn{justify-self:start;margin-left:-10px}
+.dce-fx-pagehead b{font-size:17px;line-height:22px;font-weight:var(--dce-semi)}
+.dce-sheet .dce-fx-list,.dce-sheet .dce-fx-list > .dce-f{margin:0}
+.dce-sheet .dce-fx-row{padding:0}
+.dce-fx-page .dce-fx-add{padding:0 0 16px}
+.dce-fx-page .dce-fx-add .h{padding:12px 0 4px;font-weight:var(--dce-semi)}
+.dce-fx-page [role=group]+[role=group]{margin-top:8px;border-top:1px solid var(--dce-divider)}
+.dce-fx-page .dce-fx-mi{width:100%;padding:6px 0;gap:12px}
 .dce-fx-mi{height:auto;min-height:34px;padding:6px 10px;align-items:flex-start}
 .dce-fx-mi svg{margin-top:2px}
 .dce-fx-mi .x{display:flex;flex-direction:column;min-width:0}

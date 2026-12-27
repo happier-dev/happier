@@ -1324,6 +1324,10 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-sheet .sbody{flex:1;min-height:0;display:flex;flex-direction:column;padding:0 16px}
 /* The sheet body already owns the 16 px gutter; the Inspector body inside it adds none */
 .dce-sheet .dce-ibody{padding:0 0 16px}
+/* Under the tabs, the layer this sheet changes */
+.dce-sheet .dce-itabs{order:-1}
+.dce-sheet .dce-ih{flex:none;padding:0 0 10px;border-bottom:1px solid var(--dce-divider)}
+.dce-sheet .dce-ih .g{display:none}
 .dce-sheethead{display:flex;align-items:center;gap:8px;height:40px;flex:none}
 .dce-sheethead :is(b,h2){flex:1;font-size:17px;line-height:22px;font-weight:var(--dce-semi)}
 .dce-sheethead h2{margin:0;min-width:0;overflow-wrap:anywhere}

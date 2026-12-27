@@ -110,7 +110,7 @@ function launchCard(): DesignWorkV1 {
 function mount(
   work: DesignWorkV1,
   layerId: string,
-  extra: { resolveAsset?: (id: string) => string | null } = {},
+  extra: { resolveAsset?: (id: string) => string | null; phone?: boolean } = {},
 ) {
   const container = document.createElement('div');
   document.body.append(container);
@@ -269,6 +269,45 @@ describe('Inspector v2 Effects', () => {
       'mask-image': fade,
       '-webkit-mask-image': fade,
     });
+  });
+
+  it('lists a gradient fade and a clip as effects, each with its own Remove', () => {
+    const work = launchCard();
+    const { container, onEdit, render } = mount(work, 'glass');
+    const added = ['Gradient fade', 'Clip'].reduce((current, item, index) => {
+      click(byLabel(container, 'Add effect'));
+      click([...document.querySelectorAll('[role="menuitem"]')].find((row) => row.querySelector('b')?.textContent === item));
+      const next = editDesignWorkLayers(current, 'slide', onEdit.mock.calls.at(-1)![1], index + 2).work;
+      render(next);
+      return next;
+    }, work);
+    const rows = () => [...container.querySelectorAll('.dce-fx-row')].map((row) =>
+      [row.querySelector('.t')?.textContent, row.querySelector('em')?.textContent]);
+    expect(rows()).toEqual(expect.arrayContaining([['Mask', 'Gradient fade'], ['Clip', 'Inset']]));
+    click(byLabel(container, 'Remove mask'));
+    const unmasked = editDesignWorkLayers(added, 'slide', onEdit.mock.calls.at(-1)![1], 4).work;
+    render(unmasked);
+    expect(rows().map(([title]) => title)).not.toContain('Mask');
+    click(byLabel(container, 'Remove clip'));
+    render(editDesignWorkLayers(unmasked, 'slide', onEdit.mock.calls.at(-1)![1], 5).work);
+    expect(rows().map(([title]) => title)).not.toContain('Clip');
+    expect(inlineDesignCascade(added.frames.slide!).get('glass')).toHaveProperty('mask-image');
+  });
+
+  it('on a phone Add effect is a page in the sheet that leads back to Style', () => {
+    const { container, onEdit } = mount(launchCard(), 'glass', { phone: true });
+    click(byLabel(container, 'Add effect'));
+    const page = () => container.querySelector('.dce-fx-page');
+    expect(page()?.textContent).toContain('Drop shadow');
+    expect(container.querySelector('.dce-lmenu')).toBeNull();
+    click(byLabel(page()!, 'Style'));
+    expect(page()).toBeNull();
+    expect(document.activeElement).toBe(byLabel(container, 'Add effect'));
+    expect(onEdit).not.toHaveBeenCalled();
+    click(byLabel(container, 'Add effect'));
+    click([...page()!.querySelectorAll('button')].find((row) => row.textContent?.includes('Inner shadow')));
+    expect(page()).toBeNull();
+    expect(stylesOf(onEdit.mock.calls.at(-1))['box-shadow']).toContain('inset 0 1px 2px');
   });
 
   it('text effects appear for a text layer only: gradient text, glyph outline and text shadow', () => {

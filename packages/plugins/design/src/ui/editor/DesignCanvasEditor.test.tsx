@@ -839,7 +839,7 @@ describe('DesignCanvasEditor', () => {
     expect(await drawn('full')).toContain('Kept unchanged');
   });
 
-  it('Phone: Escape closes a menu, then its sheet, and focus goes back to the button that opened the sheet', async () => {
+  it('Phone: Escape leaves the Add effect page, then closes the sheet, and focus goes back to the button that opened the sheet', async () => {
     const work = createPricingWork();
     const editor = await mount({ work, chrome: 'touch', initialSelection: {
       frameId: 'pricing-page', layerId: layerIdByName(work, 'pricing-page', 'Start a Team'),
@@ -852,11 +852,14 @@ describe('DesignCanvasEditor', () => {
       await act(async () => { opener.focus(); opener.click(); });
       const sheet = () => editor.container.querySelector<HTMLElement>('.dce-sheet[aria-label="Inspector"]');
       expect(sheet()!.contains(document.activeElement)).toBe(true);
-      const menu = sheet()!.querySelector<HTMLButtonElement>('[aria-label="Add effect"]')!;
-      await act(async () => { menu.focus(); menu.click(); });
-      expect(menu.getAttribute('aria-expanded')).toBe('true');
+      // The sheet says which layer it changes.
+      expect(sheet()!.querySelector('.dce-ih:not([hidden])')?.textContent).toContain('Start a Team');
+      const add = sheet()!.querySelector<HTMLButtonElement>('[aria-label="Add effect"]')!;
+      await act(async () => { add.focus(); add.click(); });
+      expect(sheet()!.querySelector('.dce-fx-page')?.contains(document.activeElement)).toBe(true);
       await escape();
-      expect(menu.getAttribute('aria-expanded')).toBe('false');
+      expect(sheet()!.querySelector('.dce-fx-page')).toBeNull();
+      expect(document.activeElement).toBe(sheet()!.querySelector('[aria-label="Add effect"]'));
       expect(sheet()).not.toBeNull();
       await escape();
       expect(sheet()).toBeNull();
