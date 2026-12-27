@@ -2,6 +2,9 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { SessionAccessErrorCodeV1 } from '../access/sessionAccessOperationsV1.js';
 
+export const SESSION_INPUT_STEER_ACCESS_REQUIRED_MESSAGE =
+  'You can’t send messages here. Ask the session owner for Can steer.';
+
 // A refinement of attachment_unavailable in the existing runtime issue cause.
 export const MODEL_IMAGE_INPUT_UNSUPPORTED_CODE = 'model_image_input_unsupported';
 

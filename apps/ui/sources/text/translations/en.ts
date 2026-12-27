@@ -1,5 +1,6 @@
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
+import { SESSION_INPUT_STEER_ACCESS_REQUIRED_MESSAGE } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { AGENT_STOPPED_WITH_ERROR_MESSAGE } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { REGISTRY_KIND_WORDS_EN } from '@happier-dev/protocol/registries/registryKindCopy';
 import { enCrews } from './feature_crewsTranslations';
@@ -11770,7 +11771,7 @@ const enSession = {
       invalid: 'The message could not be accepted as written.',
       archived: 'This session is archived and no longer accepts input.',
       unauthorized: 'You don’t have permission to send to this session.',
-      steerAccessRequired: 'You can’t send messages here. Ask the session owner for Can steer.',
+      steerAccessRequired: SESSION_INPUT_STEER_ACCESS_REQUIRED_MESSAGE,
       modelNotGranted: 'The selected model is not allowed.',
       modelImageInputUnsupported: 'This model doesn’t accept images.',
       permissionModeNotGranted: 'Message not sent. This session runs in a permission mode you can’t use here. Choose another mode if one is offered, or ask the session owner.',

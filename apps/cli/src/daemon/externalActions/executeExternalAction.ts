@@ -24,6 +24,7 @@ import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol
 import { ExecutionRunLaunchOriginSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { isHomeAdmittedPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { refuseSharedSessionRunStartV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { isOwnHomeMcpSessionSendV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import { REVIEW_START_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, isComputerVoiceShareActionId, isExecutionRunStartActionIdV1, isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncConflictResolveActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isProjectWorkerCopyInspectActionIdV1, isProjectWorkerCopyRetireActionIdV1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
@@ -1142,6 +1143,14 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     });
   }
   trace('target_resolution.end');
+  const sendInput = readRecord(decodedInput);
+  const sharedInputTarget = !target && sharedSession && reconciliation.target?.kind === 'session'
+    && root && root.accountId === input.currentAccountId && isOwnHomeMcpSessionSendV1(root)
+    && (root.accountEncryptionMode === 'plain' || ownAccountAdmission?.assistant === true)
+    && typeof sendInput.message === 'string' && sendInput.recipient === undefined
+    && (sendInput.reply === undefined || sendInput.reply === 'none')
+    ? reconciliation.target : undefined;
+  if (sharedInputTarget) target = sharedInputTarget;
   if (!target) {
     return prepare({
       v: 1,

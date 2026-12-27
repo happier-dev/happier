@@ -742,13 +742,14 @@ export function createDaemonExternalActionTargetResolver(input: Readonly<{
       return target;
     }
     if (!transport.ok || transport.sessionId !== target.sessionId || transport.rawSession.id !== target.sessionId) return null;
+    const isSharedSession = onSharedSession && readSessionAccessProjectionRoleV1(transport.rawSession) === 'recipient';
     const localityRecord = readSessionOwnerLocality({
       metadata: tryDecryptSessionOwnerMetadataView({ credentials: input.credentials,
         accountEncryptionMode: transport.accountEncryptionCurrentness.mode, rawSession: transport.rawSession }),
       rawSession: transport.rawSession,
     });
     if (!localityRecord?.machineId) {
-      if (readSessionAccessProjectionRoleV1(transport.rawSession) === 'recipient') onSharedSession?.();
+      if (isSharedSession) onSharedSession();
       return null;
     }
 
@@ -763,7 +764,10 @@ export function createDaemonExternalActionTargetResolver(input: Readonly<{
         : {}),
       credentials: { token: input.credentials.token },
     });
-    if (!locality) return null;
+    if (!locality) {
+      if (isSharedSession && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) onSharedSession();
+      return null;
+    }
     onAdmittedSessionMachine?.(localityRecord.machineId);
     return target;
   };

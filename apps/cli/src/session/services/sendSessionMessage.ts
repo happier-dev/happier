@@ -132,7 +132,7 @@ import {
 } from '@happier-dev/session-core/transcript';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { resolveSessionTransportContext, type ResolvedSessionTransportTarget, type ResolveSessionTransportContextResult } from './resolveSessionTransportContext';
-import { rejectMissingOrArchivedSessionInputV1, requiresMachineAdmissionForSessionInput, readAgentRequestToSharedSession, resolveSessionInputTargetMachineId, supportsAccountPendingForCliSessionInput } from './sessionInputAdmissionIdentity';
+import { isOwnHomeMcpSessionSendV1, rejectMissingOrArchivedSessionInputV1, requiresMachineAdmissionForSessionInput, readAgentRequestToSharedSession, resolveSessionInputTargetMachineId, supportsAccountPendingForCliSessionInput } from './sessionInputAdmissionIdentity';
 import { MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
 import { readSessionOwnerMetadata } from '@/daemon/workflows/heldWorkflowStepSession';
 import { resolveSessionRuntimePermission } from '@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
@@ -1936,12 +1936,14 @@ export async function sendSessionMessage(
     protectedAdmission = { ...admission, request: { ...admission.request,
       ...(agentRequest.replyIntent ? { replyIntent: agentRequest.replyIntent } : {}) } };
   }
+  const waitsAtHome = params.waitsAtHome || (sessionRole === 'recipient' && recipient === undefined
+    && isOwnHomeMcpSessionSendV1(params.callerInputAuthorization?.binding));
   const usesAccountPending = protectedAdmission?.request.v === 1 && protectedAdmission.request.caller?.kind === 'host'
-    && (params.waitsAtHome || !params.targetMachineId
+    && (waitsAtHome || !params.targetMachineId
       && (agentRequest !== null || params.executionAuthority !== 'account_automation' && !params.callerInputAuthorization))
     && supportsAccountPendingForCliSessionInput({
       request: protectedAdmission.request, wait: params.wait, recipient,
-      ...(params.waitsAtHome ? {}
+      ...(waitsAtHome ? {}
         : { cliSession: { role: sessionRole, pairedTerminal: sessionRole === 'owner' && isMachineCliSignIn(params.credentials) } }),
       structuredInput: params.messageMeta?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1],
     });

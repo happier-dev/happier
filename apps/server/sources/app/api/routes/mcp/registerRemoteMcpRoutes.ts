@@ -17,7 +17,7 @@ import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
 } from "@happier-dev/protocol/storage/artifactStoredContent";
-import { ACTION_INVOKE_ACTION_ID_V1, isCustomerReferralActionId, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { ACTION_INVOKE_ACTION_ID_V1, isCustomerReferralActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
 import { bindCallerInput } from "@happier-dev/protocol/actions/executor/callerInput";
 import { ACTION_EXECUTE_TOOL_NAME, actionExecuteToolInputSchema } from "@happier-dev/protocol/actions/actionInvokeInput";
 import {
@@ -37,6 +37,7 @@ import {
     type ExternalActionRequestEnvelope,
     type ExternalActionTargetV1,
 } from "@happier-dev/protocol/actions/externalActionApi";
+import { SESSION_INPUT_STEER_ACCESS_REQUIRED_MESSAGE } from "@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1";
 import { projectNativeJsonValueForTransport } from "@happier-dev/protocol/json/strictJsonValue";
 import { parseQualifiedPluginActionId } from "@happier-dev/protocol/plugins/actions/qualifiedActionId";
 import { resolveExternalActionTargetFromInputV1 } from "@happier-dev/protocol/actions/externalActionTargetSelectors";
@@ -648,6 +649,11 @@ async function executeRemoteMcpToolCall(params: Readonly<{
                 && "kind" in outcome && outcome.kind === "approval_request_created") {
                 const approval = ActionApprovalRequestCreatedResultSchema.safeParse(outcome);
                 if (approval.success) return formatMcpOpenApproval(approval.data.artifactId);
+            }
+            if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && outcome && typeof outcome === 'object'
+                && 'status' in outcome && outcome.status === 'rejected'
+                && 'code' in outcome && outcome.code === 'session_access_forbidden') {
+                return formatMcpToolError(outcome.code, { ...outcome, message: SESSION_INPUT_STEER_ACCESS_REQUIRED_MESSAGE });
             }
             return formatMcpToolSuccess(outcome);
         }

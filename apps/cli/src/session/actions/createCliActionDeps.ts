@@ -23,7 +23,7 @@ import { createCliWorkspaceSyncActionDeps } from './cliActionDeps/workspaceSync'
 import { createDeploymentArtifactHeaderReader } from '@/deployments/readArtifactHeadersForHost';
 import { prepareDeploymentTargetEnablementRetention } from '@/deployments/targetEnablementRetention';
 import { buildUnavailableSessionInputTargetFailureV1, SessionInputCausalPermissionAuthorityV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { resolveSessionInputTargetMachineId } from '@/session/services/sessionInputAdmissionIdentity';
+import { isOwnHomeMcpSessionSendV1, resolveSessionInputTargetMachineId } from '@/session/services/sessionInputAdmissionIdentity';
 import { createCliOccurrenceAction } from './cliActionDeps/occurrences';
 import { createPrepareDeployment } from '@/workspaces/prepareDeployment';
 import { resolveAdmittedRepositoryWorkspace } from '@/workspaces/admittedRepositoryWorkspace';
@@ -1790,6 +1790,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
           const transport = await resolveTransportForSession(target.sessionId, context.signal,
             { actionId: request.actionId, context }, context.expectedSessionAddress);
           if (!transport.ok) return executionRunActionFailure(transport.code);
+          // Home places this guest input through Account Pending.
+          if (isOwnHomeMcpSessionSendV1(context.externalActionExecutionAuthorization?.binding)
+            && readSessionAccessProjectionRoleV1(transport.rawSession) === 'recipient') return null;
           return resolveSessionInputTargetMachineId({ rawSession: transport.rawSession,
             decryptedMetadata: readTransportSessionOwnerMetadata(transport) });
         },

@@ -8,7 +8,7 @@ import { MACHINE_MANAGE_REQUIRED, MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SY
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult, type ExternalActionActionIdV1, type ExternalActionCredentialScopeDiagnosticV1, type ExternalActionDaemonDispatchRequest, type ParsedExternalActionDaemonDispatchResult, type ExternalActionDaemonPlacementV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope, type ExternalActionServerPrincipalV1, prepareExternalActionResponseEnvelopeV1, isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { evaluateApiTokenGrantV1, isApiTokenPlacementWithinTargetsV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { ACTION_SPEC_GET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isSessionUsageLimitDaemonControlActionIdV1, SESSION_GOAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_SPEC_GET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, isSessionUsageLimitDaemonControlActionIdV1, SESSION_GOAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { findActionSpec, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { supportsMachineOperationProtocolCapabilityV1, supportsMachineSessionInputAdmissionProtocolVersion } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
@@ -30,7 +30,7 @@ import { projectSessionStopOutcomeV1, type SessionStopResult } from '@happier-de
 import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
 import type { Server } from "socket.io";
 
-import { classifyMachineAvailabilityState, MACHINE_OPERATION_CAPABILITY_UNCONFIRMED_DIAGNOSTIC } from "@/app/machines/machineStateGuards";
+import { classifyMachineAvailabilityState, findOwnOnlineExternalActionMachineId, MACHINE_OPERATION_CAPABILITY_UNCONFIRMED_DIAGNOSTIC } from "@/app/machines/machineStateGuards";
 import { auth, ApiTokenOperationError, type ExternalActionGrantEvaluationContext, type ExternalActionExecutionAuthorizationMintInput } from "@/app/auth/auth";
 import { admitManagedAcquire, ExternalActionAdmissionUnexpectedError } from '@/app/machines/managed/managedAcquire';
 import { cancelManagedCreation } from '@/app/machines/managed/managedRead';
@@ -41,6 +41,7 @@ import { verifyCurrentExternalActionPrincipal, hasCurrentExternalActionSessionSo
     resolveExternalActionExecutionMachineAdmissionInTx, readAdmittedFiniteOperationPrincipal,
     projectExternalActionMachineAdmissionRefusalCause,
     projectExternalActionMintInput, type WorkflowExternalActionAdmission } from '@/app/auth/externalActionExecutionAuthorization';
+import { resolveEffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import { readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { isOriginalSessionInputAccountActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import {
@@ -822,13 +823,29 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             machineId = request.linkedSessionMachineId;
         } else {
             sessionId = target.sessionId;
-            const resolved = await runDispatchPhase('session_machine_resolution', undefined, () => (
-                resolveTargetSessionMachine({
-                    accountId: request.principal.accountId,
+            const resolved = await runDispatchPhase('session_machine_resolution', undefined, async () => {
+                const principal = request.principal;
+                const committedMachine = await resolveTargetSessionMachine({
+                    accountId: principal.accountId,
                     sessionId: target.sessionId,
                     ...(admittedSessionControl ? { admittedWork: true as const } : {}),
-                })
-            ), request.envelope.requestId);
+                });
+                if (committedMachine || !request.homeMcp || request.actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1
+                    || !('grant' in principal) || !principal.grant.oauth) return committedMachine;
+
+                // Shared input waits at Home. The guest's own installation prepares it;
+                // Home's Pending admission still decides whether the guest may write.
+                const access = await resolveEffectiveSessionAccess(db, {
+                    accountId: principal.accountId,
+                    sessionId: target.sessionId,
+                    authentication: { apiTokenGrant: principal.grant },
+                });
+                if (!access || access.level === 'owner') return null;
+                return findOwnOnlineExternalActionMachineId({
+                    accountId: principal.accountId,
+                    ...(principal.grant.targets?.machines ? { withinMachineIds: principal.grant.targets.machines } : {}),
+                });
+            }, request.envelope.requestId);
             if (resolved.kind === 'failed') {
                 return createPlacementError({ code: projectDispatchPhaseFailureCode(resolved), refusalBranch: 'phase_exception',
                     requestId: request.envelope.requestId, phaseFailure: resolved });
