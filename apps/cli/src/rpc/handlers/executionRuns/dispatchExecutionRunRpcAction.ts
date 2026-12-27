@@ -551,6 +551,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
     if (sessionId !== null && hasProtectedObservationScope(params.context)) {
       return readSessionObservationAccountId(sessionId, caller) ?? null;
     }
+    return undefined;
   }
 
   function readObservedRun(

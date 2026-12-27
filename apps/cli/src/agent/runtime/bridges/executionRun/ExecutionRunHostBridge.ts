@@ -1165,7 +1165,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   ): Promise<void> {
     const isCurrent = () => isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers });
     if (!isCurrent() || this.runs.get(runId)?.status !== 'running') return;
-    let publicationFailure: ExecutionRunState['error'];
+    let publicationFailure: ReturnType<typeof projectExecutionRunError> | undefined;
     try { await controller.pendingHostBarrier; }
     catch (error) { publicationFailure = projectExecutionRunError(error, { runId }); }
     const run = this.runs.get(runId);
@@ -3216,9 +3216,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   readUsageLimitRecoveryTarget(runId: string, requesterAccountId: string): ExecutionRunGetResponse['usageLimitRecoveryTarget'] {
     const run = this.runs.get(runId);
-    if (run?.status !== 'running' || !isInstalledAccountExecutionRun({ run, installedAccountId: requesterAccountId })) return;
+    if (run?.status !== 'running' || !isInstalledAccountExecutionRun({ run, installedAccountId: requesterAccountId })) return undefined;
     const controller = this.controllers.get(runId);
-    if (controller?.kind === 'backend') return controller.recoveryWait?.target;
+    return controller?.kind === 'backend' ? controller.recoveryWait?.target : undefined;
   }
 
   projectDetachedRunOffers(run: ExecutionRunState, attention: ExecutionRunPublicState['attention']): Pick<ExecutionRunGetResponse, 'permissionOffers' | 'questionOffers'> {
