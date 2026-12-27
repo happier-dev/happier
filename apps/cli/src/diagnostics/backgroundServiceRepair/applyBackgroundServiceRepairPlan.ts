@@ -87,7 +87,7 @@ export async function applyBackgroundServiceRepairPlan(
         systemUser: runtime.systemUser || undefined,
         channel: action.releaseChannel,
         targetMode: 'default-following',
-        strategy: 'replace-ring',
+        strategy: 'add',
         irohRelayConfig: action.irohRelayConfig,
         homeCarrierEligibility: action.homeCarrierEligibility,
         extraCaCertificatesPath: action.extraCaCertificatesPath,

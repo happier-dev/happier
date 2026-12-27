@@ -90,27 +90,12 @@ function buildChannelSwitchUninstallArgs(
   return args;
 }
 
-/**
- * Walks the findings in canonical order, printing each finding's explanation
- * and asking a single yes/no per actionable finding.
- *
- * Returns `true` if the caller should apply the underlying repair plan
- * (i.e. the user accepted at least one automatic-startup finding).
- *
- * First-cut scope:
- *  - foreign_home:       informational only (printed, no prompt)
- *  - automatic_startup_*: prompt per finding; any accepted → apply plan once
- *  - running_daemon_*:   print copy + one-line next-step guidance (no auto-apply yet)
- *  - local_relay_*:      print copy + one-line next-step guidance (no auto-apply yet)
- *
- * Per-finding dispatch for running-daemon and local-relay actions will arrive
- * in a follow-up; today's behavior mirrors the existing plan-apply path.
- */
+/** Walk independent findings, then return consent for the automatic-startup plan. */
 export async function runGuidedRepair(params: Readonly<{
   findings: readonly RepairFinding[];
   currentCli: Readonly<{ releaseChannel: string; version: string; invoker: string }>;
+  confirmAutomaticStartupPlan?: () => Promise<boolean>;
 }>): Promise<boolean> {
-  let acceptedAutomaticStartup = false;
   let recommendationsHeaderPrinted = false;
   let anyFindingRendered = false;
   // Print the "Recommendations" header once, just before we start walking
@@ -200,6 +185,9 @@ export async function runGuidedRepair(params: Readonly<{
       continue;
     }
 
+    const describesPlan = finding.kind.startsWith('automatic_startup_');
+    if (describesPlan && !params.confirmAutomaticStartupPlan) continue;
+
     const copy = copyForFinding(finding, params.currentCli);
     if (!copy) continue;
 
@@ -207,16 +195,13 @@ export async function runGuidedRepair(params: Readonly<{
     separateFromPreviousFinding();
     for (const line of formatFindingHeader(finding)) console.log(line);
     for (const line of indentFindingBodyLines(copy.body)) console.log(line);
+    if (describesPlan) continue;
 
     // The Y/n prompt is indented to the same column as the body lines, so
     // the prompt visually belongs to the finding above it.
     const answer = await promptConfirmYesNo(`${FINDING_BODY_INDENT}${bold(copy.question)}`, { default: copy.default });
     if (!answer) continue;
 
-    if (finding.kind.startsWith('automatic_startup_')) {
-      acceptedAutomaticStartup = true;
-      continue;
-    }
     // Non-automatic-startup findings: dispatch by spawning the current CLI
     // with the right subcommand. The sub-CLI's output streams to stdout via
     // `stdio: 'inherit'`; our `✓/✗` result prints immediately after with no
@@ -237,7 +222,7 @@ export async function runGuidedRepair(params: Readonly<{
     }
   }
 
-  return acceptedAutomaticStartup;
+  return params.confirmAutomaticStartupPlan?.() ?? false;
 }
 
 function guidanceLinesFor(finding: RepairFinding, invoker: string): readonly string[] | null {

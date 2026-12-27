@@ -56,6 +56,7 @@ export async function resolveDoctorRepairReport(params: Readonly<{
 }>): Promise<Readonly<{
   report: DoctorRepairReport;
   plan: BackgroundServiceRepairPlan;
+  planMatchesTarget: boolean;
   snapshot: DoctorSnapshot | null;
   runtime: ReturnType<typeof resolveDaemonServiceCliRuntimeFromEnv>;
   serviceInventory: readonly DaemonServiceInventoryEntry[];
@@ -65,7 +66,7 @@ export async function resolveDoctorRepairReport(params: Readonly<{
     systemUser: params.systemUser,
   });
 
-  const { runtime, plan } = await resolveBackgroundServiceRepairPlanForCurrentRuntime({
+  const { runtime, plan: activePlan } = await resolveBackgroundServiceRepairPlanForCurrentRuntime({
     preferredMode: params.preferredMode,
     includeAllModes: runtimePreview.platform === 'linux',
     systemUser: params.systemUser,
@@ -85,6 +86,8 @@ export async function resolveDoctorRepairReport(params: Readonly<{
   }).catch(() => []);
 
   const targetServerId = params.targetServerId?.trim() || null;
+  const planMatchesTarget = targetServerId === null || targetServerId === runtime.instanceId;
+  const plan = planMatchesTarget ? activePlan : { ...activePlan, actions: [] };
 
   const currentCli = buildCurrentCliInfo(runtime, runtimeSnapshot, inventory?.daemonStatus);
   const automaticStartup = buildAutomaticStartupEntries({
@@ -145,7 +148,7 @@ export async function resolveDoctorRepairReport(params: Readonly<{
       })
     : null;
 
-  return { report, plan, snapshot, runtime, serviceInventory };
+  return { report, plan, planMatchesTarget, snapshot, runtime, serviceInventory };
 }
 
 // ─────────────────────────────────────────────────────────────

@@ -22,6 +22,7 @@ import {
   type PlannedCommand, type ServiceDefinitionRemoval, resolveServiceBackend, type PlannedCopy,
 } from '@happier-dev/cli-common/service';
 import { isServerIdFilesystemSafe } from '@/server/serverId';
+import type { DaemonServiceInstallStrategy } from './daemonInstallConflict';
 import { resolveDaemonWindowsServiceLauncherInstallSpec } from './windowsServiceLauncher';
 
 export type DaemonServicePlatform = 'darwin' | 'linux' | 'win32';
@@ -314,6 +315,7 @@ export function planDaemonServiceInstall(params: Readonly<{
   systemUser?: string;
   channel?: PublicReleaseRingId;
   targetMode?: DaemonServiceTargetMode;
+  strategy?: DaemonServiceInstallStrategy;
   darwinInstallMode?: 'rebootstrap' | 'kickstart';
   autostart?: DaemonServiceAutostartMode;
   /** A proven trigger-only rewrite need not restart the Linux daemon. */
@@ -348,6 +350,7 @@ export function planDaemonServiceInstall(params: Readonly<{
   const instanceId = sanitizeServiceInstanceId(rawInstanceId);
   const channel: PublicReleaseRingId = params.channel ?? 'stable';
   const targetMode: DaemonServiceTargetMode = params.targetMode ?? 'pinned';
+  const cleanupRawLegacy = params.strategy !== 'add' && shouldApplyRawLegacyDefaultFollowingCleanup({ channel, targetMode });
   const autostart = params.autostart ?? 'at-login';
   const bundleId = parseDaemonServiceBundleId(params.bundleId);
   const activeServerId = resolvePinnedActiveServerId({
@@ -447,7 +450,7 @@ export function planDaemonServiceInstall(params: Readonly<{
         commands.push({ cmd: 'launchctl', args: ['kickstart', '-k', `gui/${uid}/${label}`] });
       } else {
       // Back-compat: if the legacy (non-instance) service is enabled, disable it so it won't auto-load on login.
-        if (shouldApplyRawLegacyDefaultFollowingCleanup({ channel, targetMode })) {
+        if (cleanupRawLegacy) {
           commands.push({ cmd: 'launchctl', args: ['bootout', `gui/${uid}/${LEGACY_DAEMON_SERVICE_LAUNCHD_LABEL}`] });
           commands.push({ cmd: 'launchctl', args: ['disable', `gui/${uid}/${LEGACY_DAEMON_SERVICE_LAUNCHD_LABEL}`] });
         }
@@ -506,7 +509,7 @@ export function planDaemonServiceInstall(params: Readonly<{
     });
 
     const commands: DaemonServicePlannedCommand[] = [];
-    if (shouldApplyRawLegacyDefaultFollowingCleanup({ channel, targetMode })) {
+    if (cleanupRawLegacy) {
       const legacyUnitLabel = DAEMON_SERVICE_SYSTEMD_UNIT_PREFIX;
       commands.push({ cmd: 'schtasks', args: ['/End', '/TN', `Happier\\${legacyUnitLabel}`], ignoreFailure: true });
       commands.push({ cmd: 'schtasks', args: ['/Delete', '/F', '/TN', `Happier\\${legacyUnitLabel}`], ignoreFailure: true });
@@ -568,7 +571,7 @@ export function planDaemonServiceInstall(params: Readonly<{
   });
 
   const commands: DaemonServicePlannedCommand[] = [{ cmd: 'systemctl', args: [...prefix, 'daemon-reload'] }];
-  if (shouldApplyRawLegacyDefaultFollowingCleanup({ channel, targetMode })) {
+  if (cleanupRawLegacy) {
     commands.push({
       cmd: 'systemctl',
       args: [...prefix, 'disable', '--now', LEGACY_DAEMON_SERVICE_SYSTEMD_UNIT_NAME],

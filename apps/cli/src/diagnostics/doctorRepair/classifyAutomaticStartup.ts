@@ -169,16 +169,22 @@ export function classifyAutomaticStartup(params: Readonly<{
     if (!entry) return false;
     return entry.ringId === params.currentCliRingId && !entry.isLegacyChannelScoped;
   });
-  if (sameLaneRemoves.length >= 2) {
-    const entries = sameLaneRemoves
-      .map((a) => matchRemoveEntry(a.service.installedPath))
-      .filter((e): e is AutomaticStartupEntry => e !== null);
+  const removedPaths = new Set(removeActions.map((action) => action.service.installedPath));
+  const keeper = params.entries.find((entry) =>
+    entry.targetMode === 'default-following'
+    && entry.ringId === params.currentCliRingId
+    && !entry.isForeignHome
+    && !removedPaths.has(entry.path));
+  if (keeper && sameLaneRemoves.length > 0) {
     const dupDefault: AutomaticStartupDuplicateDefaultFollowing = {
       kind: 'automatic_startup_duplicate_default_following',
       severity: 'warning',
       autoApplyWithoutPrompt: true,
-      keeper: entries[0],
-      duplicates: entries.slice(1),
+      keeper,
+      duplicates: sameLaneRemoves.flatMap((action) => {
+        const entry = matchRemoveEntry(action.service.installedPath);
+        return entry ? [entry] : [];
+      }),
     };
     findings.push(dupDefault);
   }

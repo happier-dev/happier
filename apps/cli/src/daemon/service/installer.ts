@@ -299,6 +299,7 @@ export async function previewDaemonServiceInstall(options: Readonly<{
     systemUser: options.systemUser,
     channel,
     targetMode,
+    strategy,
     darwinInstallMode,
     enablement: options.enablement,
     preserveRunningWhenDisabled: options.preserveRunningWhenDisabled,
@@ -482,7 +483,7 @@ export async function installDaemonService(options: Readonly<{
   });
 }
 
-function resolveDaemonServiceInstallerStrategyFromEnv(processEnv: NodeJS.ProcessEnv): DaemonServiceInstallStrategy {
+export function resolveDaemonServiceInstallerStrategyFromEnv(processEnv: NodeJS.ProcessEnv): DaemonServiceInstallStrategy {
   const raw = String(processEnv.HAPPIER_INSTALLER_DAEMON_SERVICE_STRATEGY ?? '').trim().toLowerCase();
   if (raw === 'add') return 'add';
   if (raw === 'replace-ring') return 'replace-ring';
