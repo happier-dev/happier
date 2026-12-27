@@ -24,9 +24,11 @@ export function useWorkflowRunAgentReadiness(params: Readonly<{
     const selections = React.useMemo(() => {
         const candidates: readonly WorkflowResolvedStepSelectionV1[] = params.materializedLeaves !== undefined
             ? params.materializedLeaves.filter(leaf => leaf.kind === 'step').map(leaf => leaf.selection)
-            : walkWorkflowBlocks(params.definition?.blocks ?? []).flatMap(block => block.kind === 'step'
-                ? [resolveWorkflowStepSelectionV1({ defaults: params.definition!.defaults,
-                    step: block.execution, purpose: 'authoring' }).selection] : []);
+            : walkWorkflowBlocks([...(params.definition?.blocks ?? []), ...(params.definition?.alwaysAtEnd ?? [])],
+                undefined, { excludeFailureOnly: true })
+                .flatMap(block => block.kind === 'step'
+                    ? [resolveWorkflowStepSelectionV1({ defaults: params.definition!.defaults,
+                        step: block.execution, purpose: 'authoring' }).selection] : []);
         return candidates.filter(selection => selection.agentTarget
             && (selection.conversation === undefined || selection.conversation.kind === 'fresh'
                 || selection.conversation.kind === 'shared_run'));

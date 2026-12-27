@@ -4,6 +4,7 @@ import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflow
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { SessionModelSelectionV2Schema, sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
 import type { MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities/machineAgentInventory';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { withWorkflowAuthoringEngineFields } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
 
 vi.mock('socket.io-client', async importOriginal => (
@@ -99,5 +100,29 @@ describe('Workflow model source readiness', () => {
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } });
         const hook = await renderHook(() => useWorkflowRunAgentReadiness({ enabled: true, machineId: machine.id, definition }));
         expect(hook.getCurrent()).toBeTruthy();
+
+        const [step] = definition.blocks;
+        const wait = { kind: 'wait' as const, id: 'approval', document: { text: 'Ready?', references: [], attachments: [] } };
+        const withCleanup = createWorkflowDefinitionFixture({ ...definition, blocks: [wait], alwaysAtEnd: [step!] });
+        const materialized = await materializeWorkflowAcceptedSnapshotV1({
+            definition: withCleanup, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+            context: { source: { kind: 'inline' }, inputs: {}, machineId: machine.id, executionTarget: { kind: 'session' },
+                workspaceTarget: { project: { machineId: machine.id, directory: '/repo', checkoutRootPath: '/repo' } },
+                authorization: { principal: { kind: 'host' } } },
+        });
+        if (!materialized.ok) throw new Error(JSON.stringify(materialized.error));
+        const repeat = await renderHook(() => useWorkflowRunAgentReadiness({ enabled: true, machineId: machine.id,
+            materializedLeaves: materialized.snapshot.materializedLeaves }));
+        expect(repeat.getCurrent()).toBeTruthy();
+        const start = await renderHook((workflow: typeof definition) =>
+            useWorkflowRunAgentReadiness({ enabled: true, machineId: machine.id, definition: workflow }), { initialProps: withCleanup });
+        expect(start.getCurrent()).toBe(repeat.getCurrent());
+
+        await start.rerender(createWorkflowDefinitionFixture({ ...definition, blocks: [wait], onRunFailure: [step!] }));
+        expect(start.getCurrent()).toBeNull();
+
+        await start.rerender(createWorkflowDefinitionFixture({ ...definition,
+            blocks: [{ ...wait, onFailure: { then: 'stop', steps: [step!] } }] }));
+        expect(start.getCurrent()).toBeNull();
     });
 });

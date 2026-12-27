@@ -783,21 +783,25 @@ export function workflowChildLists(value: unknown, includeEvaluator = false): { 
   return lists;
 }
 
+type WorkflowWalkOptions = Readonly<{ excludeFailureOnly?: boolean }>;
+
 /** Authored depth-first order, including evaluators; stored projections need no full block admission. */
-export function walkWorkflowBlocks(blocks: readonly WorkflowBlock[], order?: 'execution'): readonly WorkflowBlock[];
-export function walkWorkflowBlocks(blocks: readonly unknown[], order?: 'execution'): readonly unknown[];
-export function walkWorkflowBlocks(blocks: readonly unknown[], order?: 'execution'): readonly unknown[] {
+export function walkWorkflowBlocks(blocks: readonly WorkflowBlock[], order?: 'execution', options?: WorkflowWalkOptions): readonly WorkflowBlock[];
+export function walkWorkflowBlocks(blocks: readonly unknown[], order?: 'execution', options?: WorkflowWalkOptions): readonly unknown[];
+export function walkWorkflowBlocks(blocks: readonly unknown[], order?: 'execution', options?: WorkflowWalkOptions): readonly unknown[] {
   const collected: unknown[] = [];
   const pending = [...blocks].reverse();
   while (pending.length > 0) {
     const block = pending.pop();
+    if (options?.excludeFailureOnly && isBlockRecord(block) && block.runWhen === 'failure') continue;
     collected.push(block);
     const repetition = isBlockRecord(block) && block.kind === 'loop' && isBlockRecord(block.repetition)
       && block.repetition.kind === 'evaluate' ? block.repetition : undefined;
     if (repetition && order === 'execution') pending.push(repetition.evaluator);
     const lists = workflowChildLists(block, false);
     for (let listIndex = lists.length - 1; listIndex >= 0; listIndex -= 1) {
-      const list = lists[listIndex]!.blocks;
+      const { blocks: list, path } = lists[listIndex]!;
+      if (options?.excludeFailureOnly && path[0] === 'onFailure') continue;
       for (let index = list.length - 1; index >= 0; index -= 1) pending.push(list[index]);
     }
     if (repetition && order !== 'execution') pending.push(repetition.evaluator);
