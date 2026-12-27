@@ -108,7 +108,7 @@ function installRunner(params: Readonly<{
       }
       const taskParamsObject = taskParams as SystemTaskJsonObject;
       const env = taskParamsObject.env;
-      const signup = env && typeof env === 'object' && !Array.isArray(env) ? env.AUTH_ANONYMOUS_SIGNUP_ENABLED : undefined;
+      const signup = env && typeof env === 'object' && 'AUTH_ANONYMOUS_SIGNUP_ENABLED' in env ? env.AUTH_ANONYMOUS_SIGNUP_ENABLED : undefined;
       if (signup !== '0' && signup !== '1') {
         throw new Error('Personal Home install task must carry its signup policy.');
       }
