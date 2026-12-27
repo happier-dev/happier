@@ -776,7 +776,7 @@ export function FieldButton(
   return (
     <HappierPressable
       testID={props.testID}
-      onPress={props.onPress}
+      onPress={() => props.onPress?.()}
       disabled={!props.onPress}
       accessibilityRole="button"
       accessibilityLabel={`${props.label}: ${props.value}`}
