@@ -6,8 +6,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+import { EmbedErrorCodeV1Schema } from '@happier-dev/protocol/embed';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+
+import { HappierTransportError } from '../../../../../../packages/sdk/src/errors';
 
 import { buildEmbedSnippetsV1, type EmbedSnippetsInput } from './snippets';
 
@@ -26,7 +29,7 @@ const baseInput: EmbedSnippetsInput = {
 const HOST_PRELUDE = `
 declare const process: { env: Record<string, string | undefined> };
 type HostRequest = { body: { sessionId?: string; embedPublicKey: string; reason: 'initial' | 'expiring' | 'rejected' | 'open' | 'created'; createdByTokenId?: string }; user: { id: string } };
-type HostResponse = { json(value: unknown): void; sendStatus(code: number): void };
+type HostResponse = { json(value: unknown): void; sendStatus(code: number): void; status(code: number): HostResponse };
 declare const app: { post(path: string, ...handlers: Array<(req: HostRequest, res: HostResponse, next?: () => void) => unknown>): void };
 declare const requireSignedInUser: (req: HostRequest, res: HostResponse, next?: () => void) => void;
 export {};
@@ -55,6 +58,7 @@ async function compile(snippets: Record<string, string>): Promise<void> {
                     types: [],
                     paths: {
                         '@happier-dev/sdk': [path.join(REPO_ROOT, 'packages/sdk/src/index.public.ts')],
+                        '@happier-dev/protocol/embed': [path.join(REPO_ROOT, 'packages/protocol/src/embed/index.ts')],
                         '@happier-dev/embed/react': [path.join(REPO_ROOT, 'packages/embed/src/react/index.tsx')],
                         react: [path.join(reactTypes, 'index.d.ts')],
                         'react/jsx-runtime': [path.join(reactTypes, 'jsx-runtime.d.ts')],
@@ -75,7 +79,55 @@ async function compile(snippets: Record<string, string>): Promise<void> {
 }
 
 describe('embed snippets', () => {
-    it.each([400, 403, 503])('projects HTTP %s from the generated credential callback without parsing a failed response', async (status) => {
+    it.each([
+        { status: 409, reason: 'session_key_pending', forwarded: 'session_key_pending' },
+        { status: 401, reason: 'invalid_token', forwarded: 'credential_rejected' },
+    ])('forwards the typed reason from the generated endpoint through the host callback ($reason)', async ({ status, reason, forwarded }) => {
+        const snippets = buildEmbedSnippetsV1({ ...baseInput, newChat: false });
+        const refusal = new HappierTransportError('Home refused to mint a credential', { status, code: reason });
+        type Request = { sessionId: string; embedPublicKey: string };
+        type ResponseAdapter = {
+            json(value: unknown): Response;
+            status(code: number): ResponseAdapter;
+            sendStatus(code: number): Response;
+        };
+        let endpoint!: (req: { body: Request; user: { id: string } }, res: ResponseAdapter) => Promise<Response>;
+        const backend = ts.transpileModule(snippets.backend.replace(/^import .*$/gm, '').replaceAll('export ', ''), {
+            compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+        }).outputText;
+        new Function('connect', 'HappierTransportError', 'EmbedErrorCodeV1Schema', 'app', 'requireSignedInUser', 'canOpenSession', 'process', backend)(
+            () => ({ embed: { createCredential: async () => { throw refusal; } } }),
+            HappierTransportError,
+            EmbedErrorCodeV1Schema,
+            { post: (_path: string, _auth: unknown, handler: typeof endpoint) => { endpoint = handler; } },
+            () => {}, async () => true, { env: {} },
+        );
+        const script = snippets.scriptTag
+            .replace(/<\/?script[^>]*>/g, '').replace(/<div[^>]*><\/div>/, '').replace(/^\s*import .*$/m, '');
+        let getCredential!: (request: Request) => Promise<unknown>;
+        new Function('mountHappierSession', 'document', 'fetch', script)(
+            (_container: unknown, options: { getCredential: typeof getCredential }) => { getCredential = options.getCredential; },
+            { getElementById: () => ({}) },
+            async (_url: string, init: RequestInit) => {
+                let httpStatus = 200;
+                const res: ResponseAdapter = {
+                    status(code) { httpStatus = code; return res; },
+                    json(value) { return Response.json(value, { status: httpStatus }); },
+                    sendStatus(code) { return new Response(null, { status: code }); },
+                };
+                return endpoint({ body: JSON.parse(String(init.body)), user: { id: 'user' } }, res)
+                    .catch(() => new Response(null, { status: 500 }));
+            },
+        );
+        await expect(getCredential({ sessionId: 'session', embedPublicKey: 'public' })).rejects.toMatchObject({ code: forwarded });
+    });
+
+    it.each([
+        [400, 'credential_rejected'],
+        [401, 'credential_rejected'],
+        [403, 'credential_rejected'],
+        [503, 'credential_unavailable'],
+    ])('projects HTTP %s when the host returns no JSON reason', async (status, code) => {
         let getCredential!: (request: unknown) => Promise<unknown>;
         const source = buildEmbedSnippetsV1(baseInput).scriptTag
             .replace(/<\/?script[^>]*>/g, '').replace(/<div[^>]*><\/div>/, '').replace(/^\s*import .*$/m, '');
@@ -84,10 +136,7 @@ describe('embed snippets', () => {
             (_container: unknown, options: { getCredential: typeof getCredential }) => { getCredential = options.getCredential; },
             { getElementById: () => ({}) }, async () => failedResponse,
         );
-        await expect(getCredential({ reason: 'created' })).rejects.toMatchObject({
-            code: status === 400 || status === 403 ? 'credential_rejected' : 'credential_unavailable',
-        });
-        expect(failedResponse.bodyUsed).toBe(false);
+        await expect(getCredential({ reason: 'created' })).rejects.toMatchObject({ code });
     });
     it('authorizes retry of a verified creation exchange and hands renewal to host ownership', async () => {
         let handler!: (req: { body: Record<string, unknown>; user: { id: string } }, res: { json(value: unknown): void; sendStatus(code: number): void }) => Promise<void>;
@@ -97,7 +146,7 @@ describe('embed snippets', () => {
             mintInputs.push(input);
             return { token: 'child', tokenId: 'creator', expiresAt: new Date(Date.now() + 900_000).toISOString() };
         } } };
-        const source = ts.transpileModule(buildEmbedSnippetsV1(baseInput).backend.replace(/^import .*$/m, '').replaceAll('export ', ''), {
+        const source = ts.transpileModule(buildEmbedSnippetsV1(baseInput).backend.replace(/^import .*$/gm, '').replaceAll('export ', ''), {
             compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
         }).outputText;
         new Function('connect', 'app', 'requireSignedInUser', 'canOpenSession', 'saveCreatedSession', 'process', source)(
