@@ -393,7 +393,9 @@ it.each(['manual', 'schedule', 'event', 'channel'] as const)('retains the trigge
   expect(effects).toBe(1);
 });
 
-it.each(['approve', 'reject'] as const)('asks once before a trigger writes into a Session that changes things by itself, and follows the answer after a restart (%s)', async decision => {
+it.each(['approve', 'reject', 'restart_during_resume', 'pause_during_resume'] as const)('applies trigger Ask when writing into an existing Session across restart or Pause (%s)', async decision => {
+  const interruptsResume = decision === 'restart_during_resume' || decision === 'pause_during_resume';
+  const resumeController = new AbortController();
   let approval: ApprovalRequestV2 | undefined;
   let questions = 0;
   const sentByAction = vi.fn();
@@ -429,12 +431,24 @@ it.each(['approve', 'reject'] as const)('asks once before a trigger writes into 
     prepareAcceptedWorkspaceTarget: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
     execution: { ...execution, serverIdentityId: 'srv_home',
       resolveExistingSessionConversation: async ({ sessionId }) => ({ sessionId, machineId, directory: '/repo',
-        runtimeSnapshot: { permissionMode: { value: 'yolo', updatedAt: 1 } } }),
+        runtimeSnapshot: { permissionMode: { value: interruptsResume ? 'default' : 'yolo', updatedAt: 1 } } }),
       action: { executor, buildContext: async input => ({ ...buildWorkflowActionContext(input), serverId: 'server-1',
         serverIdentityId: 'srv_home', runtimeAccountId: accountId }),
       observeRun: async () => { throw new Error('No execution Run'); } } },
   });
-  expect(await coordinate()({ runId, attempt: 0, expectedRevision: 0, automationId: 'automation-1', scopeSessionId: 'session-1',
+  if (interruptsResume) {
+    const resumeMachine = readinessMachineRpc.callMachineRpc.getMockImplementation()!;
+    readinessMachineRpc.callMachineRpc.mockImplementationOnce(async call => {
+      expect(call.method).toBe(RPC_METHODS.SPAWN_HAPPY_SESSION);
+      if (decision === 'restart_during_resume') {
+        resumeController.abort(new Error('automation_claim_lease_expired'));
+        throw resumeController.signal.reason;
+      }
+      storage.requestControl('pause_requested');
+      return await resumeMachine(call);
+    });
+  }
+  const firstClaim = { runId, attempt: 0, expectedRevision: 0, automationId: 'automation-1', scopeSessionId: 'session-1',
     accountCurrentness: witness, causeWorkDepth: 0, automationCause,
     automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
     triggerDefinitionEnvelope: JSON.stringify({ t: 'plain', v: { v: 1,
@@ -444,7 +458,23 @@ it.each(['approve', 'reject'] as const)('asks once before a trigger writes into 
     definitionEnvelope: JSON.stringify({ t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
       inlineDefinition: { version: 1, inputs: [], defaults: {}, blocks: [{ ...onlyStep,
         execution: { conversation: { kind: 'existing_session', sessionId: 'session-1', machineId } } }] } } }),
-  })).toMatchObject({ state: 'paused', reason: 'approval_required' });
+    signal: resumeController.signal,
+  };
+  if (interruptsResume) {
+    if (decision === 'restart_during_resume') {
+      await expect(coordinate()(firstClaim)).rejects.toThrow('runtime_interrupted');
+    } else {
+      await expect(coordinate()(firstClaim)).resolves.toMatchObject({ state: 'paused' });
+      await storage.execute({ operation: 'resume', runId, expectedRevision: storage.run().revision });
+    }
+    expect(sent).toEqual([]);
+    await expect(coordinate()({ runId, attempt: 1, expectedRevision: storage.run().revision, accountCurrentness: witness,
+      acceptedEnvelope: storage.acceptedEnvelope()! })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(sent).toEqual(['work']);
+    expect(questions).toBe(0);
+    return;
+  }
+  expect(await coordinate()(firstClaim)).toMatchObject({ state: 'paused', reason: 'approval_required' });
   expect(sent).toEqual([]);
   expect(approval).toMatchObject({ status: 'open', actionId: 'session.message.send', actionArgs: { sessionId: 'session-1', message: 'work' } });
   await executor.execute('approval.request.decide', { artifactId: 'message-question', decision },

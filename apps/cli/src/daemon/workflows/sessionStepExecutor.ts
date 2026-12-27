@@ -1069,11 +1069,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       }
     }
     let conversation: Awaited<ReturnType<typeof deps.materializeConversation>>;
-    const explicitExisting = params.conversationBinding?.kind === 'existing_session'
-      || params.execution.conversation?.kind === 'existing_session';
-    if (params.step.inputMode === 'none' || (!params.observationOnly && prepared.existing
-      && (explicitExisting || prepared.inputPath === 'origin_session'))) {
-      if (params.step.inputMode === 'none' && !params.onSessionReady) return { kind: 'failed', code: 'workflow_session_creation_correspondence_unavailable' };
+    if (params.step.inputMode === 'none') {
+      if (!params.onSessionReady) return { kind: 'failed', code: 'workflow_session_creation_correspondence_unavailable' };
       if (!params.observationOnly || prepared.existing) await params.beforeInputAdmission();
       assertWorkflowAdmissionSignal(params.signal);
     }
