@@ -784,7 +784,12 @@ function createRuntimeOperations(params: Readonly<{
       turnId: turn.turnId,
       ...(agentTurnId ? { agentTurnId } : {}),
       diagnostic: providerFailure ? projectPiRuntimeFailureDiagnostic(providerFailure.diagnostic)
-        : diagnostic('pi_empty_provider_response', settledTurnFailure.message),
+        : {
+          ...diagnostic('pi_empty_provider_response', settledTurnFailure.message),
+          details: { failureCause: {
+            phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorMessage: settledTurnFailure.message,
+          } },
+        },
     }, emittedAtMs);
     if (providerFailure) {
       params.logger.warn('[PiRuntime] Provider turn failed', {

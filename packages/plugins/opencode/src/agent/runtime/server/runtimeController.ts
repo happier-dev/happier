@@ -1434,13 +1434,15 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         const turnId = claimOpenCodeActiveTurnForTerminalEvent(state);
         if (!turnId) return;
         const emittedAtMs = Date.now();
+        const message = terminalWithoutText
+          ? 'OpenCode completed without publishing assistant text.'
+          : 'OpenCode did not publish assistant text before the completion grace expired.';
         const issue = buildOpenCodeRuntimeIssue({
           code: 'opencode_empty_provider_response',
           source: 'agent_session_error',
-          message: terminalWithoutText
-            ? 'OpenCode completed without publishing assistant text.'
-            : 'OpenCode did not publish assistant text before the completion grace expired.',
+          message,
           occurredAt: emittedAtMs,
+          failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorMessage: message },
         });
         resetCurrentTurnObservations();
         await publishOpenCodeTurnFailed({

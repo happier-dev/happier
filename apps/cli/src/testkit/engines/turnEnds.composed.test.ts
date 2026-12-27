@@ -39,6 +39,7 @@ const engines: ReadonlyArray<{
   name: string;
   withEngine: WithSimulatedEngine;
   limit: (engine: SimulatedEngine) => Promise<void>;
+  empty?: { replay: (engine: SimulatedEngine) => Promise<void>; reason: RegExp };
 }> = [
   // Claude Agent SDK 0.3.337 SDKResultSuccess.stop_reason. An interim assistant stop can continue.
   { name: 'Claude', withEngine: withClaudeEngine, limit: engine => engine.vendor.replay!([
@@ -55,9 +56,10 @@ const engines: ReadonlyArray<{
   { name: 'OpenCode', withEngine: withOpenCodeEngine, limit: async engine => {
     await engine.vendor.say(partial);
     await finishOpenCode(engine, 'length');
-  } },
+  }, empty: { replay: engine => finishOpenCode(engine, 'stop'), reason: /without publishing assistant text|completion grace expired/i } },
   // Pi 1.8.0 RPC from a local Anthropic SSE response with stop_reason max_tokens.
-  { name: 'Pi', withEngine: withPiEngine, limit: engine => engine.vendor.replay!(piOutputLimit) },
+  { name: 'Pi', withEngine: withPiEngine, limit: engine => engine.vendor.replay!(piOutputLimit),
+    empty: { replay: engine => engine.vendor.finishTurn(), reason: /Pi completed the turn without returning an assistant message/ } },
   // ACP v1 PromptResponse.stopReason. Each row exercises the Agent's actual host runtime.
   ...([
     ['Antigravity', acp.withAntigravityEngine], ['Auggie', acp.withAuggieEngine],
@@ -81,7 +83,7 @@ const surfaces = [
     retained: false, terminal: 'failed' },
 ] as const;
 
-describe.each(engines)('$name turn endings', ({ limit, withEngine }) => {
+describe.each(engines)('$name turn endings', ({ limit, empty, withEngine }) => {
   it.each(surfaces)('keeps the partial answer and explains the limit in a $name', ({ name, start, retained, terminal }) => withEngine(async engine => {
     const conversation = await start(engine, 'First prompt');
     try {
@@ -109,6 +111,16 @@ describe.each(engines)('$name turn endings', ({ limit, withEngine }) => {
     } finally { await conversation.dispose(); }
   }), 25_000);
 
+  if (empty) {
+    it.each(surfaces)('shows the specific reason for an empty answer in a $name', ({ start }) => withEngine(async engine => {
+      const conversation = await start(engine, 'First prompt');
+      try {
+        await waitForPrompt(engine);
+        await empty.replay(engine);
+        expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringMatching(empty.reason) });
+      } finally { await conversation.dispose(); }
+    }), 25_000);
+  }
 });
 
 it.each([true, false])('Pi does not hand the Workflow partial output (bounded=%s)', bounded => withPiEngine(async engine => {
