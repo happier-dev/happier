@@ -1617,6 +1617,35 @@ describe('resolveUsagePageAggregation', () => {
     expect(other).toEqual(quota[1]);
     expect(at(refusedUntilMs).quota).toEqual(quota);
   });
+  it('takes only the limit the vendor named from an account whose limits renew together', () => {
+    const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+    const recordKey = { providerId: 'claude', accountSubjectId: 'refused', subjectKind: 'account', quotaScope: 'account' } as const;
+    const query = normalizeUsageQuery({ includeAccounting: false });
+    const meter = { used: 10, limit: 100, utilizationPct: 10, unit: 'count', status: 'ok', resetsAt: 9_000, windowDurationMs: 8_000 };
+    const usedUp = (names: readonly string[], lastFailureProviderLimitId: string) => {
+      const read = ConnectedServiceQuotaGetResultV1Schema.parse({ source: { ref: { service, accountId: 'refused' }, bindingKind: 'account' },
+        current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId: 'claude',
+          accountSubject: { kind: 'providerSubject', id: 'refused' }, observedAtMs: 1, fetchedAtMs: 1,
+          staleAfterMs: 300_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', planLabel: null,
+          meters: names.map(meterId => ({ ...meter, meterId, label: meterId, providerLimitId: meterId })) },
+        pace: names.map(meterId => ({ meterId, value: { status: 'unavailable', reason: 'not_loaded' } })),
+        targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' } });
+      const pools = [{ group: { service, groupId: 'pool' }, activeAccountId: null, selection: { status: 'pending' as const },
+        ...projectUsagePoolRoster([{ v: 1, connectedAccountId: 'refused', priority: 1, enabled: true, createdAt: 0, updatedAt: 0,
+          state: { quotaExhaustedUntilMs: 9_000, lastFailureKind: 'usage_limit', lastFailureProviderLimitId } }]) }];
+      const [refused] = UsageQueryBatchResultSchema.parse(resolveUsageQuotaPageAggregation({ queries: [query], nowMs: 5_000,
+        pools: [{ query, value: pools }], quota: { status: 'available', value: [read] } })).results[0]!.quota!;
+      expect(refused!.pace.map(({ meterId }) => meterId))
+        .toEqual(refused!.current!.meters.filter(row => !row.isExhausted).map(row => row.meterId));
+      return refused!.current!.meters.filter(row => row.isExhausted).map(row => row.meterId);
+    };
+    for (const names of [['seven_day', 'seven_day_opus'], ['seven_day_opus', 'seven_day']]) {
+      expect.soft(usedUp(names, 'seven_day_opus')).toEqual(['seven_day_opus']);
+      expect.soft(usedUp(names, 'seven_day')).toEqual(['seven_day']);
+      // A name this reading does not use leaves only the reset to go by.
+      expect.soft(usedUp(names, 'renamed_limit')).toEqual([names[0]]);
+    }
+  });
   it('retains exact admitted pool decisions through repeated failed reads and replaces them on recovery', () => {
     const query = normalizeUsageQuery({ includeAccounting: false, machines: ['machine'] });
     const group = { service: { pluginId: 'test.provider', localId: 'account' }, groupId: 'pool' };

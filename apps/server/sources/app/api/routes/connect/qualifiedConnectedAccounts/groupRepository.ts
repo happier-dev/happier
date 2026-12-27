@@ -1,5 +1,6 @@
 import type { ConnectedAccountDirectExportContractV1, ConnectedAccountDirectExportProjectionV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { ConnectedServiceAuthGroupMemberStateV1Schema, ConnectedServiceAuthGroupPolicyV2Schema, parseConnectedServiceAuthGroupPolicy, type ConnectedServiceQuotaLimitSelectionV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { readQuotaRefusal, type QuotaRefusal } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import { QualifiedConnectedAccountGroupCreateV4Schema, QualifiedConnectedAccountGroupMemberAddV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupPatchV4Schema, QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema, QualifiedConnectedAccountGroupActiveAccountV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupStateV4Schema, qualifiedConnectedAccountGroupMemberSelectorKeyV4, type QualifiedConnectedAccountGroupMemberSelectorV4, QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { clearConnectedServiceAuthGroupMemberRuntimeBlockers, readConnectedServiceManualActiveProfileRuntimeBlocker } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 import { type QualifiedConnectedAccountGroupV4, type QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -448,8 +449,8 @@ type QualifiedConnectedAccountGroupSourceMember = Readonly<{
         directExportContract: ConnectedAccountDirectExportContractV1 | null;
         directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
         contributionContractVersion: string | null;
-        /** Until when the vendor refuses this account. */
-        quotaExhaustedUntilMs?: number;
+        /** The vendor's present refusal of this account. */
+        quotaRefusal?: QuotaRefusal | null;
     }
 )>;
 
@@ -484,7 +485,7 @@ function projectQualifiedConnectedAccountGroupSourceSnapshot(
                 directExportContract: sourceMetadata.directExportContract,
                 ...(sourceMetadata.directExportFailure ? { directExportFailure: sourceMetadata.directExportFailure } : {}),
                 contributionContractVersion: sourceMetadata.contributionContractVersion,
-                ...(member.state.quotaExhaustedUntilMs ? { quotaExhaustedUntilMs: member.state.quotaExhaustedUntilMs } : {}),
+                quotaRefusal: readQuotaRefusal(member.state),
                 priority,
                 enabled,
             });

@@ -153,12 +153,12 @@ describe('useConnectedServiceQuotaSnapshots V4 transport', () => {
         const refs = [{ ref }, ...profileInput];
         const hook = await renderHook(() => useConnectedServiceQuotaSnapshots(refs), { wrapper: Wrapper });
         const meters = () => Object.values(hook.getCurrent().snapshotsByKey).map(entry => entry?.meters[0]);
-        const refuse = async (quotaExhaustedUntilMs: number | null) => await act(async () => {
+        const refuse = async (quotaExhaustedUntilMs: number | null, lastFailureProviderLimitId?: string) => await act(async () => {
             storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountGroupsV4: [QualifiedConnectedAccountGroupV4Schema.parse({
                 v: 1, ref: { service: ref.service, groupId: 'pool' }, displayName: 'Pool', policy: ConnectedServiceAuthGroupPolicyV2Schema.parse({}),
                 activeConnectedAccountId: null, incarnation: 'group-row:pool', generation: 1, runtimeStateRevision: 1, state: {}, createdAt: 0, updatedAt: 0,
                 members: [{ v: 1, connectedAccountId: ref.accountId, priority: 1, enabled: true, createdAt: 0, updatedAt: 0,
-                    state: { quotaExhaustedUntilMs, lastFailureKind: 'usage_limit' } }],
+                    state: { quotaExhaustedUntilMs, lastFailureKind: 'usage_limit', lastFailureProviderLimitId } }],
             })] });
         });
         try {
@@ -170,6 +170,16 @@ describe('useConnectedServiceQuotaSnapshots V4 transport', () => {
             await act(async () => { storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountGroupsV4: [
                 ...storage.getState().profile.connectedAccountGroupsV4] }); });
             expect(hook.getCurrent()).toBe(shown);
+            boundary.read.mockImplementation(async account => Response.json(quotaTestResponse({ ...fresh, ref: account,
+                meters: ['weekly', 'weekly_model'].map(meterId => ({ ...snapshot.meters[0]!, meterId, label: meterId, resetsAt: until })) })));
+            await act(async () => reloadQualifiedQuotaSnapshotAfterRecovery({ ref, serverBasis: boundary.context(ref).serverBasis }));
+            const usedUp = () => Object.values(hook.getCurrent().snapshotsByKey)
+                .map(entry => entry?.meters.filter(meter => meter.isExhausted).map(meter => meter.meterId));
+            expect(usedUp()).toEqual([['weekly'], ['weekly']]);
+            await refuse(until, 'weekly_model');
+            expect(usedUp()).toEqual([['weekly_model'], ['weekly_model']]);
+            boundary.read.mockImplementation(async account => Response.json(quotaTestResponse({ ...snapshot, fetchedAt: fresh.fetchedAt + 1, ref: account })));
+            await act(async () => reloadQualifiedQuotaSnapshotAfterRecovery({ ref, serverBasis: boundary.context(ref).serverBasis }));
             await refuse(null);
             expect(meters()).toEqual([snapshot.meters[0], snapshot.meters[0]]);
         } finally { await hook.unmount(); }

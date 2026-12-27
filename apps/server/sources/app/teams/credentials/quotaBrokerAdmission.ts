@@ -5,8 +5,7 @@ import {
     deriveBoxPublicKeyFromEd25519PublicKey, deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed,
     openBoxBundleWithSecretKey, sealBoxBundle,
 } from '@happier-dev/protocol/crypto/boxBundle';
-import { intersectComparableQuotaFreshness, mergeComparableQuotaWindows, projectComparableQuotaContribution } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
-import { selectConnectedServiceQuotaMetersForLimitSelection } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
+import { intersectComparableQuotaFreshness, mergeComparableQuotaWindows, projectComparableQuotaContribution, type QuotaRefusal } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import type { ConnectedServiceQuotaLimitSelectionV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type {
@@ -176,7 +175,7 @@ async function readPlainContributions(
     nowMs: number,
     quotaLimitSelection?: ConnectedServiceQuotaLimitSelectionV1,
 ) {
-    type Account = Readonly<{ account: QualifiedConnectedAccountRef; quotaExhaustedUntilMs?: number }>;
+    type Account = Readonly<{ account: QualifiedConnectedAccountRef; quotaRefusal?: QuotaRefusal | null }>;
     const accountsByCustodian = new Map<string, Account[]>();
     for (const { resource: { custodianAccountId }, source, current } of admitted) {
         const accounts: readonly Account[] = source.kind === 'connected_account'
@@ -198,9 +197,9 @@ async function readPlainContributions(
             const stored = result.value;
             if (stored.status !== 'resolved' || stored.record.payloadMode !== 'plain_json_v1' || !stored.record.snapshot) return [];
             const snapshot = stored.record.snapshot;
-            return [{ ...accounts[index]!, snapshot, meters: selectConnectedServiceQuotaMetersForLimitSelection(snapshot.meters, quotaLimitSelection) }];
+            return [{ ...accounts[index]!, snapshot, meters: snapshot.meters }];
         });
-        contributions.push(projectComparableQuotaContribution(snapshots, nowMs));
+        contributions.push(projectComparableQuotaContribution(snapshots, nowMs, quotaLimitSelection));
     }
     return contributions;
 }

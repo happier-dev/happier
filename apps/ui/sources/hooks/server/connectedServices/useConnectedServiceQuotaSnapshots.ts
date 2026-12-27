@@ -34,7 +34,7 @@ import type {
 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { readQualifiedConnectedAccountGroupQuotaRefusalsV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import type { QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { projectQuotaRefusedUntil } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
+import { projectQuotaRefusals } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedServiceQuotaSnapshotV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -171,7 +171,7 @@ function projectQualifiedQuotaForLegacyUi(params: Readonly<{
 
 const refusedQuotaProjectionCache = new WeakMap<
     QualifiedConnectedAccountQuotaSnapshotV4,
-    Readonly<{ untilMs: number; projected: QualifiedConnectedAccountQuotaSnapshotV4 }>
+    Readonly<{ refusalKey: string; projected: QualifiedConnectedAccountQuotaSnapshotV4 }>
 >();
 
 /** An account that one of its pools saw refused has nothing left until its reset, whatever its last reading says. */
@@ -180,17 +180,17 @@ function projectRefusedQuota(
     groups: readonly QualifiedConnectedAccountGroupV4[],
 ): QualifiedConnectedAccountQuotaSnapshotV4 {
     const serviceKey = buildQualifiedPluginContributionKey(snapshot.ref.service);
-    const untilMs = Math.max(0, ...groups
+    const nowMs = Date.now();
+    const refusals = groups
         .filter(group => buildQualifiedPluginContributionKey(group.ref.service) === serviceKey)
         .flatMap(group => readQualifiedConnectedAccountGroupQuotaRefusalsV4(group.members))
-        .filter(refusal => refusal.accountId === snapshot.ref.accountId)
-        .map(refusal => refusal.untilMs));
-    const nowMs = Date.now();
-    if (untilMs <= nowMs) return snapshot;
+        .filter(refusal => refusal.accountId === snapshot.ref.accountId && refusal.untilMs > nowMs);
+    if (refusals.length === 0) return snapshot;
+    const refusalKey = JSON.stringify(refusals);
     const cached = refusedQuotaProjectionCache.get(snapshot);
-    if (cached?.untilMs === untilMs) return cached.projected;
-    const projected = projectQuotaRefusedUntil(snapshot, untilMs, nowMs);
-    refusedQuotaProjectionCache.set(snapshot, { untilMs, projected });
+    if (cached?.refusalKey === refusalKey) return cached.projected;
+    const projected = projectQuotaRefusals(snapshot, refusals, nowMs);
+    refusedQuotaProjectionCache.set(snapshot, { refusalKey, projected });
     return projected;
 }
 

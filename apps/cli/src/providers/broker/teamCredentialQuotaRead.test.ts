@@ -107,4 +107,8 @@ it.each([false, true])('counts each shared account once with vendor refusal hint
       { meterId: 'session', remainingPct: exhausted ? 0 : 90, resetsAt: readAtMs + (exhausted ? 7_000 : 8_000), observations: 2 },
       { meterId: 'weekly', remainingPct: 40, resetsAt: readAtMs + 600_000, observations: 2 },
     ] });
+  // A recipient whose pool uses only the week is not told that it is used up because the session is.
+  await expect(read({ authority: { payload: { quotaLimitSelection: { mode: 'selected', providerLimitIds: ['weekly'] } } } as
+    SignedProviderBrokerQuotaRouteGrantV4, signal: new AbortController().signal }))
+    .resolves.toMatchObject({ ok: true, windows: [{ meterId: 'weekly', remainingPct: 40, resetsAt: readAtMs + 600_000 }] });
 });

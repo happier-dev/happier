@@ -1,8 +1,7 @@
 import { deriveBoxSecretKeyFromSeed, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
 import { z } from 'zod/mini';
 import { TeamCredentialConnectedAccountSourceBindingV1Schema, TeamCredentialConnectedPoolSourceBindingV1Schema } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
-import { projectComparableQuotaContribution } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
-import { selectConnectedServiceQuotaMetersForLimitSelection } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
+import { projectComparableQuotaContribution, readQuotaRefusal } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import type { ProviderBrokerQuotaAdmissionResponseV4, ProviderBrokerQuotaProjectionV4, SignedProviderBrokerQuotaRouteGrantV4, WithBrokerQuotaFreshness } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
 import { createProviderAccountUsageRecoveryReader } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
@@ -60,7 +59,7 @@ export function createTeamCredentialQuotaContributionReader(input: Readonly<{
                     ? [{ ref: source.target.account }]
                     : (group?.members ?? []).flatMap(member => member.enabled && 'connectedAccountId' in member
                         ? [{ ref: { service: source.target.service, accountId: member.connectedAccountId },
-                            quotaExhaustedUntilMs: member.state.quotaExhaustedUntilMs }] : []);
+                            quotaRefusal: readQuotaRefusal(member.state) }] : []);
                 return await Promise.all(usageSources.filter(({ ref }) => share.names(ref)).map(async ({ ref, ...refusal }) => {
                     // An account's usage is published for the account, whichever pools it is in.
                     const result = await readProviderAccountUsageQuotaV4({ source: { ref, bindingKind: 'account' } }, {
@@ -72,12 +71,12 @@ export function createTeamCredentialQuotaContributionReader(input: Readonly<{
                         account: ref,
                         snapshot: result.current,
                         ...refusal,
-                        meters: selectConnectedServiceQuotaMetersForLimitSelection(result.current.meters, quotaLimitSelection),
+                        meters: result.current.meters,
                     }] : [];
                 }));
             })).finally(recoveryReader.dispose);
             signal.throwIfAborted();
-            const contribution = projectComparableQuotaContribution(readingsBySource.flat(2), nowMs);
+            const contribution = projectComparableQuotaContribution(readingsBySource.flat(2), nowMs, quotaLimitSelection);
             return contribution.windows.length > 0 ? { ok: true, ...contribution } : { ok: false, reasonCode: 'quota_unavailable' };
         } catch {
             signal.throwIfAborted();

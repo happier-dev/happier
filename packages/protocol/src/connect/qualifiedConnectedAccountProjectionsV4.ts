@@ -34,6 +34,7 @@ import {
 } from './qualifiedConnectedAccountPersistence.js';
 import { ConnectedAccountDirectExportProjectionV1Schema, requiresConnectedAccountConfigurationRevisionV1 } from './pluginConnectedAccountAuthenticationV2.js';
 import type { PluginConnectedAccountAuthenticationV2 } from './pluginConnectedAccountAuthenticationV2.js';
+import { readQuotaRefusal } from './connectedServiceComparableQuota.js';
 import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4 } from './qualifiedConnectedAccountsV4.js';
 
 export const QualifiedConnectedAccountConfigurationRevisionV4Schema = lazyZodSchema(() => z
@@ -317,8 +318,11 @@ export function isOwnedQualifiedConnectedAccountGroupMemberV4(
 
 /** Until when the vendor refuses the pool's own accounts, from each member's state. */
 export function readQualifiedConnectedAccountGroupQuotaRefusalsV4(members: readonly QualifiedConnectedAccountGroupMemberV4[]) {
-  return members.flatMap(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.state.quotaExhaustedUntilMs
-    ? [{ accountId: member.connectedAccountId, untilMs: member.state.quotaExhaustedUntilMs }] : []);
+  return members.flatMap(member => {
+    if (!isOwnedQualifiedConnectedAccountGroupMemberV4(member)) return [];
+    const refusal = readQuotaRefusal(member.state);
+    return refusal ? [{ accountId: member.connectedAccountId, ...refusal }] : [];
+  });
 }
 
 export const QualifiedConnectedAccountGroupStateV4Schema = lazyZodSchema(() => z._default(
