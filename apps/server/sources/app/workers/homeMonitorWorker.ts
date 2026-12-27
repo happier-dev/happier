@@ -250,7 +250,7 @@ export function startHomeMonitorWorker(options: Readonly<{
             machinePresence = await observations.machine(accountId, definition.target.machineId);
         }
         const { probeHomeMonitor } = await import('./homeMonitorProbe');
-        const probe = { now, signal: controller.signal, lastAcceptedAt: lastAcceptedAt?.getTime(), machinePresence, http: options.http };
+        const probe = { now, signal: controller.signal, lastAcceptedAt: lastAcceptedAt === null ? null : lastAcceptedAt?.getTime(), machinePresence, http: options.http };
         const outcome = await probeHomeMonitor(definition, probe);
         const intervalMs = definition.intervalSeconds * 1_000;
         if (definition.kind === 'heartbeat' && outcome.status === 'down' && checkedAt - due.getTime() > intervalMs) {
@@ -266,7 +266,7 @@ export function startHomeMonitorWorker(options: Readonly<{
             threshold,
         });
         const failures = Math.min(change.consecutiveFailures, threshold);
-        // The Home refuses this address, so an earlier good result no longer holds. A failure stays until it answers.
+        // An unavailable probe invalidates an earlier good result. A failure stays until it answers.
         const lostResult = refused && !state.pending && (state.previousStatus === undefined || state.previousStatus === 'up');
         const previousStatus = change.settled || lostResult ? status : state.previousStatus;
         const cause = change.settled && !refused ? outcome.cause : state.cause;

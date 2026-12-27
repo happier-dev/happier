@@ -43,8 +43,9 @@ export async function probeHomeMonitor(definition: HomeMonitorDefinitionV1, inpu
         return { status: input.machinePresence && isMachinePresenceFresh(input.machinePresence, input.now()) ? 'up' : 'down' };
     }
     if (definition.kind === 'heartbeat') {
+        if (input.lastAcceptedAt === undefined) return { status: 'unavailable', reason: 'heartbeat_endpoint_unavailable' };
         const { result } = readHeartbeatHealthCheckV1({ ...vantage, graceMs: definition.target.graceMs, periodMs: definition.intervalSeconds * 1_000,
-            lastAcceptedAt: input.lastAcceptedAt ?? null }, input.now());
+            lastAcceptedAt: input.lastAcceptedAt }, input.now());
         return { status: result.status };
     }
     const timeout = AbortSignal.timeout(Math.min(definition.timeoutMs, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS));

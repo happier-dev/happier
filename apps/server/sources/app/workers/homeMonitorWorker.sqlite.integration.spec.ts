@@ -21,6 +21,7 @@ import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { fetchAutomationAccountCurrentnessWitnessTx } from '@/app/automations/automationAccountCurrentness';
 import { decodeAutomationRunCause } from '@/app/automations/automationRunCauseCodec';
+import { revokePluginWebhookEndpointV1 } from '@/app/plugins/webhooks/endpointStore';
 import { persistPluginWebhookHeartbeatReceiptV1 } from '@/app/plugins/webhooks/persistHeartbeatReceipt';
 import { inTx } from '@/storage/inTx';
 import { MACHINE_STORAGE_DOCKER_PRUNE_ACTION_ID } from '@happier-dev/protocol/actions/specs/storageActionIdsV1';
@@ -711,6 +712,73 @@ it.each(['daemon_offline', 'http'] as const)('settles %s through Home admission'
         await worker.stop();
         await db.automationTrigger.updateMany({ where: { id: triggerId }, data: { enabled: false, scheduledAt: null } });
         vi.unstubAllEnvs();
+    }
+});
+
+it('clears Passing when a moved heartbeat endpoint is revoked and lets a live endpoint wait for its first ping', async () => {
+    const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, installationId: randomUUID(), metadata: '{}' } });
+    const automation = await createAutomation({ accountId: account.id, input: AutomationDefinitionCreateRequestSchema.parse({
+        automationId: randomUUID(), name: 'Moved heartbeat checks', enabled: true,
+        executionRecipe: { v: 1, templateVersion: 1, triggerEvidence: null,
+            target: { kind: 'contributedAction', action: { pluginId: 'com.example.jobs', localId: 'investigate' } },
+            template: { t: 'plain', v: { v: 1, prompt: '', actionInput: { kind: 'eventPayload' } } } },
+        assignments: [{ machineId: machine.id }], triggers: [],
+    }) });
+    const addHeartbeat = async () => {
+        const route = await db.pluginWebhookRoute.create({
+            data: { opaqueRouteId: randomUUID(), verifierKind: 'capabilityUrl_v1', routingKind: 'accountEndpoint' },
+        });
+        return db.pluginWebhookEndpoint.create({ data: {
+            id: formatPluginWebhookEndpointIdV1(randomBytes(16)), accountId: account.id, pluginId: HOME_MONITOR_EVENT_REFS_V1.monitor.pluginId,
+            webhookContributionId: 'health-heartbeat', sourceInstanceId: randomUUID(), checkId: 'heartbeat',
+            routeId: route.id, setupKind: 'capabilityUrlV1', routingKind: 'accountEndpoint',
+        } });
+    };
+    const [revoked, live] = await Promise.all([addHeartbeat(), addHeartbeat()]);
+    const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
+    await db.automationTrigger.create({ data: { id: AutomationTriggerIdSchema.parse(randomUUID()), automationId: automation.id,
+        kind: 'pluginEvent', enabled: true, revision: 0, eventPluginId: HEALTH_CHECK_EVENT_REFS_V1.status.pluginId,
+        eventLocalId: HEALTH_CHECK_EVENT_REFS_V1.status.localId, sourceSelectorId, sourceContractVersion: 1,
+        observationTransport: 'checkpointedPull', watcherMachineId: machine.id, watcherMachineInstallationId: machine.installationId,
+        watcherPluginId: HEALTH_CHECK_EVENT_REFS_V1.status.pluginId, watcherMaterializationId: 'heartbeat-observer',
+        definitionEnvelope: JSON.stringify({ t: 'plain', v: { checks: ['heartbeat'] } }) } });
+    const movedId = AutomationTriggerIdSchema.parse(randomUUID());
+    const liveId = AutomationTriggerIdSchema.parse(randomUUID());
+    let now = Date.now();
+    const timers = new Map<number, () => void>();
+    const worker = startHomeMonitorWorker({ now: () => now, arm: (at, wake) => {
+        timers.set(at, wake);
+        return () => { timers.delete(at); };
+    } });
+    const status = async (id: string) => JSON.parse((await db.automationTrigger.findUniqueOrThrow({ where: { id } })).definitionEnvelope!).previousStatus;
+    vi.stubEnv('HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED', '1');
+    try {
+        for (const [triggerId, webhookEndpointId] of [[movedId, revoked.id], [liveId, live.id]] as const) {
+            expect(await setHomeMonitor({ accountId: account.id, now: new Date(now), input: {
+                placement: 'server', automationId: automation.id, triggerId, expectedRevision: null,
+                ...(triggerId === movedId ? { sourceSelectorId, previousStatus: 'up' as const } : {}),
+                definition: { kind: 'heartbeat', target: { webhookEndpointId, graceMs: 0 },
+                    intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 1 },
+            } })).toMatchObject({ ok: true, placement: 'server' });
+        }
+        await worker.settled();
+        expect(await status(movedId)).toBe('up');
+        expect(await status(liveId)).toBeUndefined();
+        expect(await revokePluginWebhookEndpointV1({ accountId: account.id, webhookEndpointId: revoked.id,
+            idempotencyKey: randomUUID(), expectedRevision: revoked.revision, now: new Date(now) })).toMatchObject({ kind: 'revoked' });
+        now += 60_000;
+        const wake = timers.get(now);
+        expect(wake).toBeTypeOf('function');
+        wake?.();
+        await worker.settled();
+        expect(await status(movedId)).toBe('unknown');
+        expect(await status(liveId)).toBeUndefined();
+        expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(0);
+    } finally {
+        await worker.stop();
+        vi.unstubAllEnvs();
+        await db.automationTrigger.updateMany({ where: { automationId: automation.id }, data: { enabled: false, scheduledAt: null } });
     }
 });
 
