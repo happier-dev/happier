@@ -95,6 +95,34 @@ describe('public share guest review client', () => {
             expect(JSON.stringify(bodies[1])).not.toContain('team-card');
         });
 
+    it('keeps a comment, reply and edit typed with decomposed accents readable at once and after reopening', async () => {
+        const decomposed = 'Cafe\u0301';
+        const stored: Array<Record<string, unknown>> = [];
+        const review = encryptedReview();
+        const fetch = vi.fn<BrowserFetch>(async (url, init) => {
+            if (init?.method === 'GET') return json({ ...review, nextBeforeSeq: null, comments: stored });
+            const body = JSON.parse(String(init?.body));
+            if (init?.method === 'PATCH') {
+                stored.find(row => String(url).includes(`/comments/${row.id}`))!.content = body.content;
+                return json({ success: true });
+            }
+            const comment = { id: `c${stored.length + 1}`, content: body.content, mine: true, createdAt: 1,
+                ...(body.replyTo ? { replyTo: body.replyTo } : {}) };
+            stored.push(comment);
+            return json({ comment });
+        });
+        const reviews = client(review, fetch);
+        const opened = { name: 'Café', text: 'Café' };
+        const posted = await reviews.post({ text: decomposed, name: decomposed });
+        expect(posted).toMatchObject({ ok: true, value: { opened } });
+        expect(await reviews.post({ text: decomposed, name: decomposed, replyTo: 'c1' })).toMatchObject({ ok: true, value: { opened } });
+        expect(await client(review, fetch).list()).toMatchObject({ ok: true, value: { comments: [{ opened }, { opened }] } });
+        if (!posted.ok) throw new Error('Expected the posted comment');
+        const edited = { name: 'Café', text: 'Café 2' };
+        expect(await reviews.edit(posted.value, `${decomposed} 2`)).toMatchObject({ ok: true, value: { opened: edited } });
+        expect(await client(review, fetch).list()).toMatchObject({ ok: true, value: { comments: [{ opened: edited }, { opened }] } });
+    });
+
     it('reuses the sealed comment and email byte-for-byte after another composer posts', async () => {
         const sends: string[] = [];
         const fetch = vi.fn<BrowserFetch>(async (_url, init) => {

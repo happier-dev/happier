@@ -252,7 +252,8 @@ export function createPublicShareReviewClient(input: Readonly<{
     }
 
     async function content(text: string, name: string, pin: PublicShareReviewPin | null | undefined) {
-        const message = { v: 1, parts: [{ t: 'text', text }], publicReview: { name, ...(pin ? { pin } : {}) } };
+        const message = { v: 1, parts: [{ t: 'text', text: text.normalize('NFC') }],
+            publicReview: { name: name.normalize('NFC'), ...(pin ? { pin } : {}) } };
         return key ? { t: 'encrypted' as const, c: encodeBase64(await sealSessionDataKeyBundleV0(message, key)) }
             : { t: 'plain' as const, v: message };
     }
@@ -319,8 +320,9 @@ export function createPublicShareReviewClient(input: Readonly<{
             }
         },
         discardPostDraft(composer) { delete preparedPosts[composer]; },
-        async edit(comment, text) {
+        async edit(comment, draftText) {
             if (!readable || !comment.opened) return { ok: false, failure: 'invalid' };
+            const text = draftText.normalize('NFC');
             const response = await request('PATCH', `${base}/${encodeURIComponent(comment.id)}`, {},
                 { content: await content(text, comment.opened.name, comment.opened.pin) });
             if (!response.ok) return response;
