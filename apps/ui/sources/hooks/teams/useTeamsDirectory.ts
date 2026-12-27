@@ -2,6 +2,7 @@ import * as React from 'react';
 import {
     TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1,
     teamDirectoryQueryKeyV1,
+    type TeamSummaryV1,
     type TeamsListInputV1,
 } from '@happier-dev/protocol/teams';
 
@@ -13,17 +14,19 @@ import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDispla
 import { useServerCredentialAccountScopeResolutions } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { readCurrentServerCredentialAccountScopeLifetime, retryServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { useTeamsSettingsAdmission } from '@/hooks/teams/useTeamsSettingsAdmission';
+import { readKnownServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
     serverAccountScopeListKey,
     type ServerAccountScope,
 } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import type { TeamsHomeAdmissionEntry } from '@/sync/domains/teams/teamsSettingsAdmission';
+import { resolveTeamsSettingsAdmission, type TeamsHomeAdmissionEntry } from '@/sync/domains/teams/teamsSettingsAdmission';
 import {
     loadMoreTeamsDirectory,
     observeTeamsDirectory,
     refreshTeamsDirectory,
 } from '@/sync/engine/teams/teamsDirectoryEngine';
+import { readSettingWithPreview } from '@/sync/store/settingsPreview';
 import {
     getTeamsDirectorySnapshot,
     getTeamsDirectorySnapshotsSelectionKey,
@@ -63,6 +66,25 @@ function directoryInput(
         archived,
         limit: TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1,
     };
+}
+
+/** Read the complete directory for an already bound Account, when its current answer is known. */
+export function readCompleteActiveMemberTeamsDirectory(scope: ServerAccountScope): readonly TeamSummaryV1[] | null {
+    const { serverId } = scope;
+    const features = readKnownServerFeaturesSnapshot({ serverId });
+    const { homes: [home] } = resolveTeamsSettingsAdmission({
+        serverIds: [serverId],
+        snapshotsByServerId: { [serverId]: features ?? undefined },
+        settings: {
+            experiments: readSettingWithPreview('experiments'),
+            featureToggles: readSettingWithPreview('featureToggles'),
+        },
+    });
+    if (home?.state === 'disabled') return [];
+    if (home?.state !== 'capable') return null;
+
+    const snapshot = getTeamsDirectorySnapshot(scope, teamDirectoryQueryKeyV1(directoryInput('member', 'active')));
+    return snapshot?.status === 'ready' && !snapshot.stale && snapshot.nextCursor === null ? snapshot.data : null;
 }
 
 export function useTeamsDirectory(options?: Readonly<{

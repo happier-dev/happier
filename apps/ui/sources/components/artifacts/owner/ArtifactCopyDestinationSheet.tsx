@@ -13,7 +13,7 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { t } from '@/text';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 
-import { useArtifactOwnerChoices, type ArtifactTeamOwner } from './useArtifactOwnerChoices';
+import { readSoleArtifactOwnerChoice, useArtifactOwnerChoices, type ArtifactTeamOwner } from './useArtifactOwnerChoices';
 
 type DestinationProps = Readonly<{
     scope: ServerAccountScope;
@@ -91,6 +91,10 @@ export async function selectArtifactDestination(input: Readonly<{
 }>): Promise<Selection | { kind: 'cancelled' }> {
     const isCurrent = () => !input.signal?.aborted && input.lifetime.isCurrent() && input.isCurrent();
     if (!isCurrent()) return { kind: 'cancelled' };
+    if (input.purpose === 'copy') {
+        const choice = readSoleArtifactOwnerChoice(input.lifetime.scope);
+        if (choice) return { kind: 'artifactOwner', owner: null, label: choice.title };
+    }
     const { promise, resolve } = createDeferredOnce<Selection | { kind: 'cancelled' }>();
     const cancel = () => resolve({ kind: 'cancelled' });
     const id = showDestination({ scope: input.lifetime.scope, purpose: input.purpose, initialOwner: input.initialOwner,
