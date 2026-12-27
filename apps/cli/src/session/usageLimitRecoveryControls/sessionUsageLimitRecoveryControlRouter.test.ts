@@ -4,6 +4,7 @@ import { buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecover
 import type { Credentials } from '@/persistence';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { buildTestCodexRuntimeDescriptorV1 as buildCodexAgentRuntimeDescriptor } from '@/testkit/runtimeDescriptorFixtures';
 import { createBackoffSessionUsageLimitRecoveryControlAdapter } from './createBackoffSessionUsageLimitRecoveryControlAdapter';
 import type { SessionUsageLimitRecoveryControlAdapterParams } from './sessionUsageLimitRecoveryControlTypes';
@@ -13,10 +14,15 @@ const stageUsageLimitRecoveryMutation = vi.fn(async () => undefined);
 
 const mocks = vi.hoisted(() => ({
   fetchAccountMachineReplacements: vi.fn(),
+  callExactMachineRpc: vi.fn(),
 }));
 
 vi.mock('@/api/machine/fetchAccountMachineReplacements', () => ({
   fetchAccountMachineReplacements: mocks.fetchAccountMachineReplacements,
+}));
+vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => ({
+  ...await importOriginal<typeof import('@/session/transport/rpc/machineRpc')>(),
+  callExactMachineRpc: mocks.callExactMachineRpc,
 }));
 
 import {
@@ -1357,6 +1363,50 @@ describe('sessionUsageLimitRecoveryControlRouter', () => {
     })).resolves.toEqual({ ok: true, status: 'ready', sessionId: 'sess_replaced' });
 
     expect(checkNow).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([null, 1_900_000_060_000])('uses the successor for an unknown Team quota reset (%s)', async knownReset => {
+    const now = 1_900_000_000_000;
+    const resetAtMs = 1_900_000_060_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    mocks.fetchAccountMachineReplacements.mockResolvedValue([
+      { id: 'machine-old', replacedByMachineId: 'machine-new' },
+      { id: 'machine-new' },
+    ]);
+    mocks.callExactMachineRpc.mockReset().mockImplementation(async ({ machineId }) => machineId === 'machine-new'
+      ? { ok: true, windows: [{ meterId: 'weekly', label: 'Weekly', windowDurationMs: 604_800_000,
+        remainingPct: 0, resetsAt: resetAtMs }] }
+      : { ok: false, reasonCode: 'quota_unavailable' });
+    const issue = createUsageLimitIssue({ resetAtMs: knownReset });
+    try {
+      await expect(routeSessionUsageLimitRecoveryCheckNow({
+        token: 'token', credentials: createCredentials(), sessionId: 'sess_1',
+        rawSession: createRawSession({ machineId: 'machine-old', latestTurnStatus: 'failed', lastRuntimeIssue: issue }),
+        metadata: createMetadata({
+          machineId: 'machine-old',
+          modelSelectionIntentV2: { v: 2, updatedAt: 1, ref: {
+            source: 'team_resource', agentTargetKey: 'agent:happier.agent.codex/codex', teamId: 'team-1',
+            resourceId: 'shared-pool', modelId: 'gpt-5', deliveryMode: 'brokered', expectedResourceRevision: 1,
+          } },
+          sessionUsageLimitRecoveryV1: buildRecoveryIntentFromUsageLimitIssue({ issue }),
+        }),
+        currentMachineId: 'machine-new', ctx: null, mode: 'plain',
+        stageUsageLimitRecoveryMutation,
+        request: { sessionId: 'sess_1' },
+        callLiveSessionRpc: vi.fn(),
+      })).resolves.toMatchObject({
+        ok: true, status: 'waiting',
+        metadata: { machineId: 'machine-old', sessionUsageLimitRecoveryV1: { nextCheckAtMs: resetAtMs } },
+      });
+      if (knownReset === null) {
+        expect(mocks.callExactMachineRpc).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          machineId: 'machine-new', method: RPC_METHODS.DAEMON_TEAM_CREDENTIAL_QUOTA_READ,
+          request: { resourceId: 'shared-pool', sessionId: 'sess_1' },
+        }));
+      } else {
+        expect(mocks.callExactMachineRpc).not.toHaveBeenCalled();
+      }
+    } finally { clock.mockRestore(); }
   });
 
   it('still refuses inactive check-now when the replacement chain is unreadable', async () => {

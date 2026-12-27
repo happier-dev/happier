@@ -329,7 +329,7 @@ async function applyUsageLimitRecoveryMetadata(
 async function ensureLocalInactiveControlContext(
   params: RouteSessionUsageLimitRecoveryControlParams,
 ): Promise<Readonly<
-  | { ok: true; metadata: Record<string, unknown>; sessionMachineId: string }
+  | { ok: true; metadata: Record<string, unknown>; sessionMachineId: string; currentMachineId: string }
   | { ok: false; result: ReturnType<typeof normalizeUsageLimitRecoveryOperationResult> }
 >> {
   const metadata = params.metadata;
@@ -372,7 +372,7 @@ async function ensureLocalInactiveControlContext(
     };
   }
 
-  return { ok: true, metadata, sessionMachineId };
+  return { ok: true, metadata, sessionMachineId, currentMachineId };
 }
 
 export async function routeSessionUsageLimitRecoveryWaitResumeEnable(
@@ -599,7 +599,7 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
       // Only an unknown reset is asked for; a known one ends the wait by itself.
       ...(teamResourceId && credentials && (existingPromptIntent?.nextCheckAtMs ?? null) === null ? {
         readinessProbe: () => readTeamCredentialLimitReadiness({ credentials, sessionId: params.sessionId,
-          resourceId: teamResourceId, machineId: context.sessionMachineId }),
+          resourceId: teamResourceId, machineId: context.currentMachineId }),
       } : {}),
     }) : null;
   const control = operation === 'consume_reset_credit'
