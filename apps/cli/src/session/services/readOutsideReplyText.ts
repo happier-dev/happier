@@ -1,9 +1,12 @@
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalSessionTranscriptPageResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 
+import type { StoredCredentials } from '@/persistence';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { logger } from '@/ui/logger';
 import type { ResolvedSessionTransportTarget } from './resolveSessionTransportContext';
+import { createLinkedNativeTranscriptReader, readLinkedNativeTranscriptSource } from './transcript/linkedNativeTranscript';
 import { decodeTranscriptBody } from './transcript/transcriptBodyDecoder';
 
 type ConversationPage = Readonly<{ items: readonly Readonly<{ raw: unknown; createdAtMs?: number }>[]; nextCursor?: string | null; hasMore?: boolean }>;
@@ -35,16 +38,31 @@ export async function selectOutsideReplyText(localId: string, readPage: (cursor:
   }
 }
 
-/** Read the exact running Session through its normal transcript authority. */
+/** Read outside history through the running Session or the linked native conversation's Machine. */
 export async function readOutsideTranscriptPage(params: Readonly<{
-  token: string; target: ResolvedSessionTransportTarget; cursor?: string | null; maxItems?: number; signal?: AbortSignal;
+  token: string; target: ResolvedSessionTransportTarget; credentials?: StoredCredentials;
+  cursor?: string | null; maxItems?: number; signal?: AbortSignal;
 }>) {
   const { target } = params;
-  const call = { token: params.token, sessionId: target.sessionId, method: RPC_METHODS.TRANSCRIPT_PAGE,
-    ...(params.signal ? { signal: params.signal } : {}) };
-  const request = { sessionId: target.sessionId, maxBytes: 1_000_000,
+  const linked = params.credentials ? readLinkedNativeTranscriptSource(target.historyView?.ownerMetadata) : null;
+  const limits = { maxBytes: 1_000_000,
     ...(params.cursor ? { cursor: params.cursor } : {}),
     ...(params.maxItems === undefined ? {} : { maxItems: params.maxItems }) };
+  if (linked && params.credentials) {
+    try {
+      return await createLinkedNativeTranscriptReader({
+        credentials: params.credentials, sessionId: target.sessionId, linked,
+      }).page(limits, params.signal);
+    } catch (error) {
+      params.signal?.throwIfAborted();
+      const refusal = parseActionExecuteFailure(error);
+      if (refusal) return refusal;
+      throw error;
+    }
+  }
+  const call = { token: params.token, sessionId: target.sessionId, method: RPC_METHODS.TRANSCRIPT_PAGE,
+    ...(params.signal ? { signal: params.signal } : {}) };
+  const request = { sessionId: target.sessionId, ...limits };
   return ExternalSessionTranscriptPageResponseSchema.parse(target.mode === 'plain'
     ? await callSessionRpc({ ...call, request, mode: 'plain' })
     : await callSessionRpc({ ...call, request, mode: 'e2ee', ctx: target.ctx }));

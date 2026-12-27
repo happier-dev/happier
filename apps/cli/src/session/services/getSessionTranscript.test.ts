@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { ExternalShareableTranscriptSnapshotV1Schema } from '@happier-dev/protocol/sessions/messages/sessionExternalShareableTranscriptV1';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 
 import { createAccountEncryptionCurrentnessFixture, createSessionListResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -13,6 +14,8 @@ const transcriptResponse = vi.fn<() => Promise<unknown>>();
 let get: MockInstance<typeof axios.get>;
 let publishedRollback: boolean;
 let directMachineId: string | null;
+let nativeLink: { v: 1; machineId: string; agentId: string; remoteSessionId: string; source: { kind: string; baseUrl: string }; linkedAtMs: number } | null;
+let machineOnline: boolean;
 const transport = vi.hoisted(() => ({ connect: undefined as (() => ReturnType<typeof createApiSessionSocketStub>) | undefined }));
 vi.mock('socket.io-client', async importOriginal => {
   const actual = await importOriginal<typeof import('socket.io-client')>();
@@ -35,6 +38,8 @@ describe('getSessionTranscript', () => {
     transcriptResponse.mockReset();
     publishedRollback = false;
     directMachineId = null;
+    nativeLink = null;
+    machineOnline = true;
     // HTTP is the only substituted boundary; Account currentness, Session lookup,
     // envelope parsing and both transcript projectors remain real.
     get = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
@@ -42,8 +47,13 @@ describe('getSessionTranscript', () => {
       if (path === '/v1/account/encryption/currentness') {
         return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       }
+      if (nativeLink && path === `/v1/machines/${nativeLink.machineId}`) {
+        return { status: 200, data: { machine: { id: nativeLink.machineId, active: machineOnline, presenceProtocolVersion: 1,
+          storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } } };
+      }
       const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain',
         ...(directMachineId ? { active: true, machineId: directMachineId, currentStorageState: 'machine_only' as const } : {}),
+        ...(nativeLink ? { active: false, metadata: JSON.stringify({ machineId: nativeLink.machineId, externalSessionV1: nativeLink }) } : {}),
         ...(publishedRollback ? { metadata: JSON.stringify({ sessionRollbackRangesV1: {
           v: 1, updatedAt: 8, ranges: [{
             target: { type: 'before_user_message', userMessageSeq: 3 },
@@ -92,6 +102,27 @@ describe('getSessionTranscript', () => {
 
     await expect(getSessionTranscript({ credentials, idOrPrefix: sessionId, includeInheritedHistory: true }))
       .resolves.toMatchObject({ ok: false, errorCode: 'agent_unavailable' });
+    expect(transcriptRequests()).toHaveLength(0);
+  });
+
+  it.each([true, false])('reads linked native history through the Machine when its Session has no runner (online=%s)', async (online) => {
+    directMachineId = 'own-machine';
+    machineOnline = online;
+    nativeLink = { v: 1, machineId: directMachineId, agentId: 'opencode', remoteSessionId: 'native-conversation',
+      source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096' }, linkedAtMs: 1 };
+    const raw = { role: 'agent', content: { type: 'text', text: 'a linked reply' } };
+    const handler = (event: string, payload: unknown) =>
+      event === 'rpc-call' && Reflect.get(Object(payload), 'method') === `${directMachineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE}`
+        ? { ok: true, result: { ok: true, items: [{ id: 'linked-answer', createdAtMs: 42, raw }], hasMore: false } }
+        : { ok: false, error: 'target_unavailable' };
+    transport.connect = () => createApiSessionSocketStub({ emitWithAck: handler, emit: (event, [payload, reply]) => {
+      if (typeof reply === 'function') reply(handler(event, payload));
+    } });
+    const { getSessionTranscript } = await import('./getSessionTranscript');
+    await expect(getSessionTranscript({ credentials, idOrPrefix: sessionId, includeInheritedHistory: true }))
+      .resolves.toMatchObject(online
+        ? { ok: true, items: [{ id: 'linked-answer', text: 'a linked reply' }] }
+        : { ok: false, errorCode: 'machine_offline', errorMessage: expect.stringMatching(/computer.*offline/i) });
     expect(transcriptRequests()).toHaveLength(0);
   });
 

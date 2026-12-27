@@ -24,6 +24,7 @@ import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 import { SESSION_SEND_PRESENTATION } from '@/cli/commands/session/sendPresentation';
 import { createSettledTranscriptHistoryFollow } from '@/api/session/createServerBackedSessionTranscriptStore';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 
 /** Home names the withdrawal to the Session's own person. */
 const accessRemoved = { phase: 'session.input.committed_machine_binding', errorClass: 'HttpStatusError', errorCode: 'access_removed', httpStatus: 403 };
@@ -208,6 +209,100 @@ describe('original CLI Session Action delivery', () => {
                 { sessionId, cursor: 'tail', waitForChanges: true, leaseId: 'direct' }, { surface: 'cli' });
             expect(methods, JSON.stringify(answer)).toEqual([`${sessionId}:${RPC_METHODS.TRANSCRIPT_FOLLOW}`]);
             expect(answer).toMatchObject({ ok: true, result });
+        });
+    });
+
+    it.each([true, false])('uses the linked native transcript when there is no Session runner (Machine online=%s)', async (online) => {
+        await withConfiguredDaemonTestHome({ prefix: 'happier-cli-linked-follow-' }, async () => {
+            const sessionId = 'c123456789012345678901234';
+            const machineId = 'native-owner';
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 4,
+                provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+            const session = createSessionRecordFixture({ id: sessionId, active: false, encryptionMode: 'plain',
+                currentStorageState: 'machine_only', share: null,
+                metadata: JSON.stringify({ machineId, externalSessionV1: { v: 1, agentId: 'opencode', machineId,
+                    remoteSessionId: 'native-conversation', source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096' },
+                    linkedAtMs: 1 } }) });
+            vi.spyOn(axios, 'get').mockImplementation(async url => {
+                if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session } };
+                if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200,
+                    data: createAccountEncryptionCurrentnessFixture() };
+                if (url.endsWith(`/v1/machines/${machineId}`)) return { status: 200, data: { machine: { id: machineId,
+                    active: online, presenceProtocolVersion: 1, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } } };
+                throw new Error(`Unexpected Home read: ${url}`);
+            });
+            vi.stubGlobal('fetch', async () => Response.json({ features: { sessions: { enabled: true } }, capabilities: {} }));
+            const methods: unknown[] = [];
+            const sockets: ReturnType<typeof createApiSessionSocketStub>[] = [];
+            const tail = 'happier_external_cursor_v1:tail';
+            const baseline = Promise.withResolvers<void>();
+            let reads = 0;
+            const sendMachineWake = () => sockets.forEach(socket => socket.trigger('ephemeral', {
+                v: 1, type: 'external-session-transcript-invalidated',
+                binding: { v: 1, machineId, sessionId, link: { generation: 'link-1', remoteSessionId: 'native-conversation' },
+                    source: { qualifiedIdentity: { v: 1, agent: { pluginId: 'happier.opencode', localId: 'opencode' },
+                        source: { kind: 'opencodeServer', contractVersion: 1 } }, generation: 'source-1' },
+                    sourceCustody: { kind: 'development', registeredRootId: 'source-root-1' },
+                    cursorIdentity: `external_session_cursor_binding_v1:${'a'.repeat(64)}` },
+            }));
+            const reply = (event: string, packet: unknown) => {
+                if (event !== 'rpc-call') return { ok: true };
+                const method = Reflect.get(Object(packet), 'method');
+                methods.push(method);
+                if (method === `${machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE}`) {
+                    return { ok: true, result: { ok: true, items: [], tailCursor: tail, hasMore: false } };
+                }
+                if (method === `${machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH}`) {
+                    return { ok: true, result: { ok: true, leaseId: 'machine-lease', expiresAtMs: Date.now() + 45_000, acceptedTailCursor: tail } };
+                }
+                if (method === `${machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER}`) {
+                    reads += 1;
+                    if (reads === 1) {
+                        baseline.resolve();
+                        return { ok: true, result: { ok: true, items: [], nextCursor: tail, truncated: false } };
+                    }
+                    return { ok: true, result: { ok: true,
+                        items: [{ id: 'outside-answer', createdAtMs: 42, raw: { role: 'agent', content: { type: 'text', text: 'a linked reply' } } }],
+                        nextCursor: 'happier_external_cursor_v1:after', truncated: false } };
+                }
+                if (method === `${machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_DETACH}`) {
+                    return { ok: true, result: { ok: true, detached: true } };
+                }
+                return { ok: false, error: 'target_unavailable' };
+            };
+            network.observe = () => {
+                const socket = createApiSessionSocketStub({
+                    emitWithAck: reply,
+                    emit: (event, [packet, callback]) => { if (typeof callback === 'function') callback(reply(event, packet)); },
+                });
+                sockets.push(socket);
+                return socket;
+            };
+            const executor = createCliActionExecutorFromCredentials({
+                credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+                settledHistoryFollow: createSettledTranscriptHistoryFollow(),
+                actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
+            });
+            const following = executor.execute('transcript.follow',
+                { sessionId, cursor: 'tail', waitForChanges: true, leaseId: 'native-link' }, { surface: 'cli' });
+            if (online) {
+                await Promise.race([baseline.promise, following.then(result => {
+                    throw new Error(`Follow ended before reading the native tail: ${JSON.stringify(result)}`);
+                })]);
+                expect(reads).toBe(1);
+                sendMachineWake();
+                const answer = await following;
+                expect(reads).toBe(2);
+                expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, result: {
+                    items: [{ id: 'outside-answer', text: 'a linked reply' }], nextCursor: 'happier_external_cursor_v1:after',
+                } });
+                await executor.execute('transcript.unfollow', { sessionId, leaseId: 'native-link' }, { surface: 'cli' });
+                expect(methods).toContain(`${machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_DETACH}`);
+                return;
+            }
+            expect(await following).toMatchObject({
+                ok: false, errorCode: 'machine_offline', error: expect.stringMatching(/computer.*offline/i),
+            });
         });
     });
 

@@ -34,6 +34,7 @@ type ServerBackedSessionTranscriptStoreParams = Readonly<{
     settledHistoryFollow?: SettledTranscriptHistoryFollow;
     /** Given for a conversation the Home doesn't keep: no message reaches the Home, so the running Session says when one was added. */
     observeOutsideContent?: (listener: () => void) => () => void;
+    acceptsOutsideTranscriptInvalidation?: (value: unknown) => boolean;
 }> & SessionStoredContentCryptoContext;
 
 type HistoryFollowItem = SessionTranscriptActionItem & Readonly<{ deferredHistoryId?: string }>;
@@ -334,6 +335,9 @@ export function createServerBackedSessionTranscriptStore(
             const observation = observeSessionSocketEvents({ token: params.token, sessionId: params.sessionId, serverUrl,
                 ...(params.settledHistoryFollow ? { scope: 'user' as const } : {}),
             }, {
+                onEphemeral: (value) => {
+                    if (params.acceptsOutsideTranscriptInvalidation?.(value)) changed({ kind: 'append' });
+                },
                 onUpdate: (value) => {
                     const parsed = UpdateContainerSchema.safeParse(value);
                     if (!parsed.success) return;

@@ -21,9 +21,12 @@ import { createSessionReadStateActionDeps } from '@/api/sessionReadStateActionDe
 import {
   DEFAULT_SESSION_TRANSCRIPT_FOLLOW_LEASE_IDLE_TTL_MS,
   createSessionTranscriptFollowLeaseRegistry,
+  followSessionTranscript,
   type SessionTranscriptFollowLeaseRegistry,
 } from '@/api/session/followSessionTranscript';
 import type { SessionTranscriptActionItem } from '@/api/session/sessionTranscriptActionInput';
+import { createLinkedNativeTranscriptFollowStore } from '@/api/session/createLinkedNativeTranscriptFollowStore';
+import { readLinkedNativeTranscriptSource } from '@/session/services/transcript/linkedNativeTranscript';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { createCliDeploymentActionDeps } from '@/deployments/createCliDeploymentActionDeps';
@@ -1420,6 +1423,10 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     invocationSignal?: AbortSignal,
     approvalLifetime?: ActionExecutorDeps['hostActionApprovalLifetime'],
   ): CliActionExecutor => {
+    // The local history command carries one viewer across its finite follow Actions.
+    let linkedHistoryFollow: Readonly<{
+      sessionId: string; leaseId: string; store: ReturnType<typeof createLinkedNativeTranscriptFollowStore>;
+    }> | undefined;
     // Routing refusals precede Start transport. Dispatched failures retain the
     // receiver's own evidence and must never be relabeled as an uncreated Run.
     const routingFailure = (actionId: string, result: ActionExecuteResult): ActionExecuteResult =>
@@ -2141,6 +2148,35 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               sessionId: transport.sessionId, token: credentials.token, rawSession: transport.rawSession,
               accountEncryptionCurrentness: transport.accountEncryptionCurrentness,
             } };
+          }
+          const followLeaseId = readNonEmptyString(readRecord(admittedInput)?.leaseId);
+          if (actionId === 'transcript.follow' && params.settledHistoryFollow
+            && followLeaseId && readRecord(admittedInput)?.waitForChanges === true
+            && readSessionAccessProjectionRoleV1(transport.rawSession) === 'owner') {
+            const settledHistoryFollow = params.settledHistoryFollow;
+            const linked = readLinkedNativeTranscriptSource(tryDecryptSessionOwnerMetadataView({
+              credentials, rawSession: transport.rawSession, accountEncryptionMode: transport.accountEncryptionCurrentness.mode,
+              ...(transport.mode === 'e2ee' ? { ctx: transport.ctx } : {}),
+            }));
+            if (linked) return { context, invocation: createOneShotPatInvocation(async () => {
+              if (linkedHistoryFollow?.sessionId !== transport.sessionId || linkedHistoryFollow.leaseId !== followLeaseId
+                || !transcriptFollowLeaseRegistry.get({ sessionId: transport.sessionId, leaseId: followLeaseId })) {
+                linkedHistoryFollow = { sessionId: transport.sessionId, leaseId: followLeaseId,
+                  store: createLinkedNativeTranscriptFollowStore({
+                    credentials, token: credentials.token, sessionId: transport.sessionId, linked, settledHistoryFollow,
+                    ...(transport.mode === 'plain' ? { mode: 'plain', ctx: null } : { mode: 'e2ee', ctx: transport.ctx }),
+                  }) };
+              }
+              try {
+                const result = await followSessionTranscript({
+                  store: linkedHistoryFollow.store, registry: transcriptFollowLeaseRegistry,
+                  sessionId: transport.sessionId, input: admittedInput, signal,
+                });
+                return result.ok ? { ok: true, result } : { ok: false, errorCode: result.errorCode, error: result.message };
+              } catch (error) {
+                return parseActionExecuteFailure(error) ?? projectRoutingDispatchException(actionId, error, signal);
+              }
+            }) };
           }
           // Direct content and its wake signal belong to the running Session.
           return { context, invocation: createOneShotPatInvocation(async () => {

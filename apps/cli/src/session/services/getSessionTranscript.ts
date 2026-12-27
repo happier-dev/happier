@@ -306,6 +306,7 @@ async function readOutsideHistorySnapshot(
   const page = await readOutsideTranscriptPage({
     target,
     token: params.credentials.token,
+    ...(!params.resolveAuthorizationHeaders && !params.exactSessionMaterial ? { credentials: params.credentials } : {}),
     maxItems: clampInt(params.limit, { min: 1, max: SESSION_TRANSCRIPT_GET_MAX_LIMIT, fallback: 20 }),
     ...(params.signal ? { signal: params.signal } : {}),
   });
