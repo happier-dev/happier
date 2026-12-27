@@ -485,6 +485,7 @@ export function formatTriggerSummary(trigger: TriggerSummarySource, context?: Tr
                 ? new Map([[check.titleTarget.id, environmentName]]) : undefined;
             const subject = label && (!health || label !== 'Saved health checks') && label !== title && label !== event
                 ? label : check ? serviceCheckTitle(check, environmentNames).title : environmentName;
+            if (context?.form === 'clause' && isFolderFileArrivedEventRefV1(trigger.eventRef)) return event;
             if (context?.form === 'detail') return subject ?? t('workflows.page.inspector.options');
             return subject ? [event, subject].join(' · ') : event;
         }

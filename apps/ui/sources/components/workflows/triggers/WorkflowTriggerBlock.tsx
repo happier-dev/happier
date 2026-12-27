@@ -217,6 +217,7 @@ export function WorkflowTriggerBlock(
     eventSourceIssue?: string;
     retainedEvent?: React.ComponentProps<typeof TriggerPluginEventRows>['retainedEvent'];
     initialEventSeed?: React.ComponentProps<typeof TriggerPluginEventRows>['initialEventSeed'];
+    selectedStartLabel?: string;
     initialEventEditSeed?: React.ComponentProps<typeof TriggerPluginEventRows>['initialEventEditSeed'];
     /** An exact native occurrence already owns its source. Save completes its enrollment. */
     nativeSourceName?: string;
@@ -378,6 +379,7 @@ export function WorkflowTriggerBlock(
               label={t('workflows.triggers.card.when')}
               items={items}
               selectedId={startId}
+              selectedLabel={props.selectedStartLabel}
               placeholder={props.title || undefined}
               onSelect={props.onSelectStart}
               searchPlaceholder={t('workflows.triggers.card.searchTriggers')}

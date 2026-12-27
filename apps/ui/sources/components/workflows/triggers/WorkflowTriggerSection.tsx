@@ -256,6 +256,11 @@ function readTriggerInputSchema(when: TriggerWhenValue | null, retained?: Workfl
     return null;
 }
 
+function readFolderTriggerHeadline(trigger: WorkflowTriggerRowModel['trigger'], edited: TriggerWhenValue | undefined): string | undefined {
+    return edited === undefined && trigger.kind === 'pluginEvent' && isFolderFileArrivedEventRefV1(trigger.eventRef)
+        ? formatTriggerSummary(trigger, { form: 'clause' }) : undefined;
+}
+
 /**
  * Schedule and lifecycle starts expose no browsable Event payload. Lifecycle filter facts decide
  * matching; declared Workflow inputs are admitted separately and remain available to steps.
@@ -562,6 +567,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     key={row.key}
                     testID={`${props.testIDPrefix}-trigger:${row.key}`}
                     title={edited !== undefined ? startTitle(edited) : formatTriggerSummary(row.trigger)}
+                    selectedStartLabel={readFolderTriggerHeadline(row.trigger, edited)}
                     when={when}
                     enabled={row.enabled}
                     scheduleSetOff={props.set?.enabled === false}
@@ -689,12 +695,13 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 const outcome = eventSourceIssues[index] ? t('workflows.triggers.activity.history.sourceUnavailable') : (row.kind === 'saved' && !row.changed && edited === undefined
                     ? presentSpentOnceSchedule(row.trigger)?.line : undefined);
                 const summary = formatTriggerSummary(row.trigger);
-                const title = edited !== undefined ? startTitle(edited) : startId === null ? summary : startTitle(when!) || summary;
+                const folderHeadline = readFolderTriggerHeadline(row.trigger, edited);
+                const title = folderHeadline ?? (edited !== undefined ? startTitle(edited) : startId === null ? summary : startTitle(when!) || summary);
                 const historyHref = row.kind === 'saved' && row.trigger.kind === 'pluginEvent' && props.set && serverId
                     ? resolveTriggerEditorHref({ automationId: props.set.automationId, triggerId: row.triggerId,
                         serverId, scopeSessionId: props.set.scopeSessionId, view: 'history' })
                     : undefined;
-                return { key: row.key, startId, startTitle: title, ...(edited === undefined ? { sentence: summary } : {}), enabled: row.enabled, incomplete: edited !== undefined,
+                return { key: row.key, startId, startTitle: title, startIsClause: folderHeadline !== undefined, ...(edited === undefined ? { sentence: summary } : {}), enabled: row.enabled, incomplete: edited !== undefined,
                     // A session event's summary is its start again ("When a turn ends"), so the chip says where it listens,
                     // from the trigger's stored subject: "When a session finishes a turn in any session" (NF-29).
                     ...(startId !== null && row.trigger.kind === 'sessionLifecycle'

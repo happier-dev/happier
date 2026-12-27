@@ -42,6 +42,7 @@ export type WorkflowTriggerSentenceLine = Readonly<{
   startId: string | null;
   /** The start as a menu names it ("A pull request opens"). */
   startTitle: string;
+  startIsClause?: boolean;
   /** The trigger's whole sentence (`formatTriggerSummary`), which heads its editor; absent while it is not set up. */
   sentence?: string;
   /** The trigger's own sentence (`formatTriggerSummary`), when it says more than its start. */
@@ -69,6 +70,7 @@ const REMOVE_ID = 'sentence:remove';
 
 /** A start as it reads after "When": as the menu option it was chosen from reads there, else lowered. */
 function formatSentenceStart(line: WorkflowTriggerSentenceLine, startOptions: readonly WorkflowTriggerStartOption[]): string {
+  if (line.startIsClause) return line.startTitle;
   // A start with its own title ("studio went offline") is not the option's.
   const option = startOptions.find((candidate) => candidate.id === line.startId && candidate.title === line.startTitle);
   return option?.sentenceTitle ?? lowerTriggerSentenceStart(line.startTitle);
@@ -154,9 +156,9 @@ export function WorkflowTriggerSentenceLines(
           >
             <WorkflowSentenceUnit
               word={
-                index === 0
-                  ? t('workflows.sentence.when')
-                  : t('workflows.sentence.or')
+                index > 0
+                  ? t('workflows.sentence.or')
+                  : line.startIsClause ? undefined : t('workflows.sentence.when')
               }
               rowLabel={
                 index === 0

@@ -254,10 +254,17 @@ it.each(['sentence', 'card'] as const)('shows unsaved Folder activation beside a
       whereTarget={null} whereSummary={null} inputs={[]} />;
   }
   const screen = await renderScreen(<Editor />);
+  const headline = t('workflows.triggers.summary.eventClause.folderFileArrived');
   if (presentation === 'sentence') {
+    const start = screen.findAll(node => node.props.testID === 'staged-sentence-trigger:new:inbox-start'
+      && typeof node.props.label === 'string')[0];
+    expect(start?.props.label).toBe(headline);
     await screen.pressByTestIdAsync('staged-sentence-trigger:new:inbox-detail');
   }
   const row = 'staged-trigger:new:inbox';
+  const start = screen.findAll(node => node.props.testID === `${row}-starts`
+    && typeof node.props.onSelect === 'function')[0];
+  expect(start?.props.selectedLabel).toBe(headline);
   const toggle = () => screen.findAll(node => node.props.testID === `${row}-toggle`
     && typeof node.props.onValueChange === 'function')[0]!;
   expect(toggle().props.value).toBe(true);
