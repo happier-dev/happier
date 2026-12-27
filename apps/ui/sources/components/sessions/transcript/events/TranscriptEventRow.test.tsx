@@ -124,6 +124,39 @@ describe('TranscriptEventRow', () => {
         expect(screen.getTextContent()).toContain(text);
     });
     it.each([
+        {
+            reason: 'access_only_expired',
+            cause: 'The sign-in lent to this session expired.',
+            nextStep: 'Stop the session, then send a message',
+        },
+        {
+            reason: 'provider_access_withdrawn',
+            cause: 'The provider ended the sign-in lent to this session.',
+            nextStep: 'Reconnect in Connected Accounts, then stop the session and send a message',
+        },
+    ])('shows the cause and recovery step when a lent sign-in ends ($reason)', async ({ reason, cause, nextStep }) => {
+        for (const includeDiagnostic of [false, true]) {
+            const screen = await renderScreen(<TranscriptEventRow event={{
+                type: 'connected-service-runtime-auth-recovery', status: 'cancelled', terminal: true,
+                serviceId: 'happier.agent.claude/claude-subscription', profileId: 'work', reason,
+                ...(includeDiagnostic ? { diagnostic: {
+                    code: 'connected_service_credential_reconnect_required', failurePhase: 'runtime_auth_recovery',
+                    source: 'runtime_auth_recovery', serviceId: 'happier.agent.claude/claude-subscription',
+                    profileId: 'work', retryable: false, diagnostics: { reason }, suggestedActions: ['reconnect_profile'],
+                } } : {}),
+            }} />);
+            try {
+                expect(screen.getTextContent()).toContain(cause);
+                expect(screen.getTextContent()).toContain(nextStep);
+                if (reason === 'access_only_expired') {
+                    expect(screen.getTextContent()).not.toContain('Reconnect');
+                }
+            } finally {
+                await screen.unmount();
+            }
+        }
+    });
+    it.each([
         { nextRetryAtMs: undefined, key: 'message.connectedServiceRuntimeAuthRecoveryPoolUsedUp' as const },
         { nextRetryAtMs: Date.UTC(2026, 11, 28, 9, 30), key: 'message.connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil' as const },
     ])('says that every account of the pool is used up, and from when one can be used again (%j)', async ({ nextRetryAtMs, key }) => {

@@ -365,6 +365,10 @@ function isObservedOnlyConnectedServiceSwitchAttempt(
 }
 
 function formatRuntimeAuthRecoveryText(event: Extract<AgentEvent, { type: 'connected-service-runtime-auth-recovery' }>): string {
+    if (event.status === 'cancelled') {
+        if (event.reason === 'access_only_expired') return t('message.connectedServiceRuntimeAuthRecoveryLentSignInExpired');
+        if (event.reason === 'provider_access_withdrawn') return t('message.connectedServiceRuntimeAuthRecoveryLentSignInWithdrawn');
+    }
     const diagnosticPresentation = resolveConnectedServiceUxDiagnosticPresentation(event.diagnostic);
     if (diagnosticPresentation) return t(diagnosticPresentation.statusKey);
     switch (event.status) {

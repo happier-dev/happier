@@ -15772,6 +15772,8 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryUsageLimitWaitOver: "使用限制的等待已結束，正在繼續",
         connectedServiceRuntimeAuthRecoveryWorkingAgain: "代理程式已恢復運作",
         connectedServiceRuntimeAuthRecoveryStopped: '供應商復原已停止；不會自動重試',
+        connectedServiceRuntimeAuthRecoveryLentSignInExpired: '借給這個工作階段的登入已過期。停止工作階段，然後在應用程式中傳送一則訊息。',
+        connectedServiceRuntimeAuthRecoveryLentSignInWithdrawn: '供應商已撤銷借給這個工作階段的登入。在「已連結帳戶」中重新連線，然後停止工作階段並在應用程式中傳送一則訊息。',
         connectedServiceRuntimeAuthRecoveryPoolUsedUp: "此帳號池中的所有帳號都已用盡。等其中一個恢復額度後，請重新傳送訊息。",
         connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `此帳號池中的所有帳號都已用盡。最早可在 ${time} 再次使用其中一個。`,
         eventActionOpenLink: '開啟連結',

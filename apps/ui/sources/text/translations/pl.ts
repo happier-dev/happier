@@ -18659,6 +18659,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryUsageLimitWaitOver: "Oczekiwanie związane z limitem użycia dobiegło końca, praca trwa dalej",
     connectedServiceRuntimeAuthRecoveryWorkingAgain: "Agent znów działa",
     connectedServiceRuntimeAuthRecoveryStopped: "Odzyskiwanie dostawcy zatrzymane; brak automatycznych ponownych prób",
+    connectedServiceRuntimeAuthRecoveryLentSignInExpired: "Logowanie udostępnione tej sesji wygasło. Zatrzymaj sesję, a potem wyślij wiadomość w aplikacji.",
+    connectedServiceRuntimeAuthRecoveryLentSignInWithdrawn: "Dostawca zakończył logowanie udostępnione tej sesji. Połącz konto ponownie w sekcji Połączone konta. Następnie zatrzymaj sesję i wyślij wiadomość w aplikacji.",
     connectedServiceRuntimeAuthRecoveryPoolUsedUp: "Wszystkie konta w tej puli są wyczerpane. Gdy któreś znów będzie mieć środki, wyślij wiadomość ponownie.",
     connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `Wszystkie konta w tej puli są wyczerpane. Pierwsze będzie znów dostępne od ${time}.`,
     eventActionOpenLink: "Otwórz link",

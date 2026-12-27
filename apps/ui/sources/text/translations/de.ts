@@ -18991,6 +18991,8 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryUsageLimitWaitOver: "Das Warten auf das Nutzungslimit ist vorbei, es geht weiter",
         connectedServiceRuntimeAuthRecoveryWorkingAgain: "Der Agent arbeitet wieder",
         connectedServiceRuntimeAuthRecoveryStopped: "Provider-Wiederherstellung beendet; kein automatischer neuer Versuch",
+        connectedServiceRuntimeAuthRecoveryLentSignInExpired: "Die für diese Sitzung geliehene Anmeldung ist abgelaufen. Stoppe die Sitzung und sende dann eine Nachricht in der App.",
+        connectedServiceRuntimeAuthRecoveryLentSignInWithdrawn: "Der Anbieter hat die für diese Sitzung geliehene Anmeldung beendet. Verbinde das Konto unter „Verbundene Konten“ erneut. Stoppe dann die Sitzung und sende eine Nachricht in der App.",
         connectedServiceRuntimeAuthRecoveryPoolUsedUp: "Jedes Konto in diesem Pool ist aufgebraucht. Sobald eines wieder Guthaben hat, sende deine Nachricht noch einmal.",
         connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `Jedes Konto in diesem Pool ist aufgebraucht. Das erste ist ab ${time} wieder nutzbar.`,
         eventActionOpenLink: "Link öffnen",

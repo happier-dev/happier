@@ -18716,6 +18716,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryUsageLimitWaitOver: "L’attente liée à la limite d’utilisation est terminée, reprise en cours",
     connectedServiceRuntimeAuthRecoveryWorkingAgain: "L’agent fonctionne à nouveau",
     connectedServiceRuntimeAuthRecoveryStopped: "La récupération du fournisseur est arrêtée ; aucune nouvelle tentative automatique",
+    connectedServiceRuntimeAuthRecoveryLentSignInExpired: "La connexion prêtée à cette session a expiré. Arrête la session, puis envoie un message dans l’application.",
+    connectedServiceRuntimeAuthRecoveryLentSignInWithdrawn: "Le fournisseur a mis fin à la connexion prêtée à cette session. Reconnecte le compte dans Comptes connectés. Ensuite, arrête la session et envoie un message dans l’application.",
     connectedServiceRuntimeAuthRecoveryPoolUsedUp: "Tous les comptes de ce pool sont épuisés. Dès que l’un d’eux a de nouveau du crédit, renvoyez votre message.",
     connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `Tous les comptes de ce pool sont épuisés. Le premier sera de nouveau utilisable à partir du ${time}.`,
     eventActionOpenLink: "Ouvrir le lien",

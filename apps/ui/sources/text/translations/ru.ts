@@ -18748,6 +18748,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryUsageLimitWaitOver: "Ожидание из-за лимита использования закончилось, работа продолжается",
     connectedServiceRuntimeAuthRecoveryWorkingAgain: "Агент снова работает",
     connectedServiceRuntimeAuthRecoveryStopped: "Восстановление провайдера остановлено; автоматических повторов не будет",
+    connectedServiceRuntimeAuthRecoveryLentSignInExpired: "Срок действия входа, предоставленного этому сеансу, истёк. Остановите сеанс, затем отправьте сообщение в приложении.",
+    connectedServiceRuntimeAuthRecoveryLentSignInWithdrawn: "Провайдер отозвал вход, предоставленный этому сеансу. Подключите аккаунт заново в разделе «Подключенные аккаунты». Затем остановите сеанс и отправьте сообщение в приложении.",
     connectedServiceRuntimeAuthRecoveryPoolUsedUp: "Все аккаунты в этом пуле исчерпаны. Когда на одном из них снова появятся средства, отправьте сообщение ещё раз.",
     connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `Все аккаунты в этом пуле исчерпаны. Первый снова станет доступен с ${time}.`,
     eventActionOpenLink: "Открыть ссылку",
