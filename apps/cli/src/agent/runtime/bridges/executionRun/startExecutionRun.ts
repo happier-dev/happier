@@ -31,6 +31,7 @@ import { ReviewScmScopeV1Schema } from '@happier-dev/protocol/reviews/scope';
 import { ExecutionRunVoiceAgentIntentInputV1Schema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { resolveScmPullRequestReviewScope } from '@happier-dev/protocol/reviews/scmPullRequestScope';
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBindingsV2, ExecutionRunResultContractV1, SessionInputAdmissionResultV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
+import { logger } from '@/ui/logger';
 import { withExecutionRunStartFailureDetails, projectExecutionRunChildChoiceV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectExecutionRunRequestedConfiguration, projectExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -458,7 +459,11 @@ async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Pro
       // delivery. Keep a known Run observable even when its initialization fails.
       const created = args.runs.get(runId);
       if (created) return projectExistingExecutionRunStartResult(created);
-      await args.params.projectLaunchContext?.disposeNativeOperation?.();
+      try {
+        await args.params.projectLaunchContext?.disposeNativeOperation?.();
+      } catch {
+        logger.warnLocalFile('[EXECUTION RUN] Project launch cleanup failed after Start refusal', { runId });
+      }
       throw markExecutionRunStartFailure(error, 'noRunCreated');
     }
   } finally {

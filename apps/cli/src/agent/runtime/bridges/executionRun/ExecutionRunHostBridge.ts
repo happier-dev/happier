@@ -2776,7 +2776,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           } : project, retained.read);
           return withExecutionRunHostRuntimeCleanup(runtime, retained.release);
         } catch (error) {
-          await retained.release();
+          try {
+            await retained.release();
+          } catch {
+            logger.warnLocalFile('[EXECUTION RUN] Retained requester cleanup failed after resume refusal', { runId: opts.runId });
+          }
           throw error;
         }
       },

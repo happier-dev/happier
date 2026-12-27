@@ -12,7 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
   import('@/plugins/projection/registry/builtIn/locators.testkit')
 ));
-import { readBackendTargetRefV2 } from '@happier-dev/protocol';
+import { ExternalActionExecutionAuthorizationV1Schema, readBackendTargetRefV2 } from '@happier-dev/protocol';
+import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { gcExecutionRunMarkers, readRetainedExecutionRunRecords, removeExecutionRunMarker, retainExecutionRunState } from '@/daemon/executionRunRegistry';
@@ -102,6 +103,45 @@ function bridge(options?: Partial<ExecutionRunHostBridgeOptions>) {
 }
 
 describe('execution lifecycle restart recovery', () => {
+  it('keeps the cold Run refusal when retained requester cleanup fails', async () => {
+    const run = { ...state(null, 'resumable'), requesterWorkAttributionV1: {
+      serverId: 'home', accountId: 'requester', machineId: 'machine', installationId: 'installation',
+    } };
+    const manager = bridge({ runtimeAccountId: 'installed' });
+    (manager as unknown as { runs: Map<string, ExecutionRunState> }).runs.set(run.runId, run);
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'admitted-start', binding: {
+        accountId: 'requester', custodianAccountId: 'installed', admittedMachineRole: 'use',
+        authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+        serverIdentityId: 'fixture-home', machineId: 'machine', installationId: 'installation',
+        actionId: 'execution.run.start', requestId: 'detached-start', requestEnvelopeDigest: 'a'.repeat(43),
+        target: { kind: 'machine', machineId: 'machine' },
+      },
+    });
+    // The test starts at the installed requester custody port, after admission.
+    Object.defineProperty(authorization, 'requesterAccountProjection', {
+      value: { [requesterActionContext]: { authorization, savedSecretOperationContext: {} } },
+    });
+    const release = vi.fn(async () => { throw new Error('Requester custody cleanup failed'); });
+    const read = async () => null;
+    const captureForDetachedRun = vi.fn(async () => ({ read, release }));
+    type Resume = ExecutionRunHostBridge['createResumeExecutionRunRuntime'];
+    const runtime = (manager as unknown as { createResumeExecutionRunRuntime: Resume }).createResumeExecutionRunRuntime({
+      runId: run.runId, backendId: run.backendId, permissionMode: run.permissionMode,
+      projectLaunchContext: {
+        ingress: { callerInputAuthorization: authorization },
+        isCurrent: () => true,
+        resolveRuntime: async () => null,
+      },
+      resolveAccountSettingsSnapshot: Object.assign(read, { captureForDetachedRun }),
+    });
+    await expect(runtime.provisionRuntime()).rejects.toMatchObject({
+      executionRunErrorCode: 'provider_authorization_changed',
+    });
+    expect(captureForDetachedRun).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+  });
+
   it('checkpoints a Voice Run without retaining its live Account invocation authority', async () => {
     const run: ExecutionRunState = { ...state('parent-session', 'resumable'), intent: 'voice_agent',
       actionInvocation: { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' } };
