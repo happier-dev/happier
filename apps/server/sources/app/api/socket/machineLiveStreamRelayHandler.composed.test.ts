@@ -21,6 +21,14 @@ vi.mock('@/storage/db', async () => {
   return { db: createMachineAdmissionPersistenceBoundary('user-1').db };
 });
 
+vi.mock('@/storage/prisma', async importOriginal => {
+  const { db } = await import('@/storage/db');
+  return {
+    ...await importOriginal<typeof import('@/storage/prisma')>(),
+    withSqliteReadSnapshot: db.$transaction,
+  };
+});
+
 type LiveStreamRelaySocket = Parameters<typeof machineLiveStreamRelayHandler>[1];
 
 function payloadBase64ForBytes(bytes: number): string {

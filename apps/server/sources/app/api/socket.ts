@@ -57,7 +57,7 @@ import { machineUpdateHandler, observeMachineAliveFromSocket, registerSessionPen
 import { registerMachineOperationCapabilitiesHandler, withdrawMachineConnectionCapabilitiesForSocketClaim } from './socket/machineOperationCapabilities';
 import { recordMachineDisconnect, schedulePresenceDeadline } from '@/app/presence/timeout';
 import { registerPresenceDeadlineNotifications } from '@/app/presence/presenceDeadlineNotification';
-import { machineLiveStreamRelayHandler } from "./socket/machineLiveStreamRelayHandler";
+import { machineLiveStreamRelayHandler, registerMachineLiveStreamRelayViewerControls } from "./socket/machineLiveStreamRelayHandler";
 import { externalSessionStatusDemandHandler } from "./socket/externalSessionStatusDemandHandler";
 import { registerPeerTcpTunnelRelaySocketHandler } from "./socket/peer/mediation/tunnel/registerRelay";
 import { createPeerTcpTunnelRelayBridge } from "./socket/peer/mediation/tunnel/relayBridge";
@@ -479,6 +479,12 @@ export function startSocket(app: Fastify, options: Readonly<{
         keyId: key.keyId,
         publicKeyBase64Url: key.publicKey,
     }));
+    const forwardLiveStreamViewerControl = shouldEnableRedisAdapter && serverRoutedLiveStreamEnabled
+        ? registerMachineLiveStreamRelayViewerControls(io, {
+            relayAuthorizationTrustRoots: tunnelRelayAuthorizationTrustRoots,
+            observability: peerMediationObservabilityEmitter,
+        })
+        : undefined;
     const tunnelRelayHandlerOptions = {
         io: tunnelRelayBridge.io,
         relayAuthorizationTrustRoots: tunnelRelayAuthorizationTrustRoots,
@@ -1386,6 +1392,7 @@ export function startSocket(app: Fastify, options: Readonly<{
                     relayAuthorizationTrustRoots: tunnelRelayAuthorizationTrustRoots,
                     verifyViewerSocketOwnership: verifyPeerMediationViewerSocketOwnership,
                     readViewerSessionAuthentication,
+                    forwardViewerControl: forwardLiveStreamViewerControl,
                     observability: peerMediationObservabilityEmitter,
                 });
             }

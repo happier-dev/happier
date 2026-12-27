@@ -1,4 +1,8 @@
+import { io as createClient, type Socket as ClientSocket } from 'socket.io-client';
+
 import { createDeferred } from '@/testkit/createDeferred';
+import { startRedisAdapterRecoveryCluster } from '@/testkit/redisAdapterRecoveryCluster';
+import { createPeerMediationViewerSocketOwnershipVerifier } from './viewerSocketOwnership';
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import {
@@ -23,6 +27,16 @@ vi.mock('@/storage/db', async () => {
   const { createMachineAdmissionPersistenceBoundary } = await import('../testkit/machineAdmissionPersistenceBoundary');
   return { db: createMachineAdmissionPersistenceBoundary('user-1').db };
 });
+
+vi.mock('@/storage/prisma', async importOriginal => {
+  const { db } = await import('@/storage/db');
+  return {
+    ...await importOriginal<typeof import('@/storage/prisma')>(),
+    withSqliteReadSnapshot: db.$transaction,
+  };
+});
+
+type MachineLiveStreamRelayEnvelope = ReturnType<typeof MachineLiveStreamRelayEnvelopeV1Schema.parse>;
 
 type LiveStreamRelaySocket = Parameters<typeof machineLiveStreamRelayHandler>[1];
 
@@ -584,6 +598,87 @@ describe('machineLiveStreamRelayHandler', () => {
     const zeroWindow = { ...ack, message: { kind: 'control', control: { ...ack.message.control, windowFrames: 0, windowBytes: 0 } } } as const;
     await getSocketHandler(viewer, MACHINE_LIVE_STREAM_SOCKET_EVENT)(zeroWindow);
     expect(delivered).toEqual([{ room: getMachineInstallationSocketRoom('user-1', 'machine-source', TEST_MACHINE_INSTALLATION_ID), payload: zeroWindow }]);
+  });
+
+  it('delivers the next frame and stops capture when viewer and source use different Redis replicas', async () => {
+    const sourceReplica = await import('./machineLiveStreamRelayHandler');
+    // Keep admitted streams and pending starts replica-local.
+    const replicaModule = './machineLiveStreamRelayHandler.ts?viewer-replica';
+    const viewerReplica =
+      await import(/* @vite-ignore */ replicaModule) as typeof import('./machineLiveStreamRelayHandler');
+    const cluster = await startRedisAdapterRecoveryCluster();
+    const [sourceNode, viewerNode] = cluster.nodes;
+    const context = {
+      resolveAccountEncryptionMode: async (): Promise<'plain'> => 'plain',
+      serverRoutedLiveStreamEnabled: true, relayCaps, relayAuthorizationTrustRoots,
+      nowMs: () => 1_000, relayWindowFrames: 1,
+    };
+    const sourceRoom = getMachineInstallationSocketRoom('user-1', 'machine-source', TEST_MACHINE_INSTALLATION_ID);
+    sourceReplica.registerMachineLiveStreamRelayViewerControls(sourceNode!.io, context);
+    const forwardViewerControl = viewerReplica.registerMachineLiveStreamRelayViewerControls(viewerNode!.io, context);
+    sourceNode!.io.on('connection', socket => {
+      Object.assign(socket.data, { userId: 'user-1', clientType: 'machine-scoped', machineId: 'machine-source',
+        verifiedMachineInstallationId: TEST_MACHINE_INSTALLATION_ID });
+      void socket.join(sourceRoom);
+      sourceReplica.machineLiveStreamRelayHandler('user-1', socket, { ...context, io: sourceNode!.io,
+        verifyViewerSocketOwnership: createPeerMediationViewerSocketOwnershipVerifier(sourceNode!.io) });
+    });
+    viewerNode!.io.on('connection', socket => {
+      Object.assign(socket.data, { userId: 'user-1', clientType: 'user-scoped' });
+      viewerReplica.machineLiveStreamRelayHandler('user-1', socket, { ...context, io: viewerNode!.io, forwardViewerControl });
+    });
+    const connect = (port: number) => createClient(`http://127.0.0.1:${port}`, {
+      path: '/v1/updates', transports: ['websocket'], reconnection: false,
+    });
+    const source = connect(sourceNode!.port);
+    const viewer = connect(viewerNode!.port);
+    const received = (socket: ClientSocket, predicate: (envelope: MachineLiveStreamRelayEnvelope) => boolean) =>
+      new Promise<MachineLiveStreamRelayEnvelope>(resolve => {
+        const listener = (envelope: MachineLiveStreamRelayEnvelope) => {
+          if (!predicate(envelope)) return;
+          socket.off(MACHINE_LIVE_STREAM_SOCKET_EVENT, listener);
+          resolve(envelope);
+        };
+        socket.on(MACHINE_LIVE_STREAM_SOCKET_EVENT, listener);
+      });
+    try {
+      await Promise.all([source, viewer].map(socket => new Promise<void>((resolve, reject) => {
+        socket.once('connect', resolve);
+        socket.once('connect_error', reject);
+      })));
+      const start = viewerStartMessage(viewer.id!);
+      const envelope = { v: 1, sourceMachineId: start.sourceMachineId, targetMachineId: start.targetMachineId,
+        viewerSocketId: start.viewerSocketId };
+      const sendFrame = (sequence: number) => source.emit(MACHINE_LIVE_STREAM_SOCKET_EVENT, {
+        ...envelope, message: { kind: 'frame', frame: frame({ sequence }) },
+      });
+      const first = received(viewer, payload => payload.message.kind === 'frame');
+      const sourceError = new Promise<unknown>(resolve => source.once(SOCKET_RPC_EVENTS.ERROR, resolve));
+      source.emit(MACHINE_LIVE_STREAM_SOCKET_EVENT, start);
+      sendFrame(1);
+      sendFrame(2);
+      expect(await Promise.race([first, sourceError])).toMatchObject({ message: { kind: 'frame', frame: { sequence: 1 } } });
+      const next = received(viewer, payload => payload.message.kind === 'frame');
+      const ack = received(source, payload => payload.message.kind === 'control' && payload.message.control.kind === 'ack');
+      const error = new Promise<unknown>(resolve => viewer.once(SOCKET_RPC_EVENTS.ERROR, resolve));
+      viewer.emit(MACHINE_LIVE_STREAM_SOCKET_EVENT, { ...envelope,
+        message: { kind: 'control', control: { v: 1, streamId: 'stream_1', kind: 'ack', nextSequence: 2 } } });
+      expect(await Promise.race([Promise.all([ack, next]), error])).toEqual([
+        expect.objectContaining({ message: { kind: 'control', control: { v: 1, streamId: 'stream_1', kind: 'ack', nextSequence: 2 } } }),
+        expect.objectContaining({ message: expect.objectContaining({ kind: 'frame', frame: expect.objectContaining({ sequence: 2 }) }) }),
+      ]);
+      const stopped = received(source, payload => payload.message.kind === 'control' && payload.message.control.kind === 'stop');
+      const rejectedFrame = new Promise<unknown>(resolve => source.once(SOCKET_RPC_EVENTS.ERROR, resolve));
+      viewer.emit(MACHINE_LIVE_STREAM_SOCKET_EVENT, { ...envelope,
+        message: { kind: 'control', control: { v: 1, streamId: 'stream_1', kind: 'stop' } } });
+      await stopped;
+      sendFrame(3);
+      expect(await rejectedFrame).toMatchObject({ error: 'live_stream_start_required' });
+    } finally {
+      viewer.close();
+      source.close();
+      await cluster.close();
+    }
   });
 
   it('preserves frame, ACK and stop order while start admission awaits viewer ownership', async () => {
