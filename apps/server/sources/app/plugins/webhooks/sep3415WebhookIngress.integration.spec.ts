@@ -12,13 +12,14 @@ import {
     sealAutomationTriggerDefinitionStoredEnvelopeV1,
 } from "@happier-dev/protocol";
 import type { AutomationEventFilterV1 } from "@happier-dev/protocol/automations/automationEventFilterV1";
-import { AutomationDefinitionListResponseSchema, AutomationV3RunListResponseSchema } from "@happier-dev/protocol/automations/automationApiV3";
+import { AutomationDefinitionDetailSchema, AutomationDefinitionListResponseSchema, AutomationV3RunListResponseSchema } from "@happier-dev/protocol/automations/automationApiV3";
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
 import { formatPluginWebhookEndpointIdV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 import { MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1, ManagedPluginWebhookRequestV1Schema } from "@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1";
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from "@happier-dev/protocol/socketRpc";
 import {
     buildSep3415EventDedupeKeyV1,
+    buildSep3415EventSourceInstanceIdV1,
     MCP_PROTOCOL_VERSION_2026_07_28,
     MCP_PROTOCOL_VERSION_META_KEY,
     McpUntrustedExternalEventEnvelopeV1Schema,
@@ -100,6 +101,7 @@ function signStandardWebhook(params: Readonly<{
 async function seedOfflineAutomationTriggerFixture(
     filter: AutomationEventFilterV1 | null = null,
     existingAccount?: Readonly<{ id: string; encryptionMode?: string }>,
+    source?: Readonly<{ serverId: string; eventName: string; delivery: "webhook" }>,
 ) {
     const account = existingAccount ?? await db.account.create({
         data: { publicKey: randomUUID(), encryptionMode: "plain" },
@@ -170,8 +172,8 @@ async function seedOfflineAutomationTriggerFixture(
                     },
                     definition: {
                         v: 1,
-                        sourceInstanceId: "mcp:linear-server:issues.opened",
-                        sourceConfig: { serverId: "linear-server", event: "issues.opened" },
+                        sourceInstanceId: source ? buildSep3415EventSourceInstanceIdV1(source) : "mcp:linear-server:issues.opened",
+                        sourceConfig: source ?? { serverId: "linear-server", event: "issues.opened" },
                         displayLabel: "MCP event",
                         filter,
                         maximumObservationAgeMs: null,
@@ -282,6 +284,105 @@ async function withShortGrantScheduleWorker(
 }
 
 describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
+    it.each([false, true])("renews an expired grant when resuming its trigger (target unavailable: %s)", async unavailable => {
+        const source = { serverId: "linear-server", eventName: "issues.opened", delivery: "webhook" } as const;
+        const fixture = await seedOfflineAutomationTriggerFixture(null, undefined, source);
+        const publicBaseUrl = "https://home.happier.example";
+        const expiresAt = new Date(Date.now() - 60_000).toISOString();
+        const refreshedExpiry = new Date(Date.now() + 300_000).toISOString();
+        const target = { machineId: fixture.machineId, installationId: "declaring-installation", materializationId: "declaring-materialization" };
+        let deliveryKey: Buffer | undefined;
+        const grant = await setupSep3415WebhookSubscriptionV1({
+            accountId: fixture.account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId,
+            triggerRevision: 1, ...source, publicBaseUrl, target,
+            subscribe: async ({ signingSecret }) => {
+                deliveryKey = Buffer.from(signingSecret.slice("whsec_".length), "base64");
+                return {
+                    subscription: { id: "original-grant", refreshBefore: expiresAt, cursor: "saved-position" },
+                    requiresMachineOnlySecret: true,
+                };
+            },
+        });
+        const calls: { operationId: string; cursor?: string }[] = [];
+        let resumeObservationStartsAt: Date | null | undefined;
+        const forward: ForwardManagedPluginWebhookOperation = async ({ operation }) => {
+            if (operation.kind !== "subscribeSep3415") return { kind: "unavailable", code: "target_unavailable" };
+            calls.push({ operationId: operation.operationId, cursor: operation.cursor });
+            ({ observationStartsAt: resumeObservationStartsAt } = await db.automationTrigger.findUniqueOrThrow({
+                where: { id: fixture.triggerId },
+                select: { observationStartsAt: true },
+            }));
+            return unavailable ? { kind: "unavailable", code: "target_unavailable" } : {
+                kind: "subscribedSep3415",
+                subscription: { id: "renewed-grant", refreshBefore: refreshedExpiry },
+                requiresMachineOnlySecret: true,
+            };
+        };
+        vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", publicBaseUrl);
+        try {
+            await withAuthenticatedTestApp(app => {
+                app.decorate("forwardManagedPluginWebhookToMachine", forward);
+                registerAutomationV3Routes(app);
+                registerPluginWebhookIngressRoute(app, {
+                    env: { HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" },
+                    processAdmission: createPluginWebhookProcessAdmissionV1({
+                        maxRequests: 16, maxWorkingBytes: chargePluginWebhookWorkingBytesV1(16_384),
+                    }),
+                    distributedAdmission: { acquire: async () => ({ ok: true as const, release: async () => {} }) },
+                });
+            }, async app => {
+                const patch = async (enabled: boolean, expectedRevision: number) => {
+                    const response = await app.inject({
+                        method: "PATCH", url: `/v3/automations/${fixture.automation.id}/triggers`,
+                        headers: { "x-test-user-id": fixture.account.id },
+                        payload: { triggerId: fixture.triggerId, expectedRevision, enabled },
+                    });
+                    expect(response.statusCode).toBe(200);
+                    return AutomationDefinitionDetailSchema.parse(response.json());
+                };
+                const paused = await patch(false, 1);
+                expect(paused.triggers[0]?.enabled).toBe(false);
+                expect(calls).toHaveLength(0);
+                const resumed = await patch(true, paused.triggers[0]!.revision);
+                expect(resumed.triggers[0]?.enabled).toBe(true);
+                expect(resumed.managedSep3415Webhooks).toEqual([{ triggerId: fixture.triggerId, result: unavailable
+                    ? { kind: "unavailable", code: "target_unavailable" }
+                    : { kind: "webhook" } }]);
+                expect(calls).toEqual([{ operationId: `${grant.endpointId}:renew:${expiresAt}`, cursor: "saved-position" }]);
+                expect(await readGrant(grant.endpointId)).toMatchObject(unavailable
+                    ? { subscriptionId: "original-grant", expiresAt }
+                    : { subscriptionId: "renewed-grant", expiresAt: refreshedExpiry });
+                const retained = await db.automationTrigger.findUniqueOrThrow({ where: { id: fixture.triggerId } });
+                expect(resumeObservationStartsAt).toBeInstanceOf(Date);
+                expect(resumeObservationStartsAt).not.toEqual(grant.observation.observationStartsAt);
+                expect(retained.observationStartsAt).toEqual(resumeObservationStartsAt);
+                if (unavailable) return;
+
+                const webhookId = randomUUID();
+                const webhookTimestamp = String(Math.floor(Date.now() / 1_000));
+                const rawBody = Buffer.from(JSON.stringify({
+                    eventId: randomUUID(), name: source.eventName, timestamp: expiresAt, data: {},
+                }));
+                const delivered = await app.inject({
+                    method: "POST", url: new URL(grant.callbackUrl).pathname,
+                    headers: {
+                        "content-type": "application/json",
+                        "webhook-id": webhookId,
+                        "webhook-timestamp": webhookTimestamp,
+                        "webhook-signature": signStandardWebhook({ keyBytes: deliveryKey, webhookId, webhookTimestamp, rawBody }),
+                    },
+                    payload: rawBody,
+                });
+                expect(delivered.statusCode).toBe(202);
+                expect(await db.automationRun.count({ where: { automationId: fixture.automation.id, state: "queued" } })).toBe(1);
+            });
+        } finally {
+            vi.unstubAllEnvs();
+            await db.pluginWebhookEndpoint.update({ where: { id: grant.endpointId }, data: { enabled: false } });
+            await db.automation.update({ where: { id: fixture.automation.id }, data: { enabled: false } });
+        }
+    });
+
     it.skipIf(process.platform === "win32")("renews a Machine grant without reconnecting when Home roles are split", async () => {
         const fixture = await seedOfflineAutomationTriggerFixture();
         const keys = tweetnacl.sign.keyPair();

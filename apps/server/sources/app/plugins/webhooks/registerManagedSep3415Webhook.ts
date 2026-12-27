@@ -75,14 +75,14 @@ export async function registerManagedSep3415Webhook(params: Readonly<{
                 : { serverId: request.source.serverId, eventName: request.source.eventName, inputArgs: request.source.input,
                     ...(existingEndpointId ? { existingEndpointId } : {}) }),
             publicBaseUrl, ttlMs: REQUESTED_SUBSCRIPTION_LIFETIME_MS, ...(target ? { target } : {}),
-            subscribe: async ({ endpointId, callbackUrl, signingSecret, target, sourceInstanceId, ttlMs }) => {
+            subscribe: async ({ endpointId, operationId, callbackUrl, signingSecret, target, sourceInstanceId, ttlMs, cursor }) => {
                 if (!target) throw new Sep3415WebhookSetupError('target_unavailable');
                 const result = await params.forward({
                     target: { accountId, machineId: target.machineId, installationId: target.installationId },
                     operation: {
-                        kind: 'subscribeSep3415', endpointId, operationId: `${endpointId}:subscribe`,
+                        kind: 'subscribeSep3415', endpointId, operationId,
                         materializationId: target.materializationId, binding, storedDefinitionEnvelope: envelope,
-                        publicUrl: callbackUrl, signingSecret, ttlMs, ...(request.mode === 'e2ee' ? { sourceInstanceId } : {}),
+                        publicUrl: callbackUrl, signingSecret, ttlMs, ...(cursor !== undefined ? { cursor } : {}), ...(request.mode === 'e2ee' ? { sourceInstanceId } : {}),
                     },
                 });
                 if (result.kind === 'unavailable') throw new Sep3415WebhookSetupError(result.code);
