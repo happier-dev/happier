@@ -142,7 +142,7 @@ function setValueExpression(selector: string | ParsedLocator, value: string): st
     const isField = el => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
     const el = locate();
     if (!el) return 'selector_not_found';
-    if (!isField(el)) return 'field_value_rejected';
+    if (!isField(el) || el.readOnly || el.matches(':disabled')) return 'field_value_rejected';
     const value = ${JSON.stringify(value)};
     const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
@@ -172,10 +172,11 @@ function selectOptionExpression(selector: string | ParsedLocator, value: string)
     if (!el) return 'selector_not_found';
     if (!(el instanceof HTMLSelectElement) || el.matches(':disabled')) return 'field_value_rejected';
     const value = ${JSON.stringify(value)};
-    const index = Array.from(el.options).findIndex(option =>
-      option.value === value && !option.disabled && !option.closest('optgroup[disabled]'));
+    const matches = option => option.value === value && !option.disabled && !option.closest('optgroup[disabled]');
+    // Several options can share a value; one of them that is chosen already stays.
+    if (el.selectedOptions.length === 1 && matches(el.selectedOptions[0])) return true;
+    const index = Array.from(el.options).findIndex(matches);
     if (index === -1) return 'field_value_rejected';
-    if (el.selectedIndex === index && el.selectedOptions.length === 1) return true;
     // The single-value action selects just one option, including on a multiple select.
     el.selectedIndex = index;
     el.dispatchEvent(new Event('input', { bubbles: true }));

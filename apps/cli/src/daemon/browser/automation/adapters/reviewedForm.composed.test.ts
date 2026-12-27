@@ -77,6 +77,7 @@ describe('form fields on a managed page', () => {
     ['missing option', '<select><option value="old">Old</option><option value="">Empty</option></select>', 'select', 'missing', 'old', false, [], undefined],
     ['real empty option', '<select><option value="old">Old</option><option value="">Empty</option></select>', 'select', '', '', true, ['input', 'change'], undefined],
     ['unchanged selection', '<select><option value="old">Old</option></select>', 'select', 'old', 'old', true, [], undefined],
+    ['second of two options with the same value already chosen', '<select><option value="old">A</option><option value="old" selected>B</option></select>', 'select', 'old', 'old', true, [], undefined],
     ['disabled option', '<select><option value="old">Old</option><option value="new" disabled>New</option></select>', 'select', 'new', 'old', false, [], undefined],
     ['disabled option group', '<select><option value="old">Old</option><optgroup label="Closed" disabled><option value="new">New</option></optgroup></select>', 'select', 'new', 'old', false, [], undefined],
     ['multiple selection', '<select multiple><option value="old" selected>Old</option><option value="new" selected>New</option></select>', 'select', 'old', 'old', true, ['input', 'change'], ['old']],
@@ -88,6 +89,8 @@ describe('form fields on a managed page', () => {
     ['already empty optional email', '<input type="email">', 'setValue', '  ', '', true, [], undefined],
     ['text with spaces', '<input value="old">', 'setValue', '  new  ', '  new  ', true, ['input', 'change'], undefined],
     ['unchanged text', '<input value="old">', 'setValue', 'old', 'old', true, [], undefined],
+    ['read-only text', '<input value="old" readonly>', 'setValue', 'new', 'old', false, [], undefined],
+    ['disabled text', '<input value="old" disabled>', 'setValue', 'new', 'old', false, [], undefined],
   ] as const)('reports and preserves the actual effect for %s', async (_name, html, action, value, expected, ok, events, selected) => {
     const { execute } = await draftPage(() => {});
     document.body.innerHTML = html;
@@ -517,7 +520,10 @@ describe('reviewed submit on a managed page', () => {
       interactionResult: { kind: 'submission', outcome: 'unconfirmed', messages: ['Sign in'] } });
   });
 
-  it.each([undefined, 0, 200, 422])('reports replacement document status %s without sending again', async status => {
+  it.each([undefined, 0, 200, 422].flatMap(status => [
+    { status, html: '<h1>Thank you</h1>', shown: 'the form gone' },
+    { status, html: `${DRAFT.replace('hunter2', '')}<p role="status">Thank you</p>`, shown: 'an empty form and a notice' },
+  ]))('reports replacement document status $status with $shown without sending again', async ({ status, html }) => {
     const original = Object.getOwnPropertyDescriptor(performance, 'getEntriesByType');
     Object.defineProperty(performance, 'getEntriesByType', {
       configurable: true, value: () => [status === undefined ? {} : { responseStatus: status }],
@@ -526,7 +532,7 @@ describe('reviewed submit on a managed page', () => {
       let submissions = 0;
       const { execute, read, send } = await draftPage(() => {
         submissions += 1;
-        openedPage('<h1>Thank you</h1>');
+        openedPage(html);
       });
       await execute('setValue', { locator: '#to', value: 'nora@example.test' });
       await expect(send(await read(), 600)).resolves.toMatchObject({ status: 'succeeded',

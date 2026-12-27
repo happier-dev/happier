@@ -178,6 +178,9 @@ export function reviewedOutcomeExpression(locator: string, form: BrowserReviewed
     const unseen = notice => !seen.includes(notice);
     const fresh = notices().filter(unseen);
     const alerted = notices(ALERTS).some(unseen);
+    const status = performance.getEntriesByType?.('navigation')[0]?.responseStatus ?? 0;
+    // The remembered form is only known in the document that sent it. Another document has to have loaded well.
+    const answered = !!held || status > 0 && status < 400;
     if (form) {
       const typed = controlsOf(form).filter(field => field instanceof HTMLTextAreaElement
         || field instanceof HTMLInputElement && !['checkbox', 'radio', 'file'].includes(field.type));
@@ -191,7 +194,7 @@ export function reviewedOutcomeExpression(locator: string, form: BrowserReviewed
       if (errors.some(error => !seen.includes(error))) return { settled: true, outcome: 'refused', messages: errors };
       if (emptied) {
         if (alerted) return { settled: true, outcome: 'unconfirmed', messages: fresh, formEmptied: true };
-        if (fresh.length > 0) return { settled: true, outcome: 'accepted', messages: fresh };
+        if (fresh.length > 0) return { settled: true, outcome: answered ? 'accepted' : 'unconfirmed', messages: fresh, ...(answered ? {} : { formEmptied: true }) };
         return { ...waiting, formEmptied: true };
       }
       if (fresh.length > 0) return { settled: true, outcome: 'unconfirmed', messages: fresh };
@@ -202,9 +205,8 @@ export function reviewedOutcomeExpression(locator: string, form: BrowserReviewed
     const evidence = fresh.length > 0 ? fresh : [text(document.querySelector('h1')?.textContent) || text(document.title)].filter(Boolean);
     // The remembered form is still known here, so this is the same document.
     if (held && fresh.length === 0) return { settled: false, outcome: 'unconfirmed', messages: evidence };
-    const status = performance.getEntriesByType?.('navigation')[0]?.responseStatus ?? 0;
     // An error page or a sign-in page also replaces the form; neither shows that anything was sent.
-    const accepted = (held || status > 0) && status < 400 && !document.querySelector('input[type="password"]');
+    const accepted = answered && status < 400 && !document.querySelector('input[type="password"]');
     return { settled: true, outcome: accepted ? 'accepted' : 'unconfirmed', messages: evidence };
   })()`;
 }
