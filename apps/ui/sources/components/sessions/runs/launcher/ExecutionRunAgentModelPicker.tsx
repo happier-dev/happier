@@ -33,6 +33,7 @@ type AgentModelPickerProps = Readonly<{
     providerProtocols?: SessionModelPickerProps['providerProtocols'];
     connectedAccountPurposes?: NonNullable<ReviewEngineListItem['runnerAgents']>[number]['connectedAccountPurposes'];
     inheritedTeamCredentialModel: TeamCredentialProviderModelSelectionV1 | null;
+    connectedServices?: SessionModelPickerProps['connectedServices'];
     /** The Session's option values, while the shown model is the Session's: the Run takes them too. */
     inheritedOptionValues?: Readonly<Record<string, string>>;
     /** Said beside the sign-in choice while the Agent's own sign-in is the route and the Machine has none. */
@@ -48,21 +49,27 @@ export function ExecutionRunAgentModelPicker(props: AgentModelPickerProps) {
         ? { ...props.choice, agentCatalogEntry: { ...catalog, connectedAccounts: catalog.connectedAccounts.filter(
             declaration => purposes.includes(declaration.purpose),
         ) } } : props.choice, [catalog, props.choice, purposes]);
+    const connectedServices = React.useMemo(() => {
+        if (props.connectedServices !== undefined) return props.connectedServices;
+        if (props.actionInput.connectedServices === null) return null;
+        const parsed = ConnectedServiceBindingsV2Schema.safeParse(props.actionInput.connectedServices);
+        return parsed.success ? parsed.data : undefined;
+    }, [props.connectedServices, props.actionInput.connectedServices]);
     return getAgentModelConfig(props.choice.agentId)?.supportsSelection === false
-        ? <ExecutionRunAccountPurposePicker {...props} choice={choice} /> : <ExecutionRunAgentModelPickerContent {...props} choice={choice} />;
+        ? <ExecutionRunAccountPurposePicker {...props} choice={choice} connectedServices={connectedServices} />
+        : <ExecutionRunAgentModelPickerContent {...props} choice={choice} connectedServices={connectedServices} />;
 }
 
 /** Account-only engines consume their Agent declaration, with no model catalog demand. */
 function ExecutionRunAccountPurposePicker(props: AgentModelPickerProps) {
     const catalog = props.choice.agentCatalogEntry;
-    const parsed = ConnectedServiceBindingsV2Schema.safeParse(props.actionInput.connectedServices);
     if (!catalog?.identity) return null;
     const consumer = catalog.identity;
     const serverIdentityId = props.serverId ? getServerProfileById(props.serverId)?.serverIdentityId : null;
     const initialMachineTarget = serverIdentityId && props.machineId ? { serverIdentityId, machineId: props.machineId } : null;
     return <>{catalog.connectedAccounts.map(declaration => <ExecutionRunAccountPurposeField key={declaration.purpose}
         declaration={declaration} consumer={consumer} agentTitle={props.choice.title} signInNeeded={props.signInNeeded} initialMachineTarget={initialMachineTarget}
-        bindings={parsed.success ? parsed.data : undefined} setActionInput={props.setActionInput} />)}</>;
+        bindings={props.connectedServices} setActionInput={props.setActionInput} />)}</>;
 }
 
 function ExecutionRunAccountPurposeField(props: Readonly<{
@@ -113,11 +120,7 @@ function ExecutionRunAgentModelPickerContent(props: AgentModelPickerProps) {
         inheritedSelection: props.inheritedTeamCredentialModel,
         // Browsing another Agent does not normalize or commit the draft.
         hasBackendChoices: false, setActionInput: setSelection });
-    const connectedServices = React.useMemo(() => {
-        if (props.actionInput.connectedServices == null) return props.actionInput.connectedServices;
-        const parsed = ConnectedServiceBindingsV2Schema.safeParse(props.actionInput.connectedServices);
-        return parsed.success ? parsed.data : undefined;
-    }, [props.actionInput.connectedServices]);
+    const { connectedServices } = props;
     const optionValues = React.useMemo(() => ({ ...props.inheritedOptionValues, ...readExecutionRunOptionValues(props.actionInput) }),
         [props.actionInput, props.inheritedOptionValues]);
     const selectOptionValue = React.useCallback((optionId: string, value: string) => setSelection(previous =>

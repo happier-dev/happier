@@ -39,13 +39,18 @@ function inheritsSessionRoute(reviewer: ReviewEngineReviewerSelectionV1, inherit
         && !(inherited?.rolesStartApart && reviewer.roleId && inherited.engineRoles?.has(reviewer.roleId));
 }
 
+function readReviewerConnectedServices(reviewer: ReviewEngineReviewerSelectionV1, inherited: ReviewLauncherInheritedModel | undefined) {
+    const authored = normalizeConnectedServiceSelectionInput(reviewer.connectedServices);
+    return authored.ok && inheritsSessionRoute(reviewer, inherited) ? { ...authored, bindings: inherited?.connectedServices } : authored;
+}
+
 /** Whether the reviewer runs on an account (its own, a pool's or a Team's) or on the Agent's own sign-in. */
 function readReviewerSignInRoute(reviewer: ReviewEngineReviewerSelectionV1, agent: ExecutionRunLauncherBackendChoice | null,
     inherited: ReviewLauncherInheritedModel | undefined): 'account' | 'native' | 'unknown' {
-    const authored = normalizeConnectedServiceSelectionInput(reviewer.connectedServices);
-    if (!authored.ok) return 'unknown';
-    if (authored.defaultServiceIds.length > 0) return 'account';
-    const bindings = inheritsSessionRoute(reviewer, inherited) ? inherited?.connectedServices : authored.bindings;
+    const route = readReviewerConnectedServices(reviewer, inherited);
+    if (!route.ok) return 'unknown';
+    if (route.defaultServiceIds.length > 0) return 'account';
+    const { bindings } = route;
     return agent?.agentCatalogEntry?.connectedAccounts.some(declaration => {
         const binding = bindings?.bindingsByServiceId[buildQualifiedPluginContributionKey(declaration.service)];
         return binding !== undefined && binding.source !== 'native';
@@ -106,10 +111,27 @@ function readReviewerSessionModel(reviewer: ReviewEngineReviewerSelectionV1, tar
     // An attached reviewer on another Agent still takes a model that comes with its own source; a composed Review starts it apart.
     const inherited = sessionModel && (runsSessionAgent || !session?.rolesStartApart && reviewer.connectedServices === undefined
         && ('kind' in sessionModel || isSessionModelRefSourceBound(sessionModel))) ? session : null;
-    return { roleNamesEngine, inherited, runsSessionAgent,
+    const teamCredentialModel = reviewer.teamCredentialModel ?? inherited?.teamCredentialModel;
+    const modelSelection = teamCredentialModel ? undefined : reviewer.modelSelection ?? inherited?.selection;
+    return { roleNamesEngine, inherited, runsSessionAgent, teamCredentialModel, modelSelection,
         /** Its Session's model is no use to it, so it starts on its own Agent's default, as its row says. */
         startsOnAgentDefault: session?.agentTargetKey != null && !runsSessionAgent && !inherited && !session.rolesStartApart
             && reviewer.connectedServices === undefined };
+}
+
+/** The detail shows the same effective choices as the row without authoring them into the draft. */
+export function readReviewLauncherReviewerPickerSelection(reviewer: ReviewEngineReviewerSelectionV1,
+    choice: ExecutionRunLauncherBackendChoice, inherited: ReviewLauncherInheritedModel | undefined) {
+    const target = reviewer.runnerAgentTarget ?? choice.backendTarget;
+    const model = readReviewerSessionModel(reviewer, target, inherited);
+    const route = readReviewerConnectedServices(reviewer, inherited);
+    const selected = model.inherited && model.modelSelection
+        ? { ...model.modelSelection, agentTargetKey: buildBackendTargetKeyV2(target) } : model.modelSelection ?? null;
+    return {
+        selected,
+        inheritedTeamCredentialModel: model.inherited?.teamCredentialModel ?? null,
+        connectedServices: route.ok ? route.bindings : undefined,
+    };
 }
 
 /** A start says the default its rows name, so the Machine has nothing left to ask. */
@@ -151,9 +173,8 @@ export function presentReviewLauncherReviewer(reviewer: ReviewEngineReviewerSele
             ? t('settings.connectedAccounts') : t('connectedServices.authModal.nativeAuthTitle')) };
     }
     const target = reviewer.runnerAgentTarget ?? agent?.backendTarget;
-    const { roleNamesEngine, inherited, runsSessionAgent } = readReviewerSessionModel(reviewer, target, inheritedModel);
-    const teamCredentialModel = reviewer.teamCredentialModel ?? inherited?.teamCredentialModel;
-    const modelSelection = teamCredentialModel ? undefined : reviewer.modelSelection ?? inherited?.selection;
+    const { roleNamesEngine, inherited, runsSessionAgent, teamCredentialModel, modelSelection } =
+        readReviewerSessionModel(reviewer, target, inheritedModel);
     const modelId = teamCredentialModel?.modelId ?? modelSelection?.modelId ?? reviewer.modelId;
     const model = modelId ? inherited?.label ?? resolveBundledStaticModelDisplayName(modelId, resolveRunNativeModelLabel(target, undefined, {
             modelSelection: modelSelection ?? null, teamCredentialModel: teamCredentialModel ?? null,

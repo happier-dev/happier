@@ -3493,6 +3493,55 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(screen.getTextContent()).toContain('6.1 Luna'));
         expect(relayedReviewStarts).toEqual([]);
     });
+    it.each(['review', 'plan', 'delegate', 'workflow review'] as const)('shows the attached Session model and account in the %s engine menu', async entry => {
+        const workflow = entry === 'workflow review';
+        const intent = workflow ? 'review' : entry;
+        const { ExactModelChoicePicker } = await import('@/components/sessions/modelPicker/useExactModelChoice');
+        const { SessionAuthoringConnectedServicesField } = await import('@/components/sessions/authoring/controls/SessionAuthoringConnectedServicesField');
+        const serviceId = 'happier.agent.codex/openai-codex';
+        const bindings = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {
+            [serviceId]: { source: 'connected', selection: 'profile', profileId: 'work' },
+        } });
+        getStorage().setState(state => ({ sessions: { ...state.sessions, session_1: { ...state.sessions.session_1!, metadata: {
+            ...state.sessions.session_1!.metadata!, flavor: 'codex',
+            sessionAppliedModelV1: { v: 1, provider: 'codex', modelId: 'gpt-5.5', updatedAt: 1 },
+            connectedServices: bindings,
+        } } } }));
+        let footer: React.ReactNode = null;
+        const onLaunchSelection = vi.fn();
+        await mount({ intent, ...(intent === 'review' ? {
+            initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'codex' }] },
+        } : {}), ...(workflow ? {
+            workspace: { machineId: 'machine_1', cwd: '/repo' },
+            reviewSelectionProjection: 'composition', onLaunchSelection,
+            sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() },
+        } : {}) });
+        await showAgentChoices();
+        const codex = agentRows().find(option => option.testID === 'contextual-start-agent:codex')!;
+        expect(selectedAgentIds()).toContain(codex.id);
+        await screen.pressByTestIdAsync(`contextual-start-change:${codex.id}`);
+        const accountField = () => screen.findAllByType(SessionAuthoringConnectedServicesField)
+            .find(field => field.props.testID === 'execution-run-native-account');
+        const modelPicker = () => screen.findAllByType(ExactModelChoicePicker)[0];
+        await waitFor(() => expect(accountField()?.props.value).toEqual(bindings));
+        expect(modelPicker()?.props.selected).toMatchObject({ modelId: 'gpt-5.5' });
+
+        const native = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: { [serviceId]: { source: 'native' } } });
+        await act(async () => accountField()!.props.onChange(native));
+        await waitFor(() => expect(accountField()?.props.value).toEqual(native));
+        if (workflow) {
+            const footerScreen = await renderScreen(<>{footer}</>);
+            await footerScreen.pressByTestIdAsync('review-start-footer-use-selection');
+            expect(onLaunchSelection).toHaveBeenCalledWith(expect.objectContaining({ kind: 'reviewComposition', input: expect.objectContaining({
+                reviewers: [{ kind: 'engine', engineId: 'codex', connectedServices: native }],
+            }) }));
+            expect(relayedReviewStarts).toEqual([]);
+        } else {
+            await send('Inspect the patch');
+            if (intent === 'review') expect(relayedReviewStarts[0]?.reviewers[0]).toMatchObject({ connectedServices: native });
+            else expect(emittedStarts[0]).toMatchObject({ connectedServices: native });
+        }
+    });
     it('keeps a signed-out reviewer on the Session’s account beside a second reviewer', async () => {
         signedOutEngineId = 'codex';
         getStorage().setState(state => ({ sessions: { ...state.sessions, session_1: { ...state.sessions.session_1!, metadata: {

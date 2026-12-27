@@ -19,6 +19,8 @@ export function ExecutionRunEngineRunnerPicker(props: Readonly<{
     machineId: string | null;
     actionInput: Record<string, unknown>;
     selected: React.ComponentProps<typeof ExecutionRunAgentModelPicker>['selected'];
+    connectedServices?: React.ComponentProps<typeof ExecutionRunAgentModelPicker>['connectedServices'];
+    inheritedTeamCredentialModel?: React.ComponentProps<typeof ExecutionRunAgentModelPicker>['inheritedTeamCredentialModel'];
     setActionInput: React.Dispatch<React.SetStateAction<Record<string, unknown>>>;
     onAddMember?: () => void;
 }>) {
@@ -47,7 +49,8 @@ export function ExecutionRunEngineRunnerPicker(props: Readonly<{
         {selected ? <ExecutionRunAgentModelPicker choice={selected.choice} providerProtocols={selected.providerProtocols}
             connectedAccountPurposes={selected.connectedAccountPurposes} sessionId={props.sessionId}
             serverId={props.serverId} machineId={props.machineId} actionInput={props.actionInput}
-            selected={props.selected} inheritedTeamCredentialModel={null} selectBackend={() => undefined}
+            selected={props.selected} connectedServices={props.connectedServices}
+            inheritedTeamCredentialModel={props.inheritedTeamCredentialModel ?? null} selectBackend={() => undefined}
             setActionInput={props.setActionInput} /> : null}
     </ReviewRunnerPickerPresentation>;
 }

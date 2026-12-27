@@ -1,13 +1,8 @@
 import * as React from 'react';
-import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
-import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import type { PluginUiSelectActionInputHostActionV1, PluginUiSelectActionInputResultV1 } from '@happier-dev/protocol/plugins/ui';
 
-import type { SessionModelPickerProps } from '@/components/sessions/modelPicker/SessionModelPicker';
-import { ExactModelChoicePicker } from '@/components/sessions/modelPicker/useExactModelChoice';
-import { backendTargetKeysMatch } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeAiLaunchProfiles } from '@/sync/store/useAiLaunchProfiles';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
@@ -16,9 +11,7 @@ import { ExecutionRunSecretReferenceOverlayField, readExecutionRunSecretRequirem
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import type { useExecutionRunLaunchContext } from './useExecutionRunLaunchContext';
 import { useExecutionRunTeamCredentialModel } from './useExecutionRunTeamCredentialModel';
-import { applyExecutionRunChildSelection, clearExecutionRunChildSelection, readExecutionRunOptionValues, setExecutionRunOptionValue } from './executionRunChildChoice';
 import { useReviewLauncherEngineConfiguration } from './reviewLauncherSelection';
-import { t } from '@/text';
 
 export type ReviewInputSelectionProjection = Extract<PluginUiSelectActionInputHostActionV1, { action: 'review.start' }>['projection'];
 export type ReviewInputSelection = Extract<PluginUiSelectActionInputResultV1, { kind: 'executionRunLaunch' | 'reviewComposition' }>;
@@ -52,7 +45,7 @@ export async function settleReviewInputSelection(params: Readonly<{
 
 const NO_SECRETS_ASKED: ExecutionRunSecretReferenceOverlayState = { readiness: { ok: true } };
 
-/** The review launcher's model and Secret controls, scoped to its exact Home and Agent. */
+/** The launcher's Team credential and Secret controls, scoped to its exact Home and Agent. */
 export function useReviewExecutionRunLaunchOptions(params: Readonly<{
     launcher: ReturnType<typeof useExecutionRunLaunchContext>;
     sessionId: string | null;
@@ -64,8 +57,6 @@ export function useReviewExecutionRunLaunchOptions(params: Readonly<{
     inheritedSelection?: Parameters<typeof useExecutionRunTeamCredentialModel>[0]['inheritedSelection'];
     onSelectionChange?: () => void;
     busy: boolean;
-    /** The plugin host's credential-only settlement cannot carry a personal model choice. */
-    credentialSelectionOnly?: boolean;
 }>) {
     const { launcher } = params;
     const { actionInput: launchInput, setActionInput: setLaunchInput } = useReviewLauncherEngineConfiguration(params.actionInput, params.setActionInput, Array.isArray(params.actionInput.reviewers));
@@ -94,43 +85,10 @@ export function useReviewExecutionRunLaunchOptions(params: Readonly<{
         machineId,
         selectedBackendChoice: chosenBackend, hasBackendChoices: params.backendChoices.length > 0, actionInput: launchInput,
         setActionInput: setLaunchInput, inheritedSelection: params.inheritedSelection, onSelectionChange: params.onSelectionChange });
-    const selectedModel = React.useMemo(() => {
-        const parsed = PersonalSessionModelRefSchema.safeParse(launchInput.modelSelection);
-        return parsed.success ? parsed.data : null;
-    }, [launchInput.modelSelection]);
-    const inheritedModel = launcher.inheritedModelSelection;
-    const connectedServices = React.useMemo(() => {
-        if (launchInput.connectedServices == null) return launchInput.connectedServices;
-        const parsed = ConnectedServiceBindingsV2Schema.safeParse(launchInput.connectedServices);
-        return parsed.success ? parsed.data : undefined;
-    }, [launchInput.connectedServices]);
-    const displayedModel = selectedModel ?? (chosenBackend && inheritedModel
-        && backendTargetKeysMatch(inheritedModel.agentTargetKey, chosenBackend.backendTarget) ? inheritedModel : null);
-    const onSelectModel = React.useCallback<SessionModelPickerProps['onSelect']>((selection, binding) => {
-        params.onSelectionChange?.();
-        params.setActionInput(previous => selection
-            ? applyExecutionRunChildSelection(previous, selection, binding) : clearExecutionRunChildSelection(previous));
-    }, [params.onSelectionChange, params.setActionInput]);
-    const inheritedOptionValues = !selectedModel && !teamCredential.selected && displayedModel ? launcher.inheritedOptionValues : undefined;
-    const optionValues = React.useMemo(() => ({ ...inheritedOptionValues, ...readExecutionRunOptionValues(launchInput) }), [inheritedOptionValues, launchInput]);
-    const onSelectOptionValue = React.useCallback((optionId: string, value: string) => {
-        params.onSelectionChange?.();
-        params.setActionInput(previous => setExecutionRunOptionValue(previous, optionId, value));
-    }, [params.onSelectionChange, params.setActionInput]);
-    // Native, Provider and Team offers share the exact Agent's existing catalog owner.
-    const modelChoice = params.credentialSelectionOnly ? teamCredential.picker
-        : chosenBackend ? <ExactModelChoicePicker agentTargetKey={chosenBackend.targetKey} agentId={chosenBackend.agentId}
-            machineId={machineId} serverId={params.serverId} selected={displayedModel}
-            includeProviderConnectedAccounts connectedServices={connectedServices}
-            title={t('agentInput.model.title')} fallbackLabel={t('settingsAgents.defaultModelTitle')}
-            clearOptionLabel={t('settingsAgents.defaultModelTitle')}
-            teamModelChoice={teamCredential.pickerProps} showTitle={false} multiColumn={false} fillAvailableSpace={false}
-            modelOptionOverrides={optionValues} onSelectOptionControlValue={onSelectOptionValue}
-            onSelect={onSelectModel} /> : null;
     const controls = readExecutionRunSecretRequirements(profile).length === 0 ? null :
         <ExecutionRunSecretReferenceOverlayField profile={profile} machineId={machineId} serverId={params.serverId}
             accountScope={accountBinding?.scope ?? null} defaultBindings={defaultSecretBindings}
             personalSecrets={settings.secrets} sharedEnabled={sharedSecrets} editable={!params.busy}
             initialOverlay={initialSecretOverlay} onChange={onSecretChange} />;
-    return { controls, modelChoice, teamCredential, secretState: controls ? secretState : NO_SECRETS_ASKED };
+    return { controls, teamCredential, secretState: controls ? secretState : NO_SECRETS_ASKED };
 }
