@@ -25,7 +25,7 @@ import { recoverRepositoryCheckpointEvidence } from '../checkpoints/recoverRepos
 import { readPullRequestComparison, type ReadPullRequestComparisonPage } from './readPullRequestComparisonPage';
 import type { ScmDiffSummaryPromptFile } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/buildDiffSummaryPrompt';
 import { materializeGitRepositoryCheckpoint } from '../checkpoints/materializeGitRepositoryCheckpoint';
-import { splitUnifiedDiffByFile } from '@happier-dev/protocol/diff/splitUnifiedDiffByFile';
+import { groupGitComparisonPatchSections } from '@happier-dev/cli-common/scm/gitComparisonOutput';
 import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
 import { projectCapturedComparisonIndex } from './projectCapturedComparison';
 import { StoredScmComparisonSchema, readStoredScmComparison, writeStoredScmComparison, withStoredScmComparison, resolveStoredScmComparisonPath, resolveStoredScmComparisonEndpointsPath } from './comparisonStorage';
@@ -217,11 +217,11 @@ export async function prepareCapturedScmComparisonInvestigation(requested: Reado
       const groups = new Map<string, { before: string; after: string; items: Array<{ section: string; paths: string[] }> }>();
       for (const file of captured.comparison.inventory.files) {
         if (file.evidence.state !== 'available') continue;
-        const sections = splitUnifiedDiffByFile(file.evidence.unifiedDiff ?? '', { preserveText: true });
+        const sections = groupGitComparisonPatchSections(file.evidence.unifiedDiff ?? '');
         const layers = [...new Set(file.occurrences.map(change => change.layer ?? 'combined'))];
         if (sections.length !== layers.length) throw new Error('Captured file lineage is unavailable');
         const paths = file.changeKind === 'renamed' && file.previousPath ? [file.previousPath, file.path] : [file.path];
-        for (const [position, section] of sections.entries()) {
+        for (const [position, { patch: section }] of sections.entries()) {
           const layer = layers[position];
           const before = index && layer !== 'staged' ? index : endpoints.before;
           const after = index && layer === 'staged' ? index : endpoints.after;

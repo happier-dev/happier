@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -14,6 +14,7 @@ import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStar
 import { resolveReviewComparisonSourceV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
 import { retainRepositoryCheckpointTurnEvidence } from '../checkpoints/sessionEvidence';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
+import { materializeScmCommitPlan } from '../commitPlans/materializeCommitPlan';
 import { runWithScmAccountScope } from '../accountScope';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
@@ -602,6 +603,38 @@ describe('captured SCM comparison storage', () => {
       expect(await readFile(join(pinned.beforeDirectory, fixture.trackedPath), 'utf8')).toBe('First\nOld\nLast\n');
       expect(await readFile(join(pinned.afterDirectory, fixture.trackedPath), 'utf8')).toBe('First\nNew\nLast\n');
     } finally { await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId: captured.comparison.id }); }
+  }));
+
+  it('retains and replays both staged patches when a regular file becomes a symlink', async () => runWithScmAccountScope('capture-comparison-test', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-retained-type-change-' });
+    directories.push(fixture.rootPath);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' }).trim();
+    const path = 'type changed.txt';
+    await writeFile(join(fixture.rootPath, path), 'original regular file\n');
+    git('add', path); git('commit', '-qm', 'regular file');
+    await rm(join(fixture.rootPath, path));
+    await symlink(fixture.trackedPath, join(fixture.rootPath, path));
+    await writeFile(join(fixture.rootPath, fixture.trackedPath), 'ordinary staged edit\n');
+    git('add', path, fixture.trackedPath);
+
+    const scope = { cwd: fixture.rootPath };
+    const { comparison } = await captureScmComparison({ ...scope, source: { kind: 'workingTree' } });
+    try {
+      expect(comparison.inventory.state).toBe('complete');
+      const changed = comparison.inventory.files.find(file => file.path === path)!;
+      expect(changed.evidence.unifiedDiff).toContain('-original regular file');
+      expect(changed.evidence.unifiedDiff).toContain('new file mode 120000');
+      expect(comparison.inventory.files.find(file => file.path === fixture.trackedPath)?.evidence.unifiedDiff)
+        .toContain('+ordinary staged edit');
+      const pinned = await prepareCapturedScmComparisonInvestigation({ ...scope, comparisonId: comparison.id,
+        directory: join(fixture.rootPath, 'investigation') });
+      expect(await readFile(join(pinned.beforeDirectory, path), 'utf8')).toBe('original regular file\n');
+      expect(await readlink(join(pinned.afterDirectory, path))).toBe(fixture.trackedPath);
+      expect(await readFile(join(pinned.afterDirectory, fixture.trackedPath), 'utf8')).toBe('ordinary staged edit\n');
+      await expect(materializeScmCommitPlan({ ...scope, comparison,
+        groups: [{ id: 'type-change', changeRefs: changed.occurrences.map(change => change.id) }] }))
+        .rejects.toMatchObject({ code: 'SCM_COMMIT_PLAN_SELECTION_CONFLICT', reason: 'unrepresentable_selection', path });
+    } finally { await deleteCapturedScmComparison({ ...scope, comparisonId: comparison.id }); }
   }));
 
   it('investigates a captured copy whose source also changes in the same staged endpoint', async () => runWithScmAccountScope('capture-comparison-test', async () => {
