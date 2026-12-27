@@ -38,6 +38,7 @@ function formatRuntimeIssueTranscriptMessage(
   if (issue.source === 'permission_blocked' || issue.source === 'team_credential'
     || readSessionRuntimeIssueNativeAuthAgentId(issue)) return detail;
   if (issue.failureCause?.phase === 'client_start') return `${providerLabel} couldn't start: ${nativeReason ?? detail}`;
+  if (issue.source === 'agent_process_exit') return nativeReason ?? detail;
   return `${providerLabel} ${kind === 'input-rejected' ? 'input rejected' : 'turn failed'}: ${nativeReason ?? detail}`;
 }
 

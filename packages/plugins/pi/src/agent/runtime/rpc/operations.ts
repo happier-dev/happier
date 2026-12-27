@@ -1080,12 +1080,13 @@ function createRuntimeOperations(params: Readonly<{
   function handleProcessExit(
     result: Parameters<Parameters<PiJsonStreamRpcClient['onExit']>[0]>[0],
   ): void {
+    const failure = diagnostic(result.error.code, result.error.message, result.error);
     handleRuntimeFailure({
       kind: 'runtime-ended',
       emittedAtMs: Date.now(),
       cause: 'processExited',
       retryable: true,
-      diagnostic: diagnostic(result.error.code, result.error.message, result.error),
+      diagnostic: { ...failure, details: { ...failure.details, v: 1, source: 'agent_process_exit' } },
     }, result.error);
   }
 

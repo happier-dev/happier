@@ -54,6 +54,9 @@ export const SessionRuntimeIssueSourceV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type SessionRuntimeIssueSourceV1 = z.infer<typeof SessionRuntimeIssueSourceV1Schema>;
 
+/** Default English copy when the runtime stopped without a more specific explanation. */
+export const AGENT_STOPPED_WITH_ERROR_MESSAGE = 'The agent stopped with an error.';
+
 /** Closed startup diagnostics shared by Agent adapters and the host issue projector. */
 export const AGENT_STARTUP_FAILURE_PREVIEWS = {
   agent_startup_rpc_rejected: 'Agent startup was rejected by its native API',

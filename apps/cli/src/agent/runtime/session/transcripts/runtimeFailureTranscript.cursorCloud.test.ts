@@ -9,6 +9,27 @@ import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { createCursorAgentRuntime } from '../../../../../../../packages/plugins/cursor/src/agent/runtime/engine';
 import { createRuntimeFailureTranscriptProjector } from './runtimeFailureTranscript';
 
+it('writes the Agent stopped message when the Agent process exits during a turn', async () => {
+  const sessionId = 'agent-process-exit';
+  const rows: unknown[] = [];
+  const project = createRuntimeFailureTranscriptProjector({ provider: 'pi', providerName: 'Pi', session: {
+    sessionId,
+    enqueueAgentMessageCommitted: async (_provider, body, options) => {
+      rows.push({ body, meta: options.meta });
+      return { persisted: true, delivered: true, committedSequence: rows.length };
+    },
+  } });
+  await project(AgentSessionRuntimeEventV1Schema.parse({ sessionId, sequence: 1, emittedAtMs: 1,
+    kind: 'turn-failed', turnId: 'sending', diagnostic: {
+      code: 'pi_rpc_unexpected_exit', severity: 'error', details: { v: 1, source: 'agent_process_exit' },
+    },
+  }));
+  expect(rows).toContainEqual(expect.objectContaining({
+    body: { type: 'message', message: 'The agent stopped with an error.' },
+    meta: expect.objectContaining({ runtimeIssueV1: expect.objectContaining({ source: 'agent_process_exit' }) }),
+  }));
+});
+
 describe('Cursor Cloud refusal in the Session transcript', () => {
   it('keeps the typed usage-limit refusal and request ID, and gives the vendor\'s reason only to the reader of the row', async () => {
     const sessionId = 'cursor-cloud-refusal';

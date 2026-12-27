@@ -4270,6 +4270,7 @@ describe('createPiRuntimeOperations', () => {
         agentTurnId: 'provider-exit-turn',
         diagnostic: expect.objectContaining({
           message: expect.stringMatching(/exit code 17.*nested Pi child failure/u),
+          details: expect.objectContaining({ v: 1, source: 'agent_process_exit' }),
         }),
       }),
     ]));

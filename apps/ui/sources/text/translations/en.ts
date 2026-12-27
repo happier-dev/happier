@@ -1,4 +1,5 @@
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
+import { AGENT_STOPPED_WITH_ERROR_MESSAGE } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { REGISTRY_KIND_WORDS_EN } from '@happier-dev/protocol/registries/registryKindCopy';
 import { enCrews } from './feature_crewsTranslations';
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
@@ -9347,7 +9348,7 @@ const enErrors = {
   }) => `${field} must be between ${min} and ${max}`,
   retryIn: ({ seconds }: { seconds: number }) =>
     `Retry in ${seconds} ${seconds === 1 ? 'second' : 'seconds'}`,
-  agentStoppedWithError: "The agent stopped with an error.",
+  agentStoppedWithError: AGENT_STOPPED_WITH_ERROR_MESSAGE,
   /** Ends a line made of a title and its cause (the failure line), when its last part is not a sentence. */
   sentenceEnd: ".",
   errorWithCode: ({

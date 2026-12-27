@@ -1,4 +1,5 @@
 import {
+  AGENT_STOPPED_WITH_ERROR_MESSAGE,
   readSessionRuntimeIssueNativeAuthAgentId,
   readSessionStartupFailurePreview,
   TEAM_CREDENTIAL_FAILURE_PREVIEW,
@@ -41,7 +42,7 @@ export function presentSessionTeamCredentialRefusalPreview(
 /** Closed source summaries are safe for both private issues and server-readable status. */
 export const SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE = {
   agent_status_error: 'Provider reported an error',
-  agent_process_exit: 'Provider process exited',
+  agent_process_exit: AGENT_STOPPED_WITH_ERROR_MESSAGE,
   agent_process_exit_after_switch: 'Provider process exited after connected-service switch',
   agent_session_error: 'Provider session failed',
   usage_limit: 'Usage limit reached',
