@@ -207,7 +207,7 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
             const { checkoutId, teamId } = request.body ?? {};
             const homeEnv = deps.env ?? await readRequestHomeEnv(request);
             if (teamId) {
-                if (!polar || !checkoutId || !isServerFeatureEnabledForRequest('plans', homeEnv)) {
+                if (!polar || !isServerFeatureEnabledForRequest('plans', homeEnv)) {
                     return reply.send({ ok: true, checkoutReceipt: polarCheckoutUnavailable });
                 }
                 const qualification = await inReadSnapshot(tx => qualifyTeamBillingOwnerInTx(tx, {
@@ -215,6 +215,10 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
                     authentication: readTeamOperationAuthenticationFromRequest(request, homeEnv),
                 }));
                 if (!qualification.ok) return reply.send({ ok: true, checkoutReceipt: polarCheckoutUnavailable });
+                if (!checkoutId) {
+                    await reconcileTeamBilling(teamId, { env: homeEnv, polar, revenueCat });
+                    return reply.send({ ok: true });
+                }
                 const checkout = await readPolarCheckoutForCustomer(polar, teamCustomerId(teamId), checkoutId);
                 if (checkout.status !== "paid") return reply.send({ ok: true, checkoutReceipt: checkout });
                 const settled = await reconcileTeamBilling(teamId, { env: homeEnv, polar, revenueCat, paidCheckout: checkout });

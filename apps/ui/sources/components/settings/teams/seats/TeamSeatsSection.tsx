@@ -14,7 +14,7 @@ import { t } from '@/text';
 import { teamMutationFailureLabel } from '../teamMutationPresentation';
 import type { TeamSectionContext } from '../teamSectionContext';
 
-export function useTeamSeatsCheckout(context: TeamSectionContext, onSettled?: () => void) {
+export function useTeamSeatsCheckout(context: TeamSectionContext, onSettled?: () => void, recoverPayment = false) {
     const [busy, setBusy] = React.useState(false);
     const [failure, setFailure] = React.useState<string | null>(null);
     const [checkoutId, setCheckoutId] = React.useState<string>();
@@ -25,7 +25,7 @@ export function useTeamSeatsCheckout(context: TeamSectionContext, onSettled?: ()
         setBusy(true);
         setFailure(null);
         try {
-            if (!checkoutId) {
+            if (!checkoutId && !recoverPayment) {
                 const acceptCheckout = (result: { checkoutId?: string }) => setCheckoutId(result.checkoutId);
                 const open = (receiptEmail?: string) => runTeamAction({
                     actionId: TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
@@ -55,7 +55,7 @@ export function useTeamSeatsCheckout(context: TeamSectionContext, onSettled?: ()
                 return;
             }
             const acceptReceipt = ({ checkoutReceipt }: ReturnType<typeof BillingRefreshResultV1Schema.parse>) => {
-                if (checkoutReceipt?.status === 'settled') {
+                if (checkoutReceipt?.status === 'settled' || (!checkoutId && !checkoutReceipt)) {
                     setCheckoutId(undefined);
                     onSettled?.();
                 } else if (checkoutReceipt?.status === 'refused') {
@@ -95,15 +95,18 @@ export function useTeamSeatsCheckout(context: TeamSectionContext, onSettled?: ()
  * line that says what happens there beside it. A Team on Team Free moves to Team; a paid Team adds seats. When the
  * Home's Team plan is full it says Beta full where the button would be, as the plan ladder and upgrade sheet do.
  */
-export function TeamSeatsCheckout({ context, teamFree, price, checkoutAvailable, full, reload }: Readonly<{
+export function TeamSeatsCheckout({ context, teamFree, price, checkoutAvailable, paymentMayNeedRecovery, full, reload }: Readonly<{
     context: TeamSectionContext;
     teamFree: boolean;
     price: string | null;
     checkoutAvailable: boolean;
+    paymentMayNeedRecovery: boolean;
     full?: true;
     reload: () => void;
 }>) {
-    const checkout = useTeamSeatsCheckout(context, reload);
+    const recoverPayment = teamFree && paymentMayNeedRecovery;
+    const checkout = useTeamSeatsCheckout(context, reload, recoverPayment);
+    const checkPayment = checkout.awaitingPayment || recoverPayment;
     // The Home records the payment while this page waits: paid seats are the sign to read this checkout's receipt.
     const seenFree = React.useRef(teamFree);
     React.useEffect(() => {
@@ -113,21 +116,21 @@ export function TeamSeatsCheckout({ context, teamFree, price, checkoutAvailable,
         if (wasFree && !teamFree && checkout.awaitingPayment) void checkout.continueCheckout();
     }, [checkout, teamFree]);
     if (!supportsHostedCheckout() || !context.canMutate) return null;
-    if (!checkoutAvailable && !full && !checkout.awaitingPayment && !checkout.failure) return null;
+    if (!checkoutAvailable && !full && !checkPayment && !checkout.failure) return null;
 
     return (
         <SectionButtonRow
-            footnote={checkout.failure ?? (checkout.awaitingPayment ? t('planSurface.checkoutPendingTitle')
+            footnote={checkout.failure ?? (checkPayment ? t('planSurface.checkoutPendingTitle')
                 : full ? null : price ? t('teams.seats.checkoutHelp', { price }) : null)}
             footnoteTone={checkout.failure ? 'danger' : 'secondary'}
             footnoteTestID="team-seats-checkout-note"
         >
-            {checkout.awaitingPayment ? (
+            {checkPayment ? (
                 <>
                     <RoundButton testID="team-seats-check-again" size="small" title={t('planSurface.checkAgain')}
                         loading={checkout.busy} action={checkout.continueCheckout} />
-                    <RoundButton size="small" display="inverted" title={t('planSurface.cancel')}
-                        disabled={checkout.busy} onPress={checkout.dismiss} />
+                    {checkout.awaitingPayment ? <RoundButton size="small" display="inverted" title={t('planSurface.cancel')}
+                        disabled={checkout.busy} onPress={checkout.dismiss} /> : null}
                 </>
             ) : full ? (
                 <Text variant="meta" emphasis="semiBold" testID="team-seats-full">{t('planSurface.planFull')}</Text>

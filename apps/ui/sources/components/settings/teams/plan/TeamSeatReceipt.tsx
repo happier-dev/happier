@@ -38,7 +38,7 @@ export function readTeamSeatCost(value: TeamSeatsV1, locale: string): TeamSeatCo
     buysSeat,
     renewsAgain: renewsPlan,
     // A discount, an open balance or the moment of the charge can move it a little; a paid seat costs nothing for certain.
-    dueNow: dueNowAmount && nextSeatDueNowMinor ? t('teams.billing.aboutAmount', { amount: dueNowAmount }) : dueNowAmount,
+    dueNow: dueNowAmount && buysSeat ? t('teams.billing.aboutAmount', { amount: dueNowAmount }) : dueNowAmount,
     nextTotal,
     monthlyIncrease: price && nextTotal ? formatMinorAmount(price.amountMinor, price.currency, locale) : null,
   };

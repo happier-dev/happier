@@ -113,10 +113,10 @@ export function TeamSeatReviewSheet(
   );
   const [phase, setPhase] = React.useState<Phase>({ kind: 'choose' });
   const [failure, setFailure] = React.useState<HomeDomainFailure<string> | null>(null);
-  const cost = readTeamSeatCost(props.seats, locale);
-  const { seats, monthlyIncrease, renewsAgain } = cost;
   const request = subject.kind === 'request';
-  const { value: currentSeats, reload: reloadSeats } = useTeamPlanRead(context, readTeamSeats, request);
+  const { value: currentSeats, reload: reloadSeats } = useTeamPlanRead(context, readTeamSeats);
+  const cost = readTeamSeatCost(currentSeats ?? props.seats, locale);
+  const { seats, monthlyIncrease, renewsAgain } = cost;
   const currentRequest = request
     ? currentSeats?.pendingRequests.find((item) => item.id === subject.requestId)
     : undefined;
@@ -175,9 +175,13 @@ export function TeamSeatReviewSheet(
     setFailure(null);
     setPhase({ kind: 'busy' });
     if (subject.kind === 'request') return decide(subject.requestId, 'approve');
-    // Giving a seat is the guest's new role, or the suspended person's return; a hosted Team queues it, and this
-    // owner's yes is the approval.
-    const target = { scope: context.scope, address: context.address, membershipId: subject.membershipId };
+    const target = {
+      scope: context.scope,
+      address: context.address,
+      membershipId: subject.membershipId,
+      approveSeat: true,
+      onApprovalSucceeded: onDecided,
+    };
     let changed: Awaited<ReturnType<typeof setTeamMemberRole>>;
     try {
       changed = subject.kind === 'suspended'
@@ -185,12 +189,10 @@ export function TeamSeatReviewSheet(
         : await setTeamMemberRole({ ...target, role });
     } catch (cause) {
       if (!isTeamActionApprovalPendingError(cause)) throw cause;
-      // The person asked to be asked first; the seat then waits for this owner on the Seats page.
       context.requestApproval(cause.registration);
       return onClose();
     }
-    if (changed.kind === 'seatPending')
-      return decide(changed.requestId, 'approve');
+    if (changed.kind === 'seatPending') return finish('pending_confirmation');
     if (changed.kind === 'succeeded') return finish('confirmed');
     refused(changed.failure);
   }, [
@@ -199,6 +201,7 @@ export function TeamSeatReviewSheet(
     decide,
     finish,
     onClose,
+    onDecided,
     phase.kind,
     refused,
     reviewEnded,

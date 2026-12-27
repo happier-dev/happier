@@ -231,9 +231,15 @@ export async function publishAccountTeamMembershipsChangedInTx(
         where: { accountId: input.accountId }, select: { teamId: true, status: true },
     });
     if (input.accountErasing) {
+        // An invited person may hold the first approved request before they have a membership.
+        const confirmations = await tx.teamSeatRequest.findMany({
+            where: { accountId: input.accountId, status: "pending_confirmation" }, select: { teamId: true },
+        });
+        const teamIds = new Set(confirmations.map(({ teamId }) => teamId));
         for (const { teamId, status } of memberships) {
-            if (status === "active") scheduleTeamSeatSyncInTx(tx, teamId);
+            if (status === "active") teamIds.add(teamId);
         }
+        for (const teamId of teamIds) scheduleTeamSeatSyncInTx(tx, teamId);
     }
     return await publishTeamsChangedInTx(tx, {
         teamIds: memberships.map(({ teamId }) => teamId),

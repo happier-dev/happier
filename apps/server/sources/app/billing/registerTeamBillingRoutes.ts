@@ -37,7 +37,7 @@ import { isWebPlanReturnUrl, parsePlanReturnUrl } from "@/app/plans/planReturnUr
 import { readAccountReferral } from "./accountReferralAttribution";
 import { preparePolarCustomerFirstMonthDiscount, type PolarCustomerFirstMonthClient } from './customerReferralEligibility';
 import { isPolarSubscriptionPastDue } from "./billingFacts";
-import { confirmPendingTeamSeatRequest, readNextTeamSeatDueNow, readTeamSeatConfirmationRefusal } from "./reconcileTeamBilling";
+import { confirmPendingTeamSeatRequest, readNextTeamSeatQuote, readTeamSeatConfirmationRefusal } from "./reconcileTeamBilling";
 import { enqueueTeamBillingCancellationInTx, processTeamBillingCancellation, readLivePolarTeamSubscriptions, readPendingTeamBillingCancellation } from "./teamBillingCancellation";
 import { readSubscriberIntakeInTx, TEAM_SUBSCRIBER_OFFER_ID } from "./subscriberIntake";
 import { countActiveTeamSeats, resolveTeamSubscriptionUnits, scheduleReleasedTeamSeatInTx } from "./teamSeats";
@@ -291,7 +291,7 @@ export function registerTeamBillingRoutes(
         const eligibleForCheckout = subscriptions !== null && result.checkoutConfigured && !hasObligation && !result.cancellationPending;
         const { activeMemberCount, activeGuestCount, monthlyPrice } = result.seats;
         const [subscription] = subscriptions ?? [];
-        const nextSeatDueNowMinor = subscription && monthlyPrice ? readNextTeamSeatDueNow(subscription, {
+        const nextSeatQuote = subscription && monthlyPrice ? readNextTeamSeatQuote(subscription, {
             seated: activeMemberCount - activeGuestCount, seatAmountMinor: monthlyPrice.amountMinor, now: new Date(),
         }) : undefined;
         // Every paid period runs out before the Team loses its plan.
@@ -300,7 +300,7 @@ export function registerTeamBillingRoutes(
             : subscriptions === null || !result.active ? result.planEndsAt?.getTime() ?? Number.NaN : Number.NaN;
         return reply.send({
             ...result.seats,
-            ...(nextSeatDueNowMinor !== undefined && { nextSeatDueNowMinor }),
+            ...nextSeatQuote,
             checkoutAvailable: eligibleForCheckout && !result.intakeFull,
             ...(eligibleForCheckout && result.intakeFull ? { full: true as const } : {}),
             billingActions: {

@@ -60,7 +60,9 @@ export const TeamSeatsV1Schema = lazyZodSchema(() => z.strictObject({
     amountMinor: z.int().check(z.minimum(0)),
     currency: z.string().check(z.minLength(1)),
   })),
-  /** What adding one more seat charges today, before tax; 0 while a paid seat is free. Absent when unknown. */
+  /** Whether one more person needs a new seat, even when the prorated charge rounds to zero. */
+  nextSeatBuysSeat: z.optional(z.boolean()),
+  /** What adding one more seat charges today, before tax. Absent when unknown. */
   nextSeatDueNowMinor: z.optional(z.int().check(z.minimum(0))),
   checkoutAvailable: z.boolean(),
   full: z.optional(z.literal(true)),
@@ -91,8 +93,9 @@ export type TeamSeatsV1 = z.infer<typeof TeamSeatsV1Schema>;
 /** What one more seated person does to the bill. Someone new takes a seat the Team already pays for before another is bought. */
 export function readNextTeamSeatChargeV1(seats: TeamSeatsV1): Readonly<{ seatedAfter: number; buysSeat: boolean; renewsPlan: boolean }> {
   const seatedAfter = seats.activeMemberCount - seats.activeGuestCount + 1;
-  // Polar can already hold a seat the Home hasn't recorded yet, so the amount due decides when it is known.
-  const buysSeat = seats.nextSeatDueNowMinor === undefined ? seatedAfter > seats.paidSeats : seats.nextSeatDueNowMinor > 0;
+  // Earlier Homes reported only the estimate, which also accounts for seats Polar has not yet projected locally.
+  const buysSeat = seats.nextSeatBuysSeat
+    ?? (seats.nextSeatDueNowMinor === undefined ? seatedAfter > seats.paidSeats : seats.nextSeatDueNowMinor > 0);
   // Buying a seat for a plan set to end turns its renewal on again; filling a paid one lets it end.
   return { seatedAfter, buysSeat, renewsPlan: buysSeat && seats.billingActions?.cancellationScheduled === true };
 }

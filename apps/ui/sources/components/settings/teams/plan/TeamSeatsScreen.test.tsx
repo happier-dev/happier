@@ -305,6 +305,23 @@ describe('Team › Seats', () => {
     }
   });
 
+  it('lets the owner check a payment on a freshly opened Seats page', async () => {
+    const serverId = await home({ viewRoster: true, manageOwners: true });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 0, checkoutAvailable: false,
+      billingActions, pendingRequests: [] }) });
+    const refreshPath = '/v1/billing/refresh';
+    harness.answer(serverId, `POST ${refreshPath}`, { body: { ok: true } });
+    const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-check-again'));
+    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 2, activeMemberCount: 2, activeGuestCount: 0,
+      checkoutAvailable: false, pendingRequests: [] }) });
+    await screen.pressByTestIdAsync('team-seats-check-again');
+    await vi.waitFor(() => expect(screen.findByTestId('team-seats-sub')?.props.children).toContain('$48'));
+    expect(harness.requestsFor(refreshPath).map(({ input }) => input)).toEqual([{ teamId: 'team-1' }]);
+    expect(ids(screen)).not.toContain('team-seats-check-again');
+    await screen.unmount();
+  });
+
   it('finishes a waiting purchase by itself once the Home has recorded the payment', async () => {
     const serverId = await home({ viewRoster: true, manageOwners: true });
     harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 0, activeMemberCount: 2, activeGuestCount: 0, pendingRequests: [] }) });
@@ -529,6 +546,31 @@ describe('Team › Seats', () => {
 });
 
 describe('Team seat review sheet', () => {
+  it.each(['request', 'guest', 'suspended'] as const)('quotes from the live Seats read when renewal is turned off with a %s review open', async kind => {
+    const serverId = await home({ viewRoster: true, manageOwners: true });
+    const initial = seats({ nextSeatDueNowMinor: 1200, billingActions });
+    harness.answer(serverId, SEATS_PATH, { body: initial });
+    const { TeamSection } = await import('../TeamSection');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
+    const person = { name: 'Jun', accountId: 'account-jun', avatarUrl: null };
+    const screen = await renderScreen(
+      <TeamSection serverId={serverId} teamId="team-1" title="Seats">
+        {context => <TeamSeatReviewSheet context={context} seats={initial} onClose={vi.fn()} setChrome={vi.fn()}
+          subject={kind === 'request'
+            ? { ...person, kind, requestId: 'seat-1', requestedRole: 'member', askedAt: initial.pendingRequests[0].createdAt }
+            : { ...person, kind, membershipId: 'm-jun', joinedAt: 0 }} />}
+      </TeamSection>,
+    );
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('$12'));
+    harness.answer(serverId, SEATS_PATH, { body: seats({ nextSeatDueNowMinor: 0, nextSeatBuysSeat: true,
+      billingActions: { ...billingActions, cancellationScheduled: true } }) });
+    await act(async () => publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-seat-review-renews'));
+    expect(screen.getTextContent()).not.toContain('$12');
+    await screen.unmount();
+  });
+
   it('updates the open review after a lost billing reply and clears it when the Home settles the seat', async () => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
     const fullPlan = seats({ freeSeats: 0, paidSeats: 3, activeMemberCount: 3, activeGuestCount: 0 });

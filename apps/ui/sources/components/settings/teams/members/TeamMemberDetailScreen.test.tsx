@@ -1088,7 +1088,6 @@ describe('TeamMemberDetailScreen seats, where the Home sells plans', () => {
                 checkoutAvailable: true, autoApproveSeats: false, pendingRequests: [], ...seats,
             } });
             harness.answer(serverId, entry.path, { body: { outcome: 'seat_pending', requestId: 'seat-9' } });
-            harness.answer(serverId, DECIDE_PATH, { body: { requestId: 'seat-9', status: 'confirmed' } });
             const screen = await renderDetail(serverId);
             await waitForTestId(screen, entry.press);
             if (viewer.manageOwners) await vi.waitFor(() => expect(harness.requestsFor(SEATS_PATH)).not.toHaveLength(0));
@@ -1111,12 +1110,10 @@ describe('TeamMemberDetailScreen seats, where the Home sells plans', () => {
             expect(footer.getTextContent()).toContain('$24');
             await footer.pressByTestIdAsync('team-seat-review-confirm');
 
-            await vi.waitFor(() => expect(harness.requestsFor(DECIDE_PATH).map((request) => request.input)).toEqual([
-                { v: 1, teamId: 'team-1', requestId: 'seat-9', decision: 'approve' },
+            await vi.waitFor(() => expect(harness.requestsFor(entry.path).map((request) => request.input)).toEqual([
+                { v: 1, teamId: 'team-1', membershipId: 'membership-1', ...entry.sends, approveSeat: true },
             ]));
-            expect(harness.requestsFor(entry.path).map((request) => request.input)).toEqual([
-                { v: 1, teamId: 'team-1', membershipId: 'membership-1', ...entry.sends },
-            ]);
+            expect(harness.requestsFor(DECIDE_PATH)).toEqual([]);
         });
 
         it.each(cases.filter((entry) => entry.press !== 'team-member-role:owner'))('leaves an admin’s press waiting for an owner ($press)', async (entry) => {

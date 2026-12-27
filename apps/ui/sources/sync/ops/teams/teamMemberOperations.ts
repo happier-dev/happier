@@ -181,6 +181,7 @@ export async function addTeamMember(params: Readonly<{
 }
 
 export type TeamMemberChangeContinuation = Readonly<{
+    onApprovalSucceeded?: () => void;
     onApprovalFailed?: (code: string, refusal?: ActionExecuteFailure) => void;
 }>;
 
@@ -195,18 +196,21 @@ async function runMembershipChange<TValue>(
     params: MembershipChange,
     parse: (value: unknown) => TValue,
 ): Promise<TeamMemberOutcome<TValue>> {
+    // A role, status or queued seat changes what the Team can do or what it counts.
+    const revalidate = () => fireAndForget(invalidateTeam(params.scope, params.address), { tag: 'teamMemberOperations.revalidate' });
     const outcome = await runTeamAction({
         scope: params.scope,
         actionId: params.actionId,
         input: params.input,
         parse,
+        ...(params.onApprovalSucceeded ? { onApprovalSucceeded: () => {
+            revalidate();
+            params.onApprovalSucceeded?.();
+        } } : {}),
         ...(params.onApprovalFailed ? { onApprovalFailed: params.onApprovalFailed } : {}),
     });
     if (outcome.kind === 'failed') return failed(outcome.failure);
-    // A role or status change can move the viewer's own Team capabilities, and
-    // a queued seat changes what the Team counts, so the Team is re-read. A
-    // refusal moved nothing and spends no request.
-    fireAndForget(invalidateTeam(params.scope, params.address), { tag: 'teamMemberOperations.revalidate' });
+    revalidate();
     return succeeded(outcome.value);
 }
 
@@ -226,17 +230,20 @@ export function setTeamMemberRole(params: Readonly<{
     address: TeamAddress;
     membershipId: string;
     role: TeamRoleV1;
+    approveSeat?: boolean;
 }> & TeamMemberChangeContinuation): Promise<TeamMemberMutationOutcome> {
     return seatableMembershipTransition({
         scope: params.scope,
         address: params.address,
         ...(params.onApprovalFailed ? { onApprovalFailed: params.onApprovalFailed } : {}),
+        onApprovalSucceeded: params.onApprovalSucceeded,
         actionId: 'teams.members.role.set',
         input: {
             v: 1,
             teamId: params.address.teamId,
             membershipId: params.membershipId,
             role: params.role,
+            ...(params.approveSeat ? { approveSeat: true } : {}),
         },
     });
 }
@@ -286,13 +293,20 @@ export function reactivateTeamMember(params: Readonly<{
     scope: ServerAccountScope;
     address: TeamAddress;
     membershipId: string;
+    approveSeat?: boolean;
 }> & TeamMemberChangeContinuation): Promise<TeamMemberMutationOutcome> {
     return seatableMembershipTransition({
         scope: params.scope,
         address: params.address,
         ...(params.onApprovalFailed ? { onApprovalFailed: params.onApprovalFailed } : {}),
+        onApprovalSucceeded: params.onApprovalSucceeded,
         actionId: 'teams.members.reactivate',
-        input: { v: 1, teamId: params.address.teamId, membershipId: params.membershipId },
+        input: {
+            v: 1,
+            teamId: params.address.teamId,
+            membershipId: params.membershipId,
+            ...(params.approveSeat ? { approveSeat: true } : {}),
+        },
     });
 }
 

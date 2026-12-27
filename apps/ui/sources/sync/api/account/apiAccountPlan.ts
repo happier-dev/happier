@@ -172,7 +172,9 @@ export async function postBillingRefresh(request: ServerFetch = serverFetch, sig
         ...(input === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
     });
     if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
-    if (input?.checkoutId !== undefined) return BillingRefreshResultV1Schema.parse(await response.json()).checkoutReceipt;
+    if (input?.checkoutId !== undefined || input?.teamId !== undefined) {
+        return BillingRefreshResultV1Schema.parse(await response.json()).checkoutReceipt;
+    }
 }
 
 async function postTeamBillingLink(pathTemplate: string, teamId: string, signal: AbortSignal | undefined, request: ServerFetch, receiptEmail?: string) {

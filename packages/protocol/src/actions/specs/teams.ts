@@ -73,6 +73,7 @@ import {
   TeamMemberAddInputV1Schema,
   TeamMemberManagementSetInputV1Schema,
   TeamMemberGetInputV1Schema,
+  TeamMemberReactivateInputV1Schema,
   TeamMemberRefInputV1Schema,
   TeamMemberRemoveResultV1Schema,
   TeamMemberRoleSetInputV1Schema,
@@ -516,7 +517,7 @@ export type TeamActionSpecs = readonly [
   ActionSpec<'teams.members.add', typeof TeamMemberAddInputV1Schema, typeof TeamMemberMutationResultV1Schema>,
   ActionSpec<'teams.members.role.set', typeof TeamMemberRoleSetInputV1Schema, typeof TeamMemberMutationResultV1Schema>,
   ActionSpec<'teams.members.suspend', typeof TeamMemberRefInputV1Schema, typeof TeamMembershipV1Schema>,
-  ActionSpec<'teams.members.reactivate', typeof TeamMemberRefInputV1Schema, typeof TeamMemberMutationResultV1Schema>,
+  ActionSpec<'teams.members.reactivate', typeof TeamMemberReactivateInputV1Schema, typeof TeamMemberMutationResultV1Schema>,
   ActionSpec<'teams.members.remove', typeof TeamMemberRefInputV1Schema, typeof TeamMemberRemoveResultV1Schema>,
   ActionSpec<'teams.members.leave', typeof TeamRefInputV1Schema, typeof TeamMemberRemoveResultV1Schema>,
   ActionSpec<'teams.members.management.set', typeof TeamMemberManagementSetInputV1Schema, typeof TeamMembershipV1Schema>,
@@ -905,6 +906,10 @@ function createTeamActionSpecs(): TeamActionSpecs {
     mcp: true,
     mcpToolName: 'teams_seat_requests_decide',
     title: 'Decide Team seat request',
+    approvalPresentation: {
+      summary: (_input, context) => context?.teamMemberSeat
+        ? `Decide Team seat request. ${describeTeamMemberSeatApproval(context.teamMemberSeat)}` : null,
+    },
     description: 'Approve or reject one queued Team seat request as the Team billing owner.',
     safety: 'danger',
     sideEffectClass: 'danger', changesAccount: true,
@@ -1226,6 +1231,8 @@ function createTeamActionSpecs(): TeamActionSpecs {
     id: 'teams.members.role.set', approval: {result: 'required',flow: 'deferred'},
     approvalPolicy: { uiConfirmation: 'direct' },
     title: 'Set Team member role',
+    approvalPresentation: { summary: (_input, context) =>
+      context?.teamMemberSeat ? `Set Team member role. ${describeTeamMemberSeatApproval(context.teamMemberSeat)}` : null },
     description: 'Change one member\'s Team role. The Team refuses to strand its final active owner.',
     safety: 'danger',
     sideEffectClass: 'danger', changesAccount: true,
@@ -1237,6 +1244,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       TEAM_ID_FIELD,
       MEMBERSHIP_ID_FIELD,
       approvalField('role', 'Team role', { required: true }),
+      approvalField('approveSeat', 'Approve the seat’s charge'),
     ] },
   }),
   homeDomainActionRow({
@@ -1256,14 +1264,20 @@ function createTeamActionSpecs(): TeamActionSpecs {
     id: 'teams.members.reactivate', approval: {result: 'required',flow: 'deferred'},
     approvalPolicy: { uiConfirmation: 'direct' },
     title: 'Reactivate Team member',
+    approvalPresentation: { summary: (_input, context) =>
+      context?.teamMemberSeat ? `Reactivate Team member. ${describeTeamMemberSeatApproval(context.teamMemberSeat)}` : null },
     description: 'Lift a suspension and restore that membership\'s access.',
     safety: 'danger',
     sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'members', 'reactivate'],
     path: '/v1/teams/members/reactivate',
-    inputSchema: TeamMemberRefInputV1Schema,
+    inputSchema: TeamMemberReactivateInputV1Schema,
     outputSchema: TeamMemberMutationResultV1Schema,
-    inputHints: { description: 'Lift a suspension and restore that membership\'s access.', fields: [TEAM_ID_FIELD, MEMBERSHIP_ID_FIELD] },
+    inputHints: { description: 'Lift a suspension and restore that membership\'s access.', fields: [
+      TEAM_ID_FIELD,
+      MEMBERSHIP_ID_FIELD,
+      approvalField('approveSeat', 'Approve the seat’s charge'),
+    ] },
   }),
   homeDomainActionRow({
     id: TEAM_MEMBER_REMOVE_ACTION_ID_V1, approval: {result: 'required',flow: 'deferred'},

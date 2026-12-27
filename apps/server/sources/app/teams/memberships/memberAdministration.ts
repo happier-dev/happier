@@ -46,7 +46,7 @@ import {
 } from "./capabilities";
 import { resolveTeamMembershipCapabilitiesV1 } from "../capabilities";
 import { readHomeGovernanceAccountInTx, resolveHomeGovernanceAuthority } from "@/app/home/governance/homeCapabilities";
-import { acquireTeamMembershipAccountAdmissionInTx, admitTeamMemberInTx, hasPendingTeamSeatRequestInTx, queueTeamSeatRequestInTx, setTeamMembershipStatusInTx, withdrawWaitingTeamSeatRequestInTx } from "./membershipService";
+import { acquireTeamMembershipAccountAdmissionInTx, admitTeamMemberInTx, hasPendingTeamSeatRequestInTx, queueTeamSeatRequestInTx, setTeamMembershipStatusInTx, withdrawWaitingTeamSeatRequestInTx, type TeamMemberSeatPending } from "./membershipService";
 import { assertTeamCanGrowInTx, hasActiveTeamPlan, type TeamGrowthRefusal } from "./teamGrowth";
 import { isSeatedTeamRole } from "./effectiveMembership";
 import { sessionHistoryAccessOf } from "./sessionHistory";
@@ -102,7 +102,9 @@ export type TeamMemberServiceResult<T> =
     | Readonly<{ ok: true; value: T }>
     | Readonly<{ ok: false; error: TeamMemberServiceError; details?: Readonly<{ items: TeamArtifactCustodyLossV1[] }> }>;
 
-export type TeamMemberSeatPending = Readonly<{ ok: true; outcome: "seat_pending"; requestId: string }>;
+function approvesTeamSeat(context: TeamActorContext, input: { approveSeat?: boolean }): boolean {
+    return input.approveSeat === true && context.teamCapabilities.manageOwners;
+}
 
 function denied(error: TeamMemberServiceError): Readonly<{ ok: false; error: TeamMemberServiceError }> {
     return { ok: false, error };
@@ -572,7 +574,7 @@ export async function addTeamMemberForActorInTx(
         authentication?: TeamOperationAuthenticationContext;
         supporterEnabled?: boolean;
     }>,
-): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamGrowthRefusal | (TeamMemberSeatPending & Readonly<{ seatApproved: boolean }>)> {
+): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamGrowthRefusal | TeamMemberSeatPending> {
     await acquireTeamMembershipAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.actorAccountId, input.accountId], membershipIds: [], membershipChange: { kind: "teamMembership", teamId: input.teamId }, intent: "exclusive" });
     const authorized = await resolveTeamViewerContextInTx(tx, input);
     if (!authorized.ok) return authorized;
@@ -583,16 +585,14 @@ export async function addTeamMemberForActorInTx(
     const qualified = await qualifyTeamViewerInTx(tx, { context, authentication: input.authentication });
     if (!qualified.ok) return qualified;
 
-    const seatApproved = input.approveSeat === true && context.teamCapabilities.manageOwners;
     const admitted = await admitTeamMemberInTx(tx, {
         teamId: input.teamId,
         accountId: input.accountId,
         role: input.role,
         historyAccess: input.historyAccess,
-        seatApproved,
+        seatApproved: approvesTeamSeat(context, input),
     });
-    if (!admitted.ok) return admitted;
-    if (admitted.outcome === "seat_pending") return { ...admitted, seatApproved };
+    if (!admitted.ok || admitted.outcome === "seat_pending") return admitted;
 
     if (admitted.outcome === "added") {
         await publishTeamChangedInTx(tx, {
@@ -630,6 +630,7 @@ export async function setTeamMemberRoleForActorInTx(
         actorAccountId: string;
         membershipId: string;
         role: TeamRole;
+        approveSeat?: boolean;
         authentication?: TeamOperationAuthenticationContext;
         supporterEnabled?: boolean;
     }>,
@@ -706,6 +707,7 @@ export async function setTeamMemberRoleForActorInTx(
                 teamId: input.teamId, accountId: target.accountId, requestedRole: input.role,
                 historyAccess: sessionHistoryAccessOf(target.sessionAccessStartsAt),
                 autoApproveSeats: context.team.autoApproveSeats,
+                seatApproved: approvesTeamSeat(context, input),
             });
         }
         if (target.status === TeamMembershipStatus.active && isSeatedTeamRole(target.role)
@@ -764,7 +766,7 @@ function setTeamMemberStatusForActorInTx(
 function setTeamMemberStatusForActorInTx(
     tx: Tx,
     input: Readonly<{ teamId: string; actorAccountId: string; membershipId: string;
-        status: typeof TeamMembershipStatus.active; authentication?: TeamOperationAuthenticationContext; supporterEnabled?: boolean }>,
+        status: typeof TeamMembershipStatus.active; approveSeat?: boolean; authentication?: TeamOperationAuthenticationContext; supporterEnabled?: boolean }>,
 ): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamMemberSeatPending | TeamGrowthRefusal>;
 async function setTeamMemberStatusForActorInTx(
     tx: Tx,
@@ -773,6 +775,7 @@ async function setTeamMemberStatusForActorInTx(
         actorAccountId: string;
         membershipId: string;
         status: TeamMembershipStatus;
+        approveSeat?: boolean;
         authentication?: TeamOperationAuthenticationContext;
         supporterEnabled?: boolean;
     }>,
@@ -806,6 +809,7 @@ async function setTeamMemberStatusForActorInTx(
                         teamId: input.teamId, accountId: target.accountId, requestedRole: target.role,
                         historyAccess: sessionHistoryAccessOf(target.sessionAccessStartsAt),
                         autoApproveSeats: context.team.autoApproveSeats,
+                        seatApproved: approvesTeamSeat(context, input),
                     });
                 }
             }
@@ -866,7 +870,7 @@ export function suspendTeamMemberForActorInTx(
 
 export function reactivateTeamMemberForActorInTx(
     tx: Tx,
-    input: Readonly<{ teamId: string; actorAccountId: string; membershipId: string; authentication?: TeamOperationAuthenticationContext; supporterEnabled?: boolean }>,
+    input: Readonly<{ teamId: string; actorAccountId: string; membershipId: string; approveSeat?: boolean; authentication?: TeamOperationAuthenticationContext; supporterEnabled?: boolean }>,
 ): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamMemberSeatPending | TeamGrowthRefusal> {
     return setTeamMemberStatusForActorInTx(tx, { ...input, status: TeamMembershipStatus.active });
 }

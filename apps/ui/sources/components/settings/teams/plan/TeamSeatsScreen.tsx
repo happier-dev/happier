@@ -312,7 +312,8 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
         </ItemGroup>
       )}
       <TeamSeatsCheckout key={context.address.teamId} context={context} teamFree={teamFree} price={seatPrice}
-        checkoutAvailable={value.checkoutAvailable} full={value.full} reload={seats.reload} />
+        checkoutAvailable={value.checkoutAvailable} paymentMayNeedRecovery={value.billingActions?.cancellationAvailable === true}
+        full={value.full} reload={seats.reload} />
     </>
   );
 }

@@ -253,13 +253,18 @@ export const TeamMembersPageV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type TeamMembersPageV1 = z.infer<typeof TeamMembersPageV1Schema>;
 
-/** `teams.members.get`, `suspend`, `reactivate`, `remove`. */
+/** Membership reference shared by read and mutation inputs. */
 export const TeamMemberRefInputV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   teamId: TeamIdSchema,
   membershipId: TeamMembershipIdSchema,
 }));
 export type TeamMemberRefInputV1 = z.infer<typeof TeamMemberRefInputV1Schema>;
+
+export const TeamMemberReactivateInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...TeamMemberRefInputV1Schema.shape,
+  approveSeat: TeamMemberAddInputV1Schema.shape.approveSeat,
+}));
 
 export const TeamMemberGetInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...TeamMemberRefInputV1Schema.shape,
@@ -273,9 +278,7 @@ export type TeamMemberGetInputV1 = z.infer<typeof TeamMemberGetInputV1Schema>;
  * owner, and refuses to strand the final active owner.
  */
 export const TeamMemberRoleSetInputV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  teamId: TeamIdSchema,
-  membershipId: TeamMembershipIdSchema,
+  ...TeamMemberReactivateInputV1Schema.shape,
   role: TeamRoleSchema,
 }));
 export type TeamMemberRoleSetInputV1 = z.infer<typeof TeamMemberRoleSetInputV1Schema>;

@@ -43,7 +43,7 @@ export type TeamMemberAdmissionResult =
         membership: TeamMembershipLifetimeContext;
     }>
     | Readonly<{ ok: false; error: TeamMemberAdmissionError }>
-    | Readonly<{ ok: true; outcome: "seat_pending"; requestId: string }>
+    | TeamMemberSeatPending
     | TeamGrowthRefusal;
 
 export type TeamSeatRequestContext = Readonly<{
@@ -51,6 +51,7 @@ export type TeamSeatRequestContext = Readonly<{
     provisionedIdentityId?: string;
     teamIdentityConnectionId?: string;
 }>;
+export type TeamMemberSeatPending = Readonly<{ ok: true; outcome: "seat_pending"; requestId: string; seatApproved: boolean }>;
 export type TeamSeatRequestConflict = Readonly<{ ok: false; error: "team_seat_request_conflict" }>;
 
 type TeamMemberAdmissionParams = Readonly<{
@@ -84,7 +85,8 @@ export async function queueTeamSeatRequestInTx(
         context?: TeamSeatRequestContext;
         publishChange?: boolean;
     }>,
-): Promise<Readonly<{ ok: true; outcome: "seat_pending"; requestId: string }> | TeamSeatRequestConflict> {
+): Promise<TeamMemberSeatPending | TeamSeatRequestConflict> {
+    const seatApproved = input.seatApproved === true;
     if (!isSeatedTeamRole(input.requestedRole)) throw new Error("team_seat_request_role_invalid");
     const previous = await tx.teamSeatRequest.findUnique({
         where: { teamId_accountId: { teamId: input.teamId, accountId: input.accountId } },
@@ -99,10 +101,10 @@ export async function queueTeamSeatRequestInTx(
         if (!sameSource) return { ok: false, error: "team_seat_request_conflict" };
         if (context !== undefined
             || (previous.requestedRole === input.requestedRole && previous.historyAccess === input.historyAccess)) {
-            if (input.seatApproved) await tx.teamSeatRequest.updateMany({
+            if (seatApproved) await tx.teamSeatRequest.updateMany({
                 where: { id: previous.id, status: "pending_approval" }, data: { status: "pending_confirmation" },
             });
-            return { ok: true, outcome: "seat_pending", requestId: previous.id };
+            return { ok: true, outcome: "seat_pending", requestId: previous.id, seatApproved };
         }
         // Billing is already adding the seat as it was asked for.
         if (previous.status === "pending_confirmation") return { ok: false, error: "team_seat_request_conflict" };
@@ -121,16 +123,16 @@ export async function queueTeamSeatRequestInTx(
         data: {
             teamId: input.teamId, accountId: input.accountId, requestedRole: input.requestedRole,
             historyAccess: input.historyAccess,
-            status: input.seatApproved || input.autoApproveSeats ? "pending_confirmation" : "pending_approval",
+            status: seatApproved || input.autoApproveSeats ? "pending_confirmation" : "pending_approval",
             invitationId: context?.invitationId,
             provisionedIdentityId: context?.provisionedIdentityId,
             teamIdentityConnectionId: context?.teamIdentityConnectionId,
         },
         select: { id: true },
     });
-    if (input.autoApproveSeats && !input.seatApproved) await scheduleNextTeamSeatConfirmationInTx(tx, input.teamId);
+    if (input.autoApproveSeats && !seatApproved) await scheduleNextTeamSeatConfirmationInTx(tx, input.teamId);
     if (input.publishChange !== false) await publishTeamChangedInTx(tx, { teamId: input.teamId });
-    return { ok: true, outcome: "seat_pending", requestId: request.id };
+    return { ok: true, outcome: "seat_pending", requestId: request.id, seatApproved };
 }
 
 /** The person stays or joins as a guest after all: a seat request that still waits for an owner goes away. */

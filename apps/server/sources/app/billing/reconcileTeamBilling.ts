@@ -72,15 +72,16 @@ export function readTeamSeatConfirmationRefusal(result: TeamSeatConfirmationResu
     }
 }
 
-/** What one more seated person charges today: the rest of the paid period, or nothing while a paid seat is free. */
-export function readNextTeamSeatDueNow(
+/** Whether one more person needs a seat, and what it would cost for the rest of the paid period. */
+export function readNextTeamSeatQuote(
     subscription: PolarUnitSubscription, input: Readonly<{ seated: number; seatAmountMinor: number; now: Date }>,
-): number | undefined {
+): Readonly<{ nextSeatBuysSeat: boolean; nextSeatDueNowMinor?: number }> | undefined {
     if (!subscription.units || isPolarSubscriptionPastDue(subscription)) return undefined;
     const added = resolveTeamSubscriptionUnits(input.seated + 1) - subscription.units;
-    if (added <= 0) return 0;
+    if (added <= 0) return { nextSeatBuysSeat: false, nextSeatDueNowMinor: 0 };
     const remaining = readRemainingPolarPeriodShare(subscription, input.now);
-    return remaining === null ? undefined : Math.round(added * input.seatAmountMinor * remaining);
+    return { nextSeatBuysSeat: true,
+        ...(remaining === null ? {} : { nextSeatDueNowMinor: Math.round(added * input.seatAmountMinor * remaining) }) };
 }
 
 const readAdmissionRefusalReason = (error: Error) =>
@@ -291,7 +292,7 @@ async function reconcileTeamSubscription(
     }, { transactionClass: "billing.team-reconcile-issue", isolationLevel: "ReadCommitted" });
     const [subscriptions, orders] = await Promise.all([
         input.polar.listSubscriptionsForTeam(teamId),
-        isServerFeatureEnabledForRequest('plans', input.env) ? listOrders() : [],
+        !input.membershipChanged && isServerFeatureEnabledForRequest('plans', input.env) ? listOrders() : [],
     ]);
     const checkoutOrder = input.paidCheckout && findTeamPolarCheckoutOrder(input.paidCheckout, teamId, orders);
     if (input.paidCheckout && !checkoutOrder) return;

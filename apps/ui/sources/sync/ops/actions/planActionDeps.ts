@@ -215,7 +215,6 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
         }),
         [BILLING_REFRESH_ACTION_ID_V1]: ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
             if (input.teamId) {
-                if (!input.checkoutId) return refusal('invalid_parameters');
                 try {
                     const checkoutReceipt = await postBillingRefresh(account.request, signal, { teamId: input.teamId, checkoutId: input.checkoutId });
                     account.assertCurrent();

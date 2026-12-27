@@ -5,6 +5,7 @@ import {
     TeamErrorV1Schema,
     TeamMemberAddInputV1Schema,
     TeamMemberMutationResultV1Schema,
+    TeamMemberReactivateInputV1Schema,
     TeamMemberGroupsListInputV1Schema,
     TeamMemberManagementSetInputV1Schema,
     TeamMemberGetInputV1Schema,
@@ -20,6 +21,7 @@ import {
     teamErrorHttpStatusV1,
     type TeamErrorCodeV1,
     type TeamErrorV1,
+    type TeamMemberMutationResultV1,
 } from "@happier-dev/protocol/teams";
 
 import type { Fastify } from "@/app/api/types";
@@ -73,6 +75,11 @@ type TeamErrorReply = Readonly<{
     };
 }>;
 
+type TeamMemberMutationReply = TeamErrorReply & Readonly<{
+    code: (status: 402) => { send: (payload: { error: "payment_failed" }) => void };
+    send: (payload: TeamMemberMutationResultV1) => void;
+}>;
+
 /**
  * The four error statuses every Team route publishes. They are spread into each
  * route's response map rather than passed as one object: a shared object breaks
@@ -105,6 +112,34 @@ export function registerTeamMemberRoutes(app: Fastify) {
 
     function fail(reply: TeamErrorReply, error: TeamErrorCodeV1, details?: TeamErrorV1["details"]): void {
         reply.code(teamErrorHttpStatusV1(error)).send({ error, ...(details === undefined ? {} : { details }) });
+    }
+
+    async function settleMemberMutation(
+        request: object,
+        reply: TeamMemberMutationReply,
+        teamId: string,
+        run: () => ReturnType<typeof addTeamMemberForActorInTx>,
+    ) {
+        let result = await run();
+        if (result.ok && "outcome" in result && result.seatApproved) {
+            const env = await readHomeEffectiveEnv({ request });
+            const config = readPolarConfig(env);
+            const confirmed = config && await confirmPendingTeamSeatRequest({
+                teamId, requestId: result.requestId, env, polar: createPolarClient(config),
+            });
+            const refusal = confirmed && readTeamSeatConfirmationRefusal(confirmed);
+            if (refusal?.status === 402) return reply.code(402).send({ error: refusal.error });
+            // When Polar doesn't answer, the owner's yes stands and the seat is still being added.
+            if (refusal && refusal.status !== 502) return fail(reply, refusal.error);
+            // The person is in now, so asking again answers with their membership.
+            if (confirmed?.ok) result = await run();
+        }
+        if (!result.ok) return fail(reply, result.error, "details" in result ? result.details : undefined);
+        if ("outcome" in result && result.outcome === "seat_pending") {
+            return reply.send({ outcome: result.outcome, requestId: result.requestId });
+        }
+        if ("value" in result) return reply.send(result.value);
+        throw new Error("team_member_result_unexpected");
     }
 
     teamsApp.post(homeDomainActionPathForMethod("teams.members.list", "POST"), {
@@ -195,7 +230,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
         if (request.validationError) return fail(reply, "invalid_team_input");
         const supporterEnabled = await isServerFeatureEnabledForHome("supporter", { request });
         const { teamId, accountId } = request.body;
-        const add = () => inTx(async (tx) => addTeamMemberForActorInTx(tx, {
+        return settleMemberMutation(request, reply, teamId, () => inTx(async (tx) => addTeamMemberForActorInTx(tx, {
             teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
@@ -204,53 +239,30 @@ export function registerTeamMemberRoutes(app: Fastify) {
             role: request.body.role,
             historyAccess: request.body.historyAccess,
             approveSeat: request.body.approveSeat,
-        }), { isolationLevel: "ReadCommitted" /* Exclusive complete Team/Session/Machine audience precedes authority and eligibility reads. */ });
-        let result = await add();
-        if (result.ok && "outcome" in result && result.seatApproved) {
-            const env = await readHomeEffectiveEnv({ request });
-            const config = readPolarConfig(env);
-            const confirmed = config && await confirmPendingTeamSeatRequest({
-                teamId, requestId: result.requestId, env, polar: createPolarClient(config),
-            });
-            const refusal = confirmed && readTeamSeatConfirmationRefusal(confirmed);
-            if (refusal?.status === 402) return reply.code(402).send({ error: refusal.error });
-            // When Polar doesn't answer, the owner's yes stands and the seat is still being added.
-            if (refusal && refusal.status !== 502) return fail(reply, refusal.error);
-            // The person is in now, so asking again answers with their membership.
-            if (confirmed?.ok) result = await add();
-        }
-        if (!result.ok) return fail(reply, result.error, "details" in result ? result.details : undefined);
-        if ("outcome" in result && result.outcome === "seat_pending") {
-            return reply.send({ outcome: result.outcome, requestId: result.requestId });
-        }
-        if ("value" in result) return reply.send(result.value);
-        throw new Error("team_member_result_unexpected");
+        }), { isolationLevel: "ReadCommitted" /* Exclusive complete Team/Session/Machine audience precedes authority and eligibility reads. */ }));
     });
 
     teamsApp.post(homeDomainActionPathForMethod("teams.members.role.set", "POST"), {
         preHandler: app.authenticate,
         attachValidation: true,
-        schema: { body: TeamMemberRoleSetInputV1Schema, response: { 200: TeamMemberMutationResultV1Schema, ...TEAM_ERROR_RESPONSES } },
+        schema: { body: TeamMemberRoleSetInputV1Schema, response: {
+            200: TeamMemberMutationResultV1Schema, ...TEAM_ERROR_RESPONSES, 402: TeamSeatPaymentFailedV1Schema,
+        } },
     }, async (request, reply) => {
         // A malformed body is answered in the one shared Team error envelope. Without
         // this the framework's own validation body would be serialized against the
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
         const supporterEnabled = await isServerFeatureEnabledForHome("supporter", { request });
-        const result = await inTx(async (tx) => setTeamMemberRoleForActorInTx(tx, {
+        return settleMemberMutation(request, reply, request.body.teamId, () => inTx(async (tx) => setTeamMemberRoleForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
             supporterEnabled,
             membershipId: request.body.membershipId,
             role: request.body.role,
-        }), { isolationLevel: "ReadCommitted" /* The canonical Team row lock precedes fresh authority and surviving-owner census reads. */ });
-        if (!result.ok) return fail(reply, result.error, "details" in result ? result.details : undefined);
-        if ("outcome" in result && result.outcome === "seat_pending") {
-            return reply.send({ outcome: result.outcome, requestId: result.requestId });
-        }
-        if ("value" in result) return reply.send(result.value);
-        throw new Error("team_member_result_unexpected");
+            approveSeat: request.body.approveSeat,
+        }), { isolationLevel: "ReadCommitted" /* The canonical Team row lock precedes fresh authority and surviving-owner census reads. */ }));
     });
 
     teamsApp.post(homeDomainActionPathForMethod("teams.members.suspend", "POST"), {
@@ -277,26 +289,23 @@ export function registerTeamMemberRoutes(app: Fastify) {
     teamsApp.post(homeDomainActionPathForMethod("teams.members.reactivate", "POST"), {
         preHandler: app.authenticate,
         attachValidation: true,
-        schema: { body: TeamMemberRefInputV1Schema, response: { 200: TeamMemberMutationResultV1Schema, ...TEAM_ERROR_RESPONSES } },
+        schema: { body: TeamMemberReactivateInputV1Schema, response: {
+            200: TeamMemberMutationResultV1Schema, ...TEAM_ERROR_RESPONSES, 402: TeamSeatPaymentFailedV1Schema,
+        } },
     }, async (request, reply) => {
         // A malformed body is answered in the one shared Team error envelope. Without
         // this the framework's own validation body would be serialized against the
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
         const supporterEnabled = await isServerFeatureEnabledForHome("supporter", { request });
-        const result = await inTx(async (tx) => reactivateTeamMemberForActorInTx(tx, {
+        return settleMemberMutation(request, reply, request.body.teamId, () => inTx(async (tx) => reactivateTeamMemberForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
             supporterEnabled,
             membershipId: request.body.membershipId,
-        }), { isolationLevel: "Serializable" /* Member reactivation participates in Team eligibility and directory contribution admission. */ });
-        if (!result.ok) return fail(reply, result.error, "details" in result ? result.details : undefined);
-        if ("outcome" in result && result.outcome === "seat_pending") {
-            return reply.send({ outcome: result.outcome, requestId: result.requestId });
-        }
-        if ("value" in result) return reply.send(result.value);
-        throw new Error("team_member_result_unexpected");
+            approveSeat: request.body.approveSeat,
+        }), { isolationLevel: "Serializable" /* Member reactivation participates in Team eligibility and directory contribution admission. */ }));
     });
 
     teamsApp.post(homeDomainActionPathForMethod("teams.members.remove", "POST"), {
