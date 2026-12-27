@@ -376,12 +376,15 @@ describe("account pet library services", () => {
             await expect(remote.read()).resolves.toEqual(unavailable);
             expect(await db.accountPetAsset.count({ where: { accountId: 'account-unavailable-pets' } })).toBe(0);
             expect(petCalls(putObject)).toHaveLength(1);
+            // The store answers again and adding a Pet is the first thing that needs it.
             bucketsAvailable = true;
-            await initFilesS3FromEnv(s3Env);
-            await loadFiles();
+            await expect(services.createAccountPetForAccount({ accountId: 'account-unavailable-pets', accountEncryptionMode: 'e2ee',
+                storagePolicy: 'optional', request: remote.request })).resolves.toMatchObject({ ok: true });
+            const returned = await db.accountPetAsset.findFirstOrThrow({ where: { accountId: 'account-unavailable-pets' } });
+            await deleteDefaultAccountPetPrivateObject(returned.objectKey);
             await deleteDefaultAccountPetPrivateObject(remote.objectKey);
             expect(objects.size).toBe(0);
-            expect(petCalls(removeObject)).toHaveLength(1);
+            expect(petCalls(removeObject)).toHaveLength(2);
         } finally {
             vi.unstubAllGlobals();
             vi.doUnmock('minio');

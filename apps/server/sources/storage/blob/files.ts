@@ -472,9 +472,8 @@ async function accountPetBackendForExistingLocator(key: string): Promise<Private
         ? diskAccountPetFiles : await requirePrivateFilesBackend();
 }
 
-export function createAccountPetPrivateFileKey(path: string): string {
-    if (privateBackend instanceof PrivateStorageUnavailableError) throw privateBackend;
-    return `${privateBackend.accountPetKeyPrefix}${path}`;
+export async function createAccountPetPrivateFileKey(path: string): Promise<string> {
+    return `${(await requirePrivateFilesBackend()).accountPetKeyPrefix}${path}`;
 }
 
 export const accountPetPrivateFiles = {

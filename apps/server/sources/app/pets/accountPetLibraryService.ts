@@ -59,7 +59,7 @@ export type AccountPetLibraryServices = Readonly<{
 
 export type AccountPetLibraryServiceOptions = Readonly<{
     privateFiles: PrivateFilesBackend;
-    createPrivateFileKey: (path: string) => string;
+    createPrivateFileKey: (path: string) => string | Promise<string>;
     persistence?: AccountPetLibraryPersistence;
     maxManifestBytes?: number;
     maxSpritesheetBytes?: number;
@@ -304,7 +304,7 @@ export function createAccountPetLibraryServices(options: AccountPetLibraryServic
     }>): Promise<AccountPetCreateResponseV1> {
         let objectKey: string;
         try {
-            objectKey = options.createPrivateFileKey(params.assetPath);
+            objectKey = await options.createPrivateFileKey(params.assetPath);
             await options.privateFiles.writePrivateFile(objectKey, params.bytes);
         } catch (error) {
             if (error instanceof PrivateStorageUnavailableError) return customPetSyncUnavailableResponse();
