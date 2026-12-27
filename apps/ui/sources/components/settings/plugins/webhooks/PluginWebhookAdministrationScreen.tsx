@@ -502,7 +502,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                         count: endpoint.pendingTargetTransfer.eligibleDeliveryCount,
                     })}
                     onPress={() => { void resumePendingMove(); }}
-                    disabled={!props.statusCurrent || busyAction !== null}
+                    disabled={!props.statusCurrent || busyAction !== null || endpoint.targetStatus === 'unavailable'}
                     loading={busyAction === 'movePending'}
                     showChevron={false}
                 />

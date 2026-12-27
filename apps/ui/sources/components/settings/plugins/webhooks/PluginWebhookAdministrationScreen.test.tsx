@@ -751,6 +751,30 @@ describe('PluginWebhookAdministrationScreen', () => {
         expect(client.readStatus).toHaveBeenCalledTimes(3);
     });
 
+    it('offers the delivery move only while its target can take it and keeps the waiting count', async () => {
+        const client = createClient();
+        const fixture = await client.readStatus({ pageSize: 100, deadLetterPageSize: 100 });
+        const waiting = (targetStatus: 'current' | 'unavailable') => ({
+            ...fixture,
+            endpoints: [{ ...fixture.endpoints[0]!, targetStatus, pendingTargetTransfer: { eligibleDeliveryCount: 2 } }],
+        });
+        vi.mocked(client.readStatus).mockResolvedValue(waiting('unavailable'));
+        const { PluginWebhookAdministrationScreen } = await import('./PluginWebhookAdministrationScreen');
+        const screen = await renderScreen(<PluginWebhookAdministrationScreen client={client} />);
+        const move = () => screen.find((node) => (
+            node.props?.testID === 'settings.plugins.webhooks.endpoint.wh_ep_AAECAwQFBgcICQoLDA0ODw.movePending'
+        ));
+        const subtitle = move().props.subtitle;
+        expect(subtitle).toBeTruthy();
+        expect(move().props.disabled).toBe(true);
+
+        vi.mocked(client.readStatus).mockResolvedValue(waiting('current'));
+        await screen.pressByTestIdAsync('settings.plugins.webhooks.refresh');
+        await vi.waitFor(() => expect(move().props.disabled).toBe(false));
+        expect(move().props.subtitle).toBe(subtitle);
+        await screen.unmount();
+    });
+
     it('configures a missing account-endpoint credential through the canonical present-user action', async () => {
         const client = createClient();
         const fixture = await client.readStatus({ pageSize: 100, deadLetterPageSize: 100 });
