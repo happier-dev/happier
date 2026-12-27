@@ -3569,12 +3569,17 @@ export function useSessionComposerController({
         options?: Readonly<{ repositoryFieldIds: readonly string[] }>,
     ): ComposerSemanticDraftClearResult => {
         const composerClear = existingSessionComposerOwner.clearAccepted(snapshot.composerCurrentness);
+        const fieldIds = options?.repositoryFieldIds ?? SENT_DRAFT_CHOICE_FIELD_IDS;
         const changed = sessionAccountScope && acceptedSessionAccountLifetime?.isCurrent()
             ? clearSessionDraftCurrentnessLocal({
                 scope: sessionAccountScope,
                 address: { kind: 'session', sessionId },
                 currentness: snapshot.repositoryCurrentness,
-                fieldIds: options?.repositoryFieldIds ?? SENT_DRAFT_CHOICE_FIELD_IDS,
+                // A submitted transition belongs to the exact input until its
+                // reconciliation settles, even if a different draft was sent.
+                fieldIds: snapshot.values['routing.agentContinuation']?.submission
+                    ? fieldIds.filter((fieldId) => fieldId !== 'target.routing.agentContinuation')
+                    : fieldIds,
             })
             : false;
         if (changed && sessionAccountScope && acceptedSessionAccountLifetime?.isCurrent()) {
@@ -8540,6 +8545,18 @@ export function useSessionComposerController({
                         const armedContinuationTargetLabel = armedContinuationTarget?.label
                             ?? (armedRouteContinuation ? readArmedRouteContinuationLabel(armedRouteContinuation) : null)
                             ?? '';
+                        const retainedTransition = inSessionAgentPicker.armedContinuationSubmission;
+                        const retainedTransitionIntent = inSessionAgentPicker.armedContinuationSubmissionIntent;
+                        const committedSubmission = armedContinuationDisposition?.send === 'retryCommittedInput'
+                            && retainedTransition && retainedTransitionIntent
+                            && activeArmedContinuationOutcome?.kind === 'outcome'
+                            && activeArmedContinuationOutcome.localId === retainedTransition.localId
+                            ? {
+                                intent: retainedTransitionIntent,
+                                localId: retainedTransition.localId,
+                                sameDraft: composerTextBeforeSend === (retainedTransition.currentness?.text ?? retainedTransition.input.text),
+                            }
+                            : undefined;
                         const resolveSendDestination = (
                             route: SessionComposerSendRoute,
                         ): SessionComposerSendDestination => resolveSessionComposerSendDestination({
@@ -8548,6 +8565,7 @@ export function useSessionComposerController({
                             armedRoute: armedRouteContinuation ? { turnActive: isRuntimeFreshActiveTurn, modelOnly: armedModelOnly } : null,
                             hasMessage: hasOutboundMessage,
                             armedContinuationLocalId: inSessionAgentPicker.armedContinuationLocalId,
+                            committedSubmission,
                             machineId: typeof machineId === 'string' ? machineId : null,
                             pendingTransitionOutcome,
                         });
@@ -9125,10 +9143,8 @@ export function useSessionComposerController({
                             // Where canonical admission also clears the draft, keep
                             // the nested snapshot through the next effect so the one
                             // compare-clear owner can consume it before the arm goes.
-                            if (result.type === 'rejected') {
+                            if (result.type === 'rejected' || (disposition.arm === 'clear' && disposition.draft !== 'clear')) {
                                 inSessionAgentPicker.clearArmedContinuationSubmissionIfCurrent(issuedSubmission, disposition.arm);
-                            } else if (disposition.arm === 'clear' && disposition.draft !== 'clear') {
-                                inSessionAgentPicker.clearArmedContinuation();
                             }
                             // The outcome itself is recorded, not its rendering: the
                             // banner re-derives what to say (and what is safe to offer)

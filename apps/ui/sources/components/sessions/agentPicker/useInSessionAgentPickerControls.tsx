@@ -777,7 +777,11 @@ export function useInSessionAgentPickerControls(
     const armedContinuationLocalId = armedLocalIdRef.current?.localId ?? null;
 
     const recordArmedContinuationSubmission = React.useCallback((submission: SessionArmedAgentContinuationSubmission): boolean => {
-        if (!featureEnabled || armed === null) return false;
+        if (!featureEnabled || !accountScopeIsCurrent()) return false;
+        if (armed === null) {
+            const retained = draftSessionId === null ? undefined : readPersistedArmedContinuation(accountScope, draftSessionId);
+            return isSameArmedContinuationSubmission(retained?.submission, submission);
+        }
         if (armedLocalIdRef.current?.localId !== submission.localId) return false;
         // A localId identifies one logical transition. If an indeterminate call
         // is retried after the composer changes, preserve the FIRST exact
@@ -789,7 +793,7 @@ export function useInSessionAgentPickerControls(
             submission,
         });
         return true;
-    }, [armed, featureEnabled, persistArmedContinuation]);
+    }, [accountScope, accountScopeIsCurrent, armed, draftSessionId, featureEnabled, persistArmedContinuation]);
 
     // Restoring an arm is not rehydrating it. An armed choice is only meaningful
     // in the context it was made in, and persistence must not defeat the scope

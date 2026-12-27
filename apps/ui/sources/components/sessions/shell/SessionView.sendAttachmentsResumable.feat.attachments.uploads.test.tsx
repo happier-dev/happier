@@ -5514,6 +5514,59 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             return screen;
         }
 
+        it.each([false, true])('preserves the input identity after an unconfirmed admission (edited: %s)', async (edited) => {
+            const text = 'switch and send this';
+            const screen = await sendArmedText({
+                type: 'partially_applied', localId: armedLocalId, applied: 'current_view_committed',
+                code: 'input_admission_failed',
+            }, text);
+            const firstInput = requireTransitionInput(runSessionAgentTransitionSpy.mock.calls[0]![0].request);
+            try {
+                sessionState.session = createSessionFixture({ ...sessionState.session, active: true,
+                    metadata: { ...sessionState.session.metadata, flavor: 'claude' } });
+                await act(async () => {
+                    await realSyncRuntime.ensureSessionVisibleForMessageRoute('s1', {
+                        serverId: TEST_SERVER_ACCOUNT_SCOPE.serverId, forceRefresh: true,
+                    });
+                });
+                const agentInput = findTestInstanceByTypeWithProps(screen.tree!, 'AgentInput' as any, {}) as any;
+                if (edited) {
+                    await act(async () => {
+                        invokeTestInstanceHandler(agentInput, 'onChangeText', 'a new message', 'AgentInput');
+                    });
+                }
+                runSessionAgentTransitionSpy.mockImplementationOnce(async ({ request }) => ({
+                    type: 'accepted', localId: requireTransitionInput(request).localId,
+                }));
+                await act(async () => {
+                    invokeTestInstanceHandler(agentInput, 'onSend', undefined, 'AgentInput');
+                });
+                await act(async () => {
+                    await Promise.all([...pendingFireAndForget]);
+                });
+                if (edited) {
+                    expect(runSessionAgentTransitionSpy).toHaveBeenCalledOnce();
+                    expect(relayedSends).toHaveLength(1);
+                    expect(relayedSends[0]).toMatchObject({ message: 'a new message', localId: expect.any(String) });
+                    expect(relayedSends[0]?.localId).not.toBe(firstInput.localId);
+                    expect(readSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'routing.agentContinuation')?.submission)
+                        .toMatchObject({ localId: firstInput.localId, input: { text } });
+                } else {
+                    expect(runSessionAgentTransitionSpy).toHaveBeenCalledTimes(2);
+                    expect(runSessionAgentTransitionSpy.mock.calls[1]?.[0].request.input).toEqual(firstInput);
+                    expect(relayedSends).toHaveLength(0);
+                }
+                await act(async () => syncPendingRowForLocalId(firstInput.localId));
+                await vi.waitFor(() => {
+                    expect(readSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'routing.agentContinuation')).toBeNull();
+                    expect(readSessionShellDraftTextForTest('s1') ?? '').toBe('');
+                });
+            } finally {
+                await screen.unmount();
+                pendingFireAndForget.length = 0;
+            }
+        });
+
         it('reconciles a retained submission after its old arm is no longer a next-message promise', async () => {
             writeSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'routing.agentContinuation', {
                 backendTargetKey: 'agent:happier.agent.claude/claude',
