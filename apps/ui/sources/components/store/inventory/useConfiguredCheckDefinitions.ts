@@ -189,7 +189,12 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
         const publish = (next: Snapshot) => {
             if (controller.signal.aborted) return;
             if (selectedInput) refreshRequested.current = false;
-            setSnapshot(previous => retainDeep(previous, next));
+            setSnapshot(previous => {
+                const retained = retainDeep(previous, next);
+                // The list's coverage compares this catalog by identity, so an equal earlier one must not stand in for it.
+                return automationId !== undefined || retained.automations === next.automations ? retained
+                    : { ...retained, automations: next.automations };
+            });
         };
         void (async () => {
             let account: LazyActionAccountContext | undefined;

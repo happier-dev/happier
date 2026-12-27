@@ -367,6 +367,22 @@ it('lists saved Checks from their presented definition page, keeps never-run and
     await hook.unmount();
 });
 
+it('says that no Check is saved when the catalog is replaced by another empty one, as after deleting the last Check', async () => {
+    await account.restore({ serverIdentityId: 'srv_inventory_no_checks', machines: [], httpAnswers: {
+        'POST /v3/automations/query': { body: { automations: [], nextCursor: null } },
+    } });
+    const scope = storage.getState().settingsScope!;
+    await act(async () => { storage.setState({ automations: {}, isDataReady: true, automationDefinitionNextCursor: null }); });
+    const hook = await renderHook(() => useManagedInventory({ scope, machine: null, projectKey: null, presented: true,
+        kinds: ['configuredCheck'], completeConfiguredChecks: true }), { wrapper: Boundary });
+    const family = () => hook.getCurrent().operationalFamilies.configuredCheck;
+    await vi.waitFor(() => expect(family()).toMatchObject({ rows: [], coverage: 'available' }));
+    await act(async () => { storage.setState({ automations: {} }); });
+    await flushHookEffects();
+    await vi.waitFor(() => expect(family()).toMatchObject({ rows: [], coverage: 'available' }));
+    await hook.unmount();
+});
+
 // Monitoring needs every Home and Machine Check; Show more alone follows pages past unrelated definitions.
 it.each(['manual', 'complete'] as const)('shares one three-page window for 205 real Checks (%s coverage)', async coverage => {
     const definitions = await Promise.all(Array.from({ length: 205 }, (_, index) => healthCheckDetail(index.toString(16))));
