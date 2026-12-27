@@ -1683,6 +1683,25 @@ describe("Machine preset relational owner", () => {
             presetContent: { content: definition.content, recipientEnvelope: null } }, { kind: 'direct', setup: {} }] });
         expect(await inTx(tx => resolveMachinePresetForAcquireInTx(tx, { accountId: member,
             homeId, id: presetId, revision: 0 }))).toMatchObject({ kind: 'refused', code: 'invalid_request' });
+
+        const setup = () => resolveMachineSetup({ actorAccountId: member, custodianAccountId: member,
+            input: { homeId, machineId: target.machineId, candidatePreset: { presetId, presetRevision: 0 } } });
+        const get = async () => (await requestPreset(member, 'get', { homeId, id: presetId })).json();
+        const listed = async () => (await requestPreset(member, 'list', { homeId })).json().presets.map((preset: { id: string }) => preset.id);
+        await db.teamMembership.updateMany({ where: { teamId: team.id, accountId: member }, data: { role: 'guest' } });
+        expect(await get()).toMatchObject({ kind: 'found' });
+        expect(await listed()).toEqual([presetId]);
+        await expect(setup()).resolves.toMatchObject({ sources: [{ presetId }, { kind: 'direct' }] });
+
+        await db.team.update({ where: { id: team.id }, data: { paidSeats: 1 } });
+        expect.soft(await get()).toEqual({ kind: 'refused', code: 'team_seat_required' });
+        expect.soft(await listed()).toEqual([]);
+        await expect.soft(setup()).rejects.toMatchObject({ code: 'preset_not_found' });
+
+        await db.teamMembership.updateMany({ where: { teamId: team.id, accountId: member }, data: { role: 'member' } });
+        expect(await get()).toMatchObject({ kind: 'found' });
+        expect(await listed()).toEqual([presetId]);
+        await expect(setup()).resolves.toMatchObject({ sources: [{ presetId }, { kind: 'direct' }] });
     });
 
     it('stores tagged Plain setup-only content opaquely and keeps Account ownership fencing', async () => {

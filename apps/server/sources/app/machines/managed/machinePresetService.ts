@@ -154,7 +154,7 @@ function projectPreset(row: StoredPreset, lastUsedAt?: number): ManagedMachinePr
 type PresetAccessOperation = 'read' | 'manage' | 'archive';
 
 function permitsTeamPresetOperation(actor: TeamActorContext, operation: PresetAccessOperation): boolean {
-    if (operation === 'read') return actor.teamCapabilities.viewTeam;
+    if (operation === 'read') return actor.teamCapabilities.viewTeam && !isPaidTeamPresetGuest(actor);
     if (operation === 'archive' && actor.team.archivedAt !== null) return actor.teamCapabilities.restoreTeam;
     return actor.teamCapabilities.manageSettings;
 }
@@ -1255,7 +1255,7 @@ export async function listMachinePresets(params: PresetContext & Readonly<{ inpu
         const qualifications = contexts.size > 0
             ? await qualifyTeamOperationAuthenticationsInTx(tx, { ...params.authentication, contexts: [...contexts.values()] })
             : null;
-        const teamIds = [...contexts.values()].filter(context => context.teamCapabilities.viewTeam && !isPaidTeamPresetGuest(context)
+        const teamIds = [...contexts.values()].filter(context => permitsTeamPresetOperation(context, 'read')
             && (input.includeArchived || context.team.archivedAt === null)
             && qualifications?.get(context.team.id)?.ok === true).map(context => context.team.id);
 
