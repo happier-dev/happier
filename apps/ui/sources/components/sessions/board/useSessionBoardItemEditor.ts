@@ -14,6 +14,7 @@ import type {
     SessionBoardMutationResult,
 } from '@/sync/domains/session/board';
 import { readSessionBoardUpsertItemRevision } from '@/sync/domains/session/board';
+import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
 import { useMountedSessionBoardContinuity } from './SessionBoardContinuity';
 import {
     classifySessionBoardMutationApprovalFailure,
@@ -461,6 +462,10 @@ export function useSessionBoardItemEditor<TInvalid extends string>(
                 updateStatus({ kind: 'editing' });
                 return false;
             case 'failed':
+                if (presentActionTurnedOffNoticeIfOff({ errorCode: outcome.code }, 'session.board.item.upsert')) {
+                    updateStatus({ kind: 'editing' });
+                    return false;
+                }
                 updateStatus({ kind: 'failed', error: outcome.code });
                 return false;
         }
