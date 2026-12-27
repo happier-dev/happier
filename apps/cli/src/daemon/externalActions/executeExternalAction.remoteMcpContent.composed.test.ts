@@ -251,7 +251,8 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       );
       const selectedExecutor = signedFolderAction ? keylessPatExecutor : patExecutor;
       const result = await runWithServerHttpBaseUrl(address, () => executeExternalAction({
-        ...request, currentMachineId: machineId, currentAccountId: accountId, currentInstallationId: installationId,
+        ...request, currentMachineId: machineId, currentAccountId: authenticatedOwnAccountId, currentInstallationId: installationId,
+        readInstalledAccountKeys: async () => mode === 'e2ee' ? installed : undefined,
         machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: request.principal.accountId,
           custodianAccountId: accountId, machineId, installationId, role: 'manage', encryptionMode: mode }),
         currentServerId: serverIdentityId, currentServerHttpBaseUrl: address,
@@ -306,7 +307,7 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
     };
     const resource = 'https://home.happier.example/mcp';
     const scope = 'mcp:tools';
-    const oauthToken = async (personId: string, consent?: Consent) => {
+    const oauthToken = async (personId: string, consent?: Consent, allowContent = true) => {
       const tokenId = randomUUID();
       const person = await auth.createToken(personId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
       const verifier = 'mcp-content-pkce-verifier-abcdefghijklmnopqrstuvwxyz';
@@ -314,10 +315,10 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
         payload: { decision: 'approve', response_type: 'code', client_id: clientId, redirect_uri: redirectUri,
           code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
           scope, resource, grant: API_TOKEN_FULL_GRANT_V1,
-          ...(consent ? { encrypted_content: 'via_home', token_id: tokenId,
+          ...(consent ? { ...(allowContent ? { encrypted_content: 'via_home' } : {}), token_id: tokenId,
             encrypted_content_proof: createRemoteAssistantConsentProofV2({ accountContentRoot: consent.accountContentRoot,
               serverIdentityId, accountId: personId, tokenId: consent.proofTokenId ?? tokenId,
-              grant: { ...API_TOKEN_FULL_GRANT_V1, oauth: { resource, scope, encryptedContent: 'via_home' } } }) } : {}) } });
+              grant: { ...API_TOKEN_FULL_GRANT_V1, oauth: { resource, scope, ...(allowContent ? { encryptedContent: 'via_home' } : {}) } } }) } : {}) } });
       expect(authorization.statusCode, authorization.body).toBe(200);
       const token = await app.inject({ method: 'POST', url: '/oauth/mcp/token', headers: { 'content-type': 'application/x-www-form-urlencoded' },
         payload: new URLSearchParams({ grant_type: 'authorization_code', code: authorization.json().code, redirect_uri: redirectUri,
@@ -327,7 +328,7 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       if (consent) expect(connectedTokenId).toBe(tokenId);
       return token.json().access_token as string;
     };
-    const token = await oauthToken(accountId);
+    const token = await oauthToken(accountId, ownConsent(), false);
     const createFolder = async (accessToken: string, name: string) => {
       const response = await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp',
         headers: { authorization: `Bearer ${accessToken}` }, payload: { jsonrpc: '2.0', id: 4, method: 'tools/call', params: {

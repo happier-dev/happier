@@ -22,6 +22,7 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { useMachineDisplaysByServerId } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import type { StoreSoftwareEntryState } from './StoreSoftwareEntry';
@@ -120,6 +121,27 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
   React.useEffect(() => () => { preparation.current?.abort(); }, [props.scope.serverId, props.scope.accountId]);
   const [replanning, setReplanning] = React.useState(false);
   const targets = !prepared ? [] : 'targets' in prepared.input ? prepared.input.targets : [prepared.input];
+  const setupMachineIds = React.useMemo(() => {
+    if (!prepared || !('targets' in prepared.input)) return [];
+    return [...new Set([prepared.input.machineId,
+      ...prepared.input.targets.map(target => target.machineId),
+      ...(prepared.review?.machines ?? []).map(machine => machine.machineId)])];
+  }, [prepared]);
+  const machineDisplays = useMachineDisplaysByServerId([serverId], { machineIds: setupMachineIds })[serverId];
+  const hasOwnEncryptedTarget = prepared && 'targets' in prepared.input && prepared.input.targets.some(target => {
+    const access = machineDisplays?.[target.machineId]?.access;
+    return access?.custodian.accountId === accountId && access.resourceMode === 'e2ee';
+  });
+  const hostUnavailableReason = React.useCallback((machineId: string) => {
+    const machine = machineDisplays?.[machineId];
+    if (hasOwnEncryptedTarget && (machine?.access
+      ? machine.access.custodian.accountId !== accountId
+      : machine?.isShared === true)) {
+      return t('capabilities.store.softwarePage.ownEncryptedSetupPage');
+    }
+    return undefined;
+  }, [accountId, hasOwnEncryptedTarget, machineDisplays]);
+  const setupUnavailableReason = prepared ? hostUnavailableReason(prepared.input.machineId) : undefined;
   const nameOf = React.useCallback(
     (machineId: string) => {
       const machine = machines.targets.find(
@@ -161,7 +183,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
     [onClose, props.scope.serverId, props.intent],
   );
   const install = React.useCallback(async () => {
-    if (pending || !prepared) return;
+    if (pending || !prepared || setupUnavailableReason) return;
     setPending(true);
     setError(null);
     const input = prepared.input;
@@ -205,16 +227,16 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
       return;
     }
     if (outcome.kind === 'completed') opened(outcome.result);
-  }, [accountId, apply, opened, pending, pickingSetupMachine, prepared, props.intent, requestApproval, serverId]);
+  }, [accountId, apply, opened, pending, pickingSetupMachine, prepared, props.intent, requestApproval, serverId, setupUnavailableReason]);
   const changeHost = React.useCallback(async (machineId: string) => {
-    if (!prepareOn || replanning) return;
+    if (!prepareOn || replanning || hostUnavailableReason(machineId)) return;
     setReplanning(true);
     setError(null);
     const next = await prepareOn(machineId);
     setReplanning(false);
     if (next.ok) setPrepared(next);
     else setError(describeMachineSetupPlanFailure(next, nameOf));
-  }, [prepareOn, replanning, nameOf]);
+  }, [hostUnavailableReason, prepareOn, replanning, nameOf]);
   const reviewSelection = async (machineId: string, removeItemKeys?: string[]) => {
     if ((!row && !pickingSetupMachine) || !binding?.isCurrent() || binding.accountId !== props.scope.accountId) return;
     const homeId = getServerProfileById(props.scope.serverId)?.serverIdentityId;
@@ -273,10 +295,11 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
         onCancel={onClose}
         cancelTestID="store.software.review.cancel"
         {...(waiting || !prepared ? {} : { primary: { label, testID: props.intent === 'remove' ? 'store.software.review.remove' : 'store.software.review.install', loading: pending,
-          disabled: pending || replanning, onPress: () => { void install(); } } })}
+          disabled: pending || replanning || Boolean(setupUnavailableReason), disabledReason: setupUnavailableReason,
+          onPress: () => { void install(); } } })}
       />
     ),
-    [install, label, nameOf, onClose, pending, prepared, props.intent, replanning, waiting],
+    [install, label, nameOf, onClose, pending, prepared, props.intent, replanning, setupUnavailableReason, waiting],
   );
   const chrome = React.useMemo(
     () => ({
@@ -353,7 +376,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
           if (prepareOn) void changeHost(prepared.input.machineId);
           else if (selectedId) void reviewSelection(selectedId, removeItemKeys);
         }}
-        {...('prepareOn' in props && props.prepareOn ? { onChangeHost: (machineId: string) => { void changeHost(machineId); } } : {})}
+        {...('prepareOn' in props && props.prepareOn ? { onChangeHost: (machineId: string) => { void changeHost(machineId); }, hostUnavailableReason } : {})}
         {...(row || pickingSetupMachine ? { onChangeRemoval: (machineId: string, keys: string[]) => { void reviewSelection(machineId, keys); } } : {})}
       /> : null}
       {error ? (

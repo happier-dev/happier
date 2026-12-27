@@ -203,6 +203,7 @@ export async function attachOwnMachineAccountKeys(input: Readonly<{
   requesterAccountId: string;
   installed: StoredCredentials | null | undefined;
   evidence: OwnMachineRequestEvidence;
+  onAccountKeyProofChecked?: () => void;
 }>): Promise<StoredCredentials> {
   const { requester, requesterAccountId, installed, evidence } = input;
   const kind = readAuthTokenProvenance(decodeJwtPayload(requester.token), { allowLegacyHome: true })?.provenance.kind;
@@ -213,7 +214,10 @@ export async function attachOwnMachineAccountKeys(input: Readonly<{
   }
   const encryption = projectInstalledAccountKeys(installed);
   if (!encryption) throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
-  if (evidence.kind === 'request') requireOwnMachineAccountKeyProof(installed, evidence.proven);
+  if (evidence.kind === 'request') {
+    requireOwnMachineAccountKeyProof(installed, evidence.proven);
+    input.onAccountKeyProofChecked?.();
+  }
   else if (readAccountE2eeCustody(requester) !== 'active') {
     throw createActionExecuteFailureError(createAccountKeyProofRequiredFailure());
   }

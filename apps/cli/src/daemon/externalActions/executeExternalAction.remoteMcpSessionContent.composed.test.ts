@@ -112,6 +112,7 @@ import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { getOrCreateSessionByTag } from '@/session/transport/http/sessionsHttp';
 import { sealSessionMessageContent } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { readCliInstalledActiveAccountKeys } from '@/api/client/accountModeAdmission';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { updateAccountSettingsV2WithRetry } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
@@ -434,6 +435,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     registerExternalActionRpcHandler({ registerHandler: (_method, handler) => { receive = handler; } }, {
       machineId, currentServerId: serverIdentityId, currentServerHttpBaseUrl: address,
       resolveAccountId: async () => account.id, resolveInstallationId: () => installationId,
+      readInstalledAccountKeys: () => readCliInstalledActiveAccountKeys(installed),
       externalActionMachineRequestPrivateKey: installation.secretKey,
       verifyExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
         privateKey: installation.secretKey, installationId, serverHttpBaseUrl: address }),

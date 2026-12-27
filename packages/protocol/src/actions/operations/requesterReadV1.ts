@@ -43,6 +43,7 @@ type RequesterOperationTransport = Readonly<{
   serverIdentityId: string;
   tokenEpoch: number;
   authenticationKind?: ExternalActionSignedAuthenticationV1['kind'];
+  accountProofKeys?: import('../../crypto/accountKeyProofV1.js').AccountProofKeysV1;
   requestId: string;
   context?: ActionExecutorContext;
   randomBytes(length: number): Uint8Array;
@@ -115,7 +116,7 @@ export async function executeRequesterActionOperationV1(params: RequesterOperati
         ? projectExternalActionRequesterInvocationV1({ actionId, context, authentication, target,
           account: { accountId: params.accountId, serverId: params.serverIdentityId } })
         : null;
-      executionAuthorization = sealManagedControllerActionCodecV1({ authorization: signed, material,
+      executionAuthorization = sealManagedControllerActionCodecV1({ authorization: signed, material, accountProofKeys: params.accountProofKeys,
         ...recipient, randomBytes: params.randomBytes,
         ...(invocation?.presentUserConfirmation ? { invocation } : {}),
         ...(executorKeyPin !== undefined ? { executorKeyPin } : {}) });

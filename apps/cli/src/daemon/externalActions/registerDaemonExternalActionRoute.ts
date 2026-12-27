@@ -132,6 +132,7 @@ export function registerDaemonExternalActionRoute(
     currentServerHttpBaseUrl?: string;
     currentAccountId?: string;
     admitPlainOwnAccount?: Parameters<typeof executeExternalAction>[0]['admitPlainOwnAccount'];
+    readInstalledAccountKeys?: Parameters<typeof executeExternalAction>[0]['readInstalledAccountKeys'];
     verifyPat: DaemonPatVerifier;
     executor: ExternalActionExecutor;
     approvalAcknowledgement?: Parameters<typeof executeExternalAction>[0]['approvalAcknowledgement'];
@@ -281,6 +282,7 @@ export function registerDaemonExternalActionRoute(
         currentServerId: input.currentServerId,
         currentAccountId: input.currentAccountId,
         admitPlainOwnAccount: input.admitPlainOwnAccount,
+        readInstalledAccountKeys: input.readInstalledAccountKeys,
         ...(input.currentServerHttpBaseUrl ? { currentServerHttpBaseUrl: input.currentServerHttpBaseUrl } : {}),
         ...(installationId ? {
           currentInstallationId: installationId,

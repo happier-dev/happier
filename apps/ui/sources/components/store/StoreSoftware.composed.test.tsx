@@ -844,6 +844,34 @@ it('prepares one full-target review then submits one public Apply without execut
     expect(review.findByTestId('store.software.review.error-details-code')?.props.children).toContain(refusalCode);
 });
 
+it('stops Setup review when another Account coordinates an owned encrypted target', async () => {
+    const { target } = await setup();
+    const homeId = target.machine.serverIdentityId;
+    await act(async () => { await publishMachineInventoryForTest(target.scope, [
+        createMachineFixture({ id: 'foreign-coordinator', isShared: true, access: {
+            custodian: { accountId: 'other', displayName: 'Other' }, role: 'manage', resourceMode: 'plain', accessState: 'ready',
+        } }),
+        createMachineFixture({ id: 'owned-target', access: {
+            custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready',
+        } }),
+    ]); });
+    const { machineSetupPreparedReviewFixture } = await import('@/dev/testkit/fixtures/machineSetupReviewFixtures');
+    const { ModalProvider } = await import('@/modal');
+    const { showStoreSoftwareReview } = await import('./StoreSoftwareReview');
+    const targetPlan = machineSetupPreparedReviewFixture({ homeId, machineId: 'owned-target', administratorRequired: false });
+    const apply = vi.fn();
+    const screen = await renderScreen(<ModalProvider />);
+    await act(async () => { showStoreSoftwareReview({
+        name: 'Package', scope: target.scope, machines: { targets: [] }, apply,
+        prepared: { ...targetPlan, input: { ...targetPlan.input, machineId: 'foreign-coordinator' } },
+    }); });
+    const install = () => screen.findHostByTestId('store.software.review.install');
+    await waitForHomeGovernance(() => expect(install()).not.toBeNull());
+    expect(screen.getTextContent()).toContain('Set up your own computer from its own page.');
+    expect(install()?.props.accessibilityState?.disabled).toBe(true);
+    expect(apply).not.toHaveBeenCalled();
+});
+
 it('asks a package recipe for its declared fields and enables Install only for a valid draft', async () => {
     const { target, entries } = await setup();
     const pkg = { ...ref, recipeId: 'by-name' };

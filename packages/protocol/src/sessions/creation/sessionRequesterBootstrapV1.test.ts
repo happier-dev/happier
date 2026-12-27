@@ -571,6 +571,27 @@ describe('requester bootstrap installation confidentiality', () => {
       ...installationRecipientFixture(receiver), randomBytes: tweetnacl.randomBytes })).toThrow();
   });
 
+  it('carries the Account proof of an own reviewed Setup leaf', () => {
+    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const target = { kind: 'machine' as const, machineId: 'own-machine' };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'setup-leaf', binding: {
+      accountId: 'person', custodianAccountId: 'person', authentication: { kind: 'terminal', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: target.machineId, installationId: 'installation', accountEncryptionMode: 'e2ee',
+      actionId: 'machines.setup.apply', requestId: 'native-child', requestEnvelopeDigest: 'a'.repeat(43), target,
+      admittedMachineRole: 'manage', workflowActionOrigin: { runId: 'accepted-run', requestId: 'native-child',
+        reviewedChild: { actionId: SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.apply.action,
+          role: SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.apply.role, inputDigest: 'b'.repeat(43) } },
+    } });
+    const accountProofKeys = { contentKey: new Uint8Array(32).fill(17) };
+    const seal = { authorization, material: { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(22) },
+      ...installationRecipientFixture(receiver), accountProofKeys, randomBytes: tweetnacl.randomBytes };
+    const sealed = bootstrap.sealManagedControllerActionCodecV1(seal);
+    const opened = bootstrap.openManagedControllerActionCodecV1({ authorization: sealed, includeInvocation: true,
+      machineId: target.machineId, installationId: 'installation', serverIdentityId: 'home',
+      installationXWing: installationXWingFixture(receiver.secretKey) });
+    expect(opened?.provenRequest && verifyRequesterAccountKeyProofV1({ ...opened.provenRequest, accepts: accountProofKeys })).toBe(true);
+  });
+
   it.each(['ui', 'voice', 'cli'] as const)('carries one native operation confirmation in the existing exact installation-sealed invocation (%s)', surface => {
     const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
     const target = { kind: 'machine' as const, machineId: 'computer' };

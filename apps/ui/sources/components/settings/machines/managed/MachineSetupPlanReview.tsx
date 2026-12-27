@@ -71,6 +71,7 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
     previouslyFailedMachineId?: string;
     /** Re-plans on another host Machine; absent when where it runs can't be changed here. */
     onChangeHost?: (machineId: string) => void;
+    hostUnavailableReason?: (machineId: string) => string | undefined;
     /**
      * Re-plans one Machine with these removals chosen; the fresh Plan's removal plans are what Apply then carries.
      * Absent where removal can't be chosen here: its offers then read as staying installed.
@@ -428,12 +429,15 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
                 disabled: props.disabled,
               },
             }}
-            items={host.machines.map((machine) => ({
-              id: machine.machineId,
-              title: nameOf(machine.machineId),
-              subtitle: presence(machine.online),
-              disabled: !machine.online,
-            }))}
+            items={host.machines.map((machine) => {
+              const reason = props.hostUnavailableReason?.(machine.machineId);
+              return {
+                id: machine.machineId,
+                title: nameOf(machine.machineId),
+                subtitle: reason ?? presence(machine.online),
+                disabled: !machine.online || Boolean(reason),
+              };
+            })}
             onSelect={(machineId) => {
               setHostOpen(false);
               if (machineId !== hostId) props.onChangeHost?.(machineId);

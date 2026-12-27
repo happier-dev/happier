@@ -2,7 +2,8 @@ import { projectExternalActionMachineRuntimeDemandV1, readExternalActionRequeste
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { openInstalledControllerCodec, readOwnInstallationRecipient } from './openInstalledControllerCodec';
+import { openInstalledControllerCodec, readOwnInstallationRecipient, withInstallationXWing } from './openInstalledControllerCodec';
+import { openManagedCreationActionCodecV1, usesManagedControllerExternalActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { projectExternalActionRequesterHttpAuthorization, readReviewedExternalActionInput } from '@/api/externalActionExecutionAuthorization';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { admitAcceptedWorkflowRunAuthorization } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
@@ -11,7 +12,7 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { openOwnLimitedTokenRequest, type ProvenOwnLimitedToken } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
 import { readRequesterAccountActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isManagedEnrollmentPolicyChildAccountCustody, isOriginalOwnAccountActionCustody, readOriginalRequesterSessionCustodyId } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { admitOwnApiTokenAccountRoot, keepsOpenedTokenDeploymentRoot, prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { admitOwnAccountAction, keepsOpenedTokenDeploymentRoot, prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { allowsApiTokenContentDelegation } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { openExternalActionRequestV2, type ExternalActionApiTokenContentAccessV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -30,6 +31,8 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
     Pick<NonNullable<Awaited<ReturnType<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>>>,
       'authorization' | 'actionsSettings'> & Readonly<{ runId: string }> | undefined;
   resolveEncryption?: ResolveExternalActionEncryption;
+  installedAccountId?: string | null;
+  readInstalledAccountKeys?: Parameters<typeof admitOwnAccountAction>[0]['readInstalledAccountKeys'];
   admitPlainOwnAccount?: (accountId: string) => Promise<void>;
   /** Snapshot from this admitted requester's Account/Home owner, never the deciding caller's policy. */
   readAdmittedRequesterActionsSettings?: (request: Parameters<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>[0]) =>
@@ -38,7 +41,16 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
 }>): NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']> {
   type Request = Parameters<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>[0];
   type Prepared = NonNullable<Awaited<ReturnType<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>>>;
-  const prepareRequesterContext: (request: Request) => Promise<(Prepared & Readonly<{ openedTokenInput?: unknown }>) | null> = async ({ authorization, approvedAction, originalActionEnvelope, signal }) => {
+  type Reopened = Prepared & Readonly<{
+    openedTokenInput?: unknown;
+    accountKeyProofChecked?: true;
+    openedCodec?: Parameters<typeof admitOwnAccountAction>[0]['openedCodec'];
+  }>;
+  const admitAccount = (binding: Request['authorization']['binding'], signal?: AbortSignal,
+    evidence?: Pick<Parameters<typeof admitOwnAccountAction>[0], 'opened' | 'openedCodec' | 'limitedToken' | 'accountKeyProofChecked'>) =>
+    admitOwnAccountAction({ binding, signal, installedAccountId: input.installedAccountId,
+      readInstalledAccountKeys: input.readInstalledAccountKeys, admitPlainOwnAccount: input.admitPlainOwnAccount, ...evidence });
+  const prepareRequesterContext = async ({ authorization, approvedAction, originalActionEnvelope, signal }: Request): Promise<Reopened | null> => {
     if ('credentialId' in authorization.binding) {
       // Artifact decoding drops private ports. Rebuild the same signed
       // HTTP custody used at ingress without lending Account credentials.
@@ -59,9 +71,29 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
       let actionInput: unknown;
       let access: ExternalActionApiTokenContentAccessV2 | undefined;
       let accessSource: Parameters<typeof retainApiTokenDeploymentContentAccess>[2];
-      let openedOwnTransport: Parameters<typeof admitOwnApiTokenAccountRoot>[0]['opened'];
+      let openedOwnTransport: Parameters<typeof admitOwnAccountAction>[0]['opened'];
       let limitedToken: ProvenOwnLimitedToken | undefined;
-      if (binding.accountEncryptionMode === 'e2ee' && originalActionEnvelope?.v === 2) {
+      let openedCodec: Reopened['openedCodec'];
+      if (binding.accountId === input.installedAccountId && binding.accountEncryptionMode === 'e2ee'
+        && usesManagedControllerExternalActionCodecV1(binding)) {
+        const codec = await openInstalledControllerCodec({ authorization, machineId: input.machineId,
+          installationId: installation.installationId, serverIdentityId: binding.serverIdentityId,
+          installationPrivateKey: decodeBase64(installation.privateKey, 'base64url') });
+        if (!codec) return null;
+        openedCodec = { provenRequest: codec.provenRequest };
+        if (originalActionEnvelope?.v === 2) {
+          const opened = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            envelope: originalActionEnvelope, material: codec.material, binding: { serverIdentityId: binding.serverIdentityId,
+              accountId: binding.accountId, credentialId: binding.credentialId, actionId: binding.actionId,
+              requestId: binding.requestId, target: binding.target } });
+          codec.material.machineKey.fill(0);
+          if (!opened) return null;
+          actionInput = opened.input;
+        } else {
+          codec.material.machineKey.fill(0);
+          if (approvedAction?.actionId === binding.actionId) actionInput = approvedAction.actionArgs;
+        }
+      } else if (binding.accountEncryptionMode === 'e2ee' && originalActionEnvelope?.v === 2) {
         const encryption = await input.resolveEncryption?.(signal, projected);
         if (!encryption || encryption.serverIdentityId !== binding.serverIdentityId) return null;
         const limited = originalActionEnvelope.invocationKeys
@@ -88,9 +120,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
         if (originalActionEnvelope?.v === 1) actionInput = originalActionEnvelope.input;
         else if (approvedAction?.actionId === binding.actionId) actionInput = approvedAction.actionArgs;
       }
-      const openedOwnAccountRoot = await admitOwnApiTokenAccountRoot({ binding,
-        opened: openedOwnTransport, ...(limitedToken ? { limitedToken } : {}), admitPlainOwnAccount: input.admitPlainOwnAccount, signal,
-      });
+      const openedOwnAccountRoot = await admitAccount(binding, signal, { opened: openedOwnTransport, limitedToken, openedCodec });
       if (openedOwnAccountRoot === null) return null;
       const contentDemand = readExternalActionRequesterAccountContentDemandV1({
         actionId: binding.actionId, input: actionInput, target: binding.target,
@@ -106,7 +136,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
           { ...(contentDemand === true && !limitedToken ? {} : { metadataOnly: true as const }),
             ...(limitedToken ? { limitedToken } : {}),
             ...(limitedToken?.sessionDataKey ? { exactSessionKey: limitedToken.sessionDataKey } : {}),
-            ...(openedOwnAccountRoot ? { openedOwnAccountRoot } : {}), resolveEncryption: input.resolveEncryption });
+            ...(openedOwnAccountRoot ? { openedOwnAccountRoot } : {}) });
         if (!content) {
           releaseAccess?.();
           return !plain && !access && !openedOwnAccountRoot ? { authorization: projected, openedTokenInput: actionInput } : null;
@@ -120,11 +150,16 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
     // Controller codecs carry no Account credentials. Reopen their exact
     // admitted root with the same purpose owner used at native ingress.
     if (authorization.requesterAccountContext
-      && authorization.binding.accountId !== authorization.binding.custodianAccountId) {
+      && (authorization.binding.accountId !== authorization.binding.custodianAccountId
+        || authorization.providerDescribeCodec || usesManagedControllerExternalActionCodecV1(authorization.binding))) {
       const installation = readInstallationIdentityIfExistsSync();
-      if (installation && await openInstalledControllerCodec({ authorization, machineId: input.machineId,
-          installationId: installation.installationId, serverIdentityId: authorization.binding.serverIdentityId,
-          installationPrivateKey: decodeBase64(installation.privateKey, 'base64url') })) return { authorization };
+      const codec = installation && await openInstalledControllerCodec({ authorization, machineId: input.machineId,
+        installationId: installation.installationId, serverIdentityId: authorization.binding.serverIdentityId,
+        installationPrivateKey: decodeBase64(installation.privateKey, 'base64url') });
+      if (codec) {
+        codec.material.machineKey.fill(0);
+        return { authorization, openedCodec: { provenRequest: codec.provenRequest } };
+      }
     }
     // Replay consumes first admission's custody, including an own-Account
     // Workflow child. A Session-origin enrollment policy child carries the
@@ -163,7 +198,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
     const workflowRequester = input.prepareWorkflowRequester?.(request);
     const requesterContext: Awaited<ReturnType<typeof prepareRequesterContext>> = workflowRequester ?? await prepareRequesterContext(request);
     if (!requesterContext) return null;
-    const { openedTokenInput, ...prepared } = requesterContext;
+    const { openedTokenInput, accountKeyProofChecked, openedCodec, ...prepared } = requesterContext;
     try {
       let authorization = prepared.authorization;
       const binding = authorization.binding;
@@ -177,6 +212,35 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
         if (!authorization.invocationTransportKey) return prepared;
         await prepared.dispose?.();
         return null;
+      }
+      if (!('credentialId' in binding) && binding.accountId === input.installedAccountId) {
+        const original = request.authorization;
+        const envelope = request.originalActionEnvelope;
+        const opening = { authorization: original, machineId: input.machineId, installationId: installation.installationId,
+          serverIdentityId: binding.serverIdentityId, installationPrivateKey: decodeBase64(installation.privateKey, 'base64url') };
+        let evidence: Parameters<typeof admitAccount>[2] = { accountKeyProofChecked, openedCodec };
+        if (!openedCodec && (original.providerDescribeCodec || usesManagedControllerExternalActionCodecV1(binding))) {
+          const codec = await openInstalledControllerCodec(opening);
+          if (!codec) { await prepared.dispose?.(); return null; }
+          codec.material.machineKey.fill(0);
+          evidence = { openedCodec: { provenRequest: codec.provenRequest } };
+        } else if (!openedCodec && envelope?.managedCreationCodec) {
+          const codec = await withInstallationXWing(opening, installationXWing =>
+            openManagedCreationActionCodecV1({ ...opening, envelope, installationXWing, includeInvocation: true }));
+          if (!codec) { await prepared.dispose?.(); return null; }
+          codec.material.machineKey.fill(0);
+          evidence = { openedCodec: {} };
+        } else if (!openedCodec && envelope?.v === 2 && !accountKeyProofChecked && !original.invocationTransportKey) {
+          const encryption = await input.resolveEncryption?.(request.signal, original);
+          if (encryption?.accountContentEncryption && encryption.serverIdentityId === binding.serverIdentityId
+            && openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+              envelope, material: encryption.material, binding: { serverIdentityId: binding.serverIdentityId,
+                accountId: binding.accountId, actionId: binding.actionId, requestId: binding.requestId,
+                target: envelope.target, authentication: { kind: binding.authentication.kind, tokenEpoch: binding.authentication.tokenEpoch } } })) {
+            evidence = { opened: { encryption } };
+          }
+        }
+        await admitAccount(binding, request.signal, evidence);
       }
       const isCurrent = async () => {
         if (request.signal?.aborted || input.daemonWorkSignal.aborted

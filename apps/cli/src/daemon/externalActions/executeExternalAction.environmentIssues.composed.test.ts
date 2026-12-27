@@ -27,6 +27,7 @@ import { captureMigrations } from '../../../../../packages/plugins/telemetry/src
 import { telemetryPartition } from '../../../../../packages/plugins/telemetry/src/telemetry/assignments.js';
 import { createCaptureSqliteFixture } from '../../../../../packages/plugins/telemetry/src/testing/sqlite.js';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -95,7 +96,8 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
             acquireRuntimeRegistryLease: async () => ({ registry: fixture.registry, source: 'ephemeral',
                 durableRevision: -1, release: async () => {} }) }) });
 
-    const execute = async (accountId: string, selection: object, sealedInstead?: { action: typeof action; input: object }) => {
+    const ownerCredentials = { ...credentials, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(22) } };
+    const execute = async (accountId: string, selection: object, sealedInstead?: { action: typeof action; input: object }, proveAccount = false) => {
         const signedInput = { action, input: { serverId, environmentId, ...selection } };
         const input = sealedInstead ?? signedInput;
         const deploymentReadAdmission = projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, signedInput);
@@ -107,7 +109,9 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
             deploymentReadAdmission, telemetryCollectorCodec: true as const };
         // Home signs only the member's Environment facts. It sends no requester credentials or Saved Secret custody.
         const authorization = sealManagedControllerActionCodecV1({ material, ...installationRecipientFixture(installation, installationId),
-            randomBytes: nacl.randomBytes, invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'account_automation' },
+            randomBytes: nacl.randomBytes,
+            ...(proveAccount ? { accountProofKeys: resolveAccountProofKeys(ownerCredentials) } : {}),
+            invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'account_automation' },
             collectorKeyPins: [{ environmentId, collector: { machineId,
                 installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) } }],
             authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-signed-home-proof', binding: {
@@ -119,6 +123,7 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
         const result = await executeExternalAction({ actionId: binding.actionId, envelope, executionAuthorization: authorization,
             principal: { accountId, authentication: binding.authentication, authority: 'account_automation' },
             currentMachineId: machineId, currentAccountId: 'collector-owner', currentInstallationId: installationId, currentServerId: serverId,
+            readInstalledAccountKeys: async () => ownerCredentials,
             surface: 'cli', signal: new AbortController().signal, externalActionMachineRequestPrivateKey: installation.secretKey,
             verifyExecutionAuthorization: async () => true, resolveTarget: createDaemonExternalActionTargetResolver({ credentials }), executor,
             prepareRequesterAccountContext: ({ authorization }) => prepareRequesterAccountActionContext({ authorization,
@@ -129,14 +134,22 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
         return { result, open: (response: Parameters<typeof openExternalActionResponseV2>[0]['envelope']) =>
             openExternalActionResponseV2({ envelope: response, binding, material, request: envelope }) };
     };
-    const read = async (accountId: string, selection: object) => {
-        const { result, open } = await execute(accountId, selection);
+    const read = async (accountId: string, selection: object, proveAccount = false) => {
+        const { result, open } = await execute(accountId, selection, undefined, proveAccount);
         expect(result, JSON.stringify(result)).toMatchObject({ kind: 'response' });
         if (result.kind !== 'response') throw new Error('Expected the collector response');
         return open(result.response);
     };
 
-    const exact = await read('environment-member', { selection: 'exact', issueId: issueIn(environmentId) });
+    const selection = { selection: 'exact', issueId: issueIn(environmentId) };
+    expect(await read('collector-owner', selection)).toMatchObject({
+        ok: false, errorCode: 'account_key_proof_required', effectAttempted: false,
+    });
+    expect(await read('collector-owner', selection, true)).toMatchObject({
+        ok: true, result: { kind: 'present', item: { id: issueIn(environmentId), environmentId } },
+    });
+
+    const exact = await read('environment-member', selection);
     expect(exact, JSON.stringify(exact)).toMatchObject({ ok: true,
         result: { kind: 'present', item: { id: issueIn(environmentId), environmentId } } });
     expect(await read('environment-member', { selection: 'page', limit: 10 })).toMatchObject({ ok: true,

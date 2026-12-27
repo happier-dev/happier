@@ -634,6 +634,7 @@ export type RestrictedReviewBirthV1 = Readonly<z.infer<typeof RestrictedReviewBi
 const ManagedControllerCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObject({
   ...installationContextRootShape(), purpose: z.strictObject({ kind: z.literal('managed_controller_codec') }),
   codec: z.strictObject({ machineKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)) }),
+  accountKeyProof: z.optional(RequesterAccountKeyProofV1Schema),
   invocation: z.optional(ExternalActionRequesterInvocationV1Schema),
   machineSetupAppBlockIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
   telemetryEnvironmentContentKey: z.optional(z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32))),
@@ -1146,6 +1147,7 @@ export function sealManagedControllerActionCodecV1(input: InstallationRecipientV
   collectorKeyPins?: readonly TelemetryCollectorKeyPinV1[];
   savedHealthWatcherPin?: SavedHealthWatcherKeyPinV1;
   executorKeyPin?: InstallationKeyPinV1 | null;
+  accountProofKeys?: AccountProofKeysV1;
   randomBytes(length: number): Uint8Array;
 }>): ExternalActionExecutionAuthorizationV1 {
   const authorization = parseSentAuthorization(input.authorization);
@@ -1178,8 +1180,12 @@ export function sealManagedControllerActionCodecV1(input: InstallationRecipientV
     ...(input.startValues ? { startValues: input.startValues } : {}),
     ...(input.workspaceSyncRows ? { workspaceSyncRows: input.workspaceSyncRows } : {}),
     ...(input.invocation ? { invocation: input.invocation } : {}) });
+  const accountKeyProof = authorization.binding.accountEncryptionMode === 'e2ee'
+    && authorization.binding.accountId === authorization.binding.custodianAccountId && input.accountProofKeys
+    ? createRequesterAccountKeyProofV1(plaintext, input.accountProofKeys) : undefined;
   return { ...authorization, ...(providerDescribeCodec ? { providerDescribeCodec: true as const } : {}),
-    requesterAccountContext: sealInstallationContext({ ...input, plaintext, context: authorizationBoxContextV1(authorization),
+    requesterAccountContext: sealInstallationContext({ ...input, context: authorizationBoxContextV1(authorization),
+    plaintext: accountKeyProof ? { ...plaintext, accountKeyProof } : plaintext,
     pinnedByEnvironment: isTelemetryCollectorKeyPinRequiredV1(authorization.binding),
     installationId: authorization.binding.installationId, machineId: authorization.binding.machineId,
     accountEncryptionMode: authorization.binding.accountEncryptionMode }) };
@@ -1549,6 +1555,7 @@ export function openExternalActionInvocationTransportKeyV1(
 type ManagedControllerCodecMaterial = Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>;
 export type ManagedControllerOpenedActionCodec = Readonly<{
   material: ManagedControllerCodecMaterial;
+  provenRequest?: ProvenRequesterRequestV1;
   invocation?: ExternalActionRequesterInvocationV1;
   machineSetupAppBlockIds?: string[];
   telemetryEnvironmentContentKey?: Uint8Array;
@@ -1567,7 +1574,9 @@ export function openManagedControllerActionCodecV1(input: OpenManagedControllerA
   const plaintext = openInstallationContext({ ...input, purpose: { kind: 'managed_controller_codec' } });
   if (!plaintext || !hasManagedCodecPurpose(plaintext, 'managed_controller_codec')) return null;
   const material: ManagedControllerCodecMaterial = { type: 'dataKey', machineKey: decodeBase64(plaintext.codec.machineKey) };
+  const { accountKeyProof, ...request } = plaintext;
   return input.includeInvocation ? { material,
+    ...(accountKeyProof ? { provenRequest: { request, proof: accountKeyProof } } : {}),
     ...(plaintext.telemetryEnvironmentContentKey ? { telemetryEnvironmentContentKey: decodeBase64(plaintext.telemetryEnvironmentContentKey) } : {}),
     ...(plaintext.machineSetupAppBlockIds ? { machineSetupAppBlockIds: plaintext.machineSetupAppBlockIds } : {}),
     ...(plaintext.restrictedSessionBirth ? { restrictedSessionBirth: plaintext.restrictedSessionBirth } : {}),

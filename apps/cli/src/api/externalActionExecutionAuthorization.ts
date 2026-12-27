@@ -1304,6 +1304,7 @@ export async function executeOriginalAccountRequesterOperation(params: Readonly<
     serverIdentityId: params.serverIdentityId,
     authenticationKind: authentication.data.kind, tokenEpoch: authentication.data.tokenEpoch,
     requestId: params.requestId, context: params.context, randomBytes,
+    accountProofKeys: resolveAccountProofKeys(params.credentials),
     request: async (path, body) => {
       await assertCurrent();
       const response = await axios.post<unknown>(`${home}${path}`, body, { headers, validateStatus: () => true,
@@ -2151,6 +2152,7 @@ async function prepareOriginalAccountAction(
       }
     }
     return sealManagedControllerActionCodecV1({ authorization, material: savedDescribeMaterial, invocation,
+      accountProofKeys: resolveAccountProofKeys(input.credentials),
       ...recipient, randomBytes });
   } : undefined;
   const requestId = input.requestId;
@@ -2319,6 +2321,7 @@ async function prepareOriginalAccountAction(
                 ...(foreignLeaf ? { ...await prepareSyncRows(), workspaceSyncOpenInput: input.input } : {}),
                 purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}), ...recipient, randomBytes })
             : sealManagedControllerActionCodecV1({ authorization: minted.authorization, material: controllerMaterial!, executorKeyPin,
+                accountProofKeys: resolveAccountProofKeys(input.credentials),
                 ...(foreignLeaf ? await prepareSyncRows() : {}),
                 ...(input.invocation ? { invocation: input.invocation } : {}), ...recipient, randomBytes });
         }
@@ -2594,6 +2597,7 @@ async function prepareOriginalAccountAction(
                 serverIdentityId, ...(input.signal ? { signal: input.signal } : {}) })) : undefined;
             if (requiresPin && !await isCurrent()) return fail('target_unavailable', 'dispatch.collector_key_pin.currentness');
             authorization = sealManagedControllerActionCodecV1({ authorization, material: controllerCodecMaterial,
+              accountProofKeys: resolveAccountProofKeys(input.credentials),
               ...(restrictedReadCandidate ? { executorKeyPin: await readOwnSignInPin(root.machineId, installedPublication) }
                 : encryptedForeignReview ? { executorKeyPin: installedPublication && typeof installedPublication.metadata === 'string'
                   ? await readOwnInstalledExecutorKeyPin(installedPublication, input.credentials, mode.mode) : null } : {}),
@@ -2984,6 +2988,7 @@ export async function deliverAdmittedExternalActionRoot(input: Readonly<{
         serverIdentityId: root.serverIdentityId, ...(input.signal ? { signal: input.signal } : {}) });
       if (!await input.isCurrent()) return fail('target_unavailable');
       authorization = sealManagedControllerActionCodecV1({ authorization, material: telemetryMaterial,
+        accountProofKeys: resolveAccountProofKeys(input.credentials),
         ...(collectorOrigin ? { invocation: {
           surface: 'agent', authority: 'account_automation', caller: collectorOrigin.caller,
           requesterPolicy: { actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: root.requestId, approvalRequired: false },
@@ -3812,6 +3817,7 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
         ? await readOwnInstalledExecutorKeyPin(reviewInstalled, input.credentials, 'e2ee') : null;
       const authorization = sealManagedControllerActionCodecV1({ authorization: minted.authorization, material: reviewMaterial,
         restrictedReviewBirth, executorKeyPin,
+        ...(input.credentials ? { accountProofKeys: resolveAccountProofKeys(input.credentials) } : {}),
         invocation: { surface: 'agent', authority: 'account_automation', caller: sessionActionOrigin!.caller,
           requesterPolicy: { actionId: REVIEW_START_ACTION_ID_V1, requestId: binding.requestId, approvalRequired: false } },
         ...await loadInstallationRecipientV1(verified),
@@ -3840,6 +3846,7 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
   const carried = reviewAuthorization ?? (ownMaterial && recipient ? sealExternalActionOwnInstallationInvocationV1({ authorization: minted.authorization,
     invocationSecret: ownMaterial.machineKey, ...recipient, randomBytes }) : codecMaterial && recipient ? sealManagedControllerActionCodecV1({
     authorization: minted.authorization, material: codecMaterial,
+    ...(input.credentials ? { accountProofKeys: resolveAccountProofKeys(input.credentials) } : {}),
     ...(input.machineSetupAppBlockIds ? { machineSetupAppBlockIds: input.machineSetupAppBlockIds } : {}),
     ...recipient, randomBytes,
   }) : minted.authorization);

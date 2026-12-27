@@ -24,6 +24,7 @@ export type StoreSoftwareTranslation = Readonly<{
   empty: (params: Machine) => string;
   installOn: string;
   installNote: string;
+  ownEncryptedSetupPage: string;
   configureTitle: string;
   configureRuntimeDescription: string;
   configLabel: string;
@@ -101,6 +102,7 @@ const en: StoreSoftwareTranslation = {
   empty: ({ machine }) => `${machine} offers no software yet.`,
   installOn: 'Install on…',
   installNote: 'You review every change first.',
+  ownEncryptedSetupPage: 'Set up your own computer from its own page.',
   configureTitle: 'What to set up',
   configureRuntimeDescription:
     'The exact Mise configuration Happier writes on each Machine, for example node = "22".',
@@ -164,6 +166,7 @@ const ca: StoreSoftwareTranslation = {
   programsTitle: 'Programes',
   installOn: 'Instal·la a…',
   installNote: 'Revises cada canvi abans.',
+  ownEncryptedSetupPage: 'Configura el teu ordinador des de la seva pàgina.',
   targetsTitle: 'Instal·la a',
   targetOffline: 'Fora de línia',
   openApproval: 'Obre l’aprovació',
@@ -233,6 +236,7 @@ const de: StoreSoftwareTranslation = {
   programsTitle: 'Programme',
   installOn: 'Installieren auf…',
   installNote: 'Du prüfst jede Änderung vorher.',
+  ownEncryptedSetupPage: 'Richte deinen eigenen Computer auf seiner eigenen Seite ein.',
   targetsTitle: 'Installieren auf',
   targetOffline: 'Offline',
   openApproval: 'Freigabe öffnen',
@@ -302,6 +306,7 @@ const es: StoreSoftwareTranslation = {
   programsTitle: 'Programas',
   installOn: 'Instalar en…',
   installNote: 'Revisas cada cambio antes.',
+  ownEncryptedSetupPage: 'Configura tu propio ordenador desde su página.',
   targetsTitle: 'Instalar en',
   targetOffline: 'Sin conexión',
   openApproval: 'Abrir aprobación',
@@ -371,6 +376,7 @@ const fr: StoreSoftwareTranslation = {
   programsTitle: 'Programmes',
   installOn: 'Installer sur…',
   installNote: 'Vous vérifiez chaque changement avant.',
+  ownEncryptedSetupPage: 'Configurez votre ordinateur depuis sa propre page.',
   targetsTitle: 'Installer sur',
   targetOffline: 'Hors ligne',
   openApproval: 'Ouvrir l’approbation',
@@ -440,6 +446,7 @@ const it: StoreSoftwareTranslation = {
   programsTitle: 'Programmi',
   installOn: 'Installa su…',
   installNote: 'Controlli ogni modifica prima.',
+  ownEncryptedSetupPage: 'Configura il tuo computer dalla sua pagina.',
   targetsTitle: 'Installa su',
   targetOffline: 'Offline',
   openApproval: 'Apri approvazione',
@@ -509,6 +516,7 @@ const ja: StoreSoftwareTranslation = {
   programsTitle: 'プログラム',
   installOn: 'インストール先…',
   installNote: 'すべての変更を事前に確認します。',
+  ownEncryptedSetupPage: '自分のコンピューターは、そのコンピューターのページからセットアップしてください。',
   targetsTitle: 'インストール先',
   targetOffline: 'オフライン',
   openApproval: '承認を開く',
@@ -578,6 +586,7 @@ const pl: StoreSoftwareTranslation = {
   programsTitle: 'Programy',
   installOn: 'Zainstaluj na…',
   installNote: 'Każdą zmianę sprawdzasz wcześniej.',
+  ownEncryptedSetupPage: 'Skonfiguruj własny komputer z jego strony.',
   targetsTitle: 'Zainstaluj na',
   targetOffline: 'Offline',
   openApproval: 'Otwórz zatwierdzenie',
@@ -647,6 +656,7 @@ const pt: StoreSoftwareTranslation = {
   programsTitle: 'Programas',
   installOn: 'Instalar em…',
   installNote: 'Você revisa cada mudança antes.',
+  ownEncryptedSetupPage: 'Configure seu computador pela página dele.',
   targetsTitle: 'Instalar em',
   targetOffline: 'Offline',
   openApproval: 'Abrir aprovação',
@@ -716,6 +726,7 @@ const ru: StoreSoftwareTranslation = {
   programsTitle: 'Программы',
   installOn: 'Установить на…',
   installNote: 'Вы проверяете каждое изменение заранее.',
+  ownEncryptedSetupPage: 'Настройте свой компьютер на его собственной странице.',
   targetsTitle: 'Установить на',
   targetOffline: 'Не в сети',
   openApproval: 'Открыть запрос на одобрение',
@@ -785,6 +796,7 @@ const zhHans: StoreSoftwareTranslation = {
   programsTitle: '程序',
   installOn: '安装到…',
   installNote: '每项更改都会先由你审核。',
+  ownEncryptedSetupPage: '请在你自己的电脑页面上设置它。',
   targetsTitle: '安装到',
   targetOffline: '离线',
   openApproval: '打开批准请求',
@@ -854,6 +866,7 @@ const zhHant: StoreSoftwareTranslation = {
   programsTitle: '程式',
   installOn: '安裝到…',
   installNote: '每項變更都會先由你審核。',
+  ownEncryptedSetupPage: '請在你自己的電腦頁面上設定它。',
   targetsTitle: '安裝到',
   targetOffline: '離線',
   openApproval: '開啟核准請求',

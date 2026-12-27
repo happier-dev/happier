@@ -339,6 +339,7 @@ type DaemonExternalActionApi = Readonly<{
   currentServerId: string;
   currentAccountId?: string;
   admitPlainOwnAccount?: Parameters<typeof executeExternalAction>[0]['admitPlainOwnAccount'];
+  readInstalledAccountKeys?: Parameters<typeof executeExternalAction>[0]['readInstalledAccountKeys'];
   currentServerHttpBaseUrl?: string;
   verifyPat: DaemonPatVerifier;
   readEncryptionAccess?: AccountServerPatReader;

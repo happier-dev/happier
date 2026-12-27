@@ -1,4 +1,6 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { readRequesterActionOperationV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -48,6 +50,7 @@ import { createDaemonExternalActionTargetResolver } from './daemonExternalAction
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { resolveSessionRoleRpcOrigin } from '@/session/actions/sessionRoleRpcOrigin';
+import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { ApprovalRequestV2Schema, resolveApprovalExecutor, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, buildTargetActionApprovalArtifactHeaderV1, listApprovalArtifactsV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
@@ -1271,7 +1274,60 @@ describe('executeExternalAction', () => {
       expect(nativeInventory).not.toHaveBeenCalled();
     } finally { request.mockRestore(); get.mockRestore(); post.mockRestore(); }
   });
-  it('persists an approved encrypted Funnel through the mounted plugin host and its receiving deployment owner', async () => {
+  it.each([false, true])('admits an own requester-operation read only with the Account proof (%s)', async (proveAccount) => {
+    const accountId = 'operation-reader';
+    const serverId = 'srv_operation';
+    const installationId = 'operation-installation';
+    const target = { kind: 'machine' as const, machineId: 'operation-executor' };
+    const credentials = { token: 'operation-user', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) } };
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const installationRecipient = installationRecipientAnswerFixture(installation, installationId);
+    const authentication = { kind: 'account' as const, tokenEpoch: 0 };
+    const actionId = ACTION_OPERATION_GET_ACTION_ID_V1;
+    const input = { serverId, machineId: target.machineId, operationId: 'operation-1' };
+    const requestId = 'read-own-operation';
+    const execute = vi.fn<ExternalActionExecutor['execute']>().mockResolvedValue({ ok: true, result: { kind: 'not_found' } });
+    const result = await readRequesterActionOperationV1({
+      input, accountId, accountEncryptionMode: 'e2ee', serverIdentityId: serverId, tokenEpoch: 0,
+      requestId, randomBytes: tweetnacl.randomBytes,
+      ...(proveAccount ? { accountProofKeys: resolveAccountProofKeys(credentials) } : {}),
+      readExecutorKeyPin: async machineId => ({ machineId,
+        installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) }),
+      request: async (path, body) => {
+        if (path.endsWith('/execution-authorization')) {
+          return { status: 200, value: {
+            v: 1, token: 'home-operation-root', binding: { accountId, custodianAccountId: accountId,
+              authentication, accountEncryptionMode: 'e2ee', serverIdentityId: serverId, actionId, requestId, target,
+              machineId: target.machineId, installationId, requesterOperationRead: true,
+              requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope) },
+            installationRecipient,
+          } };
+        }
+        const reply = await executeExternalAction({ actionId, envelope: body.envelope,
+          executionAuthorization: body.executionAuthorization,
+          principal: { accountId, authority: 'present_user', authentication },
+          currentMachineId: target.machineId, currentServerId: serverId, currentAccountId: accountId,
+          currentInstallationId: installationId, externalActionMachineRequestPrivateKey: installation.secretKey,
+          machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId,
+            machineId: target.machineId, installationId, role: 'use', encryptionMode: 'e2ee' },
+          readInstalledAccountKeys: async () => credentials, verifyExecutionAuthorization: async () => true,
+          resolveTarget: createDaemonExternalActionTargetResolver({ credentials }), executor: { execute },
+        });
+        expect(reply).toMatchObject({ kind: 'response' });
+        if (reply.kind !== 'response') throw new Error(reply.errorCode);
+        return { status: 200, value: reply.response };
+      },
+    });
+    if (!proveAccount) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'account_key_proof_required', effectAttempted: false });
+      expect(execute).not.toHaveBeenCalled();
+      return;
+    }
+    expect(result).toEqual({ ok: true, result: { kind: 'not_found' } });
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('admits an own encrypted Funnel only with the Account proof (%s)', async (proveAccount) => {
     const accountId = 'funnel-owner';
     const serverId = 'srv_funnel';
     const serverHttpBaseUrl = 'http://127.0.0.1:24924';
@@ -1304,6 +1360,7 @@ describe('executeExternalAction', () => {
       deploymentTelemetryRead: [{ environmentId: environment.id, revision: environment.revision,
         capabilities: { events: true }, environmentContent: reference }],
     } }, material, ...installationRecipientFixture(installation, 'funnel-installation'), randomBytes: tweetnacl.randomBytes,
+      ...(proveAccount ? { accountProofKeys: resolveAccountProofKeys(credentials) } : {}),
       collectorKeyPins: [{ environmentId: environment.id, collector: { machineId: target.machineId,
         installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) },
         environmentContent: { reference, contentKey: resource.dataKey } }],
@@ -1402,6 +1459,7 @@ describe('executeExternalAction', () => {
       const response = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
         principal: { accountId, authority: 'present_user', authentication: binding.authentication },
         currentMachineId: target.machineId, currentServerId: serverId, currentServerHttpBaseUrl: serverHttpBaseUrl,
+        currentAccountId: accountId, readInstalledAccountKeys: async () => credentials,
         currentInstallationId: 'funnel-installation', externalActionMachineRequestPrivateKey: installation.secretKey,
         verifyExecutionAuthorization: async () => true,
         resolveTarget: createDaemonExternalActionTargetResolver({ credentials }), executor,
@@ -1409,6 +1467,11 @@ describe('executeExternalAction', () => {
       expect(response).toMatchObject({ kind: 'response' });
       if (response.kind !== 'response') throw new Error(`Funnel refused before the installed plugin host: ${response.errorCode}`);
       const execution = openExternalActionResponseV2({ envelope: response.response, binding, material, request: envelope });
+      if (!proveAccount) {
+        expect(execution).toMatchObject({ ok: false, errorCode: 'account_key_proof_required', effectAttempted: false });
+        expect(savedArtifactId).toBeUndefined();
+        return;
+      }
       expect(execution, JSON.stringify({ execution, homeReads })).toMatchObject({ ok: true, result: { ok: true } });
       expect(savedArtifactId).toBeDefined();
       expect(savedArtifactId).not.toBe(artifact.id);
@@ -2803,10 +2866,19 @@ describe('executeExternalAction', () => {
       servedContext = context;
       return { machines: [] };
     });
-    const run = (requestPrincipal: typeof accountPrincipal) => executeExternalAction({
+    const { accountEncryptionMode: _mode, ...bindingWithoutMode } = authorization.binding;
+    const run = (requestPrincipal: typeof accountPrincipal, custody?: 'active' | 'historical' | 'plain', omitMode = false) => executeExternalAction({
       actionId: 'machines.managed.list', envelope, principal: requestPrincipal, surface: 'ui',
+      ...(custody ? {
+        currentAccountId: accountPrincipal.accountId,
+        admitPlainOwnAccount: async () => {
+          await admitCliReportedAccountMode('plain', custody === 'plain' ? { token: '', encryption: null } : {
+            token: '', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(17) }, accountE2eeCustody: custody,
+          });
+        },
+      } : {}),
       currentMachineId: target.machineId, currentServerId: 'profile', currentInstallationId: 'installation',
-      executionAuthorization: authorization,
+      executionAuthorization: omitMode ? { ...authorization, binding: bindingWithoutMode } : authorization,
       externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8)).secretKey,
       verifyExecutionAuthorization: async () => true,
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'requester', encryption: null } }),
@@ -2825,6 +2897,15 @@ describe('executeExternalAction', () => {
       actionRequestAttributionV1: { ...cause, requester: { serverId: 'srv_home', accountId: 'substituted-person' } },
     } })).toMatchObject({ kind: 'invalid_request', errorCode: 'invalid_envelope' });
     expect(managedMachineAction).toHaveBeenCalledTimes(1);
+    expect(await run(accountPrincipal, 'plain')).toMatchObject({ kind: 'response', response: { execution: { ok: true } } });
+    expect(await run(accountPrincipal, 'historical')).toMatchObject({ kind: 'response', response: { execution: { ok: true } } });
+    expect(await run(accountPrincipal, 'active')).toMatchObject({
+      kind: 'response', response: { execution: { ok: false, errorCode: 'account_mode_downgrade_unverified' } },
+    });
+    expect(await run(accountPrincipal, 'active', true)).toMatchObject({
+      kind: 'response', response: { execution: { ok: false, errorCode: 'account_mode_downgrade_unverified' } },
+    });
+    expect(managedMachineAction).toHaveBeenCalledTimes(3);
   });
   it.each(['own', 'foreign'] as const)('prepares %s-Account custody for a managing Session Resume forwarded from another Machine only for its own Account', async custodian => {
     // #1060 QA9 row 3: the managing Agent's Resume reaches the Session's Machine through

@@ -35,6 +35,22 @@ export type AccountModeRequestCredential = AccountE2eeCustodyHolder | Readonly<{
 /** The bearer that read the mode, and the person's sealed choice the Home returned beside it. */
 type ReportedAccountModeSource = Readonly<{ token: string; serverBaseUrl: string; encryptionOffStatement?: string }>;
 
+async function readCliAccountModeCustody(credential: AccountModeRequestCredential, token = credential.token) {
+  // A guest's device sealed the Run, so only its mode is known here.
+  const guestRun = 'encryption' in credential && credential.heldWorkflowRun !== undefined;
+  const stored = !guestRun && token ? await readStoredSignInForToken(token) : null;
+  const saved = stored ? readAccountE2eeCustody(stored.credentials) : 'absent';
+  const custody = guestRun ? 'active' : saved !== 'absent' ? saved
+    : 'encryption' in credential ? readAccountE2eeCustody(credential) : await readAccountE2eeCustodyForToken(credential.token);
+  return { stored, saved, custody, guestRun };
+}
+
+/** The installed credential that currently holds active Account keys. */
+export async function readCliInstalledActiveAccountKeys(started: StoredCredentials): Promise<StoredCredentials | undefined> {
+  const { stored, saved, custody, guestRun } = await readCliAccountModeCustody(started);
+  return custody === 'active' && !guestRun ? stored && saved === 'active' ? stored.credentials : started : undefined;
+}
+
 /**
  * Applies the shared Account mode admission decision to a Home-reported mode.
  * Custody is read only for a reported `plain`. This computer's saved sign-in decides, because a running process can
@@ -46,14 +62,7 @@ export async function admitCliReportedAccountMode<Mode extends 'plain' | 'e2ee'>
   source?: ReportedAccountModeSource,
 ): Promise<Mode> {
   if (reported !== 'plain') return reported;
-  // The guest's device sealed this Run, which proves an encrypted Account although its keys never came here.
-  const guestRun = 'encryption' in credential && credential.heldWorkflowRun !== undefined;
-  const token = source?.token ?? credential.token;
-  const stored = !guestRun && token ? await readStoredSignInForToken(token) : null;
-  const saved = stored ? readAccountE2eeCustody(stored.credentials) : 'absent';
-  // Without a saved sign-in, a bearer alone can still be a Session's private one, which can hold keys.
-  const custody = guestRun ? 'active' : saved !== 'absent' ? saved
-    : 'encryption' in credential ? readAccountE2eeCustody(credential) : await readAccountE2eeCustodyForToken(credential.token);
+  const { stored, saved, custody } = await readCliAccountModeCustody(credential, source?.token);
   const followed = stored && saved !== 'absent' && source?.encryptionOffStatement
     ? await followEncryptionOff(stored, source.encryptionOffStatement, source.serverBaseUrl) : false;
   try {

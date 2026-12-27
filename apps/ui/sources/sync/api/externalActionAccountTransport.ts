@@ -240,6 +240,7 @@ export async function executeOriginalAccountRequesterOperation(params: Readonly<
     const read = (request: ServerFetch, signal?: AbortSignal) => executeRequesterActionOperationV1({
         ...operation, accountId: account.accountId, accountEncryptionMode: accountMode, serverIdentityId, tokenEpoch: authentication.tokenEpoch,
         requestId: params.requestId, context: params.context, randomBytes: getRandomBytes,
+        accountProofKeys: resolveAccountProofKeys(account.credentials),
         request: async (path, body) => {
             const response = await request(path, { method: 'POST', headers: { 'Content-Type': 'application/json',
                 ...(params.authority === 'account_automation' ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) },
@@ -1719,6 +1720,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 account.assertCurrent();
                 executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
                     material: controllerCodecMaterial, ...recipient, randomBytes: getRandomBytes,
+                    accountProofKeys: resolveAccountProofKeys(account.credentials),
                     ...await prepareSyncRows(signedForeign),
                     executorKeyPin: restrictedDeploymentCarrier && !signedForeign
                         ? await readSignInPin(root.machineId, true)
@@ -1793,6 +1795,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             try {
                 executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
                     material: recipientTransport.material, invocation, ...recipient,
+                    accountProofKeys: resolveAccountProofKeys(account.credentials),
                     executorKeyPin: readOpenedExecutorKeyPin(account, executionAuthorization.binding.machineId),
                     randomBytes: getRandomBytes });
             } catch (error) {

@@ -238,35 +238,17 @@ function readRemoteAssistantContentRefusal(authorization: ExternalActionExecutio
     ? undefined : E2EE_MACHINE_REQUIRED;
 }
 
-/** A copy of this Machine's own Account keys, for a remote assistant the same person connected and allowed.
- * The daemon must prove it is signed in as that person; nothing here lends its sign-in. */
-async function openOwnAccountEncryptionForConsentedMcp(authorization: ExternalActionExecutionAuthorizationV1,
-  resolveEncryption: ResolveExternalActionEncryption | undefined, signal: AbortSignal | undefined, metadataOnly?: true): Promise<StoredCredentials['encryption']> {
-  const root = authorization.binding;
-  const own = await resolveEncryption?.(signal, authorization).catch(() => undefined);
-  if (!own?.accountContentEncryption || own.serverIdentityId !== root.serverIdentityId
-    || await own.resolveAuthenticatedOwnAccountId?.(signal).catch(() => undefined) !== root.accountId) return null;
-  const contentRoot = resolveCliAccountScopedCryptoMaterial({ encryption: own.accountContentEncryption })?.contentRoot;
-  if (!contentRoot) {
-    if (metadataOnly) return null;
-    throw new PairingContentRelinkRequiredError();
-  }
-  if (!hasProvenRemoteAssistantConnection(root, contentRoot)) {
-    throw createActionExecuteFailureError(apiTokenEncryptionAccessRequired(
-      "This assistant connection needs to be saved again. Open it in Happier and save its access."));
-  }
-  return structuredClone(own.accountContentEncryption);
-}
+type OpenedOwnApiTokenAccountRoot = Readonly<{ encryption: NonNullable<StoredCredentials['encryption']>; assistant?: true }>;
 
-type OpenedOwnApiTokenAccountRoot = Readonly<{ encryption: NonNullable<StoredCredentials['encryption']> }>;
-
-/** Opening the frame with this daemon's own Account keys is the proof: only a full token holds them. An Account that
- * still waits for an older computer uses the older frame, sealed with the Account's content key. */
-export async function admitOwnApiTokenAccountRoot(input: Readonly<{
+/** Admit an external call for the installed Account before it can create work or open content. */
+export async function admitOwnAccountAction(input: Readonly<{
   binding: ExternalActionExecutionAuthorizationBindingV1 | undefined;
   requesterAccountId?: string;
   installedAccountId?: string | null;
   admitPlainOwnAccount?: (accountId: string) => Promise<void>;
+  readInstalledAccountKeys?: () => Promise<StoredCredentials | undefined>;
+  accountKeyProofChecked?: true;
+  openedCodec?: Readonly<{ provenRequest?: ProvenRequesterRequestV1 }>;
   opened?: Readonly<{ encryption: NonNullable<Awaited<ReturnType<ResolveExternalActionEncryption>>> }>;
   /** A limited token proved this call and gets no Account root. */
   limitedToken?: ProvenOwnLimitedToken;
@@ -280,13 +262,46 @@ export async function admitOwnApiTokenAccountRoot(input: Readonly<{
     if (accountId && accountId === installedAccountId) await input.admitPlainOwnAccount?.(accountId);
     return undefined;
   }
-  if (!('credentialId' in binding)) return undefined;
   const ownAccount = binding.accountId === (installedAccountId ?? binding.custodianAccountId);
-  if (!ownAccount || binding.homeMcp || binding.sessionActionOrigin || binding.workflowActionOrigin) return undefined;
-  if (binding.accountEncryptionMode === 'plain') {
-    await input.admitPlainOwnAccount?.(binding.accountId);
+  if (ownAccount && binding.accountEncryptionMode !== 'e2ee') {
+    if (binding.accountEncryptionMode === 'plain' || binding.accountId === installedAccountId) {
+      await input.admitPlainOwnAccount?.(binding.accountId);
+    }
     return undefined;
   }
+  if (binding.accountId === installedAccountId && binding.accountEncryptionMode === 'e2ee' && input.readInstalledAccountKeys) {
+    const installed = await input.readInstalledAccountKeys();
+    if (!installed) return undefined;
+    if (binding.homeMcp) {
+      const contentRoot = resolveCliAccountScopedCryptoMaterial(installed)?.contentRoot;
+      if (!contentRoot) throw new PairingContentRelinkRequiredError();
+      if (!hasProvenRemoteAssistantConnection(binding, contentRoot)) {
+        throw createActionExecuteFailureError(apiTokenEncryptionAccessRequired(
+          'This assistant connection needs to be saved again. Open it in Happier and save its access.'));
+      }
+      return installed.encryption ? { encryption: installed.encryption, assistant: true } : undefined;
+    }
+    if (input.openedCodec) {
+      if (input.openedCodec.provenRequest) {
+        try {
+          requireOwnMachineAccountKeyProof(installed, input.openedCodec.provenRequest);
+          return undefined;
+        } catch (error) {
+          if (!('credentialId' in binding) || !parseActionExecuteFailure(error)) throw error;
+          return null;
+        }
+      }
+    } else {
+      if (input.limitedToken || input.openedByRunnerSession || input.accountKeyProofChecked) return undefined;
+      if (opened?.encryption.accountContentEncryption && opened.encryption.serverIdentityId === binding.serverIdentityId) {
+        return 'credentialId' in binding ? { encryption: opened.encryption.accountContentEncryption } : undefined;
+      }
+    }
+    if ('credentialId' in binding) return null;
+    throw createActionExecuteFailureError(createAccountKeyProofRequiredFailure());
+  }
+  if (!ownAccount || !('credentialId' in binding)
+    || binding.homeMcp || binding.sessionActionOrigin || binding.workflowActionOrigin) return undefined;
   if (input.limitedToken) return undefined;
   // A Runner seals its key only to the Account, so a sender who has it holds the Account's keys: a full token.
   if (input.openedByRunnerSession && binding.custodianAccountId === binding.accountId && !isApiTokenGrantRestrictedV1(binding.grant)) return undefined;
@@ -379,7 +394,7 @@ export function readProvenLimitedApiToken(authorization: ExternalActionExecution
  * No Account credential, Session bootstrap or general delegation is invented. */
 export async function prepareApiTokenDeploymentAccountProjection(authorization: ExternalActionExecutionAuthorizationV1,
   signal?: AbortSignal, options?: Readonly<{
-    metadataOnly?: true; resolveEncryption?: ResolveExternalActionEncryption; exactSessionKey?: Uint8Array;
+    metadataOnly?: true; exactSessionKey?: Uint8Array;
     openedOwnAccountRoot?: OpenedOwnApiTokenAccountRoot;
     limitedToken?: ProvenOwnLimitedToken;
   }>,
@@ -455,10 +470,9 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
   };
   try {
     if (options?.openedOwnAccountRoot) {
-      encryption = structuredClone(options.openedOwnAccountRoot.encryption);
-    } else if (consentedMcp) {
-      // Open custody when available, including for reads without declared content demand.
-      encryption = await openOwnAccountEncryptionForConsentedMcp(authorization, options?.resolveEncryption, signal, options?.metadataOnly);
+      if (!options.openedOwnAccountRoot.assistant || consentedMcp) {
+        encryption = structuredClone(options.openedOwnAccountRoot.encryption);
+      }
     } else if ('credentialId' in root && mode === 'e2ee' && !encryptedMcp && !options?.metadataOnly) {
       const access = readApiTokenDeploymentContentAccess(authorization);
       if (!access) return null;
@@ -1223,7 +1237,10 @@ async function admitRequesterAccountActionContextForAccount(
     receivingAdmission?: ReceivingMachineAdmission;
   }>,
   resolveAuthenticatedAccountId?: (signal?: AbortSignal) => Promise<string | null | undefined>,
-  ownCustody?: Pick<PrepareRequesterAccountActionContextInput, 'ownCredentials'> & Readonly<{ provenRequest: ProvenRequesterRequestV1 }>,
+  ownCustody?: Pick<PrepareRequesterAccountActionContextInput, 'ownCredentials'> & Readonly<{
+    provenRequest: ProvenRequesterRequestV1;
+    onAccountKeyProofChecked(): void;
+  }>,
 ): Promise<RequesterAccountActionContext | null> {
   let credentials = input.credentials;
   const parsed = ExternalActionExecutionAuthorizationV1Schema.safeParse(input.authorization);
@@ -1280,9 +1297,11 @@ async function admitRequesterAccountActionContextForAccount(
         if (input.purpose?.kind === 'machine_rpc' && input.purpose.method === RPC_METHODS.DAEMON_DEPLOYMENT_CHILD) {
           if (!installed) throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
           requireOwnMachineAccountKeyProof(installed, ownCustody.provenRequest);
+          ownCustody.onAccountKeyProofChecked();
         }
         credentials = await attachOwnMachineAccountKeys({ requester: credentials, requesterAccountId: accountId, installed,
-          evidence: { kind: 'request', proven: ownCustody.provenRequest } });
+          evidence: { kind: 'request', proven: ownCustody.provenRequest },
+          onAccountKeyProofChecked: ownCustody.onAccountKeyProofChecked });
       }
     }
     if (input.signal?.aborted) return refused('cancelled');
@@ -1933,6 +1952,7 @@ async function prepareRequesterAccountActionContextWithCustody(
     const hasBox = finiteWake ? Boolean(finiteWake.requesterAccountContext)
       : !runCustody && readWorkflowSetupRequesterRunId(root.data.binding) === null && Boolean(root.data.requesterAccountContext);
     const encoded = hasBox ? await openInstalledRequesterAccountContext({ ...input, authorization: root.data }) : null;
+    let accountKeyProofChecked: true | undefined;
     const projectOpenPreparation = preparation && isProjectWorkspaceSyncOpenActionV1(binding.actionId);
     if (projectOpenPreparation && binding.accountEncryptionMode === 'e2ee'
       && (requesterIsOwner || (targetOwnerAccountId ?? binding.workspaceSyncAdmission?.source.custodianAccountId) === binding.accountId)) {
@@ -1940,6 +1960,7 @@ async function prepareRequesterAccountActionContextWithCustody(
       const installed = input.ownCredentials && await readOwnSignInForEncryptedRequest(input.ownCredentials, input.serverHttpBaseUrl);
       if (!installed) throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
       requireOwnMachineAccountKeyProof(installed, encoded.provenRequest);
+      accountKeyProofChecked = true;
     }
     const retainedCredentials = custody?.credentials ?? (ownAccount ? input.ownCredentials : undefined);
     const credentials = hasBox
@@ -1964,7 +1985,8 @@ async function prepareRequesterAccountActionContextWithCustody(
     const workspaceSyncOpenProof = !preparation && encoded?.workspaceSyncRows && isProjectWorkspaceSyncOpenActionV1(binding.actionId)
       && binding.workspaceSyncAdmission?.source.custodianAccountId === binding.accountId ? encoded.provenRequest.proof : undefined;
     const ownCustody = encoded && requesterIsOwner && !sourceLinkRows
-      ? { ownCredentials: input.ownCredentials, provenRequest: encoded.provenRequest } : undefined;
+      ? { ownCredentials: input.ownCredentials, provenRequest: encoded.provenRequest,
+        onAccountKeyProofChecked: () => { accountKeyProofChecked = true; } } : undefined;
     const foreignReceiver = hasBox && !ownCustody && (input.purpose.kind === 'managed_finite_wake' || deploymentChild !== null || Boolean(sourceLinkRows));
     const admitted = retainedSessionAction
       ? sessionCustody && await sessionCustody.projectRetainedActionAccountContext?.(root.data, input.serverIdentityId, input.signal,
@@ -2067,6 +2089,7 @@ async function prepareRequesterAccountActionContextWithCustody(
             foreignCustodian: binding.accountId !== binding.custodianAccountId, accountEncryptionMode: mode,
           }));
       return { ...prepared, dispose: admitted.dispose, resolveEncryption: admitted.resolveEncryption,
+        ...(accountKeyProofChecked ? { accountKeyProofChecked } : {}),
         ...(recipientTransport ? { recipientTransport: {
           machineId: input.machineId, installationId: input.installationId, serverIdentityId: input.serverIdentityId,
           installationPrivateKey: input.installationPrivateKey, isCurrent: admitted.isCurrent,

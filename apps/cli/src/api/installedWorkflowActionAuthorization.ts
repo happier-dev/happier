@@ -118,6 +118,7 @@ export async function dispatchInstalledWorkflowNativeSetupAction(input: Paramete
   const isCurrent = async () => !input.signal?.aborted && (!input.isCurrent || await input.isCurrent());
   const prepared = await prepareExternalActionRequesterAccountAuthorizationResult({ actionId: input.actionId,
     input: input.input, requestId: input.requestId, target: input.target, machineId: installed.machineId,
+    credentials: input.credentials,
     accountId: binding.accountId, accountEncryptionMode: binding.accountEncryptionMode,
     tokenEpochHint: 'authentication' in binding ? binding.authentication.tokenEpoch : 0, token: input.credentials.token,
     executionAuthorization: parent, workflowActionOrigin: { runId: caller.runId, requestId: input.requestId,

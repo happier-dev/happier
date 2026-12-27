@@ -23,6 +23,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { dispatchOriginalAccountAction } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
+import { requireOwnMachineAccountKeyProof } from '../../../../../../cli/src/daemon/sessionEncryption/ownMachineAccountKeys';
 import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createDockerEngineSetupSteps, createMachineSetupEffectPlan } from '@happier-dev/cli-common/machineSetup';
 import { auth } from '@/app/auth/auth';
@@ -240,15 +241,23 @@ it.each([
                 const recipient = { authorization: packet.executionAuthorization,
                     machineId: receiver.id, installationId: receiver.installationId,
                     serverIdentityId: server.homeId, installationXWing: installationXWingFixture(receiver.keys.secretKey) };
-                const codec = openManagedControllerActionCodecV1(recipient);
+                const codec = openManagedControllerActionCodecV1({ ...recipient, includeInvocation: true });
                 invocationCodec = codec !== null;
                 expect(openExternalActionRequesterAccountContextV1({ ...recipient,
                     purpose: { kind: 'external_action' } })).toBeNull();
                 if (!codec) throw new Error('setup_invocation_codec_unavailable');
-                expect(codec.machineKey).not.toEqual(material.machineKey);
+                if (mode === 'e2ee' && packet.executionAuthorization?.binding.accountId === packet.executionAuthorization?.binding.custodianAccountId) {
+                    const { provenRequest } = codec;
+                    expect(provenRequest).toBeDefined();
+                    if (!provenRequest) throw new Error('setup_account_proof_unavailable');
+                    requireOwnMachineAccountKeyProof(dispatchInput.credentials, provenRequest);
+                } else {
+                    expect(codec.provenRequest).toBeUndefined();
+                }
+                expect(codec.material.machineKey).not.toEqual(material.machineKey);
                 expect(packet.executionAuthorization?.binding).toMatchObject({ authentication: parentAuthentication });
                 return createExternalActionDaemonDispatchResponse(packet.envelope.v === 2 ? prepareExternalActionResponseV2({ binding,
-                    request: packet.envelope, material: codec, randomBytes: length => new Uint8Array(randomBytes(length)),
+                    request: packet.envelope, material: codec.material, randomBytes: length => new Uint8Array(randomBytes(length)),
                     executedMachineId: receiver.id, execution: { ok: true, result: { operationId } } })
                     : prepareExternalActionResponseEnvelopeV1({ v: 1, actionId, requestId,
                         execution: { ok: true, result: { operationId } } }));

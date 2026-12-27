@@ -20,7 +20,7 @@ import type { StoredCredentials } from '@/persistence';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import { openOwnLimitedTokenRequest, type ProvenOwnLimitedToken } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
-import { admitOwnApiTokenAccountRoot, assertRequesterActionPolicy, prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { admitOwnAccountAction, assertRequesterActionPolicy, prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ExecutionRunLaunchOriginSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { isHomeAdmittedPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -205,6 +205,7 @@ export type PrepareExternalActionRequesterAccountContext = (input: Readonly<{
   executor: ExternalActionExecutor;
   /** Private codec for this request, when the prepared custody includes encryption material. */
   resolveEncryption?: ResolveExternalActionEncryption;
+  accountKeyProofChecked?: true;
   /** Only the original request and its response use this installation-sealed material. */
   recipientTransport?: Parameters<typeof readReviewedExternalActionInput>[1];
   /** Admitted policy from this requester holder for reviewed-child approval replay. */
@@ -267,6 +268,7 @@ type ExecuteExternalActionInput = Readonly<{
   /** Account admitted by the private receiving host; never an envelope field. */
   currentAccountId?: string;
   admitPlainOwnAccount?: (accountId: string) => Promise<void>;
+  readInstalledAccountKeys?: () => Promise<StoredCredentials | undefined>;
   /** Produced only by the authenticated installed private-root route. */
   authenticatedLocalRootCustody?: RpcActionExecutorContext['authenticatedLocalRootCustody'];
   /** Stamped by authenticated private terminal ingress, never accepted from an envelope. */
@@ -453,6 +455,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const managedControllerCodec = executionAuthorization?.success
     && (executionAuthorization.data.providerDescribeCodec || usesManagedControllerExternalActionCodecV1(executionAuthorization.data.binding));
   let envelopeCodecMaterial: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | null = null;
+  let openedCodec: Parameters<typeof admitOwnAccountAction>[0]['openedCodec'];
   let controllerInvocation: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').ExternalActionRequesterInvocationV1 | undefined;
   let restrictedReviewBirth: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').RestrictedReviewBirthV1 | undefined;
   let restrictedSessionStart: Parameters<typeof retainRestrictedSessionBirthCarrier>[1] | undefined;
@@ -479,6 +482,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         ? decodeBase64(input.externalActionMachineRequestPrivateKey, 'base64url') : input.externalActionMachineRequestPrivateKey!,
     }) : null;
     envelopeCodecMaterial = opened?.material ?? null;
+    if (opened) openedCodec = { provenRequest: opened.provenRequest };
     controllerInvocation = opened?.invocation;
     restrictedReviewBirth = opened?.restrictedReviewBirth;
     restrictedSessionStart = opened?.restrictedSessionBirth && { birth: opened.restrictedSessionBirth,
@@ -529,6 +533,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         machineId: input.currentMachineId, installationId: input.currentInstallationId!,
         serverIdentityId: authorization.binding.serverIdentityId, installationXWing })) : null;
     envelopeCodecMaterial = opened?.material ?? null;
+    if (envelopeCodecMaterial) openedCodec = {};
     controllerInvocation = opened?.invocation;
     if (!opened || managedControllerCodec) return current && !current.ok && current.executionFailure
       ? { kind: 'invalid_request', errorCode: current.executionFailure.errorCode,
@@ -620,7 +625,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let selectedActionInputDigest: string | undefined;
   let decodedTokenContentAccess: NonNullable<ReturnType<typeof openExternalActionRequestV2>>['apiTokenContentAccess'];
   let tokenContentAccessSource: Parameters<typeof retainApiTokenDeploymentContentAccess>[2];
-  let openedOwnTransport: Parameters<typeof admitOwnApiTokenAccountRoot>[0]['opened'];
+  let openedOwnTransport: Parameters<typeof admitOwnAccountAction>[0]['opened'];
   let limitedToken: ProvenOwnLimitedToken | undefined;
   let openedByRunnerSession = false;
   let hasProtectedLogsOperands = false;
@@ -652,7 +657,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     } else {
       // Same-Account tokens prove their request against the installed root even when
       // the Action also carries an admitted requester context for its other dependencies.
-      resolveEncryption = apiTokenPrincipal && apiTokenPrincipal.accountId === input.currentAccountId
+      const requesterAccountId = apiTokenPrincipal?.accountId ?? accountPrincipal?.accountId;
+      resolveEncryption = requesterAccountId && requesterAccountId === input.currentAccountId && input.resolveEncryption
         ? input.resolveEncryption : requesterContext?.resolveEncryption ?? input.resolveEncryption;
     }
     if (!resolveEncryption) return {
@@ -788,16 +794,22 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     hasProtectedLogsOperands = envelope.data.resourceContinuation !== undefined || envelope.data.machineServiceLogsGeneration !== undefined;
   }
 
-  const openedOwnAccountRoot = await admitOwnApiTokenAccountRoot({
+  const ownAccountAdmission = await admitOwnAccountAction({
     binding: executionAuthorization?.success ? executionAuthorization.data.binding : undefined,
-    requesterAccountId: apiTokenPrincipal?.accountId,
+    requesterAccountId: apiTokenPrincipal?.accountId ?? accountPrincipal?.accountId,
     installedAccountId: input.currentAccountId, opened: openedOwnTransport, ...(limitedToken ? { limitedToken } : {}),
     ...(openedByRunnerSession ? { openedByRunnerSession } : {}),
-    admitPlainOwnAccount: input.admitPlainOwnAccount, signal: input.signal,
-  }).catch((error: unknown) => {
-    if (error instanceof CliAccountModeDowngradeUnverifiedError) return null;
+    admitPlainOwnAccount: input.admitPlainOwnAccount, readInstalledAccountKeys: input.readInstalledAccountKeys,
+    accountKeyProofChecked: requesterContext?.accountKeyProofChecked, openedCodec, signal: input.signal,
+  }).catch((error: unknown): ActionExecuteFailure => {
+    if (error instanceof PairingContentRelinkRequiredError) return { ok: false, errorCode: error.code, error: error.message };
+    const refusal = parseActionExecuteFailure(error instanceof CliAccountModeDowngradeUnverifiedError ? error.cause : error);
+    if (refusal) return refusal;
     throw error;
   });
+  if (ownAccountAdmission && 'errorCode' in ownAccountAdmission) return prepare({ v: 1, actionId: actionId.data,
+    requestId: envelope.data.requestId, execution: ownAccountAdmission });
+  const openedOwnAccountRoot = ownAccountAdmission?.assistant ? undefined : ownAccountAdmission;
   if (openedOwnAccountRoot === null) return prepare({ v: 1, actionId: actionId.data,
     requestId: envelope.data.requestId, execution: apiTokenEncryptionAccessRequired(apiTokenPrincipal && isApiTokenGrantRestrictedV1(apiTokenPrincipal.grant)
       ? API_TOKEN_NEW_TOKEN_REQUIRED_REFUSAL : undefined) });
@@ -1036,9 +1048,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     });
   }
   // Home alone can't run a plugin or read this Machine's history for somebody else while its own Account is encrypted:
-  // that takes the key's own signature, which a call doesn't carry yet. A start is the person's own work here, like one
-  // from their app: the owner's share record admitted it with the call. A press the Home kept is only its word as well.
-  if (guestApiToken || keptRunStart || executionAuthorization?.success && isGuestApiTokenLocalHistoryRead(executionAuthorization.data.binding)) {
+  // The owner's share record admits guest API keys to start Sessions here.
+  if (guestApiToken || executionAuthorization?.success && isGuestApiTokenLocalHistoryRead(executionAuthorization.data.binding)) {
     let ownerIsPlain = false;
     if (input.admitPlainOwnAccount && input.currentAccountId) {
       try {
@@ -1051,8 +1062,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (!ownerIsPlain) {
       return prepare({ v: 1, actionId: actionId.data, ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
         execution: { ok: false, errorCode: 'requester_account_context_unavailable', effectAttempted: false,
-          error: keptRunStart ? 'This computer holds the keys of an encrypted Account, so it does not start a Run that only the Home says you pressed for. Start it again in the Happier app.'
-            : 'The owner of this Machine uses an encrypted Account, so an API key can only start Sessions here. Use the Happier app or CLI for this.' } });
+          error: 'The owner of this Machine uses an encrypted Account, so an API key can only start Sessions here. Use the Happier app or CLI for this.' } });
     }
   }
   const selectedProviderConnection = invocation?.selectedProviderConnection;
@@ -1380,7 +1390,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         { ...(tokenAccountProjection === 'metadata' || invocationSessionKey || (limitedToken && tokenAccountProjection !== 'required') ? { metadataOnly: true as const } : {}),
           ...(limitedToken ? { limitedToken } : {}),
           ...(invocationSessionKey ? { exactSessionKey: invocationSessionKey } : {}),
-          ...(openedOwnAccountRoot ? { openedOwnAccountRoot } : {}), resolveEncryption: input.resolveEncryption });
+          ...(ownAccountAdmission ? { openedOwnAccountRoot: ownAccountAdmission } : {}) });
     } catch (error) {
       homeRefusal = error instanceof PairingContentRelinkRequiredError
         ? { ok: false, errorCode: error.code, error: error.message }
@@ -1441,20 +1451,22 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   if (admittedAuthorization && restrictedReviewBirth) retainRequesterReviewKey(admittedAuthorization, {
     dataKey: decodeBase64(restrictedReviewBirth.reviewDataKey), dataEncryptionKey: restrictedReviewBirth.dataEncryptionKey,
   });
-  // Home has already admitted this exact reduced lifetime effect, or the
-  // signed child of the approved spawn. The marker is never read from Action
-  // input; the verified root and exact managed admission remain effect authority.
-  const nativeAdmission = admittedAuthorization?.binding.managedAdmission;
+  // The signed spawn child continues the approved start. An own assistant or
+  // API key releasing a delivery uses the Account's regular approval policy.
+  const admittedBinding = admittedAuthorization?.binding;
+  const nativeAdmission = admittedBinding?.managedAdmission;
   const approvedNativeLifetimeEffect = actionId.data === 'machines.managed.credentials.install'
     && originalRootCurrentness !== undefined && nativeAdmission?.actionId === actionId.data
     && sameStrictJsonValue(nativeAdmission.input, decodedInput)
-    && (nativeAdmission.input.operation === 'release'
-      || admittedAuthorization?.binding.nativeCredentialSpawnChild !== undefined);
+    && (admittedBinding?.nativeCredentialSpawnChild !== undefined
+      || nativeAdmission.input.operation === 'release' && admittedBinding !== undefined
+        && (!('credentialId' in admittedBinding) || admittedBinding.accountId !== admittedBinding.custodianAccountId));
   // Home already admitted the exact custodian-reviewed preset. Consume that
   // signed decision instead of creating a requester Ask in custodian custody.
   const approvedDelegatedAcquire = actionId.data === MANAGED_ACQUIRE_ACTION_ID_V1
     && originalRootCurrentness !== undefined
-    && admittedAuthorization?.binding.managedAcquireDelegation === true;
+    && admittedBinding?.managedAcquireDelegation === true
+    && admittedBinding.accountId !== admittedBinding.custodianAccountId;
   let admitOpenedManagedPresetShare: ActionExecutorContext['admitOpenedManagedPresetShare'];
   if (input.ownerShareUnlisted && !isRequesterOperationActionIdV1(actionId.data)) {
     const acquisition = approvedDelegatedAcquire ? ManagedAcquireInputV1Schema.safeParse(decodedInput) : undefined;
@@ -1546,7 +1558,6 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     },
   } : input.operationOwnerUpdate;
   const delegatedPresetStart = admittedAuthorization !== undefined && isDelegatedPresetStartV1(admittedAuthorization.binding);
-  const admittedBinding = admittedAuthorization?.binding;
   const guestDeploymentRead = actionId.data === ACTION_INVOKE_ACTION_ID_V1 && admittedBinding
     && admittedBinding.accountId !== admittedBinding.custodianAccountId
     && isDeploymentReadOnlyCarrierAdmissionV1(admittedBinding.deploymentReadAdmission);
@@ -1673,6 +1684,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
             || actionId.data === 'deployments.teardown'
             || isFleetVitalsSummaryChildRootV1(executionAuthorization.data.binding)
             || isReviewedMachineSetupChildRootV1(executionAuthorization.data.binding)
+            || openedOwnTransport && executionAuthorization.data.binding.accountId === input.currentAccountId
             ? { originalActionEnvelope: envelope.data } : {}),
           signExternalActionApprovalInput: ({ actionId: approvalActionId, input: approvalInput, target: approvalTarget, requesterConfirmation, sessionTargetsV1 }) =>
             signExternalActionApprovalInputV1({

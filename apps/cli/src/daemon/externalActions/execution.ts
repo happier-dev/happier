@@ -951,6 +951,8 @@ resolveServerFeaturesSnapshot?: () =>
           return { authorization, actionsSettings: snapshot?.settings.actionsSettingsV1, runId: workflowReplayRunId };
         },
         resolveEncryption: externalActionIngressOwner?.resolveEncryption,
+        installedAccountId: readPreviewAccountIdFromToken(params.credentials.token),
+        readInstalledAccountKeys: externalActionIngressOwner?.readInstalledAccountKeys,
         admitPlainOwnAccount: externalActionIngressOwner?.admitPlainOwnAccount,
         readAdmittedRequesterActionsSettings: async ({ authorization, signal }) => {
           const workSignal = signal ?? shutdownCancellationDomains.daemonWorkSignal;

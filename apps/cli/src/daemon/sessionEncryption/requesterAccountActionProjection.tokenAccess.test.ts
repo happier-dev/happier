@@ -22,7 +22,7 @@ import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import { readProjectLastOpenedMemoryMap } from '@/workspaces/projectLastOpenedMemory';
 import { USAGE_COACH_APPLY_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
-import { hasAdmittedRequesterApiTokenContentCustody, prepareApiTokenDeploymentAccountProjection, readRequesterDeploymentArtifactStore, readRequesterTokenAccountKvCredentials } from './requesterAccountActionProjection';
+import { admitOwnAccountAction, hasAdmittedRequesterApiTokenContentCustody, prepareApiTokenDeploymentAccountProjection, readRequesterDeploymentArtifactStore, readRequesterTokenAccountKvCredentials } from './requesterAccountActionProjection';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -299,26 +299,19 @@ it.each(['proven', 'widened', 'missing-root', 'held', 'held-unchanged', 'held-wi
     expect(options?.headers).not.toHaveProperty('Authorization');
     return { status: 200, data: { rows: [{ key, revision: 1, content: { t: 'encrypted', c: ciphertext } }] } };
   });
-  const prepare = (metadataOnly?: true) => prepareApiTokenDeploymentAccountProjection(authorization, undefined, {
-    metadataOnly,
-    resolveEncryption: async () => ({
-      serverIdentityId: 'srv_home', material,
-      accountContentEncryption: scenario === 'missing-root'
+  const prepare = async (metadataOnly?: true) => {
+    const admitted = await admitOwnAccountAction({ binding: authorization.binding, installedAccountId: accountId,
+      readInstalledAccountKeys: async () => ({ token: 'installed', encryption: scenario === 'missing-root'
         ? { type: 'dataKey', machineKey: contentPrivateKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(contentPrivateKey).publicKey }
-        : { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32).fill(18) },
-      resolveAuthenticatedOwnAccountId: async () => accountId,
-    }),
-  });
+        : { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32).fill(18) } }) });
+    return prepareApiTokenDeploymentAccountProjection(authorization, undefined, {
+      metadataOnly, ...(admitted ? { openedOwnAccountRoot: admitted } : {}),
+    });
+  };
   if (scenario !== 'proven' && scenario !== 'held' && scenario !== 'held-unchanged') {
     await expect(prepare()).rejects.toMatchObject({ code: scenario === 'missing-root' ? 're_link_required' : 'client_required' });
     if (scenario === 'missing-root') {
-      const metadata = await prepare(true);
-      try {
-        expect(metadata).not.toBeNull();
-        expect(authorization.requesterAccountProjection?.accountId).toBe(accountId);
-        expect(hasAdmittedRequesterApiTokenContentCustody(authorization)).toBe(false);
-      }
-      finally { metadata?.dispose(); }
+      await expect(prepare(true)).rejects.toMatchObject({ code: 're_link_required' });
     }
     expect(hasAdmittedRequesterApiTokenContentCustody(authorization)).toBe(false);
     expect(readRows).not.toHaveBeenCalled();
