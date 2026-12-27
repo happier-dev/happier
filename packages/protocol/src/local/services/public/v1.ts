@@ -1,7 +1,6 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 
-import { isUnsafeTelemetryDataKey } from '../../../common/sensitiveKeys.js';
 import { PrincipalRefV1Schema } from '../../../teams/principal.js';
 import { LocalServicePreviewDiagnosticV1Schema } from '../preview/diagnostics/v1.js';
 import { LocalServicePreviewDirectBindingV1Schema, LocalServicePreviewServiceTargetV1Schema, refineLocalServicePreviewServiceBindingV1,
@@ -18,34 +17,6 @@ function hasHttpProtocol(value: string): boolean {
     return parsed.protocol === 'http:' || parsed.protocol === 'https:';
   } catch {
     return false;
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function rejectUnsafeLocalServicePublicPolicyDiagnosticKeys(
-  value: unknown,
-  context: z.core.$RefinementCtx,
-  path: readonly (string | number)[] = [],
-): void {
-  if (Array.isArray(value)) {
-    value.forEach((item, index) => rejectUnsafeLocalServicePublicPolicyDiagnosticKeys(item, context, [...path, index]));
-    return;
-  }
-  if (!isRecord(value)) return;
-
-  for (const [key, nested] of Object.entries(value)) {
-    if (isUnsafeTelemetryDataKey(key)) {
-      context.addIssue({
-        code: "custom",
-        path: [...path, key],
-        message: 'Public local service policy diagnostics must not contain bodies, cookies, tokens, headers, or grant material.',
-      });
-      continue;
-    }
-    rejectUnsafeLocalServicePublicPolicyDiagnosticKeys(nested, context, [...path, key]);
   }
 }
 
@@ -169,9 +140,6 @@ const LocalServicePublicUrlV1Schema = lazyZodSchema(() => z.string().check(z.tri
 
 export const REDACTED_LOCAL_SERVICE_PUBLIC_PREVIEW_URL = 'https://redacted.local-services.invalid/';
 
-const LocalServicePublicPolicyDiagnosticsV1Schema = lazyZodSchema(() => z
-  .record(z.string(), z.unknown()).check(z.superRefine(rejectUnsafeLocalServicePublicPolicyDiagnosticKeys)));
-
 export const LocalServicePublicExposureV1Schema = lazyZodSchema(() => z.strictObject({
     exposureId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     previewId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
@@ -188,7 +156,6 @@ export const LocalServicePublicExposureV1Schema = lazyZodSchema(() => z.strictOb
     rateLimitProfileId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
     temporaryRoute: z.optional(LocalServiceTemporaryRouteV1Schema),
     stopReason: z.optional(z.enum(['connector_exited', 'origin_stopped', 'stopped_by_request'])),
-    policyDiagnostics: z.optional(LocalServicePublicPolicyDiagnosticsV1Schema),
   }).check(z.superRefine((exposure, context) => {
     refinePublicServiceBinding(exposure, context);
     refineExposureAudience(exposure, context);
