@@ -1223,7 +1223,7 @@ describe('provider machine RPC contracts', () => {
       ...baseRow,
       ref: { ...baseRow.ref, modelId: 'stale-current' },
       descriptor: { ...baseRow.descriptor, id: 'stale-current', name: 'Stale current' },
-      catalog: { stale: true },
+      catalog: { stale: true, selectionRecovery: true as const },
       visibility: 'visible' as const,
     };
     const group = {
@@ -1241,9 +1241,14 @@ describe('provider machine RPC contracts', () => {
       ref: { ...staleCurrent.ref, modelId: 'stale-second' },
       descriptor: { ...staleCurrent.descriptor, id: 'stale-second' },
     };
+    const retainedObservations = activeRows.slice(0, 2).map(row => ({ ...row, catalog: { stale: true } }));
     expect(DaemonProviderModelProjectionResponseV1Schema.safeParse({
       ...response,
-      groups: [{ ...group, rows: [...activeRows.slice(0, 4_999), staleCurrent, secondStale] }],
+      groups: [{ ...group, rows: [...retainedObservations, staleCurrent] }],
+    }).success).toBe(true);
+    expect(DaemonProviderModelProjectionResponseV1Schema.safeParse({
+      ...response,
+      groups: [{ ...group, rows: [...retainedObservations, staleCurrent, secondStale] }],
     }).success).toBe(false);
   });
 

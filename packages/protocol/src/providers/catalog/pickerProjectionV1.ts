@@ -83,9 +83,11 @@ export function projectProviderCatalogForPicker(input: Readonly<{
       let withheld = 0;
       const withheldUpstreamModels = new Map<string, NonNullable<ProviderPickerHiddenSource['upstreamModels']>[number]>();
       for (const row of candidates) {
+        const current = sameRef(row.ref, input.currentSelection);
+        const selectionRecovery = row.presentation.catalog?.selectionRecovery === true;
+        if (selectionRecovery && !current) continue;
         const hiddenScope = resolveHiddenScope(row, input.modelVisibilityByRef);
         const hidden = hiddenScope !== null;
-        const current = sameRef(row.ref, input.currentSelection);
         const retained = exception(row);
         const compatible = row.presentation.compatibility !== null
           && row.presentation.compatibility.result.status !== 'incompatible';
@@ -103,7 +105,7 @@ export function projectProviderCatalogForPicker(input: Readonly<{
                   : 'hidden_agent'
               : 'visible',
           };
-          browsableRows?.push(projectedRow);
+          if (!selectionRecovery) browsableRows?.push(projectedRow);
           if (!rowWithheld) rows.push(projectedRow);
         }
         if (rowWithheld) {

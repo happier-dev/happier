@@ -1108,6 +1108,24 @@ describe('buildSessionModelPickerSections', () => {
         expect(sections[0]?.options[0]?.description).toContain('Hidden');
     });
 
+    it('lists retained models and shows a saved recovery choice separately', () => {
+        const group = providerGroup({ connectionId: 'pc_gateway', modelId: 'retained-a' });
+        const base = group.rows[0]!;
+        const row = (modelId: string, selectionRecovery?: true) => ({ ...base,
+            ref: { ...base.ref, modelId }, descriptor: { id: modelId, name: modelId },
+            catalog: { stale: true, ...(selectionRecovery ? { selectionRecovery } : {}) },
+        });
+        const synthetic = row('saved-only', true);
+        const sections = buildSessionModelPickerSections({ declarationContext: { kind: 'account' },
+            agentTargetKey: base.ref.agentTargetKey, selected: synthetic.ref, nativeModels: [],
+            providerGroups: [{ ...group, rows: [row('retained-a'), row('retained-b'), synthetic] }],
+            hiddenNativeModelKeys: new Set(), providerProjectionAuthoritative: true });
+        expect(sections.find(section => section.id === `connection:${group.connectionId}`)?.options
+            .map(option => option.value)).toEqual([row('retained-a').ref, row('retained-b').ref]);
+        expect(sections.filter(section => section.id !== `connection:${group.connectionId}`)
+            .flatMap(section => section.options)).toMatchObject([{ value: synthetic.ref, disabled: true }]);
+    });
+
     it('keeps the exact hidden current native selection as one labeled recovery row', () => {
         const selected = {
             agentTargetKey: 'agent:happier.agent.codex/codex',

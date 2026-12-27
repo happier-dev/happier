@@ -159,7 +159,7 @@ export function projectAccountProviderModelsV1(input: AccountProviderModelProjec
       && providerCatalogPermitsUnlistedModelIdV1({ manualModelPolicy: source.catalog.manualModelPolicy,
         agentSupportsFreeformModelIds: agent.supportsFreeformModelIds })
       ? [{ descriptor: { id: current.modelId, name: current.modelId },
-          sources: { manual: false, static: false, probe: false }, stale: true }] : [];
+          sources: { manual: false, static: false, probe: false }, stale: true, selectionRecovery: true as const }] : [];
     catalogs.push({ agentTargetKey: request.agentTargetKey, connectionId: connection.id,
       providerName: source.name, connectionName: connection.displayName,
       connectionRole: connection.role, connectionDisplayNameMode: connection.displayNameMode,
@@ -175,7 +175,8 @@ export function projectAccountProviderModelsV1(input: AccountProviderModelProjec
           ref: { agentTargetKey: request.agentTargetKey, providerConnectionId: connection.id, modelId: row.descriptor.id },
           descriptor: projectProviderModelReasoningForAgent(row.descriptor, agent, protocol),
           sources: row.sources, confidence: 'account_unverified',
-          presentation: { compatibility, endpointHealth: null, catalog: { stale: row.stale === true }, loadState: 'unknown' },
+          presentation: { compatibility, endpointHealth: null, catalog: { stale: row.stale === true,
+            ...('selectionRecovery' in row ? { selectionRecovery: row.selectionRecovery } : {}) }, loadState: 'unknown' },
         };
       }),
     });

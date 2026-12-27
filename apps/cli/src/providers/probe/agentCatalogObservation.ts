@@ -42,6 +42,7 @@ export type AgentProviderCatalogObservationResult = Readonly<{
   models: readonly ProviderModelDescriptorV1[];
   stale: boolean;
   observedAt?: number;
+  staleAt?: number;
   refreshError?: boolean;
 }>;
 

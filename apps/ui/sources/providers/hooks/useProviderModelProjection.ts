@@ -35,14 +35,14 @@ function projectionCarriesSelectionRecovery(data: ProjectionSuccess): boolean {
     if (data.currentSelectionRecovery !== null) return true;
     return data.groups.some(group => group.rows.some(row => (
         row.visibility === 'hidden_current_selection'
-        || (row.catalog.stale && row.catalog.observedAt === undefined && row.catalog.staleAt === undefined)
+        || row.catalog.selectionRecovery === true
     )));
 }
 
 function projectionContainsVisibleSelection(data: ProjectionSuccess, selectionKey: string): boolean {
     const matchesSelection = (row: ProjectionSuccess['groups'][number]['rows'][number]) => (
         row.visibility === 'visible'
-        && !(row.catalog.stale && row.catalog.observedAt === undefined && row.catalog.staleAt === undefined)
+        && row.catalog.selectionRecovery !== true
         && sessionModelSelectionKey(row.ref) === selectionKey
     );
     return data.groups.some(group => group.rows.some(matchesSelection))

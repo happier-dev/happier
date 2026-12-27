@@ -354,6 +354,7 @@ export function buildSessionModelPickerSections(input: Readonly<{
     const providerSections = input.providerGroups.flatMap((group): SessionModelPickerSection[] => {
         const source = { label: sessionModelConnectionTitle(group, input.connectedAccountTitle), native: false };
         const entries = group.rows.flatMap((row): { row: typeof row; option: SessionModelPickerOption }[] => {
+            if (row.catalog.selectionRecovery) return [];
             if (!sessionModelProtocolEligible(input.providerProtocols, row.compatibility.result, row.ref)) return [];
             const hiddenCurrentSelection = row.visibility === 'hidden_current_selection';
             if (row.visibility !== 'visible' && !hiddenCurrentSelection) return [];
@@ -443,6 +444,10 @@ export function buildSessionModelPickerSections(input: Readonly<{
             && sessionModelSelectionKey(input.currentSelectionRecovery.ref) === sessionModelSelectionKey(selectedValue)
             ? input.currentSelectionRecovery
             : null;
+        const retainedProviderSelection = input.providerGroups.find(group => group.rows.some(row =>
+            row.catalog.selectionRecovery && sessionModelSelectionKey(row.ref) === sessionModelSelectionKey(selectedValue),
+        ))?.rows.find(row => row.catalog.selectionRecovery
+            && sessionModelSelectionKey(row.ref) === sessionModelSelectionKey(selectedValue));
         const teamResource = isTeamCredentialProviderModelPickerValue(selectedValue)
             ? input.teamCredentialResources?.find((resource) => (
                 resource.id === selectedValue.resourceId
@@ -455,6 +460,7 @@ export function buildSessionModelPickerSections(input: Readonly<{
         )) ?? null;
         const retainedTeamModelEligible = teamModelEligible(teamModel);
         const label = recovery?.displaySnapshot?.modelName
+            ?? retainedProviderSelection?.descriptor.name
             ?? teamModel?.descriptor.name
             ?? selectedValue.modelId;
         const teamName = teamResource
@@ -501,7 +507,7 @@ export function buildSessionModelPickerSections(input: Readonly<{
                     ? t(presentProviderError(recovery.error).descriptionKey)
                     : isTeamCredentialProviderModelPickerValue(selectedValue)
                         ? teamDescription ?? t('teams.credentials.detail.notFound')
-                        : !isSessionModelRefSourceBound(selectedValue)
+                        : retainedProviderSelection || !isSessionModelRefSourceBound(selectedValue)
                             ? t('common.unavailable')
                             : t('settingsProviders.detail.deletedDescription'),
                 ...(accessibilityLabel ? { accessibilityLabel } : {}),

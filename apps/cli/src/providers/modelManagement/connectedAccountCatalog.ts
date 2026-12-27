@@ -24,7 +24,7 @@ import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-acc
 import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@/daemon/connectedServices/requestAuth/firstPartyConnectedAccountRequestAuthAdapter';
 import { projectProviderModelSourceStateV1, type ProviderModelBindingSourceV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { projectProviderModelReasoningForAgent } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
-import { observedConnectedAccountDescriptors, type ObserveConnectedAccountModels } from './connectedAccountModelObservation';
+import { projectConnectedAccountObservation, type ObserveConnectedAccountModels } from './connectedAccountModelObservation';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { projectCurrentProviderSourceModelCatalogs, type ProviderSourceModelCatalog, type ProviderSourceModelCatalogRequest } from './sourceCatalog';
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
@@ -233,7 +233,7 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
   const groups: ConnectedAccountSourceGroup[] = [];
   const selections = new Set<NonNullable<Awaited<ReturnType<ResolveManagedProviderPurposeBindingIntentSelection>>>>();
   const observations = new Map<CatalogObservationSource['selection'],
-    ReturnType<typeof observedConnectedAccountDescriptors>>();
+    ReturnType<typeof projectConnectedAccountObservation>>();
   const declarations = {
     registry: input.registry, target,
     protocols: input.request.application ? [input.request.application.protocol] : undefined,
@@ -263,9 +263,9 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
     if (borrowed && !borrowedEndpointUrl) return null;
     const connectionId = connectedAccountCatalogConnectionId(application, target);
     if (selection && !observations.has(selection)) {
-      let observed: ReturnType<typeof observedConnectedAccountDescriptors> = null;
+      let observed: ReturnType<typeof projectConnectedAccountObservation> = null;
       if (input.observeModels && !input.catalogCustodianMachineId) {
-        observed = observedConnectedAccountDescriptors(await input.observeModels({
+        observed = projectConnectedAccountObservation(await input.observeModels({
           account: selection.resolved.account, machineId: input.request.machineId, source: { ...source, selection },
           exactAccount: Boolean(input.pickPoolAccount),
           currentOnly: input.request.refreshPolicy === 'current_only',
@@ -288,8 +288,7 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
           machineId: input.request.machineId, connectedAccountTarget: target } };
         const observationId = observationTarget === target ? connectionId : connectedAccountCatalogConnectionId(application, observationTarget);
         const group = projection.groups.find(group => group.connectionId === observationId && group.catalogObserved);
-        if (group) observed = { descriptors: group.rows.map(row => row.descriptor),
-          stale: group.rows.some(row => row.catalog.stale), candidate: false };
+        if (group) observed = { rows: group.rows, candidate: false };
       }
       signal.throwIfAborted();
       if (!observed && family.catalogObservation) return {
@@ -300,12 +299,11 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
       observations.set(selection, observed);
     }
     const observed = selection ? observations.get(selection) ?? null : poolTeamModels ? {
-      descriptors: poolTeamModels.filter(model => model.availability === 'available'
-        && pluginJsonValuesEqual(model.application, application)).map(model => model.descriptor),
-      stale: false,
+      rows: poolTeamModels.filter(model => model.availability === 'available'
+        && pluginJsonValuesEqual(model.application, application)).map(({ descriptor }) => ({ descriptor, catalog: { stale: false } })),
       candidate: false,
     } : null;
-    if (poolTeamModels && !observed?.descriptors.length) return null;
+    if (poolTeamModels && !observed?.rows.length) return null;
     // The registry has already admitted these Provider declarations.
     const sourceFacts: ProviderModelBindingSourceV1 = { endpoint: {
       id: endpoint.id, protocol: endpoint.protocol, capabilities: endpoint.capabilities,
@@ -313,7 +311,8 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
     }, ...(provider.definition.credential ? { credential: provider.definition.credential } : {}),
       compatibilityOverrides: provider.definition.compatibilityOverrides,
     };
-    const rows: ProviderSourceModelCatalog['rows'] = (observed?.descriptors ?? family.staticModels ?? []).map(descriptor => {
+    const modelRows = observed?.rows ?? (family.staticModels ?? []).map(descriptor => ({ descriptor, catalog: { stale: false } }));
+    const rows: ProviderSourceModelCatalog['rows'] = modelRows.map(({ descriptor, catalog }) => {
         const compatibility = projectProviderModelSourceStateV1(sourceFacts, descriptor);
         return {
           descriptor,
@@ -323,13 +322,13 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
           sources: { manual: false, static: !observed || observed.candidate, probe: Boolean(observed && !observed.candidate) },
           confidence: observed?.candidate ? 'verified_static' : observed ? 'probe' : borrowed ? 'verified_static' : 'account_unverified',
           compatibility: { ...compatibility, confirmed: false },
-          endpointHealth: 'not_checked', catalog: { stale: observed?.stale ?? false }, loadState: 'unknown', visibility: 'visible',
+          endpointHealth: 'not_checked', catalog, loadState: 'unknown', visibility: 'visible',
         };
       });
     const sourceRevision = computeCanonicalDomainSeparatedDigest('happier.connected-source-model-catalog.v1', [
       JSON.stringify({ implementationIdentity: application.implementationIdentity, endpointTemplateId: application.endpointTemplateId,
         protocol: application.protocol }), JSON.stringify(target), JSON.stringify(rows.map(row => ({
-        descriptor: row.descriptor, catalog: row.catalog, compatibilityFingerprint: row.compatibility.compatibilityFingerprint,
+        descriptor: row.descriptor, catalog: { stale: row.catalog.stale }, compatibilityFingerprint: row.compatibility.compatibilityFingerprint,
         sources: row.sources,
         selectedProtocol: row.compatibility.result.status === 'incompatible' ? null : row.compatibility.result.selectedProtocol,
       }))),

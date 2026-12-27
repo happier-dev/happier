@@ -1042,6 +1042,7 @@ export const DaemonProviderModelProjectionRowV1Schema = lazyZodSchema(() => z.st
     stale: z.boolean(),
     observedAt: z.optional(z.number().check(z.nonnegative())),
     staleAt: z.optional(z.number().check(z.nonnegative())),
+    selectionRecovery: z.optional(z.literal(true)),
   }),
   loadState: ProviderModelLoadStateV1Schema,
   visibility: z.enum(['visible', 'hidden_agent', 'hidden_all_agents', 'hidden_current_selection']),
@@ -1143,15 +1144,7 @@ export const DaemonProviderModelProjectionGroupV1Schema = lazyZodSchema(() => z.
       message: 'Suppressed connected-service ids must be unique',
     });
   }
-  // The picker projection appends at most one stale-current row. Unlike
-  // stale observations from a retained snapshot, that recovery row has no
-  // observation timestamps; keep this boundary explicit so a second stale
-  // row cannot hide behind the one-row allowance.
-  const staleCurrentRows = value.rows.filter((row) => (
-    row.catalog.stale
-    && row.catalog.observedAt === undefined
-    && row.catalog.staleAt === undefined
-  ));
+  const staleCurrentRows = value.rows.filter(row => row.catalog.selectionRecovery === true);
   if (staleCurrentRows.length > 1) {
     ctx.addIssue({
       code: 'custom',

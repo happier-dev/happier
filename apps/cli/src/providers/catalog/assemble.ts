@@ -316,7 +316,7 @@ export function projectProviderCatalogCurrentSelectionRecoveryRows(
           catalogStale: true,
           stale: true,
         },
-        catalog: { stale: true },
+        catalog: { stale: true, selectionRecovery: true },
         loadState: 'unknown',
       }]
     : [];

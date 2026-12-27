@@ -6,6 +6,7 @@ import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/wo
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, parseBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isLegacyConfiguredAcpFlavorCarrier } from '@happier-dev/protocol/backends/targets/compat/customAcp';
+import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import type { AccountProfile, ActionExecutorContext, ActionExecutorDeps, BackendTargetRefV2 } from '@happier-dev/protocol';
 import type { configuration } from '@/configuration';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
@@ -616,6 +617,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
         serverId, id: machine.id, value: machine.id, label: machine.label, machineId: machine.id,
         installationId: machine.installationId,
         kind: machine.kind, active: machine.active,
+        presence: isMachineReachableV1({ machine }) ? 'online' : 'offline',
         ...(machine.activeAt === undefined ? {} : { activeAt: machine.activeAt }),
         revokedAt: machine.revokedAt, replacedByMachineId: machine.replacedByMachineId,
         ...(machine.platform === undefined ? {} : { platform: machine.platform }),

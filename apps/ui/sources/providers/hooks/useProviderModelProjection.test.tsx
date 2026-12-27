@@ -1267,7 +1267,7 @@ describe('useProviderModelProjection', () => {
         expect(describeProviderModels).toHaveBeenNthCalledWith(2, expect.objectContaining({ forceRefresh: true }));
     });
 
-    it('reuses the current projection without refetching or blanking when switching between visible models', async () => {
+    it('reuses the current projection when switching between retained models', async () => {
         const connectionId = ProviderConnectionIdSchema.parse('pc_a');
         const agentTargetKey = 'agent:happier.agent.codex/codex';
         const modelA = { agentTargetKey, providerConnectionId: connectionId, modelId: 'model-a' };
@@ -1289,7 +1289,7 @@ describe('useProviderModelProjection', () => {
                 confirmed: true,
             },
             endpointHealth: 'available' as const,
-            catalog: { stale: false, observedAt: 10 },
+            catalog: { stale: true },
             loadState: 'loaded' as const,
             visibility: 'visible' as const,
         });

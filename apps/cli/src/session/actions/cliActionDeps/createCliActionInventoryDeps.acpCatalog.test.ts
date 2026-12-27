@@ -63,6 +63,7 @@ async function createInventory(status: 'ready' | 'partial' | 'unavailable' = 're
   initialRecord?: AcpCatalogRecordV1;
   initialRowAbsent?: boolean;
   admitPurposes?: boolean; beforeRowRead?: () => Promise<void>;
+  serveMachines?: boolean;
   accountToken?: string;
 }> = {}) {
   const requests: string[] = [];
@@ -78,6 +79,11 @@ async function createInventory(status: 'ready' | 'partial' | 'unavailable' = 're
     response.setHeader('Content-Type', 'application/json');
     if (request.url === '/v1/account/encryption/currentness') {
       response.end(JSON.stringify({ mode: 'plain', version: 1, settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+    } else if (options.serveMachines && request.url === '/v1/machines?daemonStateScope=active') {
+      response.end(JSON.stringify([true, false].map(active => ({
+        id: active ? 'reachable' : 'offline', kind: 'persistent', active, activeAt: Date.now(),
+        presenceProtocolVersion: 1, revokedAt: null, replacedByMachineId: null, metadata: null,
+      }))));
     } else if (options.admitPurposes && request.url === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) {
       if (purposeStatus === 'unavailable') { response.statusCode = 503; response.end('{}'); }
       else response.end(JSON.stringify(purposeStatus === 'absent' ? { status: 'absent' } : {
@@ -148,6 +154,32 @@ describe('ACP Action inventory row authority', () => {
     expect(await read()).toMatchObject({ items: [expect.objectContaining({ value: 'agent:happier.agent.claude/claude', enabled: true })] });
     isCurrent.value = false;
     await expect(read()).rejects.toMatchObject({ reason: 'scope-retired' });
+  });
+
+  it('probes command availability on reachable Account computers during ACP preview', async () => {
+    const { deps, requests, writes, operationContext } = await createInventory('ready', { serveMachines: true });
+    const probed: string[] = [];
+    const backend = { ...record.definitions[0]!, id: 'preview', name: 'preview' };
+    const executor = createActionExecutor({ ...deps, machinesAgentsList: async ({ machineId }) => {
+      probed.push(machineId);
+      return { items: [{
+        agentId: 'happier.agent.custom-acp/custom-acp', definitionId: backend.id, title: backend.title,
+        installed: true, managed: false, version: null, latestVersion: null,
+        update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
+        platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null },
+        dependencies: [],
+      }] };
+    } });
+    const result = await runWithServerHttpBaseUrl(operationContext.serverHttpBaseUrl, () => executor.execute(
+      'agents.acp.backends.upsert', { backend, dryRun: true }, { surface: 'ui', authority: 'present_user',
+        presentUserConfirmation: { actionId: 'agents.acp.backends.upsert' } },
+    ));
+    expect(result, JSON.stringify({ result, requests })).toMatchObject({ ok: true, result: { dryRun: true, machines: [
+      { machineId: 'reachable', commandFound: true },
+      { machineId: 'offline', commandFound: null },
+    ] } });
+    expect(probed).toEqual(['reachable']);
+    expect(writes).toEqual([]);
   });
 
   it('keeps complete backend discovery and honors a deliberate 201-row projection', async () => {
