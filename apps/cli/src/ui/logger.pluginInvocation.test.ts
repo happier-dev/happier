@@ -186,6 +186,36 @@ describe('plugin invocation structured file sink', () => {
         });
     });
 
+    it('pages through a shortened multibyte warning and retains the complete file message', async () => {
+        const path = join(tmpdir(), `happier-plugin-warning-${process.pid}-${Date.now()}.log`);
+        paths.push(path);
+        await writeFile(path, '');
+        const logger = new Logger({ logFilePath: path, pruneCurrentProcessLogs: false });
+        const exact = '😀'.repeat(1_024);
+        const oversized = `${exact} warning tail`;
+        const scope = { pluginId: 'acme.example', correlationId: 'correlation-1', limit: 1 };
+
+        logger.appendPluginInvocationLogRecord(pluginInvocationRecord(exact));
+        logger.appendPluginInvocationLogRecord({ ...pluginInvocationRecord(oversized, 2), level: 'warn' });
+        logger.appendPluginInvocationLogRecord(pluginInvocationRecord('after the warning', 3));
+        logger.flushSync();
+
+        const first = logger.readPluginInvocationLogRecords(scope);
+        if (first.kind !== 'available') throw new Error('Expected canonical plugin logs');
+        expect(first.records).toMatchObject([{ message: exact, sequence: 1 }]);
+        const second = logger.readPluginInvocationLogRecords({ ...scope, cursor: first.cursor, logId: first.logId });
+        if (second.kind !== 'available') throw new Error('Expected the warning page');
+        expect(second.records).toMatchObject([{
+            message: `${'😀'.repeat(1_023)}…`, level: 'warn', sequence: 2,
+            context: { plugin: { id: 'acme.example' }, correlationId: 'correlation-1' },
+        }]);
+        expect(second.hasMore).toBe(true);
+        const third = logger.readPluginInvocationLogRecords({ ...scope, cursor: second.cursor, logId: second.logId });
+        expect(third).toMatchObject({ kind: 'available', records: [{ message: 'after the warning', sequence: 3 }], hasMore: false });
+        const file = await readFile(path, 'utf8');
+        expect(JSON.parse(file.split('\n')[1]!).message).toBe(oversized);
+    });
+
     it.each([1, 2])('advances through a generic line spanning %i read windows before retrieving the next record', async (windows) => {
         const path = join(tmpdir(), `happier-plugin-log-${process.pid}-${Date.now()}.log`);
         paths.push(path);

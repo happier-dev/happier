@@ -110,7 +110,8 @@ For a daemon running the current 0.3 development source, follow one plugin's
 structured records with `hdev plugins logs <pluginId> --machine <machineId> --follow`.
 Use `--occurrence <occurrenceId>` or `--correlation <correlationId>` to narrow
 the records. The command displays the selected relay and machine; it does not
-fall back to another daemon.
+fall back to another daemon. Long messages are shortened in these results. The
+daemon log file retains the full message.
 
 Quiet follow waits for log changes. A transport reconnect reattaches to the
 same selected target and byte cursor. If the daemon's active log is replaced,

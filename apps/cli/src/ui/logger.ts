@@ -7,7 +7,7 @@
 
 import chalk from 'chalk'
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope'
-import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
+import { redactBugReportSensitiveText, trimBugReportTextHeadToMaxBytes } from '@happier-dev/protocol/bugs/reports/redaction';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { configuration } from '../configuration'
@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { inspect } from 'node:util'
-import { PluginInvocationLogRecordV1Schema } from '@happier-dev/protocol/daemon/plugin-invocation-logs'
+import { MAX_PLUGIN_INVOCATION_LOG_MESSAGE_BYTES_V1, PluginInvocationLogRecordV1Schema } from '@happier-dev/protocol/daemon/plugin-invocation-logs'
 import type { PluginInvocationLogRecord } from '@/plugins/runtime/invocation/services/logger'
 import { writeConsoleErrorBestEffort, writeConsoleLogBestEffort } from '../utils/writeConsoleBestEffort'
 import { BufferedFileAppender } from './logFileAppender'
@@ -572,6 +572,10 @@ export class Logger {
             const { requesterAccountId, ...record } = parsed as Record<string, unknown>
             if (account && requesterAccountId !== account.accountId
               && !(requesterAccountId === undefined && account.includeUnattributed)) continue
+            if (typeof record.message === 'string' && Buffer.byteLength(record.message) > MAX_PLUGIN_INVOCATION_LOG_MESSAGE_BYTES_V1) {
+              const suffix = '…'
+              record.message = trimBugReportTextHeadToMaxBytes(record.message, MAX_PLUGIN_INVOCATION_LOG_MESSAGE_BYTES_V1 - Buffer.byteLength(suffix)) + suffix
+            }
             if (isPluginInvocationLogRecord(record) && recordMatchesPluginInvocationLogQuery(record, query)) {
               records.push(record)
               if (records.length >= limit) break

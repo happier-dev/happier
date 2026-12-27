@@ -10,7 +10,8 @@ const PluginInvocationLogRecordIdentitySchema = lazyZodSchema(() => z.string().c
 const PluginInvocationLogFieldKeySchema = lazyZodSchema(() => z.string().check(z.maxLength(256)));
 const ServerIdentityIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.regex(SERVER_IDENTITY_ID_PATTERN)));
 
-const PluginInvocationLogMessageV1Schema = lazyZodSchema(() => z.string().check(z.refine((value) => utf8ByteLength(value) <= 4_096, 'Plugin invocation log message must not exceed 4096 UTF-8 bytes')));
+export const MAX_PLUGIN_INVOCATION_LOG_MESSAGE_BYTES_V1 = 4_096;
+const PluginInvocationLogMessageV1Schema = lazyZodSchema(() => z.string().check(z.refine((value) => utf8ByteLength(value) <= MAX_PLUGIN_INVOCATION_LOG_MESSAGE_BYTES_V1, 'Plugin invocation log message must not exceed 4096 UTF-8 bytes')));
 
 /**
  * The host-stamped record shape emitted by the structured plugin logger.
