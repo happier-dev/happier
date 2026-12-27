@@ -27,6 +27,7 @@ import {
   projectWorkflowRetainedRuntimeSelectionV1,
   validateWorkflowDefinition,
   WorkflowProgressEnvelopeV1Schema,
+  type WorkflowCondition,
   type WorkflowDefinitionV1,
   type WorkflowMaterializedLeafV1,
   type WorkflowProgressEnvelopeV1,
@@ -444,6 +445,92 @@ describe('workflow coordinator', () => {
     expect(delivered).toBe(3);
     expect(alertState).toEqual(beforeManualState);
   });
+  it.each([
+    { target: 'action', mode: 'continue', restart: false },
+    { target: 'action', mode: 'stop', restart: false },
+    { target: 'action', mode: 'none', restart: false },
+    { target: 'action', mode: 'false', restart: false },
+    { target: 'action', mode: 'continue', restart: true },
+    { target: 'action', mode: 'stop', restart: true },
+    { target: 'action', mode: 'none', restart: true },
+    { target: 'group', mode: 'stop', restart: true },
+    { target: 'loop', mode: 'stop', restart: false },
+    { target: 'loop', mode: 'stop', restart: true },
+  ] as const)('settles a condition with unavailable input on $target ($mode, restart: $restart)', async ({ target, mode, restart }) => {
+    const reason = target === 'action' ? 'measure_not_numeric' : 'invalid_condition';
+    const metricCondition: WorkflowCondition = {
+      kind: 'anomaly', series: {
+        kind: 'result', producer: { blockId: 'metricSeries', scope: { kind: 'current' } }, path: [],
+      },
+      robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none', cooldownMs: 0,
+    };
+    const inputCondition = { kind: 'compare', operator: 'eq', left: { kind: 'input', name: 'details' },
+      right: { kind: 'literal', value: 'ready' } } as const;
+    const guarded: WorkflowDefinitionV1['blocks'][number] = target === 'group'
+      ? { kind: 'group', id: 'guarded', onlyWhen: inputCondition, body: [step('body')], always: [step('groupCleanup')] }
+      : target === 'loop'
+        ? { kind: 'loop', id: 'guarded', onlyWhen: inputCondition, body: [step('body')],
+          repetition: { kind: 'count', count: { kind: 'input', name: 'repetitions' } } }
+        : { kind: 'action', id: 'guarded', actionId: 'notifications.notify_me', onlyWhen: metricCondition,
+          input: { message: { kind: 'literal', value: 'Metric changed' } },
+          ...(mode === 'continue' || mode === 'stop' ? { onFailure: { then: mode, steps: [{
+            ...step('explain'), input: [{ kind: 'step_failure', field: 'errorCode' }],
+          }] } } : {}) };
+    const workflow: WorkflowDefinitionV1 = {
+      ...definition([
+        ...(target === 'action' ? [{ ...step('metricSeries'), result: { kind: 'json', schema: { type: 'object' } } } as const] : []),
+        guarded, step('publish'),
+      ]),
+      ...(target !== 'action' ? { onRunFailure: [step('report')],
+        inputs: [
+          { name: 'details', valueType: 'string', required: false },
+          ...(target === 'loop' ? [{ name: 'repetitions', valueType: 'number', required: false } as const] : []),
+        ] } : {}),
+      alwaysAtEnd: [step('cleanup')],
+    };
+    expect(validateWorkflowDefinition(workflow).issues).toEqual([]);
+
+    const ran: string[] = [];
+    const makeCoordinator = (store: WorkflowCoordinatorStore) => createWorkflowCoordinator({
+      store, resolveWorkspace,
+      executeStep: async ({ step: current, input }) => {
+        ran.push(current.id);
+        if (current.id === 'explain') expect(input.values).toEqual([reason]);
+        if (current.id !== 'metricSeries') return { kind: 'completed', result: current.id };
+        return { kind: 'completed', resultEncoding: 'typed', result: mode === 'false'
+          ? { periods: [10, 10, 10, 10, 10, 10, 10].map((value, index) => ({
+            period: { from: index, to: index + 1 }, value,
+          })), provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete: true } } }
+          : { unavailable: reason, provenance: { queryRef: { rowId: 'query-1' } } } };
+      },
+    });
+    const run = { runId: 'metric-condition', definition: workflow, inputs: {}, executionTarget, authorization };
+    const durable = createInMemoryWorkflowCoordinatorStore();
+    if (restart) {
+      const first = makeCoordinator({
+        ...durable,
+        commitFact: async fact => {
+          const saved = await durable.commitFact(fact);
+          if (saved.blockId === 'guarded' && saved.lifecycle === 'failed') throw new WorkflowRuntimeInterruption();
+          return saved;
+        },
+      });
+      await expect(first.run(run)).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+      expect(ran).toEqual(target === 'action' ? ['metricSeries'] : []);
+      expect(durable.list().find(row => row.blockId === 'guarded')).toMatchObject({ lifecycle: 'failed', reason });
+    }
+
+    const coordinator = makeCoordinator(durable);
+    const outcome = mode === 'continue' ? { state: 'succeeded', completedWithFailures: true }
+      : mode === 'false' ? { state: 'succeeded' } : { state: 'failed', reason };
+    await expect(coordinator.run(run)).resolves.toEqual(outcome);
+    expect(durable.list().find(row => row.blockId === 'guarded')).toMatchObject(mode === 'false'
+      ? { lifecycle: 'skipped', reason: 'condition_false' } : { lifecycle: 'failed', reason });
+    expect(ran).toEqual([...(target === 'action' ? ['metricSeries'] : []),
+      ...(target !== 'action' ? ['report'] : mode === 'continue' || mode === 'stop' ? ['explain'] : []),
+      ...(mode === 'continue' || mode === 'false' ? ['publish'] : []), 'cleanup']);
+  });
+
   it('binds one VIEW series Action per scheduled Run and carries cooldown across complete and incomplete observations', async () => {
     const day = 86_400_000;
     const viewRef = { artifactId: 'view-requester', revision: { headerVersion: 1, bodyVersion: 2 } };
@@ -707,6 +794,9 @@ describe('workflow coordinator', () => {
     await expect(coordinator.run({ runId: 'input-failure-cause', definition: workflow, inputs: {}, executionTarget, authorization }))
       .resolves.toEqual({ state: 'succeeded', completedWithFailures: true });
     expect(executed).toEqual(['explain']);
+    expect(store.list().find(row => row.blockId === 'update')).toMatchObject({
+      lifecycle: 'failed', reason: 'missing_reference',
+    });
   });
 
   it.each([

@@ -16,7 +16,7 @@ import { resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversati
 import { readWorkflowStartReviewedProfiles, type WorkflowStartReviewedProfile } from '@happier-dev/protocol/actions/executor/workflowRunApproval';
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
 import { logger } from '@/ui/logger';
-import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBlock, WorkflowAcceptedAuthorizationV1, WorkflowCheckpointEnvelopeV1, WorkflowCodeLeafV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1, WorkflowFinalResultV1, WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowContainerProgressV1, WorkflowContainerResultSelectorV1, WorkflowInvocationFrameV1, WorkflowLoopSourceSelectionV1, WorkflowLoopOutcomeV1, WorkflowRunExecutionTargetV1, WorkflowProgressEnvelopeV1, WorkflowUsageV1, WorkflowStep, WorkflowWaitLeafV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStepExecutionSelection, WorkflowValueReference, WorkflowWorkspaceDescriptorV1, WorkflowWorkspaceProgressV1, WorkflowWorkspaceResolutionV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBlock, WorkflowAcceptedAuthorizationV1, WorkflowCheckpointEnvelopeV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1, WorkflowFinalResultV1, WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowContainerProgressV1, WorkflowContainerResultSelectorV1, WorkflowInvocationFrameV1, WorkflowLoopSourceSelectionV1, WorkflowLoopOutcomeV1, WorkflowRunExecutionTargetV1, WorkflowProgressEnvelopeV1, WorkflowUsageV1, WorkflowStep, WorkflowWaitLeafV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStepExecutionSelection, WorkflowValueReference, WorkflowWorkspaceDescriptorV1, WorkflowWorkspaceProgressV1, WorkflowWorkspaceResolutionV1 } from '@happier-dev/protocol/workflows';
 import { workflowBlockOrdinalV1, workflowBlockReferenceLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
@@ -1858,7 +1858,7 @@ async function skipWorkflowBlock(
   }
 }
 
-function needsWorkflowConditionEvaluation(current: WorkflowCoordinatorInvocation | undefined): boolean {
+function isWorkflowBlockUnstarted(current: WorkflowCoordinatorInvocation | undefined): boolean {
   // A storage interruption can retain a skip's pending intent before its
   // skipped fact. That slot has admitted no execution or container work yet.
   return !current || (current.lifecycle === 'pending' && !current.execution && !current.container);
@@ -2084,23 +2084,29 @@ function stepFailureHandlerFrame(
     stepFailure: { reason: failed.reason ?? fallbackCode, failureCause: failed.failureCause } };
 }
 
-async function executeLeafWithFailureHandler(
-  block: WorkflowStep | WorkflowActionLeafV1 | WorkflowWaitLeafV1 | WorkflowNestedLeafV1 | WorkflowCodeLeafV1,
+async function executeBlockWithFailureHandler(
+  block: WorkflowBlock,
   scope: WorkflowInvocationPath['scope'], frame: Frame, context: ExecutionContext,
   parentKey: string | undefined, memberOrdinal: string, body: (bodyContext: ExecutionContext) => Promise<void>,
 ): Promise<boolean> {
-  const handler = block.onFailure;
+  const isLeaf = block.kind === 'step' || block.kind === 'action' || block.kind === 'code'
+    || block.kind === 'wait' || block.kind === 'workflow';
+  const handler = isLeaf ? block.onFailure : undefined;
   const settleInput = async (bodyContext = context) => {
     try {
       await body(bodyContext);
     } catch (error) {
-      if (error instanceof WorkflowInputResolutionError && error.code === 'referenced_step_did_not_run') {
-        throw await recordUnrunWorkflowReference(block, scope, context, parentKey, memberOrdinal, error);
+      if (error instanceof WorkflowInputResolutionError) {
+        const failure = { reason: error.code };
+        if (error.code === 'referenced_step_did_not_run') {
+          throw await recordFailedLeaf(block, scope, context, parentKey, memberOrdinal,
+            { ...failure, reasonMessage: 'Referenced step did not run.' });
+        }
+        // Keep the existing settlement for an invalid leaf condition.
+        const preStartError = isLeaf && error.code === 'invalid_condition' ? undefined : error;
+        throw await recordFailedLeaf(block, scope, context, parentKey, memberOrdinal, failure, preStartError);
       }
-      if (error instanceof WorkflowInputResolutionError && error.code === 'invalid_condition') {
-        throw await recordFailedLeaf(block, scope, context, parentKey, memberOrdinal, { reason: error.code });
-      }
-      if (!context.deps.cannotBeContinued || context.signal?.aborted) throw error;
+      if (!isLeaf || !context.deps.cannotBeContinued || context.signal?.aborted) throw error;
       if (error instanceof WorkflowLeafFailure) {
         if (error.state !== 'interrupted') throw error;
         throw await recordFailedLeaf(block, scope, context, parentKey, memberOrdinal, { reason: error.code });
@@ -2131,23 +2137,17 @@ async function executeLeafWithFailureHandler(
   return recovered;
 }
 
-async function recordUnrunWorkflowReference(
-  block: WorkflowBlock, scope: WorkflowInvocationPath['scope'], context: ExecutionContext,
-  parentKey: string | undefined, memberOrdinal: string, error: WorkflowInputResolutionError,
-): Promise<WorkflowLeafFailure> {
-  return await recordFailedLeaf(block, scope, context, parentKey, memberOrdinal,
-    { reason: error.code, reasonMessage: 'Referenced step did not run.' });
-}
-
 /** A reason that the step already has stays: it is the Agent's or the Action's own. */
 async function recordFailedLeaf(
   block: WorkflowBlock, scope: WorkflowInvocationPath['scope'], context: ExecutionContext,
   parentKey: string | undefined, memberOrdinal: string, failure: Pick<Parameters<WorkflowCoordinatorStore['commitFact']>[0], 'reasonMessage' | 'failureCause'> & Readonly<{ reason: string }>,
+  preStartError?: WorkflowInputResolutionError,
 ): Promise<WorkflowLeafFailure> {
   const coordinates = { runId: context.runId, blockId: block.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}) };
   let row = await context.deps.store.readCurrent(coordinates);
+  if (preStartError && !isWorkflowBlockUnstarted(row)) throw preStartError;
+  if (!row || preStartError) assertWorkflowAbortSignal(context);
   if (!row) {
-    assertWorkflowAbortSignal(context);
     row = await context.deps.store.ensureIntent({ ...coordinates,
       key: workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 }),
       recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(),
@@ -2185,7 +2185,7 @@ async function executeSequenceBlock(
     assertWorkflowAbortSignal(context);
     return;
   }
-  if (!isSelectedTest && needsWorkflowConditionEvaluation(current)) {
+  if (!isSelectedTest && isWorkflowBlockUnstarted(current)) {
     const runWhen = block.runWhen ?? 'success';
     // Sequence advancement already proves success/skipped for an ordinary
     // successor: the catch below propagates failure unless the next block is
@@ -2205,9 +2205,6 @@ async function executeSequenceBlock(
   try {
     await executeBlock(block, scope, frame, context, parentKey, String(index), nextBlock?.runWhen === 'always');
   } catch (error) {
-    if (error instanceof WorkflowInputResolutionError && error.code === 'referenced_step_did_not_run') {
-      throw await recordUnrunWorkflowReference(block, scope, context, parentKey, String(index), error);
-    }
     if (!(error instanceof WorkflowLeafFailure && error.collectable) || context.signal?.aborted
       || !runsAfterWorkflowFailure(nextBlock)) throw error;
     const failed = await context.deps.store.readCurrent({ ...coordinate, blockId: block.id, memberOrdinal: String(index) });
@@ -2258,11 +2255,7 @@ async function executeBlock(
   if (current?.lifecycle === 'completed' && current.containerResult) return;
   const execute = (bodyContext: ExecutionContext) =>
     executeBlockBody(block, scope, frame, bodyContext, parentKey, memberOrdinal, alwaysCleanupFollows, current);
-  if (block.kind === 'step' || block.kind === 'action' || block.kind === 'code' || block.kind === 'wait' || block.kind === 'workflow') {
-    await executeLeafWithFailureHandler(block, scope, frame, context, parentKey, memberOrdinal, execute);
-    return;
-  }
-  await execute(context);
+  await executeBlockWithFailureHandler(block, scope, frame, context, parentKey, memberOrdinal, execute);
 }
 
 async function executeBlockBody(
@@ -2275,10 +2268,17 @@ async function executeBlockBody(
   alwaysCleanupFollows: boolean,
   current: WorkflowCoordinatorInvocation | undefined,
 ): Promise<void> {
+  if (current?.lifecycle === 'failed' && !current.container
+    && (block.kind === 'if' || block.kind === 'loop' || block.kind === 'workflow' || block.kind === 'finish')) {
+    // These blocks resolve inputs before opening their container or settling their outcome.
+    // Reclaim must carry the saved failure past that input boundary.
+    const failure = persistedFailure(current, context.automationCause);
+    if (failure) throw failure;
+  }
   const runtime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
   let deliveredAlertState: WorkflowAlertConditionStateV1 | undefined;
   const isSelectedTest = context.seed?.kind === 'test_step' && context.seed.classify({ blockId: block.id, scope }) === 'selected';
-  if (!isSelectedTest && needsWorkflowConditionEvaluation(current) && 'onlyWhen' in block && block.onlyWhen) {
+  if (!isSelectedTest && isWorkflowBlockUnstarted(current) && 'onlyWhen' in block && block.onlyWhen) {
     let matched: boolean;
     if (block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
       && isWorkflowSeriesCondition(block.onlyWhen)) {
@@ -5114,7 +5114,7 @@ async function executeLoop(
         afterBlocks: repetition.kind === 'evaluate'
           ? async (iterationFrameKey) => {
               const ordinal = String(block.body.length);
-              await executeLeafWithFailureHandler(repetition.evaluator, iterationScope, iterationFrame, context,
+              await executeBlockWithFailureHandler(repetition.evaluator, iterationScope, iterationFrame, context,
                 iterationFrameKey, ordinal, async (bodyContext) => {
                   await executePublishedLeaf(repetition.evaluator, iterationScope, iterationFrame, bodyContext, iterationFrameKey, ordinal,
                     selectedEvaluatorHistory.length === 0 ? [] : [{ kind: 'evaluation_history', evaluations: selectedEvaluatorHistory }]);
