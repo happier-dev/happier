@@ -94,7 +94,14 @@ function openBinding(dbPath) {
                 return obj;
             });
         },
-        execute: (sql) => Number(db.prepare(sql).run().changes ?? 0),
+        execute: (sql) => {
+            // This PRAGMA frees one page per step, and run() takes a single step here; exec() finishes it.
+            if (/^PRAGMA incremental_vacuum\\b/i.test(sql)) {
+                db.exec(sql);
+                return 0;
+            }
+            return Number(db.prepare(sql).run().changes ?? 0);
+        },
         close: () => db.close(),
     };
 }

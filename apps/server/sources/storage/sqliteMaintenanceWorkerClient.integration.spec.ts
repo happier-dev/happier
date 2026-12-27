@@ -124,6 +124,9 @@ describe("storage/sqliteMaintenanceWorkerClient (integration)", () => {
             initFiles: false,
         });
 
+        // The shipped migrations create a database in this mode; VACUUM applies it to the test template.
+        await db.$executeRawUnsafe("PRAGMA auto_vacuum=INCREMENTAL;");
+        await db.$executeRawUnsafe("VACUUM;");
         await db.$queryRawUnsafe("PRAGMA wal_autocheckpoint=0;");
         await db.$executeRawUnsafe("CREATE TABLE IF NOT EXISTS _wal_worker_probe (id INTEGER PRIMARY KEY, payload TEXT);");
         const payload = "x".repeat(4096);
@@ -168,7 +171,11 @@ describe("storage/sqliteMaintenanceWorkerClient (integration)", () => {
             await db.$executeRawUnsafe("DELETE FROM _wal_worker_probe WHERE id <= 1000;");
             const passive = await maintainSqliteWal(maintenance);
             expect(passive.busy).toBe(0);
+            const freePages = async () => Number((await maintenance.$queryRawUnsafe("PRAGMA freelist_count;"))[0]?.freelist_count);
+            const freeBefore = await freePages();
+            expect(freeBefore).toBeGreaterThan(100);
             await reclaimSqliteFreePages(maintenance, 100);
+            expect(freeBefore - await freePages()).toBe(100);
         } finally {
             await maintenance.$disconnect();
         }
