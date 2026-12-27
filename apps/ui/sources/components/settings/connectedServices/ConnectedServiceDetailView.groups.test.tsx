@@ -482,10 +482,10 @@ describe('ConnectedServiceDetailView pools segment', () => {
 
         // Group references are cleaned up because the disconnected profile belongs to a pool.
         expect(modalSpies.confirm).toHaveBeenCalledWith(
-            'modals.disconnect',
+            'common.remove',
             'connectedServices.detail.disconnectGroupCleanupConfirmBody',
             expect.objectContaining({
-                confirmText: 'modals.disconnect',
+                confirmText: 'common.remove',
                 cancelText: 'common.cancel',
             }),
         );

@@ -1994,7 +1994,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             openGithubTokenTemplateTitle: '建立 GitHub 權杖',
             openGithubTokenTemplateSubtitle: '開啟 GitHub，並預先填入 Happier 需要的權限',
             disconnectGroupCleanupConfirmBody: ({ service, profileId, groups }: { service: string; profileId: string; groups: string }) =>
-                `斷開 ${service}（${profileId}）並從 ${groups} 中移除？`,
+                `移除 ${service}（${profileId}）並將其從 ${groups} 中取出？`,
             prompts: {
                 profileIdTitle: '設定檔 ID',
                 profileIdBody: '使用 work、personal、alt 這類短標籤。',
@@ -2034,8 +2034,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 runtimeCooldownOverrideConfirm: '仍然切換',
                 disconnectGroupCleanupRetryTitle: '從池中移除？',
                 disconnectGroupCleanupRetryBody: ({ service, profileId }: { service: string; profileId: string }) =>
-                    `${service}（${profileId}）仍被帳號池使用。要從池中移除並斷開連線嗎？`,
-                disconnectGroupCleanupRetryConfirm: '移除並斷開',
+                    `${service}（${profileId}）仍被帳號池使用。要從池中取出並移除嗎？`,
+                disconnectGroupCleanupRetryConfirm: '取出並移除',
             },
             profiles: {
                 empty: '尚無設定檔。',
