@@ -100,6 +100,8 @@ export function useSessionListScrollRetention(params: Readonly<{
     scrollToIndex?: ScrollToIndex;
     nodeIds?: readonly string[];
     measureNodeViewportOffset?: (nodeId: string) => Promise<number | null>;
+    /** A ScrollView restores imperatively once both the viewport and its content have laid out. */
+    restoreOnContentSizeChange?: boolean;
     /**
      * Whether this surface is the live one. Defaults to true.
      *
@@ -113,6 +115,7 @@ export function useSessionListScrollRetention(params: Readonly<{
     surfaceActive?: boolean;
 }>) {
     const surfaceActive = params.surfaceActive !== false;
+    const { restoreOnContentSizeChange } = params;
     // Native event handlers stay stable and read activity when delivered, including
     // callbacks already held when the list becomes inactive.
     const surfaceActiveRef = React.useRef(surfaceActive);
@@ -134,8 +137,9 @@ export function useSessionListScrollRetention(params: Readonly<{
     // here is lost on web: the list lays out behind its first-composition rows, and its first scroll call precedes
     // its own initial layout (measured live: 1,412 px restored to 0). The list takes the offset as its starting point.
     const initialScrollOffset = React.useMemo(
-        () => retentionEntry.restorePending && retentionEntry.lastVisibleOffsetY > 0 ? retentionEntry.lastVisibleOffsetY : undefined,
-        [retentionEntry],
+        () => !restoreOnContentSizeChange && retentionEntry.restorePending && retentionEntry.lastVisibleOffsetY > 0
+            ? retentionEntry.lastVisibleOffsetY : undefined,
+        [restoreOnContentSizeChange, retentionEntry],
     );
     React.useLayoutEffect(() => {
         if (initialScrollOffset !== undefined) retentionEntry.restorePending = false;
@@ -264,7 +268,8 @@ export function useSessionListScrollRetention(params: Readonly<{
 
     const handleScrollInteractionStart = React.useCallback(() => {
         pendingMembershipRestoreRef.current = null;
-    }, []);
+        if (restoreOnContentSizeChange) retentionEntry.restorePending = false;
+    }, [restoreOnContentSizeChange, retentionEntry]);
 
     React.useEffect(() => () => {
         if (visibleViewportHeightRef.current <= 0) return;
@@ -277,6 +282,7 @@ export function useSessionListScrollRetention(params: Readonly<{
         if (!surfaceActiveRef.current) return;
         const offsetY = readFiniteNumber(event.nativeEvent?.contentOffset?.y);
         if (offsetY == null) return;
+        if (restoreOnContentSizeChange && retentionEntry.restorePending && offsetY === 0) return;
 
         const measuredContentHeight = readFiniteNumber(event.nativeEvent?.contentSize?.height);
         if (measuredContentHeight != null && measuredContentHeight > 0) {
@@ -301,7 +307,30 @@ export function useSessionListScrollRetention(params: Readonly<{
         // in remote-dev: a restore landing mid-gesture yanks them back to the old position, which is
         // worse than the stale position it was trying to fix.
         retentionEntry.restorePending = false;
-    }, [retentionEntry]);
+    }, [restoreOnContentSizeChange, retentionEntry]);
+
+    const restoreVisibleOffset = React.useCallback(() => {
+        const viewportHeight = visibleViewportHeightRef.current;
+        const contentHeight = contentHeightRef.current;
+        if (viewportHeight <= 0 || !retentionEntry.restorePending) return;
+        if (restoreOnContentSizeChange && (!surfaceActiveRef.current || contentHeight === null)) return;
+        const restoredOffsetY = resolveRetainableScrollOffset({
+            contentHeight,
+            offsetY: retentionEntry.lastVisibleOffsetY,
+            viewportHeight,
+        });
+        if (restoreOnContentSizeChange && restoredOffsetY === null) return;
+        retentionEntry.restorePending = false;
+        if (restoredOffsetY !== null && restoredOffsetY > 0) {
+            scrollToOffsetRef.current({ offset: restoredOffsetY, animated: false });
+        }
+    }, [restoreOnContentSizeChange, retentionEntry]);
+
+    const handleContentSizeChange = React.useCallback((_width: number, height: number) => {
+        if (height <= 0) return;
+        contentHeightRef.current = height;
+        restoreVisibleOffset();
+    }, [restoreVisibleOffset]);
 
     const handleLayout = React.useCallback((event: SessionListScrollRetentionLayoutEvent) => {
         const height = event.nativeEvent?.layout?.height;
@@ -318,23 +347,19 @@ export function useSessionListScrollRetention(params: Readonly<{
             return;
         }
 
-        if (!wasVisible && retentionEntry.restorePending && retentionEntry.lastVisibleOffsetY > 0) {
-            retentionEntry.restorePending = false;
-            const restoredOffsetY = resolveRetainableScrollOffset({
-                contentHeight: contentHeightRef.current,
-                offsetY: retentionEntry.lastVisibleOffsetY,
-                viewportHeight: nextHeight,
-            });
-            if (restoredOffsetY == null || restoredOffsetY <= 0) return;
-            scrollToOffsetRef.current({ offset: restoredOffsetY, animated: false });
-        }
-    }, [retentionEntry]);
+        if (!wasVisible) restoreVisibleOffset();
+    }, [restoreVisibleOffset, retentionEntry]);
+
+    React.useLayoutEffect(() => {
+        if (restoreOnContentSizeChange && surfaceActive) restoreVisibleOffset();
+    }, [restoreOnContentSizeChange, restoreVisibleOffset, surfaceActive]);
 
     return React.useMemo(() => ({
+        handleContentSizeChange,
         handleLayout,
         handleScroll,
         handleScrollInteractionStart,
         handleViewableItemsChanged,
         initialScrollOffset,
-    }), [handleLayout, handleScroll, handleScrollInteractionStart, handleViewableItemsChanged, initialScrollOffset]);
+    }), [handleContentSizeChange, handleLayout, handleScroll, handleScrollInteractionStart, handleViewableItemsChanged, initialScrollOffset]);
 }

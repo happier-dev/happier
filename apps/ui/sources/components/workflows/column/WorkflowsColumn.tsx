@@ -107,7 +107,11 @@ export const WorkflowsColumn = React.memo(function WorkflowsColumn(props: Readon
     const [view, setView] = React.useState<WorkflowsColumnView>(() => props.initialView ?? readPathView(pathname));
     const selectView = useEventCallback((next: WorkflowsColumnView) => {
         setView(next);
-        if (props.definitionsContent !== undefined) return;
+        if (props.definitionsContent !== undefined) {
+            if (next === 'runs' && !isRunPath(pathname)) router.replace(WORKFLOWS_RUNS_ROUTE as never);
+            if (next === 'definitions' && isRunPath(pathname)) router.replace(WORKFLOWS_LIBRARY_ROUTE as never);
+            return;
+        }
         // Leaving Events also closes its main-pane detail and releases its live observation.
         if (next === 'definitions' && isWorkflowEventsPath(pathname)) router.push(WORKFLOWS_LIBRARY_ROUTE as never);
         if (next === 'events' && !isWorkflowEventsPath(pathname)) router.push(WORKFLOWS_EVENTS_ROUTE as never);

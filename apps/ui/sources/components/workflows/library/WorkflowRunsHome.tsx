@@ -1,6 +1,6 @@
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, type ScrollView } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import {
   HostCollection as Collection,
@@ -14,6 +14,7 @@ import {
   useIsFocused,
   useRouter,
 } from '@/components/appShell/workspace/destinationRoute';
+import { useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
 import type { CurrentUiContextHostCommand, CurrentUiContextMountedEnrichment, CurrentUiContextRevealTarget } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import type { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
@@ -46,6 +47,8 @@ import {
 import { WorkflowRunsNowForCollection } from './WorkflowRunsNowSections';
 import { WorkflowCollectionSelection } from './WorkflowCollectionSelection';
 import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
+import { useSessionListScrollRetention } from '@/components/sessions/shell/scroll/useSessionListScrollRetention';
+import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 
 /** How long a finished run took; a run still going has no "took" yet. */
 export function readWorkflowRunTook(
@@ -208,6 +211,15 @@ export function WorkflowRunsPage(props: Readonly<{
   head?: (columnsMenu: React.ReactNode, now: React.ReactNode) => React.ReactNode;
 }>): React.ReactElement {
   const { model } = props;
+  const tabId = useDestinationInstanceKey();
+  const scroller = React.useRef<ScrollView>(null);
+  const scope = model.runs.accountLifetime?.scope;
+  const scrollRetention = useSessionListScrollRetention({
+    retentionKey: scope ? serverAccountScopedResourceKey(scope, 'workflow-runs', tabId ?? '', model.binding.selectedSpaceId ?? '') : 'workflow-runs:unavailable',
+    surfaceActive: props.revealActive && scope !== undefined,
+    restoreOnContentSizeChange: true,
+    scrollToOffset: ({ offset, animated }) => scroller.current?.scrollTo({ y: offset, animated }),
+  });
   const failureSize = usePageSurfaceStateSize();
   // The page's "Now" (lab `queue:A:live`): who needs the person, then the fleet's slots, over the table's own rows.
   const nowSections = <WorkflowRunsNowForCollection model={model} />;
@@ -385,7 +397,8 @@ export function WorkflowRunsPage(props: Readonly<{
   );
   return (
     <View style={styles.frame}>
-    <ItemList pageColumn="wide">
+    <ItemList ref={scroller} pageColumn="wide" onScroll={scrollRetention.handleScroll} onLayout={scrollRetention.handleLayout}
+      onContentSizeChange={scrollRetention.handleContentSizeChange} onScrollBeginDrag={scrollRetention.handleScrollInteractionStart}>
       <CoreCollectionScope renderPageScroller={passThroughPageScroller}>
         <PageContentColumn>
           {props.head ? props.head(columnsMenu, nowSections) : nowSections}

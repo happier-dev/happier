@@ -10,7 +10,7 @@ import { requestOpenResource } from '@/utils/url/openResource';
 /** @vitest-environment jsdom */
 import * as React from 'react';
 import 'fake-indexeddb/auto';
-import { View } from 'react-native';
+import { ScrollView, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -30,8 +30,10 @@ import { openInWorkspace } from './useWorkspaceOpenActions';
 import { SidebarMachinesPopoverContent } from '@/components/navigation/shell/sidebarFooter/SidebarMachinesPopoverContent';
 import { WorkflowsColumn } from '@/components/workflows/column/WorkflowsColumn';
 import { WorkflowRunsHome } from '@/components/workflows/library/WorkflowRunsHome';
+import { WorkflowsDestinationIndex } from '@/components/workflows/library/WorkflowsDestinationIndex';
 import { SettingsSessionsBehaviorSection } from '@/components/settings/SettingsSessionsBehaviorSection';
 import { useRouter } from './destinationRoute';
+import { DestinationInstanceHost } from './DestinationInstanceHost';
 
 // Only transport and platform boundaries are replaced; the rail, list rows,
 // destination routers, workspace provider and tab-open owner execute unchanged.
@@ -92,6 +94,47 @@ afterEach(async () => {
 });
 
 describe('workspace open-in-place through real entries', () => {
+    it.each(['/workflows', '/workflows/runs'] as const)('returns to the Runs page and its previous viewport from %s', async initialPath => {
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: true, friends: false } });
+        const scrollTo = vi.fn();
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => {
+            const tab = navigation.state.tabs[navigation.state.groups[navigation.state.focusedGroupId].activeTabId];
+            const pathname = hrefForDestinationRef(catalog, tab.target) ?? '/';
+            const router = navigation.navigationForTab(tab.id);
+            return <>
+                {React.createElement('NavigationJourney', { navigation })}
+                <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname={pathname} focused visible navigation={router}>
+                    {tab.target.kind === 'workflows'
+                        ? <WorkflowsDestinationIndex view={pathname === '/workflows/runs' ? 'runs' : undefined} />
+                        : <View testID="other-destination" />}
+                </DestinationInstanceHost>
+            </>;
+        }}</WorkspaceProvider>, { wrapper: TestAuth, createNodeMock: element => element.props.onScroll ? { scrollTo } : null });
+        onTestFinished(() => screen.unmount());
+        const navigation = (): import('./WorkspaceNavigationContext').WorkspaceNavigationContextValue =>
+            screen.root.findByType('NavigationJourney').props.navigation;
+        const active = () => navigation().state.tabs[navigation().state.groups[navigation().state.focusedGroupId].activeTabId];
+        await vi.waitFor(() => expect(navigation().active).toBe(true));
+        await act(async () => { navigation().openHref(initialPath); });
+        if (initialPath === '/workflows') await screen.pressByTestIdAsync('workflows-column:view:runs');
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-runs:row:run-waiting')).not.toBeNull());
+        const scroller = () => screen.findAllByType(ScrollView).find(node => node.findAllByProps({ testID: 'workflow-runs:collection' }).length > 0)!;
+        await act(async () => {
+            scroller().props.onLayout({ nativeEvent: { layout: { height: 100 } } } as LayoutChangeEvent);
+            scroller().props.onScroll({ nativeEvent: { contentOffset: { y: 120 }, layoutMeasurement: { height: 100 }, contentSize: { height: 300 } } } as NativeSyntheticEvent<NativeScrollEvent>);
+        });
+        await screen.pressByTestIdAsync('workflow-runs:row:run-waiting');
+        expect(active().target.kind).toBe('workflowRun');
+        await act(async () => { navigation().navigationForTab(active().id).back(); });
+        expect(hrefForDestinationRef(catalog, active().target)).toBe('/workflows/runs');
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-runs:row:run-waiting')).not.toBeNull());
+        await act(async () => {
+            scroller().props.onLayout({ nativeEvent: { layout: { height: 100 } } } as LayoutChangeEvent);
+            scroller().props.onContentSizeChange(400, 300);
+        });
+        expect(scrollTo).toHaveBeenLastCalledWith({ y: 120, animated: false });
+    });
+
     it('agent resource open uses the focused Session binding and releases it before app fallback', async () => {
         const lifetime = captureActiveServerAccountScopeLifetime()!;
         const opened: string[] = [];
