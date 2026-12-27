@@ -43,6 +43,7 @@ import {
   formatTeamSharedUsageAmount,
   isSharingMember,
   orderTeamSharedUsageMembers,
+  readTeamSharedUsageAgentWeekChanges,
   readTeamSharedUsageCache,
   readTeamSharedUsageFigure,
   sharesProjectNames,
@@ -166,6 +167,8 @@ export function TeamSharedUsageAgentMix(props: TeamUsagePeople & Readonly<{
   }, [members, metric]);
   const population = React.useMemo(() => agents.map((agent) => ({ agentId: agent.agentId, weight: agent.value })), [agents]);
   const color = useUsageAgentSeriesColor(theme, population);
+  const changes = React.useMemo(() => readTeamSharedUsageAgentWeekChanges(members, metric), [members, metric]);
+  const weekLabel = `${t('usage.last7Days')} ${t('usage.board.page.vsPrevious')}`;
   return (
     <View style={styles.mix} testID="team-shared-usage-agents">
       {rows.map(({ accountId, usage, figure, parts, unknown }) => {
@@ -192,8 +195,17 @@ export function TeamSharedUsageAgentMix(props: TeamUsagePeople & Readonly<{
       {agents.length > 0 ? (
         <CompositionStrip theme={pluginTheme} variant="legend" label={t('teams.usage.shared.agentsTitle')} appearance={{ legend: 'compact' }}
           total={agents.reduce((sum, agent) => sum + agent.value, 0)}
-          segments={agents.map((agent) => ({ id: agent.agentId, label: agent.label, value: agent.value, color: color(agent.agentId) }))} />
+          segments={agents.map((agent) => ({ id: agent.agentId, label: agent.label, value: agent.value, color: color(agent.agentId) }))}
+          renderSegment={(segment, visual) => {
+            const change = changes.get(segment.id);
+            if (!change) return visual;
+            return <View style={styles.agentLegendEntry}>{visual}
+              <Text variant="meta" style={styles.quiet} testID={`team-shared-usage-agents.week:${segment.id}`}
+                accessibilityLabel={`${segment.label}, ${change}, ${weekLabel}`}>{change}</Text>
+            </View>;
+          }} />
       ) : null}
+      {agents.some(({ agentId }) => changes.has(agentId)) ? <Text variant="meta" style={styles.quiet}>{weekLabel}</Text> : null}
     </View>
   );
 }
@@ -334,4 +346,5 @@ const styles = StyleSheet.create((theme) => ({
   mixRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10 },
   mixName: { width: 120, flexShrink: 1, color: theme.colors.text.primary },
   mixBar: { flex: 1, minWidth: 0, gap: theme.space.s4 },
+  agentLegendEntry: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s4 },
 }));

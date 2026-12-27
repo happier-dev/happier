@@ -424,6 +424,47 @@ describe('Team usage on a Home without plans', () => {
     await screen.unmount();
   });
 
+  it('compares finished Agent weeks in the legend for the chosen metric and omits unsupported changes', async () => {
+    const serverId = await home(ADMIN);
+    const week = (amount: number, tokens: number, hasNewAgent = false) => {
+      const { usage } = member({ accountId: 'account-nora', days: [amount],
+        agents: hasNewAgent ? { codex: 1, claude: 1 } : { codex: 1 } });
+      return { coverage: usage!.coverage, agents: usage!.agents.map((agent) => ({ ...agent, tokens: { ...agent.tokens, total: tokens } })) };
+    };
+    const current = { ...week(3, 10, true), futureWeekField: true };
+    const previous = week(2, 20);
+    const projects = member({ accountId: 'account-nora', level: 'projects', days: [4], agents: { codex: 0.5, claude: 0.5 } });
+    const totals = member({ accountId: 'account-jun', days: [2], agents: { gemini: 1 } });
+    const geminiWeek = (amount: number) => {
+      const { usage } = member({ accountId: 'account-jun', days: [amount], agents: { gemini: 1 } });
+      return { coverage: usage!.coverage, agents: usage!.agents };
+    };
+    const totalsWithWeeks = { ...totals, usage: { ...totals.usage!, agentWeeks: { current: geminiWeek(2), previous: geminiWeek(1) } } };
+    let response = { ...projects, usage: { ...projects.usage!, agentWeeks: { current, previous, futureWeeksField: true } } };
+    harness.answer(serverId, SHARED_PATH, { select: () => ({ body: { members: [response, totalsWithWeeks] } }) });
+    const screen = await usagePage(serverId);
+    const comparison = (agentId: string) => `team-shared-usage-agents.week:${agentId}`;
+    await vi.waitFor(() => {
+      expect(ids(screen)).toContain('team-shared-usage-agents');
+      expect(ids(screen)).toContain(comparison('codex'));
+      expect(names(screen, comparison('codex'))).toContain('▲ 50%');
+    });
+    expect(ids(screen)).not.toContain(comparison('claude'));
+    expect(names(screen, comparison('gemini'))).toContain('▲ 2×');
+
+    await screen.pressByTestIdAsync('team-shared-usage-filters.metric:tokens');
+    expect(names(screen, comparison('codex'))).toContain('▼ 50%');
+
+    response = { ...response, usage: { ...response.usage, agentWeeks: { ...response.usage.agentWeeks,
+      previous: { ...previous, coverage: { ...previous.coverage, range: { ...previous.coverage.range, complete: false } } } } } };
+    await wakeTeam(serverId);
+    await vi.waitFor(() => {
+      expect(ids(screen)).toContain('team-shared-usage-agents');
+      expect(ids(screen)).not.toContain(comparison('codex'));
+    });
+    await screen.unmount();
+  });
+
   it('keeps the plan’s use below the overview on a Home with plans', async () => {
     const serverId = await home(ADMIN, true);
     harness.answer(serverId, SHARED_PATH, { body: { members: [member({ accountId: 'account-nora', days: [1] })] } });

@@ -1,5 +1,5 @@
 import { sameScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
-import { addTeamSharedUsageCostsV1, applyTeamSharedUsageCoverageV1, hasTeamSharedUsageEvidenceV1, readTeamSharedUsageFigureV1, type TeamSharedUsageAmountsV1, type TeamSharedUsageFigureV1 } from '@happier-dev/protocol/teams/teamSharedUsageCostV1';
+import { addTeamSharedUsageCostsV1, applyTeamSharedUsageCoverageV1, hasTeamSharedUsageEvidenceV1, prepareTeamSharedUsageCoverageV1, readTeamSharedUsageFigureV1, type TeamSharedUsageAmountsV1, type TeamSharedUsageFigureV1 } from '@happier-dev/protocol/teams/teamSharedUsageCostV1';
 import { TEAM_USAGE_NAME_LISTS_V1, type TeamUsageSessionTitlesV1 } from '@happier-dev/protocol/teams/teamUsageNamesV1';
 import type { TeamSharedUsageMemberV1, TeamSharedUsageV1, TeamUsageSharingLevelV1, TeamUsageSharingV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
 import { addUsageMeasurements } from '@happier-dev/protocol/usage/usageAggregation';
@@ -7,6 +7,7 @@ import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalen
 import { projectUsageCostBucket } from '@happier-dev/protocol/usage/usageCostFacts';
 import type { HappierSeries } from '@happier-dev/plugin-ui/presentation';
 
+import { usageComparison } from '@/components/settings/usage/usageComparisonPresentation';
 import { fillUsageTrendCalendar, type UsageCalendarTrendPoint } from '@/components/settings/usage/usageSeriesPresentation';
 import { rankUsageTimelineSeries, readUsageCacheHitRatePct, USAGE_MODEL_MIX_OTHER_KEY } from '@/sync/api/account/usageAnalytics';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
@@ -75,6 +76,39 @@ export function teamUsageSharingLevelLabel(level: TeamUsageSharingLevelV1): stri
 type SharingMember = TeamSharedUsageMemberV1 & Readonly<{ usage: TeamSharedUsageV1 }>;
 export const isSharingMember = (member: TeamSharedUsageMemberV1): member is SharingMember => member.usage !== null;
 export const sharesProjectNames = (member: TeamSharedUsageMemberV1) => TEAM_USAGE_NAME_LISTS_V1[member.sharing.level].includes('projects');
+
+/** Compares like Agent amounts over the two finished weeks of members who share usage. */
+export function readTeamSharedUsageAgentWeekChanges(members: readonly TeamSharedUsageMemberV1[], metric: TeamSharedUsageMetric): ReadonlyMap<string, string> {
+  const sharing = members.filter(isSharingMember);
+  const unknownCoverage: TeamSharedUsageV1['coverage'] = { status: 'unknown', reasons: [], range: { complete: false } };
+  const readWeek = (period: 'current' | 'previous') => {
+    const amounts = new Map<string, TeamSharedUsageAmounts[]>();
+    const evidence = sharing.map(({ usage }) => {
+      const week = usage.agentWeeks?.[period];
+      let eventCount = 0;
+      for (const agent of week?.agents ?? []) {
+        const entries = amounts.get(agent.key);
+        if (entries) entries.push(agent);
+        else amounts.set(agent.key, [agent]);
+        eventCount += agent.eventCount;
+      }
+      return { totals: { eventCount }, coverage: week?.coverage ?? unknownCoverage };
+    });
+    const qualify = prepareTeamSharedUsageCoverageV1(evidence, metric);
+    return { amounts, figure: (agentId: string) => qualify(addTeamSharedUsageAmounts(amounts.get(agentId) ?? [], metric)) };
+  };
+  const current = readWeek('current');
+  const previous = readWeek('previous');
+  const changes = new Map<string, string>();
+  for (const agentId of previous.amounts.keys()) {
+    const before = previous.figure(agentId);
+    const after = current.figure(agentId);
+    if (metric === 'cost' && after.value !== 0 && (after.currency !== before.currency || after.costKind !== before.costKind)) continue;
+    const comparison = usageComparison(after.value, before.value, { current: after.bound, previous: before.bound });
+    if (comparison) changes.set(agentId, comparison.value);
+  }
+  return changes;
+}
 
 /** Who shares comes first, the largest amount leading; then the people who don't, in the Home's order. */
 export function orderTeamSharedUsageMembers(members: readonly TeamSharedUsageMemberV1[], metric: TeamSharedUsageMetric): readonly TeamSharedUsageMemberV1[] {

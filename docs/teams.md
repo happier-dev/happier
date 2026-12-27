@@ -786,6 +786,13 @@ amount is unknown and the Team's total says "at least". Records without proof of
 need the choice to include outside use. This is separate from `teams.usage.get`,
 which reports the Team's billed quota.
 
+For a whole-Team read through yesterday UTC, the same analytics batch also folds
+Agent totals for each of the latest two finished seven-day periods for every member
+who shares usage. Each sharing member adds up to two result rows per Agent, with no
+second API request or event sweep.
+A reader that omits or skips the optional `agentWeeks` field still reads the
+selected period as before.
+
 The names are two private labels on the same membership (`usageProjectNames`,
 `usageSessionTitles`), owned by `usageNames.ts`. The Home can't read an encrypted
 Account's names, so only that member's App writes them, sealed for the member and the

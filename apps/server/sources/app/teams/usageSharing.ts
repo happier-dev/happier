@@ -4,7 +4,7 @@ import { TEAM_USAGE_SHARING_LEVELS_V1, TeamUsageSharingLevelV1Schema, type TeamS
 import { TEAM_USAGE_NAME_LISTS_V1, type TeamUsageNameListV1 } from '@happier-dev/protocol/teams/teamUsageNamesV1';
 import { resolveUsageQueryPeriod } from '@happier-dev/protocol/inputs/usageQuery';
 import { createEmptyUsageCost, createEmptyUsageTokens } from '@happier-dev/protocol/usage/usageAggregation';
-import { UsageAnalyticsQueryRequestSchema, type UsageObservationCost } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageAnalyticsQueryRequestSchema, type UsageAnalyticsQueryResponse, type UsageObservationCost } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { serializeUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
 
 import { queryUsageAnalyticsBatch } from '@/app/usage/query/queryUsageAnalyticsBatch';
@@ -32,6 +32,7 @@ export type TeamUsageActor = Readonly<{ teamId: string; actorAccountId: string; 
 type Denied = Readonly<{ ok: false; error: TeamErrorCodeV1 }>;
 
 const DAY_MS = 86_400_000;
+const WEEK_MS = 7 * DAY_MS;
 /** When the current UTC day began: everything before it is over and visible. */
 export const startOfUtcDay = (at: number) => Math.floor(at / DAY_MS) * DAY_MS;
 export const SHARING_SELECT = { usageSharingLevel: true, usageSharingIncludesOutside: true } as const;
@@ -124,7 +125,7 @@ export async function readSharedTeamUsage(
             select: { accountId: true, ...SHARING_SELECT }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) };
     });
     if (!access.ok) return access;
-    const members = await foldTeamSharedUsage(access.memberships, input);
+    const members = await foldTeamSharedUsage(access.memberships, input, input.accountId === undefined);
     const memberIds = new Set(members.map(({ accountId }) => accountId));
     const budgets = access.budgets.filter(({ subject }) => subject.kind !== 'member' || memberIds.has(subject.accountId));
     return { ok: true, usage: { members, budgets } };
@@ -134,15 +135,22 @@ type SharedUsageDays = Pick<TeamSharedUsageInputV1, 'firstDay' | 'lastDay' | 'ac
 
 /** What each of these members shares now. Who may learn it is the caller's decision. */
 export async function foldTeamSharedUsage(memberships: readonly Readonly<{ accountId: string; usageSharingLevel: string; usageSharingIncludesOutside: boolean }>[],
-    input: SharedUsageDays): Promise<TeamSharedUsageResponseV1['members']> {
+    input: SharedUsageDays, includeAgentWeeks = false): Promise<TeamSharedUsageResponseV1['members']> {
     // Whole UTC days that are over: a finer or shifted period, or today's running total, would show single turns.
     const today = startOfUtcDay(Date.now());
+    const lastDayEnd = Date.parse(input.lastDay) + DAY_MS;
+    const weeks = includeAgentWeeks && lastDayEnd === today ? {
+        current: { startMs: today - WEEK_MS, endMs: today },
+        previous: { startMs: today - 2 * WEEK_MS, endMs: today - WEEK_MS },
+    } : undefined;
+    const toFinishedDay = (at: number) => Math.min(Math.max(0, at), today);
+    const range = { startMs: toFinishedDay(Date.parse(input.firstDay)), endMs: toFinishedDay(lastDayEnd) };
     const members: TeamSharedUsageResponseV1['members'] = [];
     // One after the other: a large Team must not take the Home's database connections from everybody else.
     for (const membership of memberships) {
         const sharing = projectSharing(membership);
         members.push({ accountId: membership.accountId, sharing,
-            usage: sharing.level === 'none' ? null : await foldSharedUsage(membership.accountId, sharing, input, today).catch(error => {
+            usage: sharing.level === 'none' ? null : await foldSharedUsage(membership.accountId, sharing, input, range, weeks).catch(error => {
                 if (input.isReaderClosed()) throw error;
                 warn({ module: 'teams', error }, 'A Team member\'s shared usage could not be read');
                 return UNREAD_USAGE;
@@ -153,45 +161,58 @@ export async function foldTeamSharedUsage(memberships: readonly Readonly<{ accou
 
 /** The fold of the member's own usage page, cut to what their choice shows. */
 async function foldSharedUsage(accountId: string, sharing: TeamUsageSharingV1,
-    input: SharedUsageDays, today: number): Promise<TeamSharedUsageV1> {
-    const toFinishedDay = (at: number) => Math.min(Math.max(0, at), today);
+    input: SharedUsageDays, dateRange: Readonly<{ startMs: number; endMs: number }>,
+    weeks: Readonly<Record<'current' | 'previous', typeof dateRange>> | undefined): Promise<TeamSharedUsageV1> {
     const covered = TEAM_USAGE_NAME_LISTS_V1[sharing.level];
     const withProjects = covered.includes('projects');
     // One member's Sessions are too many for a whole Team's answer.
     const withSessions = covered.includes('sessions') && input.accountId !== undefined;
-    const { totals, series, breakdowns, coverage } = await readMemberUsage(accountId, sharing, {
-        dateRange: { startMs: toFinishedDay(Date.parse(input.firstDay)), endMs: toFinishedDay(Date.parse(input.lastDay) + DAY_MS) },
+    const totalQuery = {
+        dateRange,
         granularity: 'day',
         breakdowns: ['agent', ...(withProjects ? ['project'] : []), ...(withSessions ? ['session'] : [])], topLimit: Number.MAX_SAFE_INTEGER,
-    }, input.isReaderClosed);
-    if (!coverage) throw new Error('A sharing Team member\'s usage has no coverage');
+    };
+    const weekQuery = (dateRange: typeof totalQuery.dateRange) => ({
+        dateRange, granularity: 'day', breakdowns: ['agent'], topLimit: Number.MAX_SAFE_INTEGER, includeSeries: false,
+    });
+    const [main, current, previous] = await readMemberUsage(accountId, sharing,
+        weeks ? [totalQuery, weekQuery(weeks.current), weekQuery(weeks.previous)] : [totalQuery], input.isReaderClosed);
+    if (!main?.coverage) throw new Error('A sharing Team member\'s usage has no coverage');
+    const { totals, series, breakdowns, coverage } = main;
+    const sharedCoverage = ({ status, reasons, range }: NonNullable<UsageAnalyticsQueryResponse['coverage']>) => ({ status, reasons, range });
+    const agentWeek = (week: typeof current) => week?.coverage ? {
+        agents: (week.breakdowns?.agent ?? []).map(cutToTotals), coverage: sharedCoverage(week.coverage),
+    } : null;
+    const currentWeek = agentWeek(current);
+    const previousWeek = agentWeek(previous);
     return {
         totals: cutToTotals(totals), days: (series ?? []).map(cutToTotals), agents: (breakdowns?.agent ?? []).map(cutToTotals),
         ...(withProjects ? { projects: (breakdowns?.project ?? []).map(cutToTotals) } : {}),
         ...(withSessions ? { sessions: (breakdowns?.session ?? []).map(cutToTotals) } : {}),
-        coverage: { status: coverage.status, reasons: coverage.reasons, range: coverage.range },
+        coverage: sharedCoverage(coverage),
+        ...(currentWeek && previousWeek ? { agentWeeks: { current: currentWeek, previous: previousWeek } } : {}),
     };
 }
 
 /** One reading of a member's own usage, always within what they chose about use outside Happier. */
-async function readMemberUsage(accountId: string, sharing: TeamUsageSharingV1, query: object, isReaderClosed: () => boolean) {
-    const request = UsageAnalyticsQueryRequestSchema.parse({ ...query, timeZoneOffsetMinutes: 0,
+async function readMemberUsage(accountId: string, sharing: TeamUsageSharingV1, queries: readonly object[], isReaderClosed: () => boolean) {
+    const requests = queries.map(query => UsageAnalyticsQueryRequestSchema.parse({ ...query, timeZoneOffsetMinutes: 0,
         // `unknown` is not proof of Happier, so it needs the same consent as use outside it.
-        ...(sharing.includeOutside ? {} : { filters: { execution: 'happier' } }) });
-    const batch = await queryUsageAnalyticsBatch(accountId, { queries: [request], includeContributions: false }, [request], isReaderClosed);
-    const result = batch.results[0];
-    if (!result || 'error' in result) throw new Error('A sharing Team member\'s usage could not be read');
-    return result.value;
+        ...(sharing.includeOutside ? {} : { filters: { execution: 'happier' } }) }));
+    const batch = await queryUsageAnalyticsBatch(accountId, { queries: requests, includeContributions: false }, requests, isReaderClosed);
+    const values = batch.results.map(result => 'value' in result ? result.value : undefined);
+    if (!values[0]) throw new Error('A sharing Team member\'s usage could not be read');
+    return [values[0], ...values.slice(1)] as const;
 }
 
 /** Keys for the member's selected name lists, over the longest period a Team page can show. */
 export async function readSharedUsageKeys(accountId: string, sharing: TeamUsageSharingV1,
     lists: readonly TeamUsageNameListV1[], isReaderClosed: () => boolean): Promise<Readonly<{ projects: string[]; sessions: string[] }>> {
-    const value = await readMemberUsage(accountId, sharing, {
+    const [value] = await readMemberUsage(accountId, sharing, [{
         dateRange: resolveUsageQueryPeriod({ period: { relative: 'year' }, timeZoneOffsetMinutes: 0 }, startOfUtcDay(Date.now()) - 1),
         breakdowns: lists.map(list => list === 'projects' ? 'project' : 'session'),
         topLimit: Number.MAX_SAFE_INTEGER, includeSeries: false,
-    }, isReaderClosed);
+    }], isReaderClosed);
     const keysOf = (rows: readonly { key: string }[] | undefined) => (rows ?? []).map(row => row.key).filter(key => key !== 'unknown');
     return { projects: keysOf(value.breakdowns?.project), sessions: keysOf(value.breakdowns?.session) };
 }

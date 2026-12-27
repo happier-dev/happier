@@ -57,6 +57,12 @@ const TeamSharedUsageEntryV1Schema = lazyZodSchema(() => z.strictObject({
   ...z.omit(UsageAnalyticsBreakdownEntrySchema, { context: true, latestContextUsedTokens: true, latestContextWindowTokens: true }).shape,
   cost: TeamSharedUsageCostV1Schema,
 }));
+/** Enough for `readUsageCoverageTotalBound`; the sources behind it name computers and stay with the member. */
+const TeamSharedUsageCoverageV1Schema = lazyZodSchema(() => z.pick(UsageAnalyticsCoverageSchema, { status: true, reasons: true, range: true }));
+const TeamSharedUsageAgentWeekV1Schema = lazyZodSchema(() => z.object({
+  agents: z.array(TeamSharedUsageEntryV1Schema),
+  coverage: TeamSharedUsageCoverageV1Schema,
+}));
 
 export const TeamSharedUsageV1Schema = lazyZodSchema(() => z.object({
   totals: TeamSharedUsageTotalsV1Schema,
@@ -66,8 +72,9 @@ export const TeamSharedUsageV1Schema = lazyZodSchema(() => z.object({
   projects: z.optional(z.array(TeamSharedUsageEntryV1Schema)),
   /** By Session id, at level `sessions` and only when one member was asked for. */
   sessions: z.optional(z.array(TeamSharedUsageEntryV1Schema)),
-  /** Enough for `readUsageCoverageTotalBound`; the sources behind it name computers and stay with the member. */
-  coverage: z.pick(UsageAnalyticsCoverageSchema, { status: true, reasons: true, range: true }),
+  coverage: TeamSharedUsageCoverageV1Schema,
+  /** The latest two finished UTC weeks, on a whole-Team read for every member who shares. */
+  agentWeeks: z.optional(z.object({ current: TeamSharedUsageAgentWeekV1Schema, previous: TeamSharedUsageAgentWeekV1Schema })),
 }));
 export type TeamSharedUsageV1 = z.infer<typeof TeamSharedUsageV1Schema>;
 

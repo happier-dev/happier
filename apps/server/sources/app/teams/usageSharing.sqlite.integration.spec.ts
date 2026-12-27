@@ -145,6 +145,65 @@ describe('Team usage sharing', () => {
         expect(own.series).toMatchObject(usage!.days);
     });
 
+    it('projects both finished Agent weeks for members who share their usage', async () => {
+        const [owner, projects, totals] = [await account(), await account(), await account()];
+        const { id: teamId } = await team({ [owner.id]: 'owner', [projects.id]: 'member', [totals.id]: 'member' });
+        const today = START + 15 * DAY;
+        const day = (offset: number) => new Date(today + offset * DAY).toISOString().slice(0, 10);
+        for (const { id: accountId } of [projects, totals]) {
+            const { id: sessionId } = await db.session.create({ data: { accountId, tag: 'Agent week', encryptionMode: 'plain', metadata: '{}' } });
+            await db.usageEvent.createMany({ data: [
+                [-15, 'codex', 500], [-14, 'codex', 10], [-8, 'claude', 20],
+                [-7, 'codex', 30], [-1, 'claude', 40], [0, 'codex', 900],
+            ].map(([offset, agentId, totalTokens], index) => ({
+                ...inHappier, accountId, sessionId, observedAt: new Date(today + Number(offset) * DAY), source: 'runtime',
+                agentId: String(agentId), scope: 'turn_delta', turnId: `agent-week-${index}`, totalTokens: Number(totalTokens),
+            })) });
+            expect((await share(accountId, teamId)).statusCode).toBe(200);
+        }
+        vi.useFakeTimers({ toFake: ['Date'], now: today });
+        try {
+            const measure = async (length: number, accountId?: string) => {
+                let eventReads = 0;
+                let eventRows = 0;
+                const stop = observePrismaRequests(db, { after(request, result) {
+                    if (request.model !== 'UsageEvent' || request.action !== 'findMany') return;
+                    eventReads += 1;
+                    if (Array.isArray(result)) eventRows += result.length;
+                } });
+                const response = await post('/v1/teams/usage/shared', owner.id,
+                    { v: 1, teamId, firstDay: day(-length), lastDay: day(-1), ...(accountId ? { accountId } : {}) }).finally(stop);
+                expect(response.statusCode, response.body).toBe(200);
+                const body = TeamSharedUsageResponseV1Schema.parse(response.json());
+                return { members: new Map(body.members.map(({ accountId, usage }) => [accountId, usage])), eventReads, eventRows };
+            };
+            expect((await share(projects.id, teamId, 'projects')).statusCode).toBe(200);
+            const baselineLong = [await measure(30, projects.id), await measure(30, totals.id)];
+            const baselineWeek = [await measure(7, projects.id), await measure(7, totals.id)];
+            const long = await measure(30);
+            const week = await measure(7);
+            const agent = (key: string, total: number) => expect.objectContaining({ key, tokens: expect.objectContaining({ total }) });
+            const agentWeeks = { current: { agents: expect.arrayContaining([agent('codex', 30), agent('claude', 40)]) },
+                previous: { agents: expect.arrayContaining([agent('codex', 10), agent('claude', 20)]) } };
+            for (const { id } of [projects, totals]) {
+                expect(week.members.get(id)).toMatchObject({ totals: { tokens: { total: 70 } }, agentWeeks });
+                expect(long.members.get(id)).toMatchObject({ totals: { tokens: { total: 600 } }, agentWeeks });
+                const weeks = week.members.get(id)?.agentWeeks;
+                expect([weeks?.current.agents.length, weeks?.previous.agents.length]).toEqual([2, 2]);
+            }
+            // These weeks share a Session. Each shorter projection already reads its earlier accounting evidence.
+            expect(long.eventReads).toBe(baselineLong.reduce((sum, read) => sum + read.eventReads, 0));
+            expect(long.eventRows).toBe(baselineLong.reduce((sum, read) => sum + read.eventRows, 0));
+            expect(week.eventReads).toBe(baselineWeek.reduce((sum, read) => sum + read.eventReads, 0));
+            expect(week.eventRows).toBe(baselineWeek.reduce((sum, read) => sum + read.eventRows, 0));
+            expect((await measure(30, projects.id)).members.get(projects.id)).not.toHaveProperty('agentWeeks');
+            expect((await share(projects.id, teamId, 'none')).statusCode).toBe(200);
+            expect((await measure(30)).members.get(projects.id)).toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('tells owners and admins every budget of the people still in the Team, and a member only their own', async () => {
         const [owner, member, left] = [await account(), await account(), await account()];
         const { id: teamId } = await team({ [owner.id]: 'owner', [member.id]: 'member', [left.id]: 'member' });

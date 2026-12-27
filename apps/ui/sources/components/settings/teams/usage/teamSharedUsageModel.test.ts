@@ -4,7 +4,7 @@ import { TEAM_SHARED_USAGE_FIXTURE_RANGE as range, teamSharedUsageMemberFixture 
 
 import type { TeamSharedUsageNames } from '@/sync/ops/teams/teamUsageNames';
 
-import { addTeamSharedUsageAmounts, isSharingMember, orderTeamSharedUsageMembers, readTeamSharedUsageCache, readTeamSharedUsageFigure, teamSharedUsageProjectRows, teamSharedUsageSeries, teamSharedUsageSessionRows, teamSharedUsageUnpricedBuckets } from './teamSharedUsageModel';
+import { addTeamSharedUsageAmounts, isSharingMember, orderTeamSharedUsageMembers, readTeamSharedUsageAgentWeekChanges, readTeamSharedUsageCache, readTeamSharedUsageFigure, teamSharedUsageProjectRows, teamSharedUsageSeries, teamSharedUsageSessionRows, teamSharedUsageUnpricedBuckets } from './teamSharedUsageModel';
 
 const usages = (members: readonly ReturnType<typeof member>[]) => members.filter(isSharingMember).map((row) => row.usage);
 const series = (members: readonly ReturnType<typeof member>[]) => teamSharedUsageSeries({ members, range, metric: 'cost',
@@ -77,6 +77,24 @@ describe('what a Team shares, added up', () => {
     expect(drawn.length).toBeLessThan(many.length);
     expect(other.foldedMembers!.length + drawn.length - 1).toBe(many.length);
     expect(drawn.reduce((sum, row) => sum + (row.points[0]!.y ?? 0), 0)).toBe(78);
+  });
+});
+
+describe('changes in the Team’s Agent amounts', () => {
+  const week = (amount: number, complete: boolean) => {
+    const coverage = { status: complete ? 'complete' : 'partial', range: { complete } } as const;
+    const { usage } = member({ accountId: 'ada', days: [amount], coverage });
+    return { coverage: usage!.coverage, agents: usage!.agents };
+  };
+  const changes = (current: ReturnType<typeof week>, previous: ReturnType<typeof week>) => {
+    const row = member({ accountId: 'ada', level: 'totals', days: [1] });
+    return readTeamSharedUsageAgentWeekChanges([{ ...row, usage: { ...row.usage!, agentWeeks: { current, previous } } }], 'cost');
+  };
+
+  it('counts Totals shares and only shows the change a lower bound can prove', () => {
+    expect(changes(week(3, false), week(2, true)).get('codex')).toBe('▲ 50%');
+    expect(changes(week(1, false), week(2, true)).has('codex')).toBe(false);
+    expect(changes(week(3, true), week(2, false)).has('codex')).toBe(false);
   });
 });
 

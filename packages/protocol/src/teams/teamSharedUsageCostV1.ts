@@ -15,6 +15,7 @@ export type TeamSharedUsageFigureV1 = Readonly<{
 }>;
 /** The amounts of one or more totals or breakdown rows together. */
 export type TeamSharedUsageAmountsV1 = Pick<TeamSharedUsageV1['totals'], 'eventCount' | 'tokens' | 'cost'>;
+type TeamSharedUsageEvidence = Pick<TeamSharedUsageV1, 'coverage'> & Readonly<{ totals: Pick<TeamSharedUsageAmountsV1, 'eventCount'> }>;
 
 /** Adds up recorded costs. The cost kinds, currencies and "at least" follow each member's own usage page. */
 export function addTeamSharedUsageCostsV1(amounts: readonly TeamSharedUsageAmountsV1[]): TeamSharedUsageFigureV1 {
@@ -27,18 +28,24 @@ export function addTeamSharedUsageCostsV1(amounts: readonly TeamSharedUsageAmoun
 }
 
 /** Nothing recorded and nothing witnessed: the period is unknown. */
-export const hasTeamSharedUsageEvidenceV1 = (usage: TeamSharedUsageV1): boolean =>
+export const hasTeamSharedUsageEvidenceV1 = (usage: TeamSharedUsageEvidence): boolean =>
   usage.totals.eventCount !== 0 || usage.coverage.status !== 'unknown';
 
 /** Qualifies a sum of the members' recorded amounts, including sums over only part of their usage. */
 export function applyTeamSharedUsageCoverageV1(
-  usages: readonly TeamSharedUsageV1[], metric: 'tokens' | 'cost', sum: TeamSharedUsageFigureV1,
+  usages: readonly TeamSharedUsageEvidence[], metric: 'tokens' | 'cost', sum: TeamSharedUsageFigureV1,
 ): TeamSharedUsageFigureV1 {
+  return prepareTeamSharedUsageCoverageV1(usages, metric)(sum);
+}
+
+/** Reads the common coverage once when several figures come from the same members and period. */
+export function prepareTeamSharedUsageCoverageV1(usages: readonly TeamSharedUsageEvidence[], metric: 'tokens' | 'cost') {
   const witnessed = usages.filter(hasTeamSharedUsageEvidenceV1);
   const bounds = witnessed.map(({ coverage }) => readUsageCoverageTotalBound(coverage, metric));
-  const missing = witnessed.length < usages.length || bounds.includes('at_least') || sum.bound === 'at_least';
-  return { ...sum, value: witnessed.length === 0 ? null : sum.value,
-    bound: bounds.includes('partial') ? 'partial' : missing ? 'at_least' : 'exact' };
+  const missing = witnessed.length < usages.length || bounds.includes('at_least');
+  const partial = bounds.includes('partial');
+  return (sum: TeamSharedUsageFigureV1): TeamSharedUsageFigureV1 => ({ ...sum, value: witnessed.length === 0 ? null : sum.value,
+    bound: partial ? 'partial' : missing || sum.bound === 'at_least' ? 'at_least' : 'exact' });
 }
 
 /** Adds up what these members share with `add`, and says what their records leave open. */
