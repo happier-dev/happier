@@ -410,8 +410,6 @@ import Constants from 'expo-constants';
 import { resolveLocalDeviceLabel } from '@/utils/platform/resolveLocalDeviceLabel';
 import { presentCreatedNewSession } from '@/components/sessions/new/navigation/presentCreatedNewSession';
 import { captureExceptionIfEnabled } from '@/utils/system/sentry';
-import { hasCollectiveSessionInitialAccessV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
-import { prepareSessionDataKeyEnvelopesDetached } from '@/sync/api/session/sessionDataKeyEnvelopesApi';
 import {
     presentMaterializedTemporaryComputerSessionAndContinueSettlement,
     settlePersistedMaterializedTemporaryComputerSession,
@@ -4766,17 +4764,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                     }
                 },
             });
-            const result = await temporaryComputerActivationTransport.materialize(request);
-            if (result.status === 'materialized'
-                && request.session.requestedEncryptionMode === 'e2ee' && hasCollectiveSessionInitialAccessV1(request.session)) {
-                // Team and group recipients are resolved from the committed Session audience.
-                void prepareSessionDataKeyEnvelopesDetached({
-                    scope: temporaryComputerTargetScope, sessionId: result.result.sessionId, availability: 'available',
-                }).catch((error: unknown) => captureExceptionIfEnabled(error, {
-                    tags: { area: 'new_session', action: 'prepare_initial_session_access' },
-                }));
-            }
-            return result;
+            return await temporaryComputerActivationTransport.materialize(request);
         },
         [temporaryComputerActivationTransport, temporaryComputerCreator, temporaryComputerTargetScope],
     );

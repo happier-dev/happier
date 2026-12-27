@@ -1,4 +1,5 @@
 import type { RunnerActivationProjectionV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
+import { hasCollectiveSessionInitialAccessV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 
 import {
     buildSessionAttachmentIngressMeta,
@@ -25,6 +26,7 @@ import {
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { RunnerActivationClientError } from '@/sync/api/ephemeralRunner/runnerActivationClient';
+import { prepareSessionDataKeyEnvelopesDetached } from '@/sync/api/session/sessionDataKeyEnvelopesApi';
 import { storage } from '@/sync/domains/state/storage';
 import { buildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { followUpSpawnedSessionWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/followUpSpawnedSession';
@@ -33,6 +35,7 @@ import { runWithHomeCredentialRequestSignal } from '@/sync/runtime/orchestration
 import { persistCreatedSessionAuthoringOrigin } from '@/components/sessions/new/modules/newSessionAuthoringOrigin';
 import { sync } from '@/sync/sync';
 import { isAbortError } from '@/sync/http/abortError';
+import { captureExceptionIfEnabled } from '@/utils/system/sentry';
 
 export function buildTemporaryComputerFirstPrompt(input: Readonly<{
     reviewedText: string;
@@ -281,6 +284,15 @@ export async function settlePersistedMaterializedTemporaryComputerSession(
             readPreparedRunnerCreatorLaunchCustody(input.scope, input.activationId),
             readRunnerCreatorAttachmentUploadCustody(input.scope, input.activationId),
         ]);
+        const { primaryTeamId, access } = preparedAuthoring.authoring;
+        const prepareInitialSessionAccess = binding.endpointFactsRecipient.mode === 'e2ee'
+            && hasCollectiveSessionInitialAccessV1({ primaryTeamId, ...(access ? { initialAccess: access } : {}) })
+            ? prepareSessionDataKeyEnvelopesDetached({
+                scope: input.scope, sessionId: input.sessionId, availability: 'available',
+            }).catch((error: unknown) => captureExceptionIfEnabled(error, {
+                tags: { area: 'new_session', action: 'prepare_initial_session_access' },
+            }))
+            : undefined;
         const frozenReviewComments = preparedAuthoring.reviewComments;
         const resolvedFrozenReviewComments = frozenReviewComments
             ? await runWithHomeCredentialRequestSignal(input.scope.serverId, signal => resolveReviewCommentDraftAnchorsForPrompt({
@@ -348,6 +360,8 @@ export async function settlePersistedMaterializedTemporaryComputerSession(
             }),
             complete: admitInitialPrompt,
             cleanup: async () => {
+                // Keep the recovery pointer until the initial access pass has finished.
+                await prepareInitialSessionAccess;
                 await input.beforeCleanup?.();
                 deleteFrozenRunnerReviewComments(frozenReviewComments);
                 await completePersistedMaterializedTemporaryComputerCleanup(input);
