@@ -48,19 +48,22 @@ export async function handleAuthDevices(args: string[], signal?: AbortSignal): P
       { configuration },
       { resolveServerHttpBaseUrl },
       { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 },
+      { renewCredentialForActionInvocation },
     ] = await Promise.all([
       import('@/persistence'),
       import('@/configuration'),
       import('@/api/client/serverHttpBaseUrl'),
       import('@happier-dev/protocol/actions/actionIds'),
+      import('@/auth/refreshStoredCredentials'),
     ]);
-    const credentials = await readStoredCredentials();
-    if (!credentials) throw Object.assign(new Error(), { code: 'not_authenticated' });
-    if (!hasStoredSessionCredentialProvenance(credentials)) {
+    const stored = await readStoredCredentials();
+    if (!stored) throw Object.assign(new Error(), { code: 'not_authenticated' });
+    if (!hasStoredSessionCredentialProvenance(stored)) {
       throw Object.assign(new Error(), { code: 'present_user_required' });
     }
     const serverId = configuration.activeServerId;
     const serverApiUrl = resolveServerHttpBaseUrl();
+    const credentials = await renewCredentialForActionInvocation(serverId, stored, { serverHttpBaseUrl: serverApiUrl, signal });
     const actionId = signOut ? ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 : ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1;
     const [
       { createCliActionExecutorFromCredentials },

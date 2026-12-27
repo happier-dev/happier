@@ -2,6 +2,8 @@ import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client'
 import { cmd, fail, gray, neutral, ok, warn } from '@happier-dev/cli-common/output';
 
 import { fetchAccountEncryptionCurrentnessFromServer } from '@/api/client/accountEncryptionCurrentness';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { renewCredentialForActionInvocation } from '@/auth/refreshStoredCredentials';
 import { configuration } from '@/configuration';
 import { readAccountE2eeCustody, readStoredCredentialCustodyForServerId, writeAccountE2eeCustodyForServerId } from '@/persistence';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
@@ -22,16 +24,17 @@ export async function handleAuthKeepEncryptionKeys(argv: string[] = [], signal?:
   signal?.throwIfAborted();
   await applyServerSelectionFromArgs(argv);
   const serverId = configuration.activeServerId;
-  const credentials = await readStoredCredentialCustodyForServerId(serverId);
-  if (!credentials) {
+  const stored = await readStoredCredentialCustodyForServerId(serverId);
+  if (!stored) {
     console.log(fail('Not authenticated'));
     console.log(gray(`  Run ${cmd('happier auth login')} to sign in.`));
     return;
   }
-  if (readAccountE2eeCustody(credentials) !== 'active') {
+  if (readAccountE2eeCustody(stored) !== 'active') {
     console.log(neutral('This computer holds no active encryption keys for this Account. Nothing to change.'));
     return;
   }
+  const credentials = await renewCredentialForActionInvocation(serverId, stored, { serverHttpBaseUrl: resolveServerHttpBaseUrl(), signal });
   try {
     const { mode } = await fetchAccountEncryptionCurrentnessFromServer({ credentials: credentials, token: credentials.token, ...(signal ? { signal } : {}) });
     // This read can itself follow the person's own statement that encryption was turned off.

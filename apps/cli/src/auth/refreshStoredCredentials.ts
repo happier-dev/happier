@@ -96,6 +96,7 @@ export async function renewCredentialForActionInvocation(
   current: StoredCredentials,
   input: Pick<RenewalOptions, 'serverHttpBaseUrl' | 'signal'>,
 ): Promise<StoredCredentials> {
+  if (!current.refreshCredential) return current;
   const renewed = await renewStoredProfileCredential(serverId, current, input).catch(() => null);
   // A concurrent sign-in can replace the profile during renewal. Keep this
   // invocation bound to the identity that selected the Home.

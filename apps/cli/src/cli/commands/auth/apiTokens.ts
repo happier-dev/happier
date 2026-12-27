@@ -359,10 +359,10 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
       valueFlags: command === 'create' ? ['--label', '--expires-at'] : [],
       maxPositionals: command === 'revoke' ? 1 : 0,
     });
-    const credentials = await readStoredCredentials();
-    if (!credentials) throw new ApiTokenCommandError('not_authenticated', 'Run happier auth login first.');
-    if (!hasStoredSessionCredentialProvenance(credentials)
-      || credentials.token.startsWith('hapc_') || parseAccountApiTokenBearerV1(credentials.token)) {
+    const stored = await readStoredCredentials();
+    if (!stored) throw new ApiTokenCommandError('not_authenticated', 'Run happier auth login first.');
+    if (!hasStoredSessionCredentialProvenance(stored)
+      || stored.token.startsWith('hapc_') || parseAccountApiTokenBearerV1(stored.token)) {
       throw new ApiTokenCommandError('present_user_required', 'Use the selected Home’s stored interactive login to manage API tokens.');
     }
     if (command === 'revoke-all') {
@@ -374,14 +374,17 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
       { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl },
       { createCliActionExecutorFromCredentials },
       { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 },
+      { renewCredentialForActionInvocation },
     ] = await Promise.all([
       import('@/configuration'),
       import('@/api/client/serverHttpBaseUrl'),
       import('@/session/actions/createCliActionExecutorFromCredentials'),
       import('@happier-dev/protocol/actions/actionIds'),
+      import('@/auth/refreshStoredCredentials'),
     ]);
     const serverId = configuration.activeServerId;
     const serverUrl = resolveServerHttpBaseUrl();
+    const credentials = await renewCredentialForActionInvocation(serverId, stored, { serverHttpBaseUrl: serverUrl, signal });
     const approvalActionId = command === 'create' ? ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1
       : command === 'revoke' ? 'account.apiTokens.revoke' : null;
     const liveApproval = approvalActionId ? {

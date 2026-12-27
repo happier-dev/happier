@@ -16,9 +16,11 @@ import {
   type StoredCredentials,
 } from '@/persistence';
 import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { renewCredentialForActionInvocation } from '@/auth/refreshStoredCredentials';
 import { assertCommandArguments } from '@/cli/commands/shared/argvFlags';
 import { configuration } from '@/configuration';
+import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { listServerProfiles, type ServerProfile } from '@/server/serverProfiles';
 import { isDaemonStopIncompleteError } from '@/daemon/controlClient';
 import { stopAllDaemonsBestEffort } from '@/daemon/multiDaemon';
@@ -39,10 +41,9 @@ async function signOutSavedHome(profile: ServerProfile, signal?: AbortSignal): P
   }
   // Only a stored session sign-in has a Home sign-in row to revoke.
   if (!credentials || !hasStoredSessionCredentialProvenance(credentials)) return true;
-  const { token } = credentials;
-  return profile.id === configuration.activeServerId
-    ? await confirmAccountSignInLogout(token, signal)
-    : await runWithServerHttpBaseUrl(profile.serverUrl, () => confirmAccountSignInLogout(token, signal));
+  const serverHttpBaseUrl = profile.id === configuration.activeServerId ? resolveServerHttpBaseUrl() : resolveServerProfileApiUrl(profile);
+  const { token } = await renewCredentialForActionInvocation(profile.id, credentials, { serverHttpBaseUrl, signal });
+  return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => confirmAccountSignInLogout(token, signal));
 }
 
 function isInside(path: string, folder: string): boolean {
