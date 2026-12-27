@@ -111,6 +111,47 @@ describe('stored CLI refresh credential', () => {
     }
   }, 180_000);
 
+  it.each(['active', 'ended', 'non-expiring'] as const)('resolves readiness with a missing renewal credential (%s)', async (signIn) => {
+    const { readStoredCredentials, writeCredentialsLegacy } = await import('@/persistence');
+    const { resolveActiveServerAuthReadiness } = await import('./resolveActiveServerAuthReadiness');
+    const now = Math.floor(Date.now() / 1000);
+    const old = signIn === 'non-expiring'
+      ? `e30.${Buffer.from(JSON.stringify({ sub: 'account', sid: 'sign-in', session: 'paired-terminal' })).toString('base64url')}.signature`
+      : token(now + 3600);
+    const next = token(now + 86400);
+    const refreshCredential = 'hpr1.signin.first';
+    await writeCredentialsLegacy({ token: old, secret: new Uint8Array(32).fill(5) });
+    const bootstrapBearers: (string | null)[] = [];
+    vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+      const request = new Request(...args);
+      const authorization = request.headers.get('authorization');
+      switch (new URL(request.url).pathname) {
+        case '/v1/auth/refresh/bootstrap':
+          bootstrapBearers.push(authorization);
+          return signIn === 'active' ? Response.json({ token: next, refreshCredential })
+            : Response.json({ error: 'invalid_refresh_credential' }, { status: 401 });
+        case '/v1/account/profile':
+          return signIn !== 'ended' && (authorization === `Bearer ${old}` || authorization === `Bearer ${next}`)
+            ? Response.json({ id: 'account' })
+            : Response.json({ error: 'not_authenticated' }, { status: 401 });
+        default:
+          throw new Error('Unexpected fixture fetch target');
+      }
+    });
+    try {
+      const readiness = await resolveActiveServerAuthReadiness();
+      expect(readiness).toMatchObject(signIn === 'ended'
+        ? { authenticated: false, credentialState: 'invalid', credentialReason: 'not_authenticated' }
+        : { authenticated: true, credentialState: 'valid' });
+      const stored = await readStoredCredentials();
+      expect(stored?.token).toBe(signIn === 'active' ? next : old);
+      expect(stored?.refreshCredential).toBe(signIn === 'active' ? refreshCredential : undefined);
+      expect(bootstrapBearers).toEqual(signIn === 'non-expiring' ? [] : [`Bearer ${old}`]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('does not replace a newer credential committed while a refresh request is in flight', async () => {
     const { readStoredCredentials, writeCredentialsTokenOnly } = await import('@/persistence');
     const { renewStoredCredentialsForActiveHome } = await import('./refreshStoredCredentials');

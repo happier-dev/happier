@@ -64,7 +64,7 @@ export async function resolveActiveServerAuthReadiness(
   let credentialReadReason: CliReloginRequiredError['code'] | null = null;
   const [credentials, registration] = await Promise.all([
     readCredentialsFn().then(async (stored) => {
-      if (!stored?.refreshCredential) return stored;
+      if (!stored) return stored;
       // A sign-in that only ran out while the computer was idle isn't a rejected one.
       const { renewStoredProfileCredential } = await import('./refreshStoredCredentials');
       return await renewStoredProfileCredential(configuration.activeServerId, stored, { signal: deps.signal });

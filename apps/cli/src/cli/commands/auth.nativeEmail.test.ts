@@ -543,6 +543,52 @@ describe('native email and recovery CLI commands', () => {
     }
   });
 
+  it.each(['issued', 'unavailable'] as const)('handles a missing renewal credential at recovery-key login (%s)', async (renewal) => {
+    const app = fastify();
+    const secret = new Uint8Array(32).fill(7);
+    const now = Math.floor(Date.now() / 1000);
+    const signIn = { sub: 'account-1', sid: 'signin-1', tokenEpoch: 0,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' } };
+    const initialToken = `header.${Buffer.from(JSON.stringify({ ...signIn, exp: now + 30 * 86400 })).toString('base64url')}.signature`;
+    const renewedToken = `header.${Buffer.from(JSON.stringify({ ...signIn, exp: now + 86400 })).toString('base64url')}.signature`;
+    const refreshCredential = 'hpr1.signin-1.first';
+    app.post('/v1/auth/challenge', async () => ({
+      challengeId: 'renewal-challenge', nonce: 'renewal-nonce',
+      issuedAt: '2026-09-10T10:00:00.000Z', expiresAt: '2026-09-10T18:00:00.000Z',
+      audience: { origin: 'http://account.test', serverIdentityId: 'srv_home' },
+    }));
+    app.post('/v1/auth', async () => ({ success: true, token: initialToken }));
+    app.get('/v1/account/encryption/currentness', async () => createAccountSealCurrentnessFixture(
+      { token: initialToken, encryption: { type: 'legacy', secret } }, 'srv_home'));
+    const restore = installNativeAuthTransport(app, 'e2ee');
+    const featureFetch = globalThis.fetch;
+    const bootstrapBearers: (string | null)[] = [];
+    vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+      const request = new Request(...args);
+      if (new URL(request.url).pathname !== '/v1/auth/refresh/bootstrap') return await featureFetch(...args);
+      bootstrapBearers.push(request.headers.get('authorization'));
+      return renewal === 'issued' ? Response.json({ token: renewedToken, refreshCredential }) : new Response(null, { status: 503 });
+    });
+    const output = captureConsoleJsonOutput<unknown>();
+    try {
+      await handleAuthCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret), '--json']);
+      expect(output.json()).toMatchObject({ ok: true });
+      const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
+      const stored = await readStoredCredentials();
+      expect(stored).toMatchObject({
+        token: renewal === 'issued' ? renewedToken : initialToken,
+        encryption: { type: 'dataKey', machineKey, contentRoot: deriveAccountContentRootV2(secret),
+          publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey },
+      });
+      expect(stored?.refreshCredential).toBe(renewal === 'issued' ? refreshCredential : undefined);
+      expect(bootstrapBearers).toEqual([`Bearer ${initialToken}`]);
+    } finally {
+      output.restore();
+      restore();
+      await app.close();
+    }
+  });
+
   it('stores the refresh credential before a plain password CLI sign-in completes', async () => {
     const app = fastify();
     const initialToken = `header.${Buffer.from(JSON.stringify({ sub: 'account-1', sid: 'signin-1',

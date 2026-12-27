@@ -1,6 +1,6 @@
 import { NATIVE_EMAIL_USAGE } from './nativeEmailHelp';
 export { NATIVE_EMAIL_USAGE } from './nativeEmailHelp';
-import { renewStoredCredentialsForActiveHome } from '@/auth/refreshStoredCredentials';
+import { renewStoredCredentialsForActiveHome, renewStoredCredentialsForServerId } from '@/auth/refreshStoredCredentials';
 import { assertRecoveryKeySignInAllowed, RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
 import * as z from 'zod/mini';
 import axios from '@/api/client/credentialAxios';
@@ -1406,6 +1406,8 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
             return false;
           });
         }
+        // The Home may have moved during this sign-in; ask at the address that accepted it.
+        await renewStoredCredentialsForServerId(serverId, { serverHttpBaseUrl: serverApiUrl, signal }).catch(() => null);
         const unfinished = needsMachineConfirmation && !machineConfirmed ? formatUnfinishedEncryptionSetup() : null;
         const data = { accountId, serverId, machineId: registration.machineId,
           ...(unfinished ? { warning: { code: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, message: unfinished } } : {}) };

@@ -60,8 +60,8 @@ ${chalk.bold('Usage:')}
   happier auth email verify-request --email <email> [--json]
   happier auth email reset-request --email <email> [--json]
   happier auth email reset-submit --token <bearer> --new-password <password> [--json]
-  happier auth email change-request --email <new-email> [--yes] [--json]
-  happier auth email change-complete --verification-token <token> [--json]
+  happier auth email change-request --email <new-email> [--yes] [--json]   Approve and finish in the signed-in Happier app under Account Security
+  happier auth email change-complete --verification-token <token> [--json]   Approve and finish in the signed-in Happier app under Account Security
   happier auth recovery-key validate --key <recovery-key> [--json]
   happier auth recovery-key login --key <recovery-key> [--force --keep-machine-id] [--keep-encryption-keys] [--json]
   happier auth vault-recovery export   Show this Machine's Backup Vault restic recovery phrase
