@@ -11,6 +11,7 @@ import { WorkflowTargetUnavailableReasonV1Schema } from './workflowTargetUnavail
 import { WorkflowPaidWorkObservationV1Schema } from './workflowRunStorageV1.js';
 import { WorkflowDocumentParseFailureV1Schema } from './workflowDocumentSchemasV1.js';
 import { WorkflowSkippedReasonV1Schema } from './workflowSkippedReasonV1.js';
+import { HealthCheckAlertChannelV1Schema } from '../deployments/healthCheckSourceV1.js';
 export { WORKFLOW_SKIPPED_REASONS_V1, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from './workflowSkippedReasonV1.js';
 export { WorkflowTargetUnavailableReasonV1Schema, type WorkflowTargetUnavailableReasonV1,
   WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from './workflowTargetUnavailableReasonV1.js';
@@ -707,6 +708,8 @@ export const WorkflowAlertConditionStateV1Schema = lazyZodSchema(() => z.strictO
   signal: z.enum(['active', 'recovered']),
   lastDeliveredAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
   lastObservedPeriodTo: z.number().check(z.int(), z.nonnegative()),
+  /** Destinations that missed every delivery of the active alarm. */
+  unreachedDestinations: z.optional(z.array(HealthCheckAlertChannelV1Schema)),
 }));
 export type WorkflowAlertConditionStateV1 = z.infer<typeof WorkflowAlertConditionStateV1Schema>;
 export const WorkflowAlertConditionStatesV1Schema = lazyZodSchema(() => z.record(z.string().check(z.minLength(1)), WorkflowAlertConditionStateV1Schema));

@@ -24,7 +24,9 @@ import { decideWorkflowMetricAlertObservation, formatWorkflowMetricAlertPeriod }
 import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { listWorkflowMetricSeriesSeasonalities } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
-import { NotificationsNotifyMeResultV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
+import { isDeepStrictEqual } from 'node:util';
+import { NotificationsNotifyMeInputV1Schema, NotificationsNotifyMeResultV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
+import type { HealthCheckAlertChannelV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import type { WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { prepareActionCompletionV1, resumeActionCompletionV1, type ActionCompletionResult, type ActionCompletionWorkflow } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -2306,7 +2308,15 @@ async function executeBlock(
   await executeBlockWithFailureHandler(block, scope, frame, context, parentKey, memberOrdinal, execute);
 }
 
-type WorkflowAlertRecovery = Readonly<{ state: WorkflowAlertConditionStateV1; message: string }>;
+type WorkflowAlertRecovery = Readonly<{
+  state: WorkflowAlertConditionStateV1; message: string; unreached: readonly HealthCheckAlertChannelV1[];
+}>;
+
+/** A channel that is gone names no destination, so it missed the alarm for all of them. */
+function missedWorkflowAlert(missed: readonly HealthCheckAlertChannelV1[], { channelId, destination }: HealthCheckAlertChannelV1): boolean {
+  return missed.some(entry => entry.channelId === channelId
+    && (entry.destination === undefined || isDeepStrictEqual(entry.destination, destination)));
+}
 
 async function executeBlockBody(
   block: WorkflowBlock,
@@ -2341,15 +2351,15 @@ async function executeBlockBody(
         const root = await context.deps.store.read(workflowInvocationKey({ runId: context.runId,
           blockId: '$root', scope: [], attempt: 0 }));
         if (!root) throw new WorkflowInputResolutionError('invalid_condition');
-        const decision = decideWorkflowMetricAlertObservation({ ...observation, condition,
-          prior: root.alertConditionStates?.[block.id] ?? null, now: Date.now() });
+        const prior = root.alertConditionStates?.[block.id] ?? null;
+        const decision = decideWorkflowMetricAlertObservation({ ...observation, condition, prior, now: Date.now() });
         matched = decision.kind === 'deliver' || decision.kind === 'deliverRecovery';
         if (decision.kind === 'deliver') deliveredAlertState = decision.state;
         else if (decision.kind === 'deliverRecovery') {
           if (observation.latestValue === undefined) throw new WorkflowInputResolutionError('invalid_condition');
           recovery = { state: decision.state, message: `Back to normal for ${formatWorkflowMetricAlertPeriod(
             decision.state.lastObservedPeriodTo, observation.latestValue,
-          )}` };
+          )}`, unreached: prior?.unreachedDestinations ?? [] };
         } else if (decision.kind !== 'skip') {
           await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
             alertConditionStates: { [block.id]: decision.state } });
@@ -2443,8 +2453,12 @@ async function executeBlockBody(
         const root = await context.deps.store.read(workflowInvocationKey({ runId: context.runId,
           blockId: '$root', scope: [], attempt: 0 }));
         if (!root) throw new WorkflowInputResolutionError('invalid_condition');
+        const earlier = deliveredAlertState.unreachedDestinations;
+        const unreachedDestinations = (receipt.data.notReached ?? [])
+          .map(({ channelId, destination }) => ({ channelId, ...(destination === undefined ? {} : { destination }) }))
+          .filter(missed => !earlier || missedWorkflowAlert(earlier, missed));
         await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
-          alertConditionStates: { [block.id]: { ...deliveredAlertState, lastDeliveredAt: Date.now() } } });
+          alertConditionStates: { [block.id]: { ...deliveredAlertState, lastDeliveredAt: Date.now(), unreachedDestinations } } });
       }
     }
     return;
@@ -3490,6 +3504,19 @@ async function executeActionBlock(
         delete input[field];
       }
     }
+    if (recovery?.unreached.length) {
+      // Only who heard the alarm hears that it is over. The default channels aren't named here, so they all hear it.
+      const chosen = NotificationsNotifyMeInputV1Schema.safeParse(input).data;
+      const channelDestinations = chosen?.channelDestinations?.filter(choice => !missedWorkflowAlert(recovery.unreached, choice));
+      const channels = chosen?.channels?.filter(channelId => !missedWorkflowAlert(recovery.unreached, { channelId }));
+      if ((channelDestinations ?? channels)?.length === 0) {
+        await commitWorkflowAlertRecovery(leaf.id, recovery, context);
+        await skipWorkflowBlock(leaf, scope, context, parentKey, memberOrdinal, 'condition_false');
+        return null;
+      }
+      if (channelDestinations) input.channelDestinations = channelDestinations;
+      if (channels) input.channels = channels;
+    }
     const projectsAgentSelection = !heldInput && isAgentStartActionV1(actionId);
     const selected = projectsAgentSelection
       ? resolveWorkflowAcceptedStepSelectionV1(frozen, frame.item?.value, context.inputs) : frozen;
@@ -4022,13 +4049,7 @@ async function executeActionBlock(
     const advances = canAdvanceCompletedFrontier(leaf, scope, context, parentKey, memberOrdinal);
     if (recovery) {
       const receipt = NotificationsNotifyMeResultV1Schema.safeParse(actionResult);
-      if (receipt.success && receipt.data.deliveredChannels > 0) {
-        const root = await context.deps.store.read(workflowInvocationKey({ runId: context.runId,
-          blockId: '$root', scope: [], attempt: 0 }));
-        if (!root) throw new WorkflowInputResolutionError('invalid_condition');
-        await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
-          alertConditionStates: { [leaf.id]: recovery.state } });
-      }
+      if (receipt.success && receipt.data.deliveredChannels > 0) await commitWorkflowAlertRecovery(leaf.id, recovery, context);
     }
     // A recovery completes the send without publishing an alarm result to later blocks.
     row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'completed', ...capturedExecution,
@@ -4037,6 +4058,13 @@ async function executeActionBlock(
     await settleRetainedObservation();
   }
   return row.result ?? actionResult;
+}
+
+async function commitWorkflowAlertRecovery(blockId: string, recovery: WorkflowAlertRecovery, context: ExecutionContext): Promise<void> {
+  const root = await context.deps.store.read(workflowInvocationKey({ runId: context.runId, blockId: '$root', scope: [], attempt: 0 }));
+  if (!root) throw new WorkflowInputResolutionError('invalid_condition');
+  await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
+    alertConditionStates: { [blockId]: recovery.state } });
 }
 
 async function settleWorkflowSessionAttentionStatus(params: Readonly<{

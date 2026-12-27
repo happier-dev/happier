@@ -30,10 +30,11 @@ export const NotificationsNotifyMeInputV1Schema = lazyZodSchema(() => z.strictOb
   }
 })));
 
-/** Channels that took nothing, and why. Left out when every one was reached. */
+/** Destinations that took nothing, and why. Left out when every one was reached. */
 export const NotificationChannelsNotReachedV1Schema = lazyZodSchema(() => z.array(z.strictObject({
   channelId: z.string().check(z.minLength(1)),
   reason: z.string().check(z.minLength(1)),
+  destination: HealthCheckAlertChannelV1Schema.shape.destination,
 })));
 
 export const NotificationsNotifyMeResultV1Schema = lazyZodSchema(() => z.strictObject({

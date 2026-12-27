@@ -415,7 +415,7 @@ async function dispatchActivityNotification(params: Readonly<{
   /** The selected-channel policy owner reports suppression to explicit diagnostic callers. */
   onChannelSuppressed?: (channelId: string, reason: AttentionDeliveryDecision['reason'] | 'destination_required') => void;
   /** A selected channel could not confirm delivery. */
-  onChannelNotReached?: (channelId: string, reason: string) => void;
+  onChannelNotReached?: (channelId: string, reason: string, destination?: HealthCheckAlertChannelV1['destination']) => void;
   pluginNotifications?: Pick<StablePluginNotificationsOwner, 'availableHostChannels' | 'sendHostNotification'> | null;
   usageNoticeArtifactStore?: Readonly<{ accountId: string; store: Pick<ReturnType<typeof createAccountArtifactStore>, 'create'> }>;
   /** Existing source-owned personal Follow CAS before outward delivery. Inbox rows stay derived. */
@@ -505,9 +505,10 @@ async function dispatchActivityNotification(params: Readonly<{
     cachedChannelDecisions.set(channel, resolved);
     return resolved;
   };
-  const recordChannel = (channelId: string, kind: NotificationChannelOutcome['kind'], cause?: NotificationChannelOutcome['cause']) => {
+  const recordChannel = (channelId: string, kind: NotificationChannelOutcome['kind'],
+    cause?: NotificationChannelOutcome['cause'], destination?: HealthCheckAlertChannelV1['destination']) => {
     outcome.channels.push({ channelId, kind, status: cause ? 'failed' : 'delivered', ...(cause ? { cause } : {}) });
-    if (cause) params.onChannelNotReached?.(channelId, cause.errorCode);
+    if (cause) params.onChannelNotReached?.(channelId, cause.errorCode, ...(destination === undefined ? [] : [destination]));
   };
   const selectedChannelIds = serviceHealth
     ? new Set(params.serviceHealthCommit?.alerts?.channels.map(channel => channel.channelId)
@@ -759,9 +760,9 @@ async function dispatchActivityNotification(params: Readonly<{
       }
     }
     if (!pluginNotifications) return;
-    let destinationsByChannelId: Map<string, unknown[]> | undefined;
+    let destinationsByChannelId: Map<string, HealthCheckAlertChannelV1['destination'][]> | undefined;
     if (channelDestinations !== undefined) {
-      destinationsByChannelId = new Map<string, unknown[]>();
+      destinationsByChannelId = new Map();
       for (const selected of channelDestinations) {
         let bucket = destinationsByChannelId.get(selected.channelId);
         if (!bucket) {
@@ -774,7 +775,7 @@ async function dispatchActivityNotification(params: Readonly<{
     const eligiblePluginDeliveries: Array<{
       channel: (typeof pluginChannels)[number];
       decision: ReturnType<typeof channelDecision>;
-      destination: (typeof channelDestinations extends undefined ? undefined : unknown);
+      destination: HealthCheckAlertChannelV1['destination'];
     }> = [];
     for (const channel of pluginChannels) {
       if (!selects(channel.value)) continue;
@@ -824,15 +825,15 @@ async function dispatchActivityNotification(params: Readonly<{
           channelId: channel.value, title: content.title, body: content.body, data: content.data,
           ...(content.html === undefined ? {} : { html: content.html }),
           ...(content.attachments === undefined ? {} : { attachments: content.attachments }),
-          destination: destination as Parameters<typeof pluginNotifications.sendHostNotification>[0]['destination'],
+          destination,
           ...(params.actionContext ? { actionContext: params.actionContext } : {}),
           ...(params.operationContext ? { requesterAccount: params.operationContext } : {}),
           beforeSend: assertCurrent,
         });
         if (accepted) outcome.deliveredChannels += 1;
-        recordChannel(channel.value, channel.kind, accepted ? undefined : { errorCode: 'not_accepted', retryable: false });
+        recordChannel(channel.value, channel.kind, accepted ? undefined : { errorCode: 'not_accepted', retryable: false }, destination);
       } catch (error) {
-        recordChannel(channel.value, channel.kind, notificationFailureCause(error));
+        recordChannel(channel.value, channel.kind, notificationFailureCause(error), destination);
         if (error instanceof NotificationChannelCatalogUnavailableError) {
           catalogUnavailableError ??= error;
           return;

@@ -1231,7 +1231,9 @@ const productionMaterializationHost: NonNullable<Parameters<typeof createProduct
   }),
 });
 
-it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'failed recovery', 'never alarmed'] as const)('carries alert observations through a later interruption (%s)', async scenario => {
+it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'failed recovery', 'never alarmed',
+  'partial delivery', 'partial delivery with removed recipient', 'partial delivery after cooldown', 'recovery after quiet hours',
+] as const)('carries alert observations through a later interruption (%s)', async scenario => {
   const { randomUUID } = await import('node:crypto');
   const { NOTIFICATION_NOTIFY_ME_ACTION_ID } = await import('@happier-dev/protocol/actions/notificationConfigurationActionIds');
   const { createCliNotificationActionDeps } = await import('@/session/actions/cliActionDeps/notifications');
@@ -1244,14 +1246,32 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
   const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
   const credentials = { token: 'alert-account-token', encryption: null };
   const serverHttpBaseUrl = 'https://alert-home.example';
-  const settings = notificationSettingsFixture({});
-  setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-    scopeKey: runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(credentials)),
-    notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
+  let settingsVersion = 0;
+  const setNotificationPolicy = (quiet: boolean) => {
+    const settings = notificationSettingsFixture(quiet ? { attentionDeliveryPolicyV1: { v: 1,
+      quietHours: { enabled: true, timezone: 'UTC', windows: [{ startLocalTime: '00:00', endLocalTime: '23:59' }] },
+      events: { notify_me: { quietHoursBehavior: 'suppress' } },
+    } } : {});
+    setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: ++settingsVersion, loadedAtMs: 1,
+      settingsSecretsReadKeys: [], scopeKey: runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(credentials)),
+      notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
+  };
+  setNotificationPolicy(false);
+  const repeatAfterCooldown = scenario === 'partial delivery after cooldown';
+  const rooms = repeatAfterCooldown ? ['room-a', 'room-b', 'room-c'] : ['room-a', 'room-b'];
+  const routedDestinations = rooms.map(roomId => ({
+    channelId: 'fixture.alerts/mail', destination: { roomId },
+  }));
+  let selectedDestinations = routedDestinations;
+  let unavailableRoutes: string[] = [];
   let rejectNextDelivery = false;
-  const send = vi.fn(async ({ deliveryId, channelId }: {
-    deliveryId: string; channelId: string; title: string; body: string;
+  const send = vi.fn(async ({ deliveryId, channelId, destination }: {
+    deliveryId: string; channelId: string; title: string; body: string; destination?: unknown;
   }) => {
+    const roomId = (destination as { roomId?: string } | undefined)?.roomId;
+    if (roomId && unavailableRoutes.includes(roomId)) {
+      throw new Error('Test provider cannot reach this room');
+    }
     if (rejectNextDelivery) {
       rejectNextDelivery = false;
       throw new Error('Test provider refused delivery');
@@ -1271,19 +1291,23 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
       return {};
     }),
   });
-  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {
+  const definition = (): WorkflowDefinitionV1 => ({ version: 1, inputs: [], defaults: {
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
     conversation: { kind: 'existing_session', sessionId: 'session-1', machineId },
   }, blocks: [
     { ...onlyStep, id: 'metric', result: { kind: 'json', schema: { type: 'object' } } },
     { ...onlyStep, id: 'alarm-text' },
     { kind: 'action', id: 'alert', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
-      input: { title: { kind: 'literal', value: 'Metric changed' }, channels: { kind: 'literal', value: ['fixture.alerts/mail'] },
+      input: { title: { kind: 'literal', value: 'Metric changed' },
+        ...(scenario.startsWith('partial delivery')
+          ? { channelDestinations: { kind: 'literal', value: selectedDestinations } }
+          : { channels: { kind: 'literal', value: ['fixture.alerts/mail'] } }),
         message: { kind: 'result', producer: { blockId: 'alarm-text', scope: { kind: 'current' } }, path: [] } },
       onlyWhen: { kind: 'anomaly', series: { kind: 'result', producer: { blockId: 'metric', scope: { kind: 'current' } }, path: [] },
-        robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none', cooldownMs: 7 * day } },
+        robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none',
+        cooldownMs: repeatAfterCooldown ? 0 : 7 * day } },
     { ...onlyStep, id: 'follow-up' },
-  ] };
+  ] });
   const history: ReturnType<typeof createWorkflowRunStorageTestkit>[] = [];
   const runAt = async (period: number, metric: number, interrupt: boolean, viewId = 'view-a', scheduleOffset = 0,
     expectDeliveryFailure = false) => {
@@ -1346,7 +1370,7 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     });
     const result = await coordinate({ runId, attempt: 0, expectedRevision: 0, automationId, automationCause,
       accountCurrentness, causeWorkDepth: 0, definitionEnvelope: JSON.stringify({ t: 'plain', v: {
-        inlineDefinition: definition, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+        inlineDefinition: definition(), workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
       } }) });
     const expectedState = interrupt || expectDeliveryFailure ? 'interrupted' : 'succeeded';
     expect(result).toMatchObject({ state: expectedState });
@@ -1355,6 +1379,34 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     return { storage, observations };
   };
 
+  if (scenario.startsWith('partial delivery')) {
+    unavailableRoutes = repeatAfterCooldown ? ['room-b', 'room-c'] : ['room-b'];
+    await runAt(6, 40, false);
+    expect(send.mock.calls.map(([request]) => request.destination)).toEqual(routedDestinations.map(route => route.destination));
+    let period = 7;
+    if (repeatAfterCooldown) {
+      unavailableRoutes = ['room-a', 'room-c'];
+      await runAt(period++, 40, false);
+      expect(send).toHaveBeenCalledTimes(6);
+    }
+    unavailableRoutes = [];
+    if (scenario === 'partial delivery with removed recipient') selectedDestinations = routedDestinations.slice(1);
+    const beforeRecovery = send.mock.calls.length;
+    const { storage } = await runAt(period++, 10, false);
+    const destinations = send.mock.calls.slice(beforeRecovery).map(([{ destination, title }]) => {
+      expect(title).toBe('Back to normal: Metric changed');
+      return destination;
+    });
+    if (scenario === 'partial delivery with removed recipient') {
+      expect(destinations).toEqual([]);
+      expect(storage.rows().some(({ index }) => index.lifecycle === 'skipped')).toBe(true);
+    } else if (repeatAfterCooldown) expect(destinations).toEqual([{ roomId: 'room-a' }, { roomId: 'room-b' }]);
+    else expect(destinations).toEqual([{ roomId: 'room-a' }]);
+    selectedDestinations = routedDestinations;
+    await runAt(period, 10, false);
+    expect(send).toHaveBeenCalledTimes(beforeRecovery + destinations.length);
+    return;
+  }
   if (scenario === 'never alarmed') {
     await runAt(6, 10, false);
     await runAt(7, 10, false);
@@ -1367,8 +1419,20 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
   }
   await runAt(6, 40, scenario === 'cooldown' || scenario === 'retargeting');
   expect(send).toHaveBeenCalledTimes(1);
-  if (scenario === 'recovery' || scenario === 'recovery from cooldown' || scenario === 'failed recovery') {
+  if (scenario === 'recovery' || scenario === 'recovery from cooldown' || scenario === 'failed recovery'
+    || scenario === 'recovery after quiet hours') {
     let normalPeriod = 7;
+    if (scenario === 'recovery after quiet hours') {
+      setNotificationPolicy(true);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Math.floor(Date.now() / day) * day + day / 2);
+      try {
+        await runAt(normalPeriod++, 10, false);
+        expect(send).toHaveBeenCalledTimes(1);
+      } finally {
+        clock.mockRestore();
+        setNotificationPolicy(false);
+      }
+    }
     if (scenario === 'recovery from cooldown') {
       await runAt(normalPeriod++, 40, false);
       expect(send).toHaveBeenCalledTimes(1);

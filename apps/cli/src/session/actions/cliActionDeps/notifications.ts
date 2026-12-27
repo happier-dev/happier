@@ -4,6 +4,7 @@ import type { postWebhookJsonAsync, WebhookDestinationAdmissionError } from '@/n
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import type { NotificationsNotifyMeResultV1 } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
 import { resolvePluginInvocationSecretCustody, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -258,7 +259,7 @@ function createCliNotificationActionDepsForHost(
       }));
       const channels = input.channelDestinations?.map(selection => selection.channelId) ?? input.channels;
       let missingDestination = false;
-      const notReached: { channelId: string; reason: string }[] = [];
+      const notReached: NonNullable<NotificationsNotifyMeResultV1['notReached']> = [];
       const counts = await dispatchActivityNotificationAsync({
         ...await readNotificationContext(context.signal),
         actionContext: context,
@@ -271,7 +272,9 @@ function createCliNotificationActionDepsForHost(
         onChannelSuppressed: (_channelId, reason) => {
           if (reason === 'destination_required') missingDestination = true;
         },
-        onChannelNotReached: (channelId, reason) => { notReached.push({ channelId, reason }); },
+        onChannelNotReached: (channelId, reason, destination) => {
+          notReached.push({ channelId, reason, ...(destination === undefined ? {} : { destination }) });
+        },
         event: { topic: 'notify_me', message: input.message,
           ...(input.title !== undefined ? { title: input.title } : {}),
           ...(input.html !== undefined ? { html: input.html } : {}),
