@@ -220,6 +220,26 @@ describe('plugin invocation structured file sink', () => {
         expect(second.hasMore).toBe(false);
     });
 
+    it('reads a complete short record split across two bounded read windows', async () => {
+        const path = join(tmpdir(), `happier-plugin-log-${process.pid}-${Date.now()}.log`);
+        paths.push(path);
+        const firstLine = `${'x'.repeat(1024 * 1024 - 20)}\n`;
+        const record = pluginInvocationRecord('record after window boundary');
+        await writeFile(path, firstLine + JSON.stringify(record) + '\n');
+        const logger = new Logger(path);
+
+        const first = logger.readPluginInvocationLogRecords({ pluginId: 'acme.example' });
+        if (first.kind !== 'available') throw new Error('Expected canonical plugin logs');
+        expect(first).toMatchObject({ records: [], cursor: firstLine.length, hasMore: true });
+
+        const second = logger.readPluginInvocationLogRecords({
+            pluginId: 'acme.example',
+            cursor: first.cursor,
+            logId: first.logId,
+        });
+        expect(second).toMatchObject({ kind: 'available', records: [record], hasMore: false });
+    });
+
     it('retries a short partial record after the remaining bytes are appended', async () => {
         const path = join(tmpdir(), `happier-plugin-log-${process.pid}-${Date.now()}.log`);
         paths.push(path);

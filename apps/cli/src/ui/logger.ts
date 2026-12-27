@@ -551,10 +551,9 @@ export class Logger {
         while (index < bytesRead) {
           const newlineIndex = buffer.indexOf(0x0A, index)
           if (newlineIndex < 0 || newlineIndex >= bytesRead) {
-            // A full bounded window without a newline is an oversized generic
-            // line. Advance now; the next page recognizes its mid-line cursor
-            // and discards the remaining fragment before parsing another line.
-            if (discardLeadingFragment || bytesRead === MAX_PLUGIN_INVOCATION_LOG_READ_BYTES) {
+            // Skip a fragment only when the page made no progress through
+            // complete lines. Otherwise the next read can start at the line.
+            if (index === 0 && (discardLeadingFragment || bytesRead === MAX_PLUGIN_INVOCATION_LOG_READ_BYTES)) {
               cursor = startOffset + bytesRead
             }
             break
