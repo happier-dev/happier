@@ -42,7 +42,7 @@ export function createCliApprovalActionDeps(
         logger.warnLocalFile('[Approval retirement]', { ...(warning.artifactId ? { artifactId: warning.artifactId } : {}), code: warning.code });
       }).catch(() => undefined);
     } } : {}),
-buildApprovalPreview: async ({ actionId, input, context, defaultPreview, machineReferences }) => {
+buildApprovalPreview: async ({ actionId, input, context, defaultPreview, machineReferences, preparedPluginInstallReview }) => {
       if (actionId === 'machines.managed.delete') {
         const references = machineReferences ?? await managedMachineReferences({ input: ManagedDeleteInputV1Schema.parse(input),
           context, signal: context.signal });
@@ -84,6 +84,9 @@ buildApprovalPreview: async ({ actionId, input, context, defaultPreview, machine
         const [{ buildPluginInstallApprovalPreview }, { executePluginDevLoopAction }] = await Promise.all([
           import('@/plugins/devLoop/installApprovalPreview'), import('@/plugins/devLoop/actions'),
         ]);
+        if (preparedPluginInstallReview) {
+          return await buildPluginInstallApprovalPreview({ input, defaultPreview, daemonEvaluation: preparedPluginInstallReview });
+        }
         const installInput = readRecord(input);
         const requestedSource = readRecord(installInput.source);
         const developmentPathInstall = installInput.dev === true && installInput.dryRun !== true

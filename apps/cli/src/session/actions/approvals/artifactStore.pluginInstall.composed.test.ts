@@ -543,9 +543,10 @@ describe('plugin install approval Artifact rejoin', () => {
       expect(await owner.changeService.decidePluginChange({ pendingChangeId: initial.pendingChangeId, decision: 'installAndTrust' }))
         .toMatchObject({ kind: 'committed' });
       await writeCandidate('1.1.0');
+      const prepareOnComputer = vi.fn(owner.changeService.requestPluginChange);
       const deps = createCliActionDeps({ token, credentials: credentials(), sessionId: 'cli-global', mode: 'plain', ctx: null,
         serverId: 'home-1', serverHttpBaseUrl: 'http://plugin-approval.invalid', happyHomeDir,
-        pluginChangeService: owner.changeService });
+        pluginChangeService: { ...owner.changeService, requestPluginChange: prepareOnComputer } });
       const executor = createActionExecutor({ ...deps, ...store });
       const input = { machineId: 'machine-1', source: { kind: 'installed', pluginId } };
       const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
@@ -565,12 +566,15 @@ describe('plugin install approval Artifact rejoin', () => {
       if (review.ok || !review.details || typeof review.details !== 'object'
         || !('reviewDigest' in review.details) || typeof review.details.reviewDigest !== 'string') throw new Error(JSON.stringify(review));
       expect((await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins[pluginId]?.install.manifestVersion).toBe('1.0.0');
+      expect(prepareOnComputer).toHaveBeenCalledTimes(1);
+      prepareOnComputer.mockClear();
       const confirmed = await executor.execute('plugins.install', input, { ...context,
         presentUserConfirmation: { actionId: 'plugins.install', accountId: 'account-1', serverId: 'srv_plugin_approval',
           requestId: outcome === 'unmatched-confirmation' ? 'another-request' : context.actionRequestId,
           inputDigest: computeActionInputApprovalDigestV1('plugins.install', input),
           reviewDigest: outcome !== 'changed-review' ? review.details.reviewDigest : '0'.repeat(64) },
       });
+      if (outcome !== 'unmatched-confirmation') expect(prepareOnComputer).toHaveBeenCalledTimes(1);
       if (outcome === 'same-access-asked' || outcome === 'approve') {
         expect(confirmed, JSON.stringify(confirmed)).toMatchObject({ ok: true, result: { ok: true, outcome: 'applied' } });
         expect((await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins[pluginId]?.install.manifestVersion).toBe('1.1.0');

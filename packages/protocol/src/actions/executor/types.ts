@@ -4671,6 +4671,7 @@ export type ActionExecutorDeps = Readonly<{
     input: unknown;
     context: ActionExecutorContext;
     machineReferences?: MachineReferenceCensusV1;
+    preparedPluginInstallReview?: import('../actionApprovalPresentation.js').PluginInstallApprovalPendingReview;
     defaultPreview: Readonly<{
       actionId: ActionId;
       actionArgs: unknown;

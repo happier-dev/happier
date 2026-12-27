@@ -465,7 +465,7 @@ import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '../machines/managed/machine
 import { readUnattendedPresetPreparationEvidenceV1 } from './managedPresetPreparationApproval.js';
 import { isSharedRequesterActionV1, isSignedCliMachineGrantReviewInvocationV1, readActionApprovalDeciderRequirement, readSideChatUiApprovalRoute, readExternalActionRequesterPolicy, readWorkflowTokenApprovalSurface, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1, type ActionApprovalRoutingDecision } from './actionApprovalPolicy.js';
 import { readActionCallerLedSubtreeSessionIds } from './executor/sessionLedSubtree.js';
-import { resolveApprovalRequestApproveAdmission, readPluginInstallApprovalPendingReview } from './actionApprovalPresentation.js';
+import { resolveApprovalRequestApproveAdmission, readPluginInstallApprovalPendingReview, type PluginInstallApprovalPendingReview } from './actionApprovalPresentation.js';
 import { resolveRequestedSessionModeId } from './sessionModeIds.js';
 import {
   findSpawnConfigOptionAliasConflicts,
@@ -5423,6 +5423,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         contextualUiConfirmation = machineAccessGrantSetRequiresUiConfirmation(admittedInput, current);
       }
     }
+    let preparedPluginInstallReview: PluginInstallApprovalPendingReview | undefined;
     if (!existingAdmission && actionId === 'plugins.install' && isInstalledPluginUpdate(admittedInput)
       && ctx.surface === 'ui' && resolveHostStampedAuthority(ctx) === 'present_user'
       && !ctx.presentUserConfirmation && !ctx.approvedActionReplay && !options?.approvalReplay && deps.buildApprovalPreview) {
@@ -5431,11 +5432,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         defaultPreview: { actionId, actionArgs: admittedInput, summary: buildApprovalPreviewSummary(spec, admittedInput) } });
       const failure = readActionFailureEnvelope(preview);
       if (failure) return failure;
-      const prepared = readPluginInstallApprovalPendingReview(preview);
-      if (prepared) {
-        contextualUiConfirmation = prepared.reason !== 'authorityExpansion' || prepared.authorityExpansion.length > 0;
+      preparedPluginInstallReview = readPluginInstallApprovalPendingReview(preview) ?? undefined;
+      if (preparedPluginInstallReview) {
+        contextualUiConfirmation = preparedPluginInstallReview.reason !== 'authorityExpansion'
+          || preparedPluginInstallReview.authorityExpansion.length > 0;
         // Apply exactly the change that was read, never a later one.
-        ctx = { ...ctx, approvedActionReplay: { pluginInstallReview: prepared } };
+        ctx = { ...ctx, approvedActionReplay: { pluginInstallReview: preparedPluginInstallReview } };
       }
     }
     // An installed Settings declaration's operation is classified like the built-ins (specs/settings.ts).
@@ -5837,6 +5839,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       forCarriedReview,
       ...(forCarriedReview && actionId === ACTION_INVOKE_ACTION_ID_V1 ? { carriedContributedSecretInputPaths: secretInputPaths } : {}),
       ...(deploymentReview === undefined ? {} : { deploymentReview }),
+      ...(preparedPluginInstallReview ? { preparedPluginInstallReview } : {}),
       ...(hostReviewedChildren ? { hostReviewedChildren } : {}),
       ...(requiredHandoffTargetApproval ? { handoffTargetReplacementApproval: requiredHandoffTargetApproval } : {}),
       ...(requiredDirectoryApproval ? { sessionCreationDirectoryApproval: requiredDirectoryApproval } : {}),

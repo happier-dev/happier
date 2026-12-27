@@ -64,7 +64,7 @@ import { changesNothingAtProviderEndpointV1, hasSavedProviderConnectionKeyV1, pr
 import { ProviderErrorV1Schema } from '../../providers/errors.js';
 import { summarizeDetectedProviderV1 } from '../../providers/detection/v1.js';
 import { areProviderContributionKeysEqualV1 } from '../../providers/contributionIdentityV1.js';
-import { projectApprovalReviewInput, projectTargetActionApprovalInput, resolveTargetActionConfirmationPresentation } from '../actionApprovalPresentation.js';
+import { projectApprovalReviewInput, projectTargetActionApprovalInput, resolveTargetActionConfirmationPresentation, type PluginInstallApprovalPendingReview } from '../actionApprovalPresentation.js';
 import { appendTeamCredentialSourceSummary, prepareTeamCredentialSources, readTeamCredentialApprovalSources } from '../specs/teamCredentialApproval.js';
 import { SAVED_HEALTH_ALERT_TEST_ACTION_ID } from '../notificationConfigurationActionIds.js';
 import { NotificationConfigurationActionInputSchemas, SavedHealthAlertTestApprovalReviewSchema } from '../notificationConfigurationActionFamily.js';
@@ -428,6 +428,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   readComputerSelection?: Parameters<typeof resolveComputerActionSelection>[0];
   widgetSurfaceRead?: ReturnType<typeof WidgetSurfaceReadV1Schema.parse>;
   deploymentReview?: JsonValue;
+  preparedPluginInstallReview?: PluginInstallApprovalPendingReview;
   semanticInput?: unknown;
   hostReviewedChildren?: HostReviewedChildrenPlanV1;
   hostReviewedContent?: JsonValue;
@@ -825,6 +826,7 @@ export async function prepareApprovalRequest(params: Readonly<{
     input: carriedContributedInput || spec.approvalInputCustody === 'live_only' ? observedInput : params.input,
     context: params.context,
     defaultPreview,
+    ...(params.preparedPluginInstallReview ? { preparedPluginInstallReview: params.preparedPluginInstallReview } : {}),
   }) ?? defaultPreview;
   const preparationFailure = readActionFailureEnvelope(customized);
   if (preparationFailure) return preparationFailure;
