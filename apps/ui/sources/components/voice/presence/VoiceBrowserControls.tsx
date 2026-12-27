@@ -127,18 +127,23 @@ function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor
     }
     if (!mounted) return null;
     const summonShare = scope ? readVoiceVisualPreferences(scope).summonShare : 'none';
-    if (summonShare === 'front_window' || summonShare === 'whole_display') {
-        return <ComputerSummon serverId={scope?.serverId ?? null} targetKind={summonShare === 'front_window' ? 'window' : 'display'} />;
-    }
+    // The preference decides which chooser comes first and opens by itself; the person can always pick the other.
+    const computerFirst = summonShare === 'front_window' || summonShare === 'whole_display';
+    const computer = <ComputerSummon serverId={scope?.serverId ?? null} initiallyOpen={computerFirst && !mounted.feature.readVoiceVisualSelection(attemptId)}
+        targetKind={summonShare === 'whole_display' ? 'display' : 'window'} />;
     return canUseBrowserTools || getLocalVoiceVisualSessionAddress()
-        ? <BrowserSharing {...mounted} attemptId={attemptId} processor={processor} canUseBrowserTools={canUseBrowserTools} /> : null;
+        ? <BrowserSharing {...mounted} attemptId={attemptId} processor={processor} canUseBrowserTools={canUseBrowserTools}
+            computer={computer} computerFirst={computerFirst} />
+        : computer;
 }
 
 /** Global Voice hands Computer selection to the Machine page's existing picker and share disclosure. */
-function ComputerSummon({ serverId, targetKind }: Readonly<{ serverId: string | null; targetKind: ComputerTargetV1['kind'] }>) {
+function ComputerSummon({ serverId, targetKind, initiallyOpen }: Readonly<{
+    serverId: string | null; targetKind: ComputerTargetV1['kind']; initiallyOpen: boolean;
+}>) {
     const router = useRouter();
     const machines = useMachineListForServerSelection(serverId, selectMachines);
-    const [open, setOpen] = React.useState(true);
+    const [open, setOpen] = React.useState(initiallyOpen);
     const rows = machines.map(machine => ({
         id: machine.id,
         title: machine.metadata?.host?.trim() || machine.id,
@@ -157,12 +162,13 @@ function ComputerSummon({ serverId, targetKind }: Readonly<{ serverId: string | 
             router.push(href as never);
         }}
         trigger={({ toggle }) => <RoundButton size="small" display="secondary"
-            title={t('computerUse.picker.titleMachine')} onPress={toggle} />}
+            title={t(targetKind === 'display' ? 'computerUse.picker.shareScreen' : 'computerUse.picker.share')} onPress={toggle} />}
     />;
 }
 
-function BrowserSharing({ feature, signal, attemptId, processor, canUseBrowserTools }: Readonly<{
+function BrowserSharing({ feature, signal, attemptId, processor, canUseBrowserTools, computer, computerFirst }: Readonly<{
     feature: Feature; signal: AbortSignal; attemptId: string; processor: string; canUseBrowserTools: boolean;
+    computer: React.ReactElement; computerFirst: boolean;
 }>) {
     const [selection, setSelection] = React.useState(() => feature.readVoiceVisualSelection(attemptId));
     const [choices, setChoices] = React.useState<ReadonlyMap<string, Choice>>(EMPTY_CHOICES);
@@ -259,6 +265,7 @@ function BrowserSharing({ feature, signal, attemptId, processor, canUseBrowserTo
         {runWatchMessage ? <Text variant="meta" testID="voice-run-watch-result">{runWatchMessage}</Text> : null}
         {selection && <SharedPage selection={selection} />}
         <View style={styles.row}>
+            {computerFirst && computer}
             <DropdownMenu
                 testID="voice-browser-picker"
                 open={open}
@@ -278,6 +285,7 @@ function BrowserSharing({ feature, signal, attemptId, processor, canUseBrowserTo
             />
             {selection && <RoundButton size="small" display="secondary"
                 title={t('computerUse.picker.stopSharing')} onPress={() => feature.stopSharing(selection)} />}
+            {!computerFirst && computer}
         </View>
         {shareUnavailable && <Text variant="meta">{t('voicePresence.browser.shareUnavailable')}</Text>}
         {selection && canUseBrowserTools && <BrowserConditionWatch key={JSON.stringify([selection.target, selection.access])}

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, type RenderScreenResult } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storage';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { t } from '@/text';
 import { resolveVoiceAttemptControl } from '@/components/voice/attempt/resolveVoiceAttemptControl';
 import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/useVoiceAttemptControl';
@@ -712,6 +713,42 @@ describe('VoiceNeedsYouHint subscription', () => {
 });
 
 describe('Global Voice Computer summon', () => {
+    it.each([
+        ['active_browser_tab', ['voice-browser-picker', 'voice-computer-summon-picker'], 'voice-browser-picker'],
+        ['none', ['voice-browser-picker', 'voice-computer-summon-picker'], null],
+        ['front_window', ['voice-computer-summon-picker', 'voice-browser-picker'], 'voice-computer-summon-picker'],
+    ] as const)('offers both a tab and a window when %s is preferred, with the preferred one first', async (summonShare, order, opened) => {
+        const previous = storage.getState();
+        const scope = { serverId: 'visual-home', accountId: 'visual-person' };
+        try {
+            storage.setState(state => ({ profileScope: scope, settingsScope: scope,
+                settings: { ...state.settings, voice: { ...state.settings.voice,
+                    visual: { ...state.settings.voice.visual, summonShare },
+                } },
+            }));
+            setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'voice-1', status: 'connected', mode: 'idle', canStop: true },
+                null, { accountScope: scope, conversationScope: null });
+            const feature = await getRegisteredVoiceVisualFeature();
+            if (!feature?.available) return;
+            screen = await renderScreen(<VoiceGlance presentation="companion" model={surface({
+                ...attempt(), canUseBrowserTools: true, serviceTitle: 'Voice service',
+            })} />);
+            const pickers = () => screen!.findAllByType(DropdownMenu)
+                .filter(node => order.some(testID => testID === node.props.testID));
+            await vi.waitFor(() => expect(pickers().map(node => node.props.testID)).toEqual(order));
+            // Only the preferred chooser may open by itself; the other one waits for a press.
+            expect(pickers().filter(node => node.props.open).map(node => node.props.testID)
+                .filter(testID => testID !== opened)).toEqual([]);
+            expect(screen!.getTextContent()).toContain(t('computerUse.picker.share'));
+            expect(screen!.getTextContent()).toContain(t('voicePresence.browser.chooseTab'));
+        } finally {
+            await screen?.unmount();
+            screen = null;
+            resetVoiceSessionStoreForTests();
+            storage.setState({ settings: previous.settings, profileScope: previous.profileScope, settingsScope: previous.settingsScope });
+        }
+    });
+
     it.each(['front_window', 'whole_display'] as const)('offers the Computer source flow for %s without a Machine', async summonShare => {
         const previousSettings = storage.getState().settings;
         const previousScope = storage.getState().profileScope;
