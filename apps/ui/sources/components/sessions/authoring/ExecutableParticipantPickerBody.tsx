@@ -21,7 +21,7 @@ export type ExecutableParticipantPickerInput = Readonly<{
   /** The invoking Run's machine, rather than its plugin projection relay. */
   machineId?: string | null;
   selected?: ExecutableParticipantChoice;
-  /** The work starts somewhere else, so existing Sessions and Bots aren't offered. */
+  /** The step works in a folder of its own: existing Sessions and Bots aren't offered, and a new agent may change files. */
   needsNewAgent?: boolean;
 }>;
 
@@ -58,7 +58,7 @@ export function ExecutableParticipantPickerBody(props: ExecutableParticipantPick
   const source = useContextualStartParticipantSource({ accountLifetime, enabled: true,
     preferredMachineId: props.machineId, sessionsContext: t('workflows.start.participantSession'),
     selected: chosen, onChoose, onReplace, startAs: WORKFLOW_START_AS, question: '', onQuestionChange: noChange,
-    showWhere: false, onProject: noChange });
+    showWhere: false, onProject: noChange, newAgentChangesFiles: props.needsNewAgent });
   const model = useContextualStartComposer({ ...source, question: undefined },
     props.needsNewAgent ? NEW_WORKFLOW_PARTICIPANTS : WORKFLOW_PARTICIPANTS);
   return <View testID="executable-participant-picker">

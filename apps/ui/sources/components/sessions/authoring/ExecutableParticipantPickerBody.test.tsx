@@ -170,6 +170,23 @@ describe('inline executable participant selection', () => {
     await screen.unmount();
   });
 
+  it.each([
+    { needsNewAgent: true, permissionMode: undefined },
+    { needsNewAgent: false, permissionMode: 'read-only' },
+  ])('lets a new agent change files only for a step that works in its own folder ($needsNewAgent)', async ({ needsNewAgent, permissionMode }) => {
+    const accountLifetime = await captureHome();
+    const serverId = accountLifetime.scope.serverId;
+    storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ id: 'inline-model', active: false, activeAt: 0 })] } });
+    const screen = await renderScreen(<InlinePickerHost />);
+    await act(async () => { void openParticipantPicker({ accountLifetime, multiple: false, needsNewAgent, signal: new AbortController().signal }); });
+    await vi.waitFor(() => expect(screen.findByTestId('contextual-start-add-agent')).not.toBeNull());
+    await screen.pressByTestIdAsync('contextual-start-add-agent');
+    const { SessionServerStartDraftRecipeEditor } = await import('@/components/sessions/new/SessionServerStartDraftRecipeEditor');
+    await vi.waitFor(() => expect(screen.findAllByType(SessionServerStartDraftRecipeEditor)).toHaveLength(1));
+    expect(screen.findByType(SessionServerStartDraftRecipeEditor).props.seed.permissionMode).toBe(permissionMode);
+    await screen.unmount();
+  });
+
   it('authors a selected model in its current host with no nested modal and no Session admission', async () => {
     const accountLifetime = await captureHome();
     const serverId = accountLifetime.scope.serverId;

@@ -140,6 +140,8 @@ type ExecutableParticipantSectionsInput = Readonly<{
     onReadinessSessionChange?: (sessionId: string | null) => void;
     modelOptions?: readonly ExecutableParticipantPickerOption[];
     requireWorkspaceWriteDenial?: boolean;
+    /** An added agent is there to change files: its recipe starts as any new Session does, not Read only. */
+    newAgentChangesFiles?: boolean;
     preferredMachineId?: string | null;
     /** Where the host already runs its new agents (a Review's Machine and folder); it wins over every guess. */
     place?: Omit<NewParticipantPlace, 'ready'> | null;
@@ -452,16 +454,17 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
   const seedProfileId = input.seedProfileId ?? null;
   const hostMachineId = input.place?.machineId ?? null;
   const hostDirectory = input.place?.directory;
+  const newAgentChangesFiles = input.newAgentChangesFiles === true;
   const addAgent = React.useMemo(() => launchMachines.length === 0 ? null : () => {
     const place = hostMachineId ? { machineId: hostMachineId, directory: hostDirectory }
       : resolveNewParticipantPlace({ scope: input.accountLifetime.scope, launchMachines, consumerSessionId, preferredMachineId });
     if (!place) return;
     const { machineId, directory } = place;
     const agentTarget = readConsumerSessionAgentTarget(serverId, consumerSessionId, machineId);
-    setRecipe({ seed: { permissionMode: 'read-only', ...(directory ? { directory } : {}), ...(agentTarget ? { agentTarget } : {}),
+    setRecipe({ seed: { ...(newAgentChangesFiles ? {} : { permissionMode: 'read-only' as const }), ...(directory ? { directory } : {}), ...(agentTarget ? { agentTarget } : {}),
       ...(seedProfileId ? { profileId: seedProfileId } : {}) },
       target: { serverId, machineId }, onChoose });
-  }, [consumerSessionId, hostDirectory, hostMachineId, input.accountLifetime.scope, launchMachines, onChoose, preferredMachineId, seedProfileId, serverId]);
+  }, [consumerSessionId, hostDirectory, hostMachineId, input.accountLifetime.scope, launchMachines, newAgentChangesFiles, onChoose, preferredMachineId, seedProfileId, serverId]);
   const recipeEditor = input.enabled && recipe ? <SessionServerStartDraftRecipeEditor
     seed={recipe.seed} target={recipe.target} accountLifetime={input.accountLifetime}
     requireWorkspaceWriteDenial={input.requireWorkspaceWriteDenial}
