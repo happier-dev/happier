@@ -19,7 +19,7 @@ import { encodeRequesterCredentials, type StoredCredentials } from '@/persistenc
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
-import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
 import type { RpcHandler } from '@/api/rpc/types';
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -38,6 +38,7 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/meth
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { decodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -105,6 +106,7 @@ type ReviewRequest = Readonly<{
   /** The sender writes its own admitted Session into the authorization it sends. */
   forgedAdmission?: boolean;
   executorKeyPin?: 'missing' | 'mismatched';
+  checkOtherTarget?: boolean;
   /** Runs inside the admitted request, with the context the real ingress produced. */
   afterStart?: (execute: ReturnType<typeof createCliActionExecutorFromCredentials>['execute'],
     context: ActionExecutorContext) => Promise<void>;
@@ -120,6 +122,8 @@ const reviewInput = (reviewedSessionId: string) => ({
 
 /** Sends one Review through the daemon's real ingress and the requester's real executor. */
 async function startReview(request: ReviewRequest = {}) {
+  const homeVerifications = { ingress: 0, fresh: 0, otherTarget: 0, replay: 0 };
+  let verificationPhase: keyof typeof homeVerifications = 'ingress';
   const actionId = request.newRoundOf ? 'review.new_round' as const : 'review.start' as const;
   const channel = await createRequesterCurrentnessSocketHarness();
   const receiverStages: string[] = [];
@@ -276,9 +280,16 @@ async function startReview(request: ReviewRequest = {}) {
       } };
       return path.startsWith('/v1/artifacts/') && artifact ? { status: 200, data: artifact } : { status: 404, data: {} };
     });
-    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       const path = new URL(String(url)).pathname;
-      if (path === `/v1/actions/${actionId}/execution-authorization/verify`) return { status: 200, data: { ok: true } };
+      if (path === `/v1/actions/${actionId}/execution-authorization/verify`) {
+        homeVerifications[verificationPhase]++;
+        const resolvedTarget = decodeExternalActionResolvedTargetV1(String(config?.headers?.[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]));
+        if (resolvedTarget?.kind === 'session' && resolvedTarget.sessionId === otherSessionId) {
+          return { status: 403, data: { ok: false, code: 'issuer_target' } };
+        }
+        return { status: 200, data: { ok: true } };
+      }
       if (path.startsWith('/v1/account/project-rows/')) return projectAccountRowsReadHttpResponse([], path, body);
       if (!path.startsWith('/v1/artifacts')) return { status: 404, data: {} };
       const mutation = readCarrierMutation(body);
@@ -399,6 +410,7 @@ async function startReview(request: ReviewRequest = {}) {
                 })));
                 const context = buildWorkflowActionContext({ runId, authorization });
                 expect(context.runtimeAccountId).toBe(requesterId);
+                verificationPhase = 'replay';
                 const services = await executor.resolveReviewServices?.(context);
                 expect(services?.records).toBeDefined();
                 if (!services?.records) throw new Error('Admitted Workflow Review records unavailable');
@@ -425,8 +437,17 @@ async function startReview(request: ReviewRequest = {}) {
                   inspectExecution: true, disabledReasons: [] },
                 createdAt: '2026-12-15T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z' } });
             } });
-          return { ...executor, execute: async (id, input, context) => {
+          return { ...executor, execute: async (...[id, input, context]: Parameters<typeof executor.execute>) => {
+            verificationPhase = 'fresh';
             const started = await executor.execute(id, input, context);
+            if (request.checkOtherTarget && context) {
+              verificationPhase = 'otherTarget';
+              const services = await executor.resolveReviewServices?.({
+                ...context, externalActionTarget: { kind: 'session', sessionId: otherSessionId },
+              });
+              expect(services?.records).toBeUndefined();
+            }
+            verificationPhase = 'ingress';
             if (context) await request.afterStart?.(executor.execute, context);
             return started;
           } };
@@ -478,7 +499,7 @@ async function startReview(request: ReviewRequest = {}) {
     const runs = executionRuns?.listPublic().map(run => ({
       runId: run.runId, requester: executionRuns.get(run.runId)?.requesterWorkAttributionV1,
     })) ?? [];
-    return { execution, launched, artifacts, openedSessionReads, machineRequests, runs, runOwnerEntered };
+    return { execution, launched, artifacts, openedSessionReads, machineRequests, runs, runOwnerEntered, homeVerifications };
   }); } finally { await channel.close(); }
 }
 
@@ -569,6 +590,20 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     expect(review.runs).toEqual([]);
     expect(review.machineRequests).toEqual([]);
     expect(review.artifacts.size).toBe(0);
+  });
+
+  it('reuses the fresh Review admission and reopens its records after replay', async () => {
+    const review = await startReview({ restricted: true, encrypted: true, installedAccountId: 'machine-custodian' });
+    expect(review.execution).toMatchObject({ ok: true });
+    expect(review.launched).toHaveLength(1);
+    expect(review.artifacts.size).toBe(1);
+    expect(review.homeVerifications).toEqual({ ingress: 1, fresh: 0, otherTarget: 0, replay: 1 });
+  });
+
+  it('does not use the ingress Review ports for another target', async () => {
+    const review = await startReview({ restricted: true, encrypted: true, installedAccountId: 'machine-custodian', checkOtherTarget: true });
+    expect(review.execution).toMatchObject({ ok: true });
+    expect(review.homeVerifications.otherTarget).toBe(1);
   });
 
   it('refuses a second Session under the same admitted request', async () => {

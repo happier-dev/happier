@@ -765,8 +765,19 @@ export function createCliActionHost(params: CliActionExecutorParams):
         serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
         target: context.externalActionTarget, installationId: params.externalActionMachineInstallationId,
         privateKey, isCurrent: context.verifyMachineAdmissionCurrent, ...(context.signal ? { signal: context.signal } : {}) };
-      const projected = await measureActionStartPhaseV1(context, 'requester_projection',
-        () => projectExternalActionRequesterHttpAuthorization(projectionRequest));
+      // The ingress already asked the Home about this Review; a replay carries no such proof and asks again.
+      const admittedReviewTarget = requesterHttp?.admittedSessionId
+        ? { kind: 'session' as const, sessionId: requesterHttp.admittedSessionId } : originalAuthorization.binding.target;
+      const admittedReviewHttp = reviewKey && requesterHttp && readRetainedVerifiedExternalActionRequester(originalAuthorization)
+        && requesterHttp.serverId === projectionRequest.serverId
+        && originalAuthorization.binding.serverIdentityId === projectionRequest.serverIdentityId
+        && originalAuthorization.binding.installationId === projectionRequest.installationId
+        && normalizeServerHttpBaseUrl(requesterHttp.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(projectionRequest.serverHttpBaseUrl)
+        && sameStrictJsonValue(admittedReviewTarget, projectionRequest.target) ? requesterHttp : undefined;
+      const projected = await measureActionStartPhaseV1(context, 'requester_projection', async () => {
+        if (!admittedReviewHttp) return projectExternalActionRequesterHttpAuthorization(projectionRequest);
+        return await admittedReviewHttp.isCurrent().catch(() => false) && !context.signal?.aborted ? originalAuthorization : null;
+      });
       if (!projected) {
         context?.recordActionStartDiagnostic?.({ phase: 'requester_projection', refusalReason: 'requester_projection_unavailable' });
         return null;
