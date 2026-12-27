@@ -14,6 +14,7 @@ export type ConnectedServiceGenerationRuntimeTarget = Readonly<{
   sessionId: string | null;
   isCurrent?: () => boolean;
   agentId?: string | null;
+  terminalRunner?: boolean;
   connectedServiceMaterializationIdentityV1?: Readonly<{ id: string }> | null;
   connectedServicesBindingsRaw: unknown;
   activeBindings: ReadonlyArray<Readonly<{
@@ -35,9 +36,11 @@ export type ConnectedServiceProjectedAuthGroup = Readonly<{
 export function matchesMaterializedPoolGeneration(
   group: Pick<ConnectedServiceProjectedAuthGroup, 'activeProfileId' | 'generation'> | null,
   materialized: Readonly<{ profileId: string; generation: number | null }> | null,
+  scope: 'account' | 'generation' = 'generation',
 ): boolean {
   return group !== null && group.activeProfileId !== null && materialized !== null
-    && group.activeProfileId === materialized.profileId && group.generation === materialized.generation;
+    && group.activeProfileId === materialized.profileId
+    && (scope === 'account' || group.generation === materialized.generation);
 }
 
 export function readRegisteredMaterializationAdoption(
@@ -206,7 +209,7 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
     if (
       !materializationId
       || !groupId
-      || binding.generation === null
+      || (!params.target.terminalRunner && binding.generation === null)
     ) return [];
     return [[groupScopeKey({ serviceId: binding.serviceId, groupId }), binding] as const];
   }));
@@ -259,7 +262,6 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
       }
       continue;
     }
-    const samePoolGeneration = matchesMaterializedPoolGeneration(group, materialized);
     const decisionCommittedTarget = {
       serviceId: group.serviceId,
       groupId: group.groupId,
@@ -277,9 +279,11 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
       if (settlement?.status === 'superseded') throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
       continue;
     }
-    // The Home can publish a credential revision without moving the pool.
-    // The credential-update owner applies renewals to this runner.
-    if (params.executionAuthority === 'runtime_recovery' && samePoolGeneration) continue;
+    const terminalPoolAccountKnown = params.target.terminalRunner === true && materialized !== null;
+    // A terminal runner keeps its account until the user resumes it. A generation
+    // or credential revision alone cannot require resuming it or hold its input.
+    if ((terminalPoolAccountKnown || params.executionAuthority === 'runtime_recovery')
+      && matchesMaterializedPoolGeneration(group, materialized, terminalPoolAccountKnown ? 'account' : 'generation')) continue;
     const committedGeneration = buildConnectedServiceAuthGroupCommittedGenerationFact({
       decisionId: buildConnectedServiceAuthGroupTargetEpochIdentity(decisionCommittedTarget),
       provenance: 'reconciliation',
@@ -294,6 +298,7 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
         sessionId,
         activity: 'live',
         fromProfileId: scope.fromProfileId,
+        ...(terminalPoolAccountKnown ? { terminalPoolAccountChanged: true as const } : {}),
         applicationOwnerId: readNonEmptyString(params.target.agentId),
         ...(params.target.isCurrent ? { isCurrent: params.target.isCurrent } : {}),
       }],

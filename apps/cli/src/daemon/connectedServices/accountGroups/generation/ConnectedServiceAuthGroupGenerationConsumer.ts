@@ -15,6 +15,7 @@ type LocalGenerationSession = Readonly<{
   sessionId: string;
   activity: 'live' | 'idle' | 'offline';
   fromProfileId?: string | null;
+  terminalPoolAccountChanged?: true;
   applicationOwnerId?: string | null;
   isCurrent?: () => boolean;
 }>;
@@ -65,6 +66,7 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
     applyCommittedGeneration(input: Readonly<{
       sessionId: string;
       fromProfileId: string | null;
+      terminalPoolAccountChanged?: true;
       committedGeneration: ConnectedServiceAuthGroupCommittedGenerationFact;
       switchReason: ConnectedServiceSessionAuthSwitchReason;
       generationApplyReason: ConnectedServiceAuthGenerationRecipientApplyReason;
@@ -274,6 +276,7 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
       ...(input.signal ? { signal: input.signal } : {}),
       applyCommittedGeneration: async (applyInput) => await this.deps.applyCommittedGeneration({
         ...applyInput,
+        terminalPoolAccountChanged: sessionsById.get(applyInput.sessionId)?.terminalPoolAccountChanged,
         generationApplyReason: resolveGenerationRecipientApplyReason(input.switchReason),
       }),
       ...(this.deps.applySharedGenerationApplication

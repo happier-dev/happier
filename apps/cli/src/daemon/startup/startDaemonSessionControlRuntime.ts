@@ -2534,9 +2534,12 @@ export async function startDaemonSessionControlRuntime(
   const isReattachedRunnerPoolCurrent = async (tracked: TrackedSession, sessionId: string, signal?: AbortSignal): Promise<boolean> => {
     if (reattachedRunnersWithSettledPools.has(tracked) || params.resolveQualifiedConnectedAccountV4Support?.() !== 'advertised') return true;
     const target = connectedServiceRuntimeRegistry.getSessionTarget(tracked.pid, sessionId, tracked.trackingKey);
-    const groups = target
-      ? target.activeBindings.flatMap(binding => binding.groupId && binding.groupGeneration !== null
-        ? [{ serviceId: binding.serviceId, groupId: binding.groupId, profileId: binding.profileId, generation: binding.groupGeneration }]
+    const runtimeTarget = target ? runtimeGenerationTarget(target) : null;
+    const terminalRunner = runtimeTarget?.terminalRunner
+      ?? (readSessionRunnerDaemonLaunchRefusalV1(tracked.startedBy) === 'not_daemon_started');
+    const groups = runtimeTarget
+      ? runtimeTarget.activeBindings.flatMap(binding => binding.groupId && (terminalRunner || binding.generation !== null)
+        ? [{ ...binding, groupId: binding.groupId }]
         : [])
       : [...readConnectedServiceChildSelectionsFromEnv(tracked.spawnOptions?.environmentVariables ?? {})?.values() ?? []]
         .flatMap(selection => selection.kind === 'group'
@@ -2550,7 +2553,7 @@ export async function startDaemonSessionControlRuntime(
         signal?.throwIfAborted();
         return matchesMaterializedPoolGeneration(group && {
           activeProfileId: group.activeConnectedAccountId, generation: group.generation,
-        }, binding);
+        }, binding, terminalRunner ? 'account' : 'generation');
       }));
     return currentness.every(Boolean);
   };
@@ -6827,6 +6830,7 @@ export async function startDaemonSessionControlRuntime(
         sessionId: string;
         restartReason: string | null;
         commitAccountSwitchEvents: boolean;
+        terminalPoolAccountChanged?: true;
         beforeReplacementLaunch?: (target: Readonly<{ activeProfileId: string | null }>) => Promise<boolean>;
         allowRestart?: boolean;
         executionAuthority?: ConnectedServiceGenerationExecutionAuthority;
@@ -7010,6 +7014,7 @@ export async function startDaemonSessionControlRuntime(
                 accountContext?.qualifiedConnectedAccountApi ??
                 qualifiedConnectedAccountApi,
               ...(runtimeAuthApplyReason ? { runtimeAuthApplyReason } : {}),
+              terminalPoolAccountChanged: builderInput.terminalPoolAccountChanged,
               resolveContinuity: async ({
                 tracked: continuityTracked,
                 sessionId,
@@ -7230,6 +7235,7 @@ export async function startDaemonSessionControlRuntime(
       reason: string;
       allowRestart?: boolean;
       executionAuthority?: ConnectedServiceGenerationExecutionAuthority;
+      terminalPoolAccountChanged?: true;
       applyGeneration?: Parameters<
         typeof createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator
       >[0]['applyGeneration'];
@@ -7366,6 +7372,7 @@ export async function startDaemonSessionControlRuntime(
               restartReason: input.reason,
               commitAccountSwitchEvents: false,
               allowRestart: input.allowRestart,
+              terminalPoolAccountChanged: input.terminalPoolAccountChanged,
               ...(input.executionAuthority
                 ? { executionAuthority: input.executionAuthority }
                 : {}),
@@ -7453,6 +7460,7 @@ export async function startDaemonSessionControlRuntime(
         reason: string;
         allowRestart?: boolean;
         executionAuthority?: ConnectedServiceGenerationExecutionAuthority;
+        terminalPoolAccountChanged?: true;
         prepareApplication?: Parameters<ConnectedServiceAuthGroupSwitchCoordinator['applyCommittedGeneration']>[0]['prepareApplication'];
       }>,
     ): Promise<ConnectedServiceCommittedGenerationApplyResult> => {
@@ -7482,6 +7490,7 @@ export async function startDaemonSessionControlRuntime(
           serviceId: parsedServiceId,
           reason: input.reason,
           allowRestart: input.allowRestart,
+          terminalPoolAccountChanged: input.terminalPoolAccountChanged,
           ...(input.executionAuthority
             ? { executionAuthority: input.executionAuthority }
             : {}),
@@ -12083,6 +12092,7 @@ export async function startDaemonSessionControlRuntime(
       applyCommittedGeneration: async ({
         sessionId,
         committedGeneration,
+        terminalPoolAccountChanged,
         generationApplyReason,
         executionAuthority,
         applicationOwnerId,
@@ -12112,6 +12122,7 @@ export async function startDaemonSessionControlRuntime(
               generation: target.generation,
               credentialRevision: target.credentialRevision,
               reason: generationApplyReason,
+              terminalPoolAccountChanged,
               allowRestart: executionAuthority !== 'passive_projection',
               executionAuthority,
               prepareApplication: async (currentTarget) => {
@@ -12159,23 +12170,34 @@ export async function startDaemonSessionControlRuntime(
       );
     });
   };
-  const runtimeGenerationTarget = (
-    target: ReturnType<ConnectedServiceRuntimeRegistry['listTargets']>[number],
-  ) => ({
-    sessionId: target.sessionId,
-    agentId: target.agentId,
-    connectedServiceMaterializationIdentityV1:
-      target.connectedServiceMaterializationIdentityV1,
-    connectedServicesBindingsRaw: target.connectedServicesBindingsRaw,
-    isCurrent: () => resolveCurrentRuntimeGenerationTarget(target) !== null,
-    activeBindings: target.activeBindings.map((binding) => ({
-      serviceId: binding.serviceId,
-      groupId: binding.groupId,
-      profileId: binding.profileId,
-      generation: binding.groupGeneration,
-      credentialRevision: binding.credentialRevision,
-    })),
-  });
+  const runtimeGenerationTarget = (target: ConnectedServiceRuntimeTarget) => {
+    const tracked = target.sessionId
+      ? trackedSessionOnProcess(params.trackedSessionsByKey, target.pid, target.sessionId)
+      : null;
+    const terminalRunner = tracked != null
+      && readSessionRunnerDaemonLaunchRefusalV1(tracked.startedBy) === 'not_daemon_started';
+    return {
+      sessionId: target.sessionId,
+      agentId: target.agentId,
+      terminalRunner,
+      connectedServiceMaterializationIdentityV1: target.connectedServiceMaterializationIdentityV1,
+      connectedServicesBindingsRaw: target.connectedServicesBindingsRaw,
+      isCurrent: () => resolveCurrentRuntimeGenerationTarget(target) !== null,
+      // A raw binding can name a fallback. Only a selected group describes
+      // an account the program received, even if its generation is unproven.
+      activeBindings: target.activeBindings
+        .filter(binding => !terminalRunner || !binding.groupId || binding.groupGeneration !== null
+          || target.connectedServiceSelections.some(selection => selection.kind === 'group'
+            && selection.serviceId === binding.serviceId && selection.groupId === binding.groupId))
+        .map(binding => ({
+          serviceId: binding.serviceId,
+          groupId: binding.groupId,
+          profileId: binding.profileId,
+          generation: binding.groupGeneration,
+          credentialRevision: binding.credentialRevision,
+        })),
+    };
+  };
   const isCurrentRuntimeGenerationTarget = (
     target: ConnectedServiceRuntimeTarget,
   ): boolean => {

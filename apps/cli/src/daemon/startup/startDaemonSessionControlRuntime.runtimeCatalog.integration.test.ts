@@ -19209,7 +19209,9 @@ describe('startDaemonSessionControlRuntime', () => {
             'unchanged during reattachment', 'empty during reattachment', 'second move after reattachment'] as const)
             .map(scenario => ({ scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' as const })),
         { scenario: 'Pi startup during machine recovery', ...poolMoveAgents[3] },
-        { scenario: 'terminal unrelated pool', agent: 'claude', pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' } as const,
+        ...(['terminal creates a pool with the same account', 'terminal changes another pool to a different account',
+            'terminal renews the same account key', 'terminal moves its own pool'] as const)
+            .map(scenario => ({ scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' as const })),
         ...([
             { agent: 'claude', pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' },
             { agent: 'copilot', ...GITHUB_CONNECTED_ACCOUNT_SERVICE, legacyService: 'github' },
@@ -19219,8 +19221,13 @@ describe('startDaemonSessionControlRuntime', () => {
         ...poolMoveAgents.flatMap(agent => (['idle', 'queued during reattachment'] as const)
             .map(scenario => ({ scenario, ...agent }))),
     ])('handles pending input when the pool account changes ($agent, $scenario)', async ({ scenario, agent, pluginId, localId, legacyService }) => {
-        const unrelatedPoolChange = scenario === 'terminal unrelated pool';
-        const terminal = unrelatedPoolChange || scenario === 'terminal automatic' || scenario === 'terminal manual';
+        const createsPool = scenario === 'terminal creates a pool with the same account';
+        const changesOtherPool = scenario === 'terminal changes another pool to a different account';
+        const renewsKey = scenario === 'terminal renews the same account key';
+        const movesOwnPool = scenario === 'terminal moves its own pool';
+        const accountChangeWake = createsPool || changesOtherPool || renewsKey || movesOwnPool;
+        const observesDifferentAccount = createsPool || movesOwnPool;
+        const terminal = accountChangeWake || scenario === 'terminal automatic' || scenario === 'terminal manual';
         const startedBy = terminal ? 'happy directly - likely by user from terminal' : 'daemon';
         const processCommand = `node /fixture/index.mjs ${agent} --happy-starting-mode ${terminal ? 'local' : 'remote'} --started-by ${terminal ? 'terminal' : 'daemon'}`;
         const hotApply = agent === 'codex';
@@ -19235,7 +19242,14 @@ describe('startDaemonSessionControlRuntime', () => {
         const application = await vi.importActual<typeof import('../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth')>(
             '../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth',
         );
-        applyConnectedServiceAuthGenerationToTrackedSessionMock.mockClear().mockImplementationOnce(application.applyConnectedServiceAuthGenerationToTrackedSession);
+        const apply = applyConnectedServiceAuthGenerationToTrackedSessionMock.mockClear();
+        if (accountChangeWake) {
+            const previousApply = apply.getMockImplementation()!;
+            apply.mockImplementation(application.applyConnectedServiceAuthGenerationToTrackedSession);
+            onTestFinished(() => { apply.mockImplementation(previousApply); });
+        } else {
+            apply.mockImplementationOnce(application.applyConnectedServiceAuthGenerationToTrackedSession);
+        }
         const coordinator = await vi.importActual<typeof import('../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator')>(
             '../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator',
         );
@@ -19245,7 +19259,7 @@ describe('startDaemonSessionControlRuntime', () => {
         onTestFinished(() => { coordinatorMock.mockImplementation(previousCoordinator); });
         const home = await mkdtemp(join(tmpdir(), 'happier-claude-pool-'));
         const originalScope = { happyHomeDir: configuration.happyHomeDir, activeServerDir: configuration.activeServerDir };
-        if (scenario === 'second move after reattachment' || hotApply) {
+        if (accountChangeWake || scenario === 'second move after reattachment' || hotApply) {
             Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
         }
         const serviceId = buildQualifiedPluginContributionKey(service);
@@ -19257,7 +19271,7 @@ describe('startDaemonSessionControlRuntime', () => {
             accessToken: 'fixture-access-for-' + accountId, refreshToken: 'fixture-refresh-for-' + accountId,
             idToken: null, scope: null, tokenType: null, providerAccountId: accountId, providerEmail: null,
         });
-        const revisionA = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+        let revisionA = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
         const revisionB = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
         const bindings = { v: 2 as const, bindingsByServiceId: {
             [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId, profileId: accountA },
@@ -19278,12 +19292,16 @@ describe('startDaemonSessionControlRuntime', () => {
                 connectedServices: bindings,
                 connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity,
                 environmentVariables: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-                    kind: 'group', serviceId, groupId, activeProfileId: accountA, fallbackProfileId: accountA,
-                    ...(!unrelatedPoolChange ? { generation: 1, credentialRevision: revisionA } : {}),
+                    kind: 'group', serviceId, groupId, activeProfileId: observesDifferentAccount ? accountB : accountA, fallbackProfileId: accountA,
+                    ...(!accountChangeWake || renewsKey ? { generation: accountChangeWake ? 2 : 1, credentialRevision: revisionA } : {}),
                 }]) },
             },
         };
-        let pool: { accountId: string | null; generation: number } = { accountId: accountA, generation: 1 };
+        let pool: { accountId: string | null; generation: number } = { accountId: accountA, generation: accountChangeWake ? 2 : 1 };
+        const otherGroupId = 'another-pool';
+        let otherPool = changesOtherPool ? { accountId: accountA, generation: 1 } : null;
+        let accountChangePublished = false;
+        const { buildConnectedServicesAccountChangeV1 } = await import('@happier-dev/protocol/changes');
         const groupRead = Promise.withResolvers<void>();
         const releaseGroupRead = Promise.withResolvers<void>();
         const homeRead = vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -19294,6 +19312,16 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             if (request.pathname === '/v1/account/profile') {
                 return { status: 200, data: { id: 'pool-owner', connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [] } };
+            }
+            if (request.pathname === '/v1/account/saved-secrets/resources/materials' && accountChangeWake) {
+                return { status: 200, data: { resources: [] } };
+            }
+            if (request.pathname === '/v2/changes' && accountChangeWake) {
+                const after = Number(request.searchParams.get('after'));
+                const cursor = after + 1;
+                return { status: 200, data: accountChangePublished
+                    ? { changes: [{ ...buildConnectedServicesAccountChangeV1(service), cursor, changedAt: cursor }], nextCursor: cursor }
+                    : { changes: [], nextCursor: after } };
             }
             if (request.pathname === '/v4/connect/qualified/accounts') {
                 return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({ service,
@@ -19308,10 +19336,13 @@ describe('startDaemonSessionControlRuntime', () => {
                     groupRead.resolve();
                     await releaseGroupRead.promise;
                 }
+                const { groupId: requestedGroupId } = JSON.parse(request.searchParams.get('group')!) as { groupId: string };
+                const current = requestedGroupId === groupId ? pool : requestedGroupId === otherGroupId ? otherPool : null;
+                if (!current) return { status: 404, data: null };
                 return { status: 200, data: { group: QualifiedConnectedAccountGroupV4Schema.parse({
-                    v: 1, ref: { service, groupId }, incarnation: 'claude-manual-pool', displayName: 'Anthropic',
+                    v: 1, ref: { service, groupId: requestedGroupId }, incarnation: `fixture-${requestedGroupId}`, displayName: 'Anthropic',
                     policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
-                    activeConnectedAccountId: pool.accountId, generation: pool.generation,
+                    activeConnectedAccountId: current.accountId, generation: current.generation,
                     runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 2,
                     members: [accountA, accountB].map((connectedAccountId, priority) => ({
                         v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
@@ -19336,7 +19367,7 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         answerPlainAccountCurrentness();
         const registry = new ConnectedServiceRuntimeRegistry();
-        const pending = ['birch'];
+        const pending = [accountChangeWake ? 'before Account change' : 'birch'];
         const vendor = vi.fn<(accountId: string, message: string) => void>();
         const stopInput = new AbortController();
         const startRunner = () => {
@@ -19558,16 +19589,84 @@ describe('startDaemonSessionControlRuntime', () => {
                 // The Home fixture reoffers its materialized but undispatched input on runner replacement.
                 pending.push(claimed.message);
             }
-            if (terminal) {
+            if (accountChangeWake) {
+                registry.registerTarget({ pid: tracked.pid, sessionId, agentId: agent, spawnTrackingKey: tracked.trackingKey,
+                    connectedServicesBindingsRaw: bindings, connectedServiceSelectionsEnv: tracked.spawnOptions?.environmentVariables,
+                    connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity });
+                if (observesDifferentAccount) {
+                    // The provider observes the actual account; the archived child selection still names the previous one.
+                    expect(registry.adoptProviderObservedGroupAccountForSession({
+                        sessionId, serviceId, groupId, profileId: accountA, observedAtMs: 1,
+                    })?.activeBindings).toEqual([expect.objectContaining({ profileId: accountA, groupGeneration: null })]);
+                }
+            } else if (terminal) {
                 await runtime.initializeReattachedSessions();
                 await runtime.reconcileReattachedConnectedServiceCredentialProjection();
                 expect(registry.getBySessionId(sessionId)?.activeBindings).toEqual([
-                    expect.objectContaining({ serviceId, groupId, profileId: accountA, groupGeneration: unrelatedPoolChange ? 0 : 1 }),
+                    expect.objectContaining({ serviceId, groupId, profileId: accountA,
+                        groupGeneration: 1 }),
                 ]);
             } else if (scenario !== 'reattachment' && !duringReattachment && !claimedBeforeStartup && !piRecovery) {
                 registry.registerTarget({ pid: tracked.pid, sessionId, agentId: agent, spawnTrackingKey: tracked.trackingKey,
                     connectedServicesBindingsRaw: bindings, connectedServiceSelectionsEnv: tracked.spawnOptions?.environmentVariables,
                     connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity });
+            }
+            if (accountChangeWake) {
+                resetInMemoryAccountSettingsContextForTests();
+                onTestFinished(resetInMemoryAccountSettingsContextForTests);
+                getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
+                setActiveAccountSettingsSnapshot({
+                    scopeKey: resolveAccountSettingsScopeKeyForToken('token-daemon'), source: 'network', settingsVersion: 1,
+                    loadedAtMs: 1, settings: AccountSettingsSchema.parse({}), settingsSecretsReadKeys: [], rawSettings: {},
+                });
+                const client = new ApiMachineClient('token-daemon', {
+                    id: 'machine-claude-hand-move', encryptionMode: 'plain',
+                    encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy' as const,
+                    metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+                });
+                onTestFinished(() => client.shutdown());
+                client.onConnectedServicesProjection(runtime.reconcileConnectedServicesProjection);
+                const deliverAppMessage = async (inputId: string, seq: number) => {
+                    await predecessor.consumer.drainPending({ reason: 'pending-wake' });
+                    if (pending.includes(inputId)) return;
+                    const next = await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal });
+                    expect(next?.message).toBe(inputId);
+                    const authorization = await authorizeRetainedTurn(inputId, seq);
+                    expect(authorization).toMatchObject({ ok: true, result: { kind: 'turn.admission', status: 'admitted' } });
+                    vendor(accountA, inputId);
+                };
+
+                await deliverAppMessage('before Account change', 1);
+                expect(vendor.mock.calls).toEqual([[accountA, 'before Account change']]);
+                expect(terminalSwitchAttempts).toEqual([]);
+
+                // The Home commits the mutation and publishes its service-scoped AccountChange.
+                if (createsPool) otherPool = { accountId: accountA, generation: 1 };
+                if (changesOtherPool) otherPool = { accountId: accountB, generation: 2 };
+                if (renewsKey) revisionA = 'csr_cccccccccccccccccccccc';
+                if (movesOwnPool) pool = { accountId: accountB, generation: 3 };
+                accountChangePublished = true;
+                homeRead.mockClear();
+                await client['syncChangesOnConnect']({ reason: 'live' });
+                expect(homeRead).toHaveBeenCalledWith(expect.stringContaining('/v2/changes?'), expect.anything());
+                expect(homeRead).toHaveBeenCalledWith(expect.stringContaining('/v4/connect/qualified/group?'), expect.anything());
+
+                pending.push('after Account change');
+                await deliverAppMessage('after Account change', 2);
+                if (movesOwnPool) {
+                    expect(terminalSwitchAttempts).toEqual([
+                        expect.objectContaining({ ok: false, errorCode: 'restart_disallowed_by_execution_policy' }),
+                    ]);
+                    expect(pending).toEqual(['after Account change']);
+                    expect(vendor.mock.calls).toEqual([[accountA, 'before Account change']]);
+                } else {
+                    expect.soft(terminalSwitchAttempts).toEqual([]);
+                    expect.soft(pending).toEqual([]);
+                    expect.soft(vendor.mock.calls).toEqual([[accountA, 'before Account change'], [accountA, 'after Account change']]);
+                }
+                expect(runnerLive).toBe(true);
+                expect(spawn).not.toHaveBeenCalled();
+                return;
             }
             const lifecycle = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0].handleConnectedServiceTurnLifecycle!;
             const inFlight = { sessionId, turnId: 'preceding-turn' };
@@ -19575,7 +19674,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 const started = await lifecycle({ ...inFlight, event: 'task_started' });
                 expect(started).toMatchObject({ status: 'continue', turnCustody: { status: 'recorded' } });
             }
-            if (scenario !== 'unchanged during reattachment' && !unrelatedPoolChange) {
+            if (scenario !== 'unchanged during reattachment') {
                 pool = { accountId: scenario === 'empty during reattachment' ? null : accountB, generation: 2 };
             }
             const move = scenario === 'terminal manual'
@@ -19601,10 +19700,6 @@ describe('startDaemonSessionControlRuntime', () => {
             const retirement = exit.promise.then(() => 'runner exit');
             if (terminal) {
                 expect(await Promise.race([retirement, settlement])).not.toBe('runner exit');
-                if (unrelatedPoolChange) {
-                    expect(terminalSwitchAttempts).toEqual([]);
-                    return;
-                }
                 if (scenario === 'terminal manual') {
                     expect(await move).toMatchObject({
                         ok: false, errorCode: 'restart_disallowed_by_execution_policy',
