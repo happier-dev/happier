@@ -859,6 +859,9 @@ describe('deploy-flow-final-1203 Section B (f-b1–f-b5)', () => {
         const shown = vi.spyOn(Modal, 'show');
         await screen.pressByTestIdAsync('newApp.code.connectGithub:action');
         await waitForHomeGovernance(() => expect(shown).toHaveBeenCalledOnce());
+        // The sheet says what the account is for here and leads with the method that reads repositories.
+        expect(shown.mock.calls[0]![0].props).toMatchObject({ request: { intent: 'add', methodOrder: 'declaredDefault',
+          reason: t('newApp.connectGithubTitle') } });
         shown.mockRestore();
         await profileWith(connected);
         expect(row()).toBeUndefined();
@@ -867,6 +870,132 @@ describe('deploy-flow-final-1203 Section B (f-b1–f-b5)', () => {
         await screen.unmount();
       }
     } finally {
+      storage.setState({ profile: previousProfile });
+      await fixture.dispose();
+    }
+  });
+
+  it("lists the connected GitHub account's repositories without a Machine, searches every page and deploys the chosen one (f-b1, f-b2)", async () => {
+    const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
+    const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { SelectionList } = await import('@/components/ui/selectionList');
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+    const { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } =
+      await import('@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility');
+    const { t } = await import('@/text');
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture(
+      'https://new-app-section-b-repositories.test',
+      { key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] } },
+      'updated',
+      {
+        handleRequest: async (path) => path.startsWith('/v1/projects/sources')
+          ? Response.json({ ok: true, sources: [{ id: 'source-storefront', revision: 1, name: 'storefront',
+              repository: repositoryFor('fathom/storefront'), defaultRef: 'main', audience: [],
+              owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice' }],
+            coverage: { complete: true, nextCursor: null } })
+          : null,
+      },
+    );
+    const previousProfile = storage.getState().profile;
+    // GitHub's API is the boundary: the account-run directory Action answers for it, one page at a time.
+    const page = (names: readonly string[], nextCursor: string | null) => ({ kind: 'page', nextCursor, partial: false,
+      repositories: names.map((name) => ({ repositoryId: name, repositoryKey: `fathom/${name}`, defaultBranch: 'main' })) });
+    const reads: unknown[] = [];
+    let answer: (cursor: string | undefined) => unknown = () => page(['storefront', 'status-page'], null);
+    const create = actionFrontDoor.createFrontDoorActionExecute;
+    const observer = vi.spyOn(actionFrontDoor, 'createFrontDoorActionExecute').mockImplementation((...args) => {
+      const execute = create(...args);
+      return Object.assign((...invocation: Parameters<typeof execute>) => {
+        const [action, input] = invocation;
+        if (action !== ACTION_INVOKE_ACTION_ID_V1) return execute(...invocation);
+        const request = (input as { input: { cursor?: string; query?: string } }).input;
+        reads.push(request);
+        return Promise.resolve({ ok: true as const, result: answer(request.cursor) });
+      }, { prepare: execute.prepare, confirmed: execute.confirmed });
+    });
+    try {
+      const scope = storage.getState().settingsScope;
+      if (!scope) throw new Error('Expected admitted Home Account');
+      const connect = (accountId: string) => act(async () => {
+        storage.getState().applyProfileForScope(scope, AccountProfileSchema.parse({
+          ...previousProfile, id: scope.accountId, connectedAccountsV4: [{
+            ref: { service: BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID.github.service, accountId },
+            status: 'connected', authenticationModeId: 'token', revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: true, configurationRevision: null, scopes: [],
+          }] }));
+      });
+      await connect('github-1');
+      const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+      const choices = () => screen.findAllByType(HappierRadioChoiceList).filter((node) => node.props.testIDPrefix === 'newApp.code');
+      try {
+        // Few of them stand on the step in their two groups; the repository that is a Project already stands once.
+        await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.code:repo:fathom/status-page')).toBeTruthy());
+        await waitForHomeGovernance(() => expect(choices().map((node) => node.props.options.map((option: { id: string }) => option.id)))
+          .toEqual([['source-storefront'], ['repo:fathom/status-page']]));
+        expect(screen.getTextContent()).toContain(t('newApp.yourProjects'));
+        expect(screen.getTextContent()).toContain(t('newApp.yourRepositories'));
+        expect(screen.findByTestId('newApp.code.filters')).toBeNull();
+
+        // Another account holds more, on two pages: the window, its filter, and a search that finds the second page's.
+        answer = (cursor) => cursor ? page(['zebra'], null) : page(['admin', 'billing', 'docs'], 'next-page');
+        reads.length = 0;
+        await connect('github-2');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.code:repo:fathom/billing')).toBeTruthy());
+        expect(screen.findByTestId('newApp.code:repo:fathom/status-page')).toBeNull();
+        expect(reads).toHaveLength(1);
+        await screen.pressByTestIdAsync('newApp.code.filter:repositories');
+        expect(screen.findByTestId('newApp.code:source-storefront')).toBeNull();
+        await act(async () => { screen.changeTextByTestId('newApp.code.address', 'zebra'); });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.code:repo:fathom/zebra')).toBeTruthy());
+        expect(screen.findByTestId('newApp.code:repo:fathom/admin')).toBeNull();
+        expect(reads).toHaveLength(2);
+        expect(reads.every((read) => (read as { query?: string }).query === undefined), 'only the person\'s own repositories').toBe(true);
+
+        const list = () => screen.findAllByType(SelectionList).find((node) => node.props.testID === 'newApp.code')!;
+        await screen.pressByTestIdAsync('newApp.code:repo:fathom/zebra');
+        expect(list().props.selectedOptionId).toBe('repo:fathom/zebra');
+        // Searching on keeps the choice; Continue carries it to Where, and Back finds it without another read.
+        await act(async () => { screen.changeTextByTestId('newApp.code.address', 'admin'); });
+        expect(list().props.selectedOptionId).toBe('repo:fathom/zebra');
+        expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync('newApp.continue');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.draft')).toBeTruthy());
+        await screen.pressByTestIdAsync('newApp.back');
+        expect(list().props.selectedOptionId).toBe('repo:fathom/zebra');
+        expect(reads).toHaveLength(2);
+      } finally {
+        await screen.unmount();
+      }
+
+      // A sign-in GitHub shows no repositories to leaves the offer standing.
+      answer = () => page([], null);
+      const empty = await renderScreen(<NewAppScreen onClose={() => {}} />);
+      try {
+        // The dialog opens with the search it was closed with.
+        await waitForHomeGovernance(() => expect(empty.findByTestId('newApp.code.address')?.props.value).toBe('admin'));
+        await act(async () => { empty.changeTextByTestId('newApp.code.address', ''); });
+        await waitForHomeGovernance(() => expect(empty.findByTestId('newApp.code.connectGithub:action')).toBeTruthy());
+        expect(empty.findByTestId('newApp.code:source-storefront')).toBeTruthy();
+      } finally {
+        await empty.unmount();
+      }
+
+      // GitHub refuses: its cause is said with Retry, and the Projects stay.
+      answer = () => ({ kind: 'failed', code: 'github_unauthorized' });
+      const refused = await renderScreen(<NewAppScreen onClose={() => {}} />);
+      try {
+        await waitForHomeGovernance(() => expect(refused.findByTestId('newApp.code.repositoriesFailed:action')).toBeTruthy());
+        expect(refused.getTextContent()).toContain('github_unauthorized');
+        expect(refused.findByTestId('newApp.code:source-storefront')).toBeTruthy();
+        answer = () => page(['status-page'], null);
+        await refused.pressByTestIdAsync('newApp.code.repositoriesFailed:action');
+        await waitForHomeGovernance(() => expect(refused.findByTestId('newApp.code:repo:fathom/status-page')).toBeTruthy());
+      } finally {
+        await refused.unmount();
+      }
+    } finally {
+      observer.mockRestore();
       storage.setState({ profile: previousProfile });
       await fixture.dispose();
     }

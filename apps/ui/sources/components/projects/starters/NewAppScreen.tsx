@@ -57,7 +57,6 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import { randomUUID } from '@/platform/randomUUID';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useStorage } from '@/sync/domains/state/storageStore';
-import { holdsConnectedAccountForService } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useActiveMachineFacts, useMachineListForServer } from '@/sync/store/hooks';
@@ -88,6 +87,7 @@ import { projectCheckoutParentPath } from '../activation/projectOpenChoices';
 import type { ProjectSourceRepositorySelectorV1, ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { StoreItemMark } from '@/components/store/catalog/StoreItemMark';
 import type { DeploymentDraftFrame } from '@/components/projects/deployments/DeploymentEnvironmentDraft';
+import { useGithubRepositories } from '@/components/projects/sources/useGithubRepositories';
 import { NewAppCodeSources } from './NewAppCodeSources';
 import type { NewAppDeploySource } from './NewAppDeploySteps';
 import type { TransientQuestionAnswerState } from '@/components/appShell/plugins/TransientQuestionForm';
@@ -131,7 +131,7 @@ const catalogDoor = (item: RegistryCatalogItemSummary): Door => `catalog:${JSON.
 const catalogDeploySource = ({ sourceId, itemId, version }: RegistryCatalogItemSummary): NewAppDeploySource =>
   ({ kind: 'catalogApp', app: { sourceId, itemId, ...(version ? { version } : {}) } });
 const GITHUB_SERVICE = BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID.github.service;
-const CONNECTED_ACCOUNT_KEYS = { profile: ['connectedAccountsV4'], profileScope: true } as const;
+const PROFILE_SCOPE_KEYS = { profileScope: true } as const;
 /** A starter's tile among Something new or already built, whose other tiles are doors. */
 export type StarterReference = RegistryCatalogItemSummary | Readonly<{ itemId: string; sourceId?: string; version?: string }>;
 const starterOption = (item: RegistryCatalogItemSummary) => `starter:${JSON.stringify([item.sourceId, item.itemId])}`;
@@ -273,20 +273,21 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const registrySearch = React.useMemo(() => createAdvancedDebounce(setSearch,
     { delay: REGISTRY_SEARCH_PAUSE_MS, immediateCount: 0 }), []);
   React.useEffect(() => registrySearch.cancel, [registrySearch]);
-  // Your code → a pasted link to a repository that is not a Project here yet (P30-R21: carried as a draft operand until final review).
+  // Your code → a listed or pasted repository that is not a Project here yet (P30-R21: carried as a draft operand until final review).
   const [pastedRepository, setPastedRepository] = React.useState<ProjectSourceRepositorySelectorV1 | null>(null);
   const changeQuery = React.useCallback((next: string) => {
     userInteractedRef.current = true;
     setQuery(next);
-    // The pasted repository is the field's own reading: other text withdraws it until that text is read in turn.
-    setPastedRepository(null);
+    // A pasted repository is the field's own reading: other text withdraws it until that text is read in turn. One
+    // chosen from the list stands while the person searches on.
+    if (isRepositoryAddressCandidate(query) || isRepositoryAddressCandidate(next)) setPastedRepository(null);
     const term = isRepositoryAddressCandidate(next) ? '' : next.trim();
     if (term) registrySearch.debounced(term);
     else {
       registrySearch.cancel();
       setSearch('');
     }
-  }, [registrySearch]);
+  }, [query, registrySearch]);
   const startsWithRailpack = Boolean(props.prepareRailpack && props.projectSourceId);
   const [incomingSuggestionRoute] = React.useState(() => props.suggestion
     ? readDeploySuggestionRoute(props.suggestion.recommendation, props.suggestion.catalog) : null);
@@ -639,12 +640,19 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     await presentConnectSheet({ scope, service, intent: 'link' });
     forge.recheck();
   }, [forge.recheck, scope]);
-  const connectGithub = React.useCallback(() => {
-    void connectForge(GITHUB_SERVICE);
-  }, [connectForge]);
+  const profileMatchesHome = useStorage((state) => scope !== null && areServerAccountScopesEqual(state.profileScope, scope), PROFILE_SCOPE_KEYS);
   // Start offers GitHub from the Account's own profile; a sign-in that is only on a Machine still sees the offer (f-b4).
-  const githubMissing = useStorage((state) => scope !== null && areServerAccountScopesEqual(state.profileScope, scope)
-    && !holdsConnectedAccountForService(state.profile.connectedAccountsV4 ?? [], GITHUB_SERVICE), CONNECTED_ACCOUNT_KEYS);
+  const github = useGithubRepositories(scope, { profileMatchesTarget: profileMatchesHome, presented: step === 'start',
+    searching: query.trim().length > 0 && !isRepositoryAddressCandidate(query) });
+  const connectGithub = React.useCallback(async () => {
+    const { presentConnectSheet } = await import('@/components/settings/connectedServices/setup/ConnectedServiceSetupModal');
+    // The account is for this person's repositories, not for an agent: the sheet says so and leads with GitHub's own
+    // method, never an agent's device sign-in, which GitHub lets read public repositories only. Every saved account
+    // that can list is already listed here, so only a new sign-in helps.
+    await presentConnectSheet({ scope, service: GITHUB_SERVICE, intent: 'add', methodOrder: 'declaredDefault',
+      reason: t('newApp.connectGithubTitle') });
+    forge.recheck();
+  }, [forge.recheck, scope]);
   // Code lives on · <forge> · owner/name · Private (journey-deploy F5). The forge is a choice only when more than one fits.
   const forgeTitle = forge.forges.find((candidate) => candidate.providerKind === forge.chosen)?.title
     ?? (owner.kind === 'ready' ? owner.target.provider.displayName : owner.kind === 'loading' ? null : owner.providerName)
@@ -1066,7 +1074,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               value={codeSourceId} onChange={chooseCode} columns={columns}
               chosenRepository={pastedRepository} onChooseRepository={choosePastedRepository}
               query={query} onQueryChange={changeQuery} machineMissingSaid={starterState === 'needsMachine'}
-              showConnectGithub={githubMissing} onConnectGithub={connectGithub} />
+              github={github} showConnectGithub={github.needsAccount} onConnectGithub={() => { void connectGithub(); }} />
           </View>
         ) : null}
         {/* A person's own code comes before the catalog, also when none of it is here yet. */}

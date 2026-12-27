@@ -50,9 +50,10 @@ afterEach(async () => {
 });
 
 // The step owns the one search (NewAppScreen); this host holds it the same way.
-function SearchHost(props: Omit<React.ComponentProps<typeof NewAppCodeSources>, 'query' | 'onQueryChange'>) {
+const noGithub = { repositories: [], unreadKey: null, reading: false, failure: null, readMore: () => {}, needsAccount: false };
+function SearchHost(props: Omit<React.ComponentProps<typeof NewAppCodeSources>, 'github' | 'query' | 'onQueryChange'>) {
   const [query, setQuery] = React.useState('');
-  return <NewAppCodeSources {...props} query={query} onQueryChange={setQuery} />;
+  return <NewAppCodeSources {...props} github={noGithub} query={query} onQueryChange={setQuery} />;
 }
 
 const github = {
