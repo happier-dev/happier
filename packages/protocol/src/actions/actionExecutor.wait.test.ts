@@ -12,7 +12,7 @@ function executor(allowed = true) {
   return createActionExecutor({
     isActionEnabled: (id) => id !== 'execution.run.wait' || allowed,
     executionRunWait: async (_sessionId, request, options) => waitForExecutionRunTerminal({
-      runId: request.runId, timeoutMs: null, signal: options?.signal,
+      runId: request.runId, condition: request.condition, timeoutMs: null, signal: options?.signal,
       readRun: async () => ({ ok: true, data: { run: {
         runId: request.runId, callId: 'call', sidechainId: 'call', intent: 'delegate',
         backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
@@ -128,3 +128,11 @@ it.each(['execution_run', 'workflow_run'] as const)('keeps the exact 1500 ms gen
 function unexpected(): never {
   throw new Error('Wait requires no definitions or randomness');
 }
+
+it.each([
+  ['needs_attention', 'target_unavailable'],
+  ['terminal_or_needs_attention', 'matched'],
+] as const)('reports an ended ephemeral Run without attention for %s', async (condition, disposition) => {
+  const result = await executor().execute('wait', { ...input, condition: { kind: condition } }, { surface: 'cli', serverId: 'home' });
+  expect(result).toMatchObject({ ok: true, result: { disposition, snapshot: { status: 'failed' } } });
+});

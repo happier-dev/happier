@@ -88,7 +88,8 @@ export async function executeWaitActionV1(
       const waited = parsed.data;
       if (!waited.ok) return complete({ disposition: waitFailureDispositionV1(waited) ?? 'target_unavailable' });
       return complete({
-        disposition: 'disposition' in waited && waited.disposition === 'observation_timeout' ? 'observation_timeout' : 'matched',
+        disposition: 'disposition' in waited && waited.disposition === 'observation_timeout' ? 'observation_timeout'
+          : input.condition.kind === 'needs_attention' && !('disposition' in waited) ? 'target_unavailable' : 'matched',
         snapshot: normalizeStrictJsonValue(waited),
       });
     }
