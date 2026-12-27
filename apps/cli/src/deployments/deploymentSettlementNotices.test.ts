@@ -463,6 +463,26 @@ describe('settlement notice admission and arrival cost', () => {
       expect(notice && 'body' in notice ? notice.body : undefined).toContain(readDeploymentFailureRecoveryV1('backup_source_not_running', { missingServices: ['database-2'] }).remedy);
     }
 
+    for (const [outcome, missingServices, summary] of [
+      ['failed', undefined, 'backup failed'],
+      ['outcome_unknown', undefined, 'backup not confirmed'],
+      ['succeeded', ['database-2'], 'backup incomplete'],
+      ['succeeded', undefined, 'backup made'],
+    ] as const) {
+      rows.clear();
+      await publishBackup({ environment, targetLinkId: link.id, operationId: `backup-writers-${summary}`, check: 'run', outcome,
+        missingServices, degradedWriters: ['database-1'],
+        delivery: { kind: 'available', alerts: { channels: [], phases: ['open', 'recovered'] } } });
+      const artifact = await runWithServerHttpBaseUrl(baseUrl, () => store.read([...rows.keys()][0]!, { includeSharedAudience: false }));
+      const notice = artifact && readOwnedNoticeArtifactV1(artifact, 'account-owner');
+      expect(notice).toMatchObject({
+        source: { kind: 'host', topic: 'service_health',
+          subject: { kind: 'backup', environmentId: environment.environment.id, check: 'writer_restart' } },
+        healthPhase: 'open', title: expect.stringContaining(`${summary}, but not everything started again`),
+        body: expect.stringContaining('database-1'),
+      });
+    }
+
     environment.content.backup = {
       configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 's3' },
       occurrenceId: 'storage', config: { bucket: 'recovery' },
