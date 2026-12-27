@@ -5244,6 +5244,43 @@ describe('Deployment receipt header actions', () => {
       // The late answer doesn't bring a person back who has gone on since.
       await act(async () => { answer.resolve({ ok: true, deploymentId: 'started-again' }); });
       expect(openReceipt).toHaveBeenCalledTimes(1);
+      const { disabled, 'aria-disabled': ariaDisabled, 'aria-busy': busy } = screen.findByTestId(again)!.props;
+      expect([disabled, ariaDisabled, busy].filter(Boolean)).toEqual([]);
+    } finally { controller.retire(); }
+  });
+
+  it('lets Deploy again be pressed on the old receipt after the deployment it started has ended', async () => {
+    const { createDeferred } = await import('@/dev/testkit');
+    const failed = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'failed-release', state: 'failed' }) });
+    const history = [failed];
+    const { controller, detail } = controllerFor({ receipt: failed, history });
+    const answer = createDeferred<Readonly<{ ok: true; deploymentId: string }>>();
+    const deploy = vi.fn((_input: Readonly<{ requestKey?: string }>) => answer.promise);
+    const again = 'project-deployments.receipt.outcome.failed.action';
+    const open = (deployment: string) => routerMock.module.router.setParams({ deploymentEnvironment: detail.environment.id, deployment });
+    open(failed.deployment.id);
+    try {
+      const screen = await renderScreen(<ProjectDeploymentsView controller={controller} demand={shown} accountId="account-owner"
+        serverId={scope.serverId} lifetime={null} sourceId="source-app" actions={{ deploy } as never} />);
+      await waitForContent(screen, again);
+      await screen.pressByTestIdAsync(again);
+      const started = (state: 'running' | 'failed') => createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
+        id: 'started-again', requestKey: deploy.mock.calls[0]![0].requestKey, state, environmentId: detail.environment.id }) });
+      history.unshift(started('running'));
+      await act(async () => { controller.invalidate({ environmentId: detail.environment.id, deploymentId: 'started-again' }); });
+      await waitForHomeGovernance(() => expect(routerMock.spies.setParams)
+        .toHaveBeenLastCalledWith(expect.objectContaining({ deployment: 'started-again' })));
+      await waitForHomeGovernance(() => expect(screen.findByTestId(again)).toBeNull());
+      history[0] = started('failed');
+      await act(async () => {
+        answer.resolve({ ok: true, deploymentId: 'started-again' });
+        controller.invalidate({ environmentId: detail.environment.id, deploymentId: 'started-again' });
+      });
+      await act(async () => { open(failed.deployment.id); });
+      await waitForContent(screen, again);
+      await screen.pressByTestIdAsync(again);
+      expect(deploy).toHaveBeenCalledTimes(2);
+      expect(deploy).toHaveBeenLastCalledWith(expect.objectContaining({ retryDeploymentId: 'failed-release' }));
     } finally { controller.retire(); }
   });
 });

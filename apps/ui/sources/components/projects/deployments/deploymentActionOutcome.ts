@@ -223,8 +223,8 @@ export function useDeploymentPress(
     setOutcome(null);
     const result = await runDeploymentAction(run);
     busy.current = false;
-    if (options?.signal?.aborted) return;
     setRunning(false);
+    if (options?.signal?.aborted) return;
     // Stopping the deploy is the person's answer too; its receipt and History say that it was stopped.
     if (isDeclinedPress(result) || (result.kind === 'refused' && result.code === 'cancelled')) return;
     if (result.kind === 'receipt' && options?.openReceipt !== false) {
