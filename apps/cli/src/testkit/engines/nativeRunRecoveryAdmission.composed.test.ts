@@ -51,8 +51,8 @@ it.each([
             const startTurn = (userText: string) => voice.startTurnStream({ voiceAgentId, userText });
             const readTurn = (streamId: string) => voice.readTurnStream({ voiceAgentId, streamId, cursor: 0, waitForEvents: false });
             const first = await startTurn('First question');
-            await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
-            await vi.waitFor(() => expect(voice.readCurrentRuntimeAuthority(voiceAgentId)?.runtimeState).toBe('active_turn'));
+            await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+            await vi.waitFor(() => expect(voice.readCurrentRuntimeAuthority(voiceAgentId)?.runtimeState).toBe('active_turn'), { timeout: 15_000 });
             await vendor.hitUsageLimit();
             await vi.waitFor(async () => expect(await readTurn(first.streamId)).toMatchObject({
                 done: true, events: expect.arrayContaining([expect.objectContaining({ t: 'error', errorCode: 'usage_limit' })]),

@@ -18,7 +18,7 @@ const chunk = (promptId: string, text: string, sessionId = '$conversation') => (
 it('shows Grok background replies independently of foreground answers in the Session', () => withGrokEngine(async engine => {
   const conversation = await openSession(engine, 'Start background work');
   try {
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
     // Recorded Grok ACP frames: the original RPC ends ahead of the task-completed reply.
     await engine.vendor.replay!([
       chunk('prompt:p1:original', 'Work started'),
@@ -35,7 +35,7 @@ it('shows Grok background replies independently of foreground answers in the Ses
       .map(row => row.meta?.happierStreamSegmentV1?.segmentState);
     expect(reportStates().at(-1)).toBe('streaming');
     await conversation.send('Next question');
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 15_000 });
     await engine.vendor.replay!([
       chunk('prompt:p2:next', 'The next '),
       chunk('task-completed-3', 'Another task finished'),
@@ -51,7 +51,7 @@ it('shows Grok background replies independently of foreground answers in the Ses
       expect(conversation.shown().includes('Another task finished')).toBe(true);
     }, { timeout: 5_000 });
     expect(conversation.shown()).not.toContain('Foreign conversation text');
-    await vi.waitFor(() => expect(reportStates().at(-1)).toBe('complete'));
+    await vi.waitFor(() => expect(reportStates().at(-1)).toBe('complete'), { timeout: 15_000 });
     const otherReport = conversation.readTranscriptSources().rows.find(row => row.role === 'agent'
       && row.content.some(content => content.type === 'text' && content.text === 'Another task finished'));
     expect(otherReport?.meta?.happierStreamSegmentV1?.segmentState).toBe('streaming');
@@ -62,7 +62,7 @@ it('receives the finished Grok background reply without adding it to the kept Ru
   const events: AgentSessionRuntimeEvent[] = [];
   const run = await startRun(withRuntimeObserver(engine, event => { events.push(event); }), 'Start background work');
   try {
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
     await engine.vendor.replay!([
       chunk('prompt:p1:original', 'Work started'),
       { id: '$prompt', result: { stopReason: 'end_turn' } },

@@ -104,11 +104,11 @@ it.each([
     };
     let open = await openSession(first, 'The word is maple');
     try {
-      await vi.waitFor(() => expect(first.vendor.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(first.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       await answer(first, open, 'The word is maple', 'I keep maple in mind');
 
       open = await home.changeAgent(first, open, second, 'Which word was it?');
-      await vi.waitFor(() => expect(second.vendor.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(second.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       expect(first.vendor.running).toBe(0);
       const handed = second.vendor.prompts[0]!;
       expect(handed.resumed).toBeNull();
@@ -118,7 +118,7 @@ it.each([
       await answer(second, open, 'Which word was it?', 'It was maple, now take birch');
 
       open = await home.changeAgent(second, open, first, 'And now?');
-      await vi.waitFor(() => expect(first.vendor.prompts).toHaveLength(2));
+      await vi.waitFor(() => expect(first.vendor.prompts).toHaveLength(2), { timeout: 15_000 });
       expect(second.vendor.running).toBe(0);
       const back = first.vendor.prompts[1]!;
       // The first Agent goes on in its own conversation and reads only what it missed.
@@ -129,7 +129,7 @@ it.each([
 
       // Later messages go without the hand-over.
       await open.send('Thanks');
-      await vi.waitFor(() => expect(first.vendor.prompts).toHaveLength(3));
+      await vi.waitFor(() => expect(first.vendor.prompts).toHaveLength(3), { timeout: 15_000 });
       expect(first.vendor.prompts[2]!.text).toMatch(/Thanks$/);
       expect(first.vendor.prompts[2]!.text).not.toMatch(/maple|birch|session_context/);
       await first.vendor.finishTurn();

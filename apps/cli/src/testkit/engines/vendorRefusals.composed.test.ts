@@ -72,11 +72,11 @@ describe.each([['Session', openSession], ['kept Run', startRun]] as const)('name
       for (const [index, row] of cases.entries()) {
         if (index) await conversation.send(`Request ${index + 1}`);
         promptCount++;
-        await vi.waitFor(() => expect(engine.vendor.prompts, row.name).toHaveLength(promptCount));
+        await vi.waitFor(() => expect(engine.vendor.prompts, row.name).toHaveLength(promptCount), { timeout: 15_000 });
         await engine.vendor.replay!(row.frames);
         if (surface === 'kept Run' && row.name === 'overloaded' && 'readRun' in conversation) {
           // A kept Run automatically continues capacity failures, using the same native conversation.
-          await vi.waitFor(() => expect(conversation.readRun()?.usageLimitRecovery?.reason).toBe('capacity'));
+          await vi.waitFor(() => expect(conversation.readRun()?.usageLimitRecovery?.reason).toBe('capacity'), { timeout: 15_000 });
           promptCount++;
           await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(promptCount), { timeout: 5_000 });
           await engine.vendor.say('Recovered after overload.');

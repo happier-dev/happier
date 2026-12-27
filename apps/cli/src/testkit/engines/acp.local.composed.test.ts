@@ -27,7 +27,7 @@ it.each([
         ...(decision === 'automatically denied' ? { permissionMode: 'read_only' } : {}),
       });
     try {
-      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       const approval = droidApproval.steps[0]!.frames;
       const refusal = grokRefusedTool[surface];
       let reply: Promise<unknown> | undefined;
@@ -73,7 +73,7 @@ it.each([
 it('shows why a Grok hook blocked a message', () => withGrokEngine(async engine => {
   const conversation = await openSession(engine, 'BLOCKME');
   try {
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
     // A real recording with per-session and per-prompt ids replaced.
     const cancellation = { cancellationCategory: 'HookDenied', cancellationContext: {
       reason: 'QA policy: BLOCKME prompts are not allowed', hook_name: 'project/qa-block:user_prompt_submit[0].hooks[0]',

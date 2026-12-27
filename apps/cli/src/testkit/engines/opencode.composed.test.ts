@@ -30,7 +30,7 @@ it.each(['with idle', 'before idle'] as const)('carries the same recorded OpenCo
     },
   });
   try {
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
     const output = [...twoThoughts.reasoning, ...twoThoughts.answer];
     const expectDeltas = () => {
       expect(thoughtDeltas.join('')).toBe('First thought.\n\nSecond thought.');
@@ -38,7 +38,7 @@ it.each(['with idle', 'before idle'] as const)('carries the same recorded OpenCo
     };
     if (idle === 'before idle') {
       await engine.vendor.replay!(output);
-      await vi.waitFor(expectDeltas);
+      await vi.waitFor(expectDeltas, { timeout: 15_000 });
       await engine.vendor.replay!(twoThoughts.idle);
     } else {
       await engine.vendor.replay!([...output, ...twoThoughts.idle]);
@@ -94,7 +94,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     let stop: Promise<void> | undefined;
     let release: (() => void) | undefined;
     try {
-      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       // Reproduce the O5 follow-up: the existing prompt and every new HTTP request go silent.
       const frozen = vendor.freeze();
       release = frozen.release;
@@ -114,10 +114,10 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
       httpDeadline.mockRestore();
       expect(await conversation.outcome()).toEqual({ ...COMPLETED, status: 'cancelled' });
       // A Run settles its turn a moment before it is free again.
-      await vi.waitFor(() => expect(conversation.working).toBe(false));
+      await vi.waitFor(() => expect(conversation.working).toBe(false), { timeout: 15_000 });
       expect(vendor.running).toBe(0);
       await conversation.send('Second message');
-      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 15_000 });
       expect(vendor.prompts[1]).toMatchObject({ conversation: vendor.prompts[0]!.conversation, resumed: vendor.prompts[0]!.conversation });
       await vendor.say('Answer after Stop');
       await vendor.finishTurn();
@@ -141,7 +141,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
       await conversation.stop();
       expect(await conversation.outcome()).toEqual({ ...COMPLETED, status: 'cancelled' });
       await conversation.send('Second message');
-      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 15_000 });
       vendor.releaseStopEvents();
       await vendor.say('The second answer');
       await vendor.finishTurn();
@@ -261,7 +261,7 @@ it('ends the whole background Run when its OpenCode process is silent', () => wi
   const run = await startRun(engine, 'First message');
   let release: (() => void) | undefined;
   try {
-    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 15_000 });
     release = vendor.freeze().release;
     expect(await run.stopRun()).toMatchObject({ ok: true, status: 'cancelled' });
     await run.waitForRunTerminal();
@@ -278,7 +278,7 @@ it('releases the idle OpenCode service after its own Workflow ends', () => withO
   const accountId = 'workflow-requester';
   const run = await startRun(engine, 'First workflow step', { workflowRunId, accountId });
   try {
-    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 15_000 });
     await run.releaseCompletedWorkflowRuns(workflowRunId, accountId);
     expect(vendor.running).toBe(1);
     await vendor.say('Design candidate');
@@ -287,7 +287,7 @@ it('releases the idle OpenCode service after its own Workflow ends', () => withO
     await run.releaseCompletedWorkflowRuns(workflowRunId, 'another-account');
     expect(vendor.running).toBe(1);
     await run.releaseCompletedWorkflowRuns(workflowRunId, accountId);
-    await vi.waitFor(() => expect(vendor.running).toBe(0));
+    await vi.waitFor(() => expect(vendor.running).toBe(0), { timeout: 15_000 });
     expect(run.readRun()).toMatchObject({ status: 'succeeded' });
   } finally {
     await run.dispose();

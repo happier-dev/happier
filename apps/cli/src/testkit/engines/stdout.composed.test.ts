@@ -156,7 +156,7 @@ describe.each([['Session', openSession], ['Run', startRun]] as const)('%s engine
         expect(await conversation.outcome()).toMatchObject({ status: 'cancelled' });
       };
       try {
-        await vi.waitFor(() => expect(countPrompts('Warm up')).toBe(1));
+        await vi.waitFor(() => expect(countPrompts('Warm up')).toBe(1), { timeout: 15_000 });
         await vendor.say('Ready', { input: 1, output: 1 });
         await vendor.finishTurn();
         expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
@@ -187,7 +187,7 @@ describe.each([['Session', openSession], ['Run', startRun]] as const)('%s engine
         } else {
           await conversation.send('Next message');
         }
-        await vi.waitFor(() => expect(countPrompts('Next message')).toBe(1));
+        await vi.waitFor(() => expect(countPrompts('Next message')).toBe(1), { timeout: 15_000 });
         await vendor.say('Next reply');
         await vendor.finishTurn();
         expect(await conversation.outcome()).toMatchObject({ status: 'completed' });

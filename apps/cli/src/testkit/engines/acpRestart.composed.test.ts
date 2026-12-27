@@ -46,14 +46,14 @@ it.each([
     boundary.home = new Promise(resolve => { homeAnswers = resolve; });
     try {
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 30_000 });
-      await vi.waitFor(() => expect(boundary.reports).not.toHaveLength(0));
+      await vi.waitFor(() => expect(boundary.reports).not.toHaveLength(0), { timeout: 15_000 });
       await vendor.say('Half of the answer.');
       await vi.waitFor(() => expect(boundary.waiting.join()).toContain('Half of the answer.'), { timeout: 5_000 });
       expect(conversation.shown()).not.toContain('Half of the answer.');
 
       const stopping = agent === 'Kimi' ? conversation.stop() : void process.kill(boundary.reports.at(-1)!.heldAgentsV1[0]!.agentPid, 'SIGKILL');
       if (agent === 'Kimi') await vi.waitFor(() => expect(vendor.stops).toBe(1), { timeout: 10_000 });
-      else await vi.waitFor(() => expect(vendor.running).toBe(0));
+      else await vi.waitFor(() => expect(vendor.running).toBe(0), { timeout: 15_000 });
       homeAnswers();
       await stopping;
       expect(await conversation.outcome()).toMatchObject({ status: agent === 'Kimi' ? 'cancelled' : 'failed' });

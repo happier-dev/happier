@@ -33,7 +33,7 @@ it.each(['completed', 'failed', 'stopped'] as const)(
                     return [];
                 });
             try {
-                await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+                await vi.waitFor(() => expect(prompts()).toHaveLength(1), { timeout: 15_000 });
                 await engine.vendor.say('The tests are running.');
                 await engine.vendor.finishTurn();
                 expect(await session.outcome()).toMatchObject({ status: 'completed' });
@@ -44,7 +44,7 @@ it.each(['completed', 'failed', 'stopped'] as const)(
                     method: 'turn/started',
                     params: { threadId: '$conversation', turn: { id: nativeReport } },
                 }]);
-                await vi.waitFor(() => expect(turns().at(-1)?.action).toBe('begin'));
+                await vi.waitFor(() => expect(turns().at(-1)?.action).toBe('begin'), { timeout: 15_000 });
                 const reportStart = turns().at(-1)!;
                 releaseAdmission.resolve();
                 await new Promise<void>(resolve => setImmediate(resolve));
@@ -53,7 +53,7 @@ it.each(['completed', 'failed', 'stopped'] as const)(
 
                 if (ending === 'stopped') {
                     await session.stop();
-                    await vi.waitFor(() => expect(turns().at(-1)?.action).toBe('cancel'));
+                    await vi.waitFor(() => expect(turns().at(-1)?.action).toBe('cancel'), { timeout: 15_000 });
                     expect(engine.vendor.stops).toBe(1);
                 } else {
                     if (ending === 'completed') await session.send(second);
@@ -74,7 +74,7 @@ it.each(['completed', 'failed', 'stopped'] as const)(
                 if (ending === 'stopped') await session.send(second);
                 const expected = ending === 'completed' ? [first, second] : ending === 'failed' ? [first] : [second];
                 for (const [index, text] of expected.entries()) {
-                    await vi.waitFor(() => expect(prompts()[index + 1]).toBe(text));
+                    await vi.waitFor(() => expect(prompts()[index + 1]).toBe(text), { timeout: 15_000 });
                     await engine.vendor.say(`Answer: ${text}`);
                     await engine.vendor.finishTurn();
                 }

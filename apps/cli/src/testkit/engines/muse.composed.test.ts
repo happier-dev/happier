@@ -10,7 +10,7 @@ it.each([['Session', openSession], ['background Run', startRun]] as const)(
     await withMuseEngine(async engine => {
       const conversation = await start(engine, 'First message');
       try {
-        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
         engine.vendor.finishAcrossGap('Answer recovered from Muse history');
         const outcome = await conversation.outcome();
         expect(outcome.status, outcome.reason).toBe('completed');

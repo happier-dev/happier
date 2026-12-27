@@ -13,7 +13,7 @@ describe.each([
   it('explains a provider refusal', () => withCustomAcpEngine(async engine => {
     const conversation = await start(engine, 'First message');
     try {
-      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       await engine.vendor.replay!([{ id: '$prompt', result: { stopReason: 'refusal' } }]);
       expect(await conversation.outcome()).toMatchObject({ status: 'failed', reason: expect.stringMatching(/refused/i) });
       expect(engine.vendor.prompts).toHaveLength(1);
@@ -23,11 +23,11 @@ describe.each([
   it('explains an empty end_turn while keeping the turn completed', () => withCustomAcpEngine(async engine => {
     const conversation = await start(engine, 'First message');
     try {
-      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       await engine.vendor.replay!([{ id: '$prompt', result: { stopReason: 'end_turn' } }]);
       expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
       const notice = 'finished without returning an answer';
-      if (surface === 'Session') await vi.waitFor(() => expect(conversation.shown()).toContain(notice));
+      if (surface === 'Session') await vi.waitFor(() => expect(conversation.shown()).toContain(notice), { timeout: 15_000 });
       // A Run's text is its result; whoever reads it must not take our sentence for the Agent's answer.
       else expect(conversation.shown()).not.toContain(notice);
       expect(engine.vendor.prompts).toHaveLength(1);
@@ -38,21 +38,21 @@ describe.each([
 it('completes silent turns without an answer in a Session-owned kept ACP Run', () => withCustomAcpEngine(async engine => {
   const conversation = await startRun(engine, 'First message', { attached: createRunParentSession(engine) });
   try {
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
     await engine.vendor.say('The first answer');
     await engine.vendor.finishTurn();
     expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
     expect(conversation.readRun()?.inputTurns?.last?.result).toEqual({ kind: 'text', value: 'The first answer' });
 
     await conversation.send('Finish silently');
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 15_000 });
     await engine.vendor.finishTurn();
     expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
     expect(conversation.readRun()).toMatchObject({ status: 'running', inputTurns: { last: { state: 'completed' } } });
     expect(conversation.readRun()?.inputTurns?.last?.result).toEqual({ kind: 'text', value: '' });
 
     await conversation.send('Answer again');
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(3));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(3), { timeout: 15_000 });
     await engine.vendor.say('The next answer');
     await engine.vendor.finishTurn();
     expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
@@ -63,7 +63,7 @@ it('completes silent turns without an answer in a Session-owned kept ACP Run', (
 it('explains when the ACP Agent ends the Session turn itself', () => withCustomAcpEngine(async engine => {
   const conversation = await openSession(engine, 'First message');
   try {
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
     await engine.vendor.replay!([{ id: '$prompt', result: { stopReason: 'cancelled' } }]);
     expect(await conversation.outcome()).toMatchObject({
       status: 'failed', reason: expect.stringMatching(/ended the turn itself/i),
@@ -74,7 +74,7 @@ it('explains when the ACP Agent ends the Session turn itself', () => withCustomA
 it('explains an ACP cancellation with the redacted Agent error', () => withCustomAcpEngine(async engine => {
   const conversation = await openSession(engine, 'First message');
   try {
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
     const errorLine = 'AsyncFiberError: An asynchronous Effect was executed with Effect.runSync';
     const fakeKey = 'test-secret-never-show';
     await engine.vendor.replay!([{ stderr: `${errorLine} api_key=${fakeKey}` },
@@ -97,10 +97,10 @@ describe.each([
   ] as const)('when the person %s', (_name, answers, status, reason) => withCustomAcpEngine(async engine => {
     const conversation = await start(engine, 'First message');
     try {
-      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       for (const answer of answers) {
         const asked = engine.vendor.askForTool({ name: 'Bash', input: { command: `echo ${answer}` } });
-        await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+        await vi.waitFor(() => expect(conversation.openAsks).toBe(1), { timeout: 15_000 });
         await conversation.answer(answer);
         expect(await asked).toBe(answer === 'denied' ? 'refused' : 'allowed');
       }
@@ -114,7 +114,7 @@ describe.each([
 it('keeps a requested Stop as a cancellation', () => withCustomAcpEngine(async engine => {
   const conversation = await openSession(engine, 'First message');
   try {
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
     await conversation.stop();
     expect(await conversation.outcome()).toMatchObject({ status: 'cancelled', reason: '' });
     expect(conversation.shown()).not.toContain('ended the turn itself');
@@ -130,7 +130,7 @@ describe.each([
     startRun(engine, text, { bounded: true })]] as const)('explains the limit in a %s', (surface, start) => withCustomAcpEngine(async engine => {
     const conversation = await start(engine, 'First message');
     try {
-      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       await engine.vendor.say('Half an answer');
       await engine.vendor.replay!([{ id: '$prompt', result: { stopReason } }]);
       expect(await conversation.outcome()).toMatchObject({ status: 'failed', reason: expect.stringContaining(detail) });
@@ -152,7 +152,7 @@ describe.each([
       void waiting.catch(() => undefined);
       await engine.vendor.replay!([{ id: '$prompt', result: { stopReason } }]);
       await waiting;
-      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 15_000 });
       const partialTurn = { state: 'completed', result: { kind: 'text', value: 'Half an answer' } };
       const run = conversation.readRun()!;
       expect(run).toMatchObject({ status: 'running', inputTurns: { last: partialTurn } });

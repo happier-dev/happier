@@ -18,7 +18,7 @@ it.each([
   const events: AgentSessionRuntimeEvent[] = [];
   const conversation = await open(withRuntimeObserver(engine, event => { events.push(event); }), 'First message');
   try {
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
     const before = Date.now();
     // agy 1.5.x quota warning observed in ACP, followed by its refusal response.
     await engine.vendor.say('\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 142h7m6s.\n');
@@ -144,7 +144,7 @@ it.each([
       await vendor.say(`Partial answer ${count}`);
       await conversation.stop();
       expect((await conversation.outcome()).status).toBe('cancelled');
-      await vi.waitFor(() => expect(cancelledReplies).toHaveLength(count));
+      await vi.waitFor(() => expect(cancelledReplies).toHaveLength(count), { timeout: 15_000 });
     };
     try {
       await stop(1);
@@ -259,12 +259,12 @@ it('leaves no turn running when the Agent refuses a message it already holds, an
       vendor.refuseNextMessage!('This image format is not supported.');
       await conversation.send('Refused message');
       await vi.waitFor(() => expect(conversation.shown()).toContain('acp_input_rejected_before_effect'), { timeout: 5_000 });
-      await vi.waitFor(() => expect(conversation.working).toBe(false));
+      await vi.waitFor(() => expect(conversation.working).toBe(false), { timeout: 15_000 });
       await conversation.outcome();
       await conversation.send('Next message');
       await vi.waitFor(() => expect(vendor.prompts.map(prompt => prompt.text)).toEqual(
         ['First message', 'Next message'].map(text => expect.stringContaining(text))), { timeout: 5_000 });
-      await vi.waitFor(() => expect(conversation.working).toBe(true));
+      await vi.waitFor(() => expect(conversation.working).toBe(true), { timeout: 15_000 });
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
     } finally {

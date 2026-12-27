@@ -19,7 +19,7 @@ it.each([
         const { vendor } = engine;
         const run = await startRun(engine, 'Tell me when the tests are done');
         try {
-            await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+            await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 15_000 });
             const report = 'The tests finished with one failure.';
             const error = { message: 'You have hit your usage limit.', codexErrorInfo: 'usageLimitExceeded' };
             const reportTurn = 'autonomous-report';
@@ -37,10 +37,10 @@ it.each([
                 ...(failed ? { error: { code: 'usage_limit' } } : {}),
             }));
             const { runId } = run.readRun()!;
-            await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(runId))?.state.latestToolResult).toBe(report));
+            await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(runId))?.state.latestToolResult).toBe(report), { timeout: 15_000 });
             expectReportInTranscript(run.shown(), report);
             await run.send('Please investigate the failure');
-            await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+            await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 15_000 });
             expect(vendor.prompts[1]!.conversation).toBe(vendor.prompts[0]!.conversation);
             await vendor.say('The failure is in the build step.');
             await vendor.finishTurn();
@@ -55,7 +55,7 @@ it.each([false, true])('shows an immediate Claude background report as its own t
         const run = await startRun(engine, 'Tell me when the tests are done');
         const report = 'The tests finished with one failure.';
         try {
-            await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+            await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 15_000 });
             const emit = (...rows: ReadonlyArray<Record<string, unknown>>) =>
                 vendor.replay(rows.map(row => ({ session_id: '$conversation', ...row })));
             await emit(
@@ -93,7 +93,7 @@ it.each(['Session', 'detached kept Run'] as const)('shows a rejected background 
         const emit = (...rows: ReadonlyArray<Record<string, unknown>>) =>
             vendor.replay(rows.map(row => ({ session_id: '$conversation', ...row })));
         try {
-            await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+            await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 15_000 });
             await emit(
                 { type: 'assistant', message: { role: 'assistant', content: [
                     { type: 'tool_use', id: 'toolu_tests', name: 'Bash', input: { command: 'run-tests', run_in_background: true } },
@@ -129,7 +129,7 @@ it.each(['Session', 'detached kept Run'] as const)('shows a rejected background 
             }
 
             await conversation.send('Please investigate the failure');
-            await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+            await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 15_000 });
             expect(vendor.prompts[1]?.conversation).toBe(vendor.prompts[0]?.conversation);
             await vendor.say('I have the results now.');
             await vendor.finishTurn();

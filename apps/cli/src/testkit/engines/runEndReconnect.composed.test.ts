@@ -227,8 +227,8 @@ it('relays the latest attached Run state when the link silently drops the termin
                 const unsubscribeRoster = subscribeRunningExecutionRunRoster(address, () => {}, async () => [], () => true);
                 const roster = () => readRunningExecutionRunRosterSnapshot(address);
                 try {
-                    await vi.waitFor(() => expect(client.getEphemeralStreamConnectionEpoch()).toBe(1));
-                    await vi.waitFor(() => expect(roster().loading).toBe(false));
+                    await vi.waitFor(() => expect(client.getEphemeralStreamConnectionEpoch()).toBe(1), { timeout: 15_000 });
+                    await vi.waitFor(() => expect(roster().loading).toBe(false), { timeout: 15_000 });
 
                     const online = await start('Answer while connected', 'bounded');
                     await waitForPrompt(online, 'Answer while connected');

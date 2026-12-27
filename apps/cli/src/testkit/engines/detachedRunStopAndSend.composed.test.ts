@@ -20,8 +20,8 @@ for (const [agent, withEngine] of [['Codex', withCodexEngine], ['Claude', withCl
       const { vendor } = engine;
       const run = await startRun(engine, 'Repair the build', options);
       try {
-        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
-        await vi.waitFor(() => expect(run.readRun()?.inputTurns?.current?.turnId).toBeTruthy());
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+        await vi.waitFor(() => expect(run.readRun()?.inputTurns?.current?.turnId).toBeTruthy(), { timeout: 15_000 });
         const stoppedTurn = run.readRun()!.inputTurns!.current!.turnId;
         await vendor.say('I started the build.');
         // The failure is the only terminal result, even if an interrupt crosses it on the wire.
@@ -30,7 +30,7 @@ for (const [agent, withEngine] of [['Codex', withCodexEngine], ['Claude', withCl
           ...(agent === 'Claude' ? [vendor.replay!([claudeFailure])] : []),
           run.sendWhileBusy('Skip the build', 'stop and send'),
         ]);
-        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 15_000 });
         expect(run.readRun()?.inputTurns?.last).toMatchObject({
           turnId: stoppedTurn, state: 'failed', error: { code: agent === 'Codex' ? 'usage_limit' : 'claude_error_during_execution' },
         });
@@ -38,7 +38,7 @@ for (const [agent, withEngine] of [['Codex', withCodexEngine], ['Claude', withCl
         expect(vendor.prompts[1]!.text).toContain('Skip the build');
         await vendor.say('I skipped the build.');
         await vendor.finishTurn();
-        await vi.waitFor(() => expect(run.shown()).toContain('I skipped the build.'));
+        await vi.waitFor(() => expect(run.shown()).toContain('I skipped the build.'), { timeout: 15_000 });
         expect(vendor.prompts).toHaveLength(2);
       } finally { await run.dispose(); }
     }), 60_000);

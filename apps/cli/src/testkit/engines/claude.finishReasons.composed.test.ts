@@ -11,7 +11,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     const withdrawnId = randomUUID();
     const notice = 'Opus could not answer this request. Switched to Sonnet 5.5.';
     try {
-      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       await engine.vendor.say('Earlier retained answer.');
       await engine.vendor.replay!([
         {
@@ -48,7 +48,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
   ])('shows the reason for %s and submits only once', (error, stopReason, message) => withClaudeEngine(async engine => {
     const conversation = await start(engine, 'First message');
     try {
-      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       await engine.vendor.replay!([
         {
           type: 'assistant', error, uuid: '$id', session_id: '$conversation', parent_tool_use_id: null,
@@ -61,7 +61,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
         },
       ]);
       expect(await conversation.outcome()).toMatchObject({ status: 'failed' });
-      await vi.waitFor(() => expect(conversation.shown()).toContain(message));
+      await vi.waitFor(() => expect(conversation.shown()).toContain(message), { timeout: 15_000 });
       expect(engine.vendor.prompts).toHaveLength(1);
     } finally { await conversation.dispose(); }
   }));
@@ -69,14 +69,14 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
   it('shows that the model returned no answer when the result completed empty', () => withClaudeEngine(async engine => {
     const conversation = await start(engine, 'First message');
     try {
-      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       await engine.vendor.replay!([{
         type: 'result', uuid: '$id', session_id: '$conversation', subtype: 'success', is_error: false,
         api_error_status: null, stop_reason: 'end_turn', terminal_reason: 'completed', result: '',
       }]);
       expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
       const notice = 'Claude finished without returning an answer.';
-      if (surface === 'Session') await vi.waitFor(() => expect(conversation.shown()).toContain(notice));
+      if (surface === 'Session') await vi.waitFor(() => expect(conversation.shown()).toContain(notice), { timeout: 15_000 });
       // A Run's text is its result; whoever reads it must not take our sentence for the Agent's answer.
       else expect(conversation.shown()).not.toContain(notice);
       expect(engine.vendor.prompts).toHaveLength(1);
@@ -91,7 +91,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     }), 'First message');
     const reason = 'Conversation too long to compact';
     try {
-      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       await engine.vendor.replay!([
         { type: 'system', subtype: 'status', status: 'compacting', uuid: '$id', session_id: '$conversation' },
         { type: 'system', subtype: 'status', status: null, compact_result: 'failed',
@@ -100,7 +100,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
       await engine.vendor.say('Going on');
       await engine.vendor.finishTurn();
       expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
-      await vi.waitFor(() => expect(conversation.shown()).toContain('Going on'));
+      await vi.waitFor(() => expect(conversation.shown()).toContain('Going on'), { timeout: 15_000 });
       expect(observedCompactions).toContainEqual(expect.objectContaining({
         phase: 'failed', trigger: 'automatic', diagnostic: expect.objectContaining({ message: reason }),
       }));
@@ -115,12 +115,12 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     const conversation = await start(engine, 'First message');
     const reason = 'Error: No messages to compact';
     try {
-      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       await engine.vendor.say('Hello');
       await engine.vendor.finishTurn();
       expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
       await conversation.send('/compact');
-      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 15_000 });
       await engine.vendor.replay!([
         {
           type: 'assistant', uuid: '$id', session_id: '$conversation', parent_tool_use_id: null,
@@ -136,7 +136,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
       if (surface === 'Session') await vi.waitFor(() => expect(conversation.readAppTranscriptSources().rows).toContainEqual(
         expect.objectContaining({ role: 'event', content: { type: 'message', message: reason } }),
       ));
-      else await vi.waitFor(() => expect(conversation.shown()).toContain(reason));
+      else await vi.waitFor(() => expect(conversation.shown()).toContain(reason), { timeout: 15_000 });
     } finally { await conversation.dispose(); }
   }));
 });

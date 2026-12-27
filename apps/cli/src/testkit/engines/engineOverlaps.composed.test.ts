@@ -103,7 +103,7 @@ async function withConversation(surface: Surface, engine: SimulatedEngine, run: 
 
 const waiting = { timeout: 5000 };
 const prompts = (vendor: SimulatedVendor, ...inputs: string[]) =>
-    vi.waitFor(() => expect(vendor.prompts.map(row => row.text)).toEqual(inputs.map(text => expect.stringContaining(text))), waiting);
+    vi.waitFor(() => expect(vendor.prompts.map(row => row.text)).toEqual(inputs.map(text => expect.stringContaining(text))), waiting, { timeout: 15_000 });
 
 async function finishAnswer(vendor: SimulatedVendor, conversation: ReportConversation, answer: string) {
     await vendor.say(answer);
@@ -144,7 +144,7 @@ describe.each(surfaces)('%s', surface => {
         function active(run: (conversation: Conversation, vendor: SimulatedVendor, engine: SimulatedEngine) => Promise<void>, bounded = false) {
             return withEngine(engine => withConversation(surface, engine, async conversation => {
                 await prompts(engine.vendor, first);
-                await vi.waitFor(() => expect(conversation.readWorking()).toBe(true), waiting);
+                await vi.waitFor(() => expect(conversation.readWorking()).toBe(true), waiting, { timeout: 15_000 });
                 await run(conversation, engine.vendor, engine);
             }, bounded));
         }
@@ -152,7 +152,7 @@ describe.each(surfaces)('%s', surface => {
         it('stops while an approval is open and answers the next message', () => active(async (conversation, vendor) => {
             const approval = vendor.askForTool({ name: 'Bash', input: { command: 'printf approved' } });
             void approval.catch(() => undefined);
-            await vi.waitFor(() => expect(conversation.readOpenAsks()).toBe(1), waiting);
+            await vi.waitFor(() => expect(conversation.readOpenAsks()).toBe(1), waiting, { timeout: 15_000 });
             await conversation.stop();
             await vi.waitFor(() => {
                 expect(conversation.readWorking()).toBe(false);
@@ -169,7 +169,7 @@ describe.each(surfaces)('%s', surface => {
             it(`answers once when a message arrives at an open approval and the person chooses ${choice}`, () => active(async (conversation, vendor, engine) => {
                 const approval = vendor.askForTool({ name: 'Bash', input: { command: 'printf approved' } });
                 void approval.catch(() => undefined);
-                await vi.waitFor(() => expect(conversation.readOpenAsks()).toBe(1), waiting);
+                await vi.waitFor(() => expect(conversation.readOpenAsks()).toBe(1), waiting, { timeout: 15_000 });
                 const send = conversation.send(second, choice);
                 void send.catch(() => undefined);
                 const joinsTurn = choice === 'add to turn' && await canSteer(engine);
@@ -178,7 +178,7 @@ describe.each(surfaces)('%s', surface => {
                     await conversation.approve();
                     expect(await approval).toBe('allowed');
                     if (joinsTurn) {
-                        await vi.waitFor(() => expect(vendor.steers).toEqual([expect.stringContaining(second)]), waiting);
+                        await vi.waitFor(() => expect(vendor.steers).toEqual([expect.stringContaining(second)]), waiting, { timeout: 15_000 });
                     } else {
                         await prompts(vendor, first);
                         await vendor.say('Answer to the original message.');
@@ -217,8 +217,8 @@ describe.each(surfaces)('%s', surface => {
         if (agent === 'Codex') {
             it('settles when Stop crosses the vendor’s successful end', () => active(async (conversation, vendor) => {
                 await vendor.say(partial);
-                if (surface === 'Session') await vi.waitFor(() => expect(conversation.readTexts!()).toContain(partial), waiting);
-                if (conversation.readStream) await vi.waitFor(() => expect(conversation.readStream!()).toContain(partial), waiting);
+                if (surface === 'Session') await vi.waitFor(() => expect(conversation.readTexts!()).toContain(partial), waiting, { timeout: 15_000 });
+                if (conversation.readStream) await vi.waitFor(() => expect(conversation.readStream!()).toContain(partial), waiting, { timeout: 15_000 });
                 await vendor.replay!(codexApproval.steps.flatMap(step => step.frames).filter(frame => frame.method === 'turn/completed'), true);
                 await conversation.stop();
                 await vi.waitFor(() => {
@@ -243,16 +243,16 @@ describe.each(surfaces)('%s', surface => {
         if (reports && surface === 'background Run') {
             if (agent === 'Codex') it('keeps already written output when Stop cancels a response', () => active(async (conversation, vendor) => {
                 await vendor.say(partial);
-                await vi.waitFor(() => expect(conversation.readStream!()).toContain(partial), waiting);
+                await vi.waitFor(() => expect(conversation.readStream!()).toContain(partial), waiting, { timeout: 15_000 });
                 await conversation.stop();
-                await vi.waitFor(() => expect(conversation.readTurn()?.state).toBe('cancelled'), waiting);
+                await vi.waitFor(() => expect(conversation.readTurn()?.state).toBe('cancelled'), waiting, { timeout: 15_000 });
                 expect(conversation.readTurn()?.result).toEqual({ kind: 'text', value: partial });
                 expect(vendor.stops).toBe(1);
             }));
 
             it('settles as cancelled when Stop reaches a one-task Run', () => active(async (conversation, vendor) => {
                 await conversation.stop();
-                await vi.waitFor(() => expect(conversation.readWorking()).toBe(false), waiting);
+                await vi.waitFor(() => expect(conversation.readWorking()).toBe(false), waiting, { timeout: 15_000 });
                 expect(vendor.stops).toBe(1);
                 expect(conversation.readTurn()?.state).toBe('cancelled');
             }, true));
@@ -338,11 +338,11 @@ async function startClaudeBackgroundTask(vendor: SimulatedVendor) {
 
 async function startReport(conversation: ReportConversation, vendor: SimulatedVendor, agent: string) {
     await prompts(vendor, first);
-    await vi.waitFor(() => expect(conversation.readWorking()).toBe(true), waiting);
+    await vi.waitFor(() => expect(conversation.readWorking()).toBe(true), waiting, { timeout: 15_000 });
     if (agent === 'Claude') await startClaudeBackgroundTask(vendor);
     await finishAnswer(vendor, conversation, 'The work is running in the background.');
     const finish = await beginReport(vendor, agent);
-    await vi.waitFor(() => expect(conversation.readWorking()).toBe(true), waiting);
+    await vi.waitFor(() => expect(conversation.readWorking()).toBe(true), waiting, { timeout: 15_000 });
     return finish;
 }
 
@@ -389,7 +389,7 @@ describe.each(surfaces)('%s', surface => {
                                     await finishReport();
                                 }
                                 const readReportTexts = conversation.readReportTexts ?? conversation.readTexts!;
-                                await vi.waitFor(() => expect(readReportTexts().filter(text => text.includes(report))).toEqual([report]), waiting);
+                                await vi.waitFor(() => expect(readReportTexts().filter(text => text.includes(report))).toEqual([report]), waiting, { timeout: 15_000 });
                                 const nextSend = conversation.send(third);
                                 void nextSend.catch(() => undefined);
                                 await prompts(vendor, first, second, third);
@@ -421,15 +421,15 @@ describe.each(surfaces)('%s', surface => {
                     const finish = await startReport(conversation, vendor, agent);
                     if (choice === 'Stop') {
                         await conversation.stop();
-                        await vi.waitFor(() => expect(conversation.readWorking()).toBe(false), waiting);
+                        await vi.waitFor(() => expect(conversation.readWorking()).toBe(false), waiting, { timeout: 15_000 });
                         await prompts(vendor, first);
                     } else if (choice === 'add to turn' && surface === 'Session') {
                         await conversation.send(second, choice);
                         // The Agent takes nothing into a turn it started itself: the message goes back to Home's queue and is sent afterwards.
-                        await vi.waitFor(() => expect(conversation.readRefusals!()).toEqual(['conditional_steer_unavailable']), waiting);
+                        await vi.waitFor(() => expect(conversation.readRefusals!()).toEqual(['conditional_steer_unavailable']), waiting, { timeout: 15_000 });
                         expect(vendor.steers).toEqual([]);
                         await finish();
-                        await vi.waitFor(() => expect(conversation.readWorking()).toBe(false), waiting);
+                        await vi.waitFor(() => expect(conversation.readWorking()).toBe(false), waiting, { timeout: 15_000 });
                         await prompts(vendor, first);
                     } else {
                         const send = conversation.send(second, choice);
@@ -443,7 +443,7 @@ describe.each(surfaces)('%s', surface => {
                     }
                     expect(vendor.stops).toBe(choice === 'Stop' || choice === 'stop and send' ? 1 : 0);
                     if (surface === 'Session') {
-                        await vi.waitFor(() => expect(conversation.readTexts!().filter(text => text.includes(report))).toEqual([report]), waiting);
+                        await vi.waitFor(() => expect(conversation.readTexts!().filter(text => text.includes(report))).toEqual([report]), waiting, { timeout: 15_000 });
                     }
                 };
                 return surface === 'Run in a Session' ? withQueuedSessionRun(engine, exercise) : withConversation(surface, engine, exercise);

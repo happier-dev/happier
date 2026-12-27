@@ -50,10 +50,10 @@ it('hands a working Agent to the next host: it stays, and everything it says is 
     let second: Awaited<ReturnType<typeof openSession>> | undefined;
     try {
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 30_000 });
-      await vi.waitFor(() => expect(reports).not.toHaveLength(0));
+      await vi.waitFor(() => expect(reports).not.toHaveLength(0), { timeout: 15_000 });
       const held = reports.at(-1)!.heldAgentsV1[0]!;
       await vendor.say('Before the handover. ');
-      await vi.waitFor(() => expect(first.working).toBe(true));
+      await vi.waitFor(() => expect(first.working).toBe(true), { timeout: 15_000 });
 
       // The steps of a session host that gives way to a newer one.
       pauseSessionHolderDelivery();

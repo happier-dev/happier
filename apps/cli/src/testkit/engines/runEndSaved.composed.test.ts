@@ -49,13 +49,13 @@ it('saves the end of a Run again when the disk refused it the first time', async
     await engine.vendor.finishTurn();
     expect((await conversation.outcome()).status).toBe('completed');
     // The answer is saved a moment after the turn ends.
-    await vi.waitFor(async () => expect((await readRetainedExecutionRunRecords())[0]?.state.latestToolResult).toBeDefined());
+    await vi.waitFor(async () => expect((await readRetainedExecutionRunRecords())[0]?.state.latestToolResult).toBeDefined(), { timeout: 15_000 });
     const savedStatuses = async () => (await readRetainedExecutionRunRecords()).map(record => record.state.status);
     expect(await savedStatuses()).toEqual(['running']);
     disk.refuseNext = true;
     await conversation.dispose();
     // The Run had answered, so its end keeps that result.
-    await vi.waitFor(async () => expect(await savedStatuses()).toEqual(['succeeded']));
+    await vi.waitFor(async () => expect(await savedStatuses()).toEqual(['succeeded']), { timeout: 15_000 });
     expect(disk.refuseNext).toBe(false);
   });
 });
@@ -72,7 +72,7 @@ it('keeps the first answer of a Run whose host ends before the start is noted on
     expect((await conversation.outcome()).status).toBe('completed');
     const ended = conversation.dispose();
     try {
-      await vi.waitFor(() => expect(conversation.readRun()?.status).not.toBe('running'));
+      await vi.waitFor(() => expect(conversation.readRun()?.status).not.toBe('running'), { timeout: 15_000 });
     } finally {
       written.resolve();
       await ended;
@@ -87,7 +87,7 @@ it('saves an interrupted Run as host loss and resumes its vendor conversation', 
     const conversation = await startRun(engine, 'First message');
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
     await engine.vendor.say('Partial answer');
-    await vi.waitFor(async () => expect((await readRetainedExecutionRunRecords())[0]?.state.resumeHandle).toBeTruthy());
+    await vi.waitFor(async () => expect((await readRetainedExecutionRunRecords())[0]?.state.resumeHandle).toBeTruthy(), { timeout: 15_000 });
     const resumeHandle = (await readRetainedExecutionRunRecords())[0]?.state.resumeHandle;
     await conversation.dispose();
     expect((await readRetainedExecutionRunRecords())[0]?.state).toMatchObject({

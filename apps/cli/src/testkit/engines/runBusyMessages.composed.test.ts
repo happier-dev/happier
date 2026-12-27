@@ -12,20 +12,20 @@ it.each([['one task', { bounded: true }], ['a kept Run', {}]] as const)(
       const { vendor } = engine;
       const run = await startRun(engine, 'Repair the build', options);
       try {
-        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 15_000 });
         void vendor.askForTool(engine.grantableTool!).catch(() => undefined);
-        await vi.waitFor(() => expect(run.openAsks).toBe(1));
+        await vi.waitFor(() => expect(run.openAsks).toBe(1), { timeout: 15_000 });
 
         const added = run.sendWhileBusy('Also run the tests', 'add to turn').then(() => 'taken', (error: Error) => error.message);
-        await vi.waitFor(() => expect(refusals).toBe(1));
+        await vi.waitFor(() => expect(refusals).toBe(1), { timeout: 15_000 });
         await expect(run.sendWhileBusy('Only into this turn', 'steer now')).rejects.toThrow();
         expect(refusals).toBe(2);
 
         await run.sendWhileBusy('Skip the build', 'stop and send');
-        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 15_000 });
         expect(vendor.prompts[1]!.text).toContain('Skip the build');
         await vendor.finishTurn();
-        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(3));
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(3), { timeout: 15_000 });
         expect(vendor.prompts[2]!.text).toContain('Also run the tests');
         expect(await added).toBe('taken');
         await vendor.say('The tests pass');

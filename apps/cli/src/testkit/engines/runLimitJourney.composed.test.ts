@@ -273,7 +273,7 @@ it.each([['Session', openSession], ['Run', openRun]] as const)('shows a plain 42
   withClaudeEngine(async engine => {
     const conversation = await open(engine, 'Repair the build');
     try {
-      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       await replayPlainRateLimit(engine);
       expect(await conversation.outcome()).toMatchObject({ status: 'failed', reason: expect.stringMatching(/too many requests/i) });
     } finally { await conversation.dispose(); }

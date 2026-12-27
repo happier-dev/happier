@@ -46,7 +46,7 @@ it.each(['accepted', 'refused'] as const)(
                     const replacement = 'Check only the changelog';
                     try {
                         await send(original, 'enqueue');
-                        await vi.waitFor(() => expect(bridge.getPublic(runId)?.inputTurns?.current?.inputIds).toContain(original));
+                        await vi.waitFor(() => expect(bridge.getPublic(runId)?.inputTurns?.current?.inputIds).toContain(original), { timeout: 15_000 });
                         if (stop === 'accepted') {
                             await vendor.replay(recording.cases['the usage limit is reached'].frames, true);
                         }

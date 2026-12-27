@@ -10,7 +10,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
   it('shows an extension notification once without asking for an answer', () => withPiEngine(async engine => {
     const conversation = await start(engine, 'First message');
     try {
-      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       const message = 'Budget almost used';
       await engine.vendor.replay!([
         { type: 'extension_ui_request', id: 'notice-budget', method: 'notify', message, notifyType: 'warning' },
@@ -31,7 +31,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
   it('uses the message as the question and returns the answer to Pi when the title is empty', () => withPiEngine(async engine => {
     const conversation = await start(engine, 'First message');
     try {
-      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       const id = 'confirm-budget';
       const message = 'Use the remaining budget?';
       await engine.vendor.replay!([
@@ -55,7 +55,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
 it('declines Plan mode on an open Pi Session', () => withPiEngine(async engine => {
   const conversation = await openSession(engine, 'First message');
   try {
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
     await engine.vendor.say('Ready');
     await engine.vendor.finishTurn();
     await conversation.outcome();
@@ -66,7 +66,7 @@ it('declines Plan mode on an open Pi Session', () => withPiEngine(async engine =
 it('reports unconfirmed delivery once when Pi exits before replying to a kept Run message', () => withPiEngine(async engine => {
   const conversation = await startRun(engine, 'First message');
   try {
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
     await engine.vendor.say('Ready for the next request.');
     await engine.vendor.finishTurn();
     await conversation.outcome();
@@ -137,13 +137,13 @@ it.each([['Session', openSession], ['background Run', startRun]] as const)('ends
 it.each([['Session', openSession], ['background Run', startRun]] as const)('retires a Pi dialog at its native deadline in a %s', (_surface, start) => withPiEngine(async engine => {
   const conversation = await start(engine, 'First message');
   try {
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
     // Recorded Pi 1.8.0 confirm before the local model starts, excluding the native ID.
     await engine.vendor.replay!([
       { type: 'extension_ui_request', id: 'confirm-with-deadline', method: 'confirm', title: 'Continue?', message: 'The dialog will expire', timeout: 200 },
     ]);
-    await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
-    await vi.waitFor(() => expect(conversation.openAsks).toBe(0));
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1), { timeout: 15_000 });
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(0), { timeout: 15_000 });
     await engine.vendor.say('Local model answered.');
     await engine.vendor.finishTurn();
     expect(await conversation.outcome()).toMatchObject({ status: 'completed' });

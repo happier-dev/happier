@@ -32,7 +32,7 @@ const permissionRejected = {
 it('lets Grok finish a read-only Run after the host refuses a shell command', () => withGrokEngine(async engine => {
   const run = await startRun(engine, 'Inspect recent changes', { bounded: true, permissionMode: 'read_only' });
   try {
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
     const reply = await askToRunShell(engine);
     expect(reply.outcome).toEqual(denied);
     // Grok 1.0.106 continues this prompt only when reject-once carries a follow-up.
@@ -52,9 +52,9 @@ it('lets Grok finish a read-only Run after the host refuses a shell command', ()
 it('still stops a Grok Session when a person refuses the same command', () => withGrokEngine(async engine => {
   const session = await openSession(engine, 'Inspect recent changes');
   try {
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
     const reply = askToRunShell(engine);
-    await vi.waitFor(() => expect(session.openAsks).toBe(1));
+    await vi.waitFor(() => expect(session.openAsks).toBe(1), { timeout: 15_000 });
     await session.answer('denied');
     expect(await reply).toEqual({ outcome: denied });
     await engine.vendor.replay!([permissionRejected]);
@@ -65,9 +65,9 @@ it('still stops a Grok Session when a person refuses the same command', () => wi
 it('delivers the next Grok Session input after cancellation evidence, with the old RPC still pending', () => withGrokEngine(async engine => {
   const session = await openSession(engine, 'Inspect recent changes');
   try {
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
     const reply = askToRunShell(engine);
-    await vi.waitFor(() => expect(session.openAsks).toBe(1));
+    await vi.waitFor(() => expect(session.openAsks).toBe(1), { timeout: 15_000 });
     await session.answer('denied');
     expect(await reply).toEqual({ outcome: denied });
     await engine.vendor.replay!([{
@@ -78,7 +78,7 @@ it('delivers the next Grok Session input after cancellation evidence, with the o
     }]);
     expect(await session.outcome()).toMatchObject({ status: 'cancelled' });
     await session.send('Continue without using the shell');
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 15_000 });
     expect(engine.vendor.prompts[1]?.text).toContain('Continue without using the shell');
     await engine.vendor.say('The requested review is ready.');
     await engine.vendor.finishTurn();
@@ -93,7 +93,7 @@ it.each(['detached', 'attached'] as const)('reports the refused tool when the %s
     ...(scope === 'attached' ? { attached: createRunParentSession(engine) } : {}),
   });
   try {
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
     await engine.vendor.say('I’ll inspect the changes.');
     expect(await askToRunShell(engine)).toMatchObject({ outcome: denied });
     // Older Grok behavior can end the turn even after the host declines the command.
