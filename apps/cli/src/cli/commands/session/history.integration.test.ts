@@ -22,8 +22,14 @@ describe('happier session history (integration)', () => {
   let envScope = createEnvKeyScope(envKeys);
   let server: Server | null = null;
   let happyHomeDir = '';
+  let currentnessHttpStatus = 200;
+  let homeAway = false;
+  let gatewayRequests = 0;
 
   beforeEach(async () => {
+    currentnessHttpStatus = 200;
+    homeAway = false;
+    gatewayRequests = 0;
     happyHomeDir = await createTempDir('happier-cli-session-history-');
 
     const dek = new Uint8Array(32).fill(3);
@@ -163,6 +169,11 @@ describe('happier session history (integration)', () => {
     });
 
     server = createServer((req, res) => {
+      if (homeAway) {
+        gatewayRequests += 1;
+        res.writeHead(502).end('Bad Gateway');
+        return;
+      }
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
       const teamMember = req.headers.authorization === `Bearer ${memberToken}`;
       if (req.method === 'GET' && url.pathname === '/v1/features/authenticated' && teamMember) {
@@ -178,6 +189,10 @@ describe('happier session history (integration)', () => {
         return;
       }
       if (req.method === 'GET' && url.pathname === '/v1/account/encryption/currentness') {
+        if (currentnessHttpStatus !== 200) {
+          res.writeHead(currentnessHttpStatus).end();
+          return;
+        }
         res.statusCode = 200;
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify(createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' })));
@@ -288,6 +303,50 @@ describe('happier session history (integration)', () => {
 
     const { reloadConfiguration } = await import('@/configuration');
     reloadConfiguration();
+  });
+
+  it.each(['abort', 'sign-in refusal'] as const)('ends an encrypted Home outage wait on %s', async (ending) => {
+    const { handleSessionCommand } = await import('./index');
+    homeAway = true;
+    const controller = new AbortController();
+    const previousExitCode = process.exitCode;
+    let gatewayRequestsAtAbort = 0;
+    const stderr = vi.spyOn(console, 'error').mockImplementation((message) => {
+      if (typeof message === 'string' && /waiting.*Home/i.test(message)) {
+        if (ending === 'abort') {
+          gatewayRequestsAtAbort = gatewayRequests;
+          controller.abort();
+        } else {
+          homeAway = false;
+          currentnessHttpStatus = 401;
+        }
+      }
+    });
+    try {
+      const follow = handleSessionCommand(['history', sessionId, '--follow'], {
+        signal: controller.signal,
+        readCredentialsFn: async () => ({
+          token: 'token_test',
+          encryption: {
+            type: 'dataKey',
+            publicKey: deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(8)),
+            machineKey: new Uint8Array(32).fill(8),
+          },
+        }),
+      });
+      if (ending === 'abort') {
+        await follow;
+        expect(process.exitCode).toBe(1);
+        expect(gatewayRequestsAtAbort).toBeGreaterThan(0);
+        expect(gatewayRequests).toBe(gatewayRequestsAtAbort);
+      } else {
+        await expect(follow).rejects.toMatchObject({ actionFailure: { errorCode: 'not_authenticated' } });
+      }
+      expect(stderr.mock.calls).toEqual([[expect.stringMatching(/waiting.*Home/i)]]);
+    } finally {
+      process.exitCode = previousExitCode;
+      stderr.mockRestore();
+    }
   });
 
   it('returns compact history with structuredKind hints', async () => {

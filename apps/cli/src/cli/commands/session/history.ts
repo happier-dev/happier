@@ -10,6 +10,7 @@ import { normalizeTranscriptHistoryResult } from '@/session/services/transcript/
 import {
   formatCliActionFailureText,
   normalizeActionExecuteResult,
+  normalizeCliActionThrownError,
   projectCliActionFailure,
   throwCliActionFailure,
   type NormalizedCliActionExecuteResult,
@@ -151,7 +152,10 @@ async function followSessionHistory(params: Readonly<{
     input: { sessionId: string; cursor?: string; leaseId?: string },
   ): Promise<Extract<NormalizedCliActionExecuteResult, { ok: true }> | null> {
     while (!params.signal?.aborted) {
-      const result = normalizeActionExecuteResult(await params.executor.execute(action, input, actionContext));
+      const result = await params.executor.execute(action, input, actionContext).then(
+        (value) => normalizeActionExecuteResult(value),
+        (error: unknown) => ({ ok: false as const, ...normalizeCliActionThrownError(error).failure }),
+      );
       if (result.ok) {
         if (waitingForHome && !params.signal?.aborted) {
           waitingForHome = false;
@@ -178,18 +182,14 @@ async function followSessionHistory(params: Readonly<{
       return result ? readFollowPage(result.data) : { items: [], nextCursor: null, truncated: false };
     },
     release: async ({ leaseId: activeLeaseId }) => {
+      // When interrupted during an outage, let the existing follow lease expire.
+      if (waitingForHome && params.signal?.aborted) return;
       const normalized = normalizeActionExecuteResult(await params.releaseExecutor.execute(
         'transcript.unfollow',
         { sessionId: params.sessionId, leaseId: activeLeaseId },
         actionContext,
       ));
-      if (!normalized.ok) {
-        if (waitingForHome && params.signal?.aborted && isHistoryHomeUnreachable(normalized)) {
-          console.error('Could not release the session history follow while Home was unreachable.');
-          return;
-        }
-        throwNormalizedActionError(normalized);
-      }
+      if (!normalized.ok) throwNormalizedActionError(normalized);
     },
     isSessionActive: async () => {
       const result = await read('session.status.get', { sessionId: params.sessionId });

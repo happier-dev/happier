@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ok } from '@happier-dev/cli-common/output';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { captureConsoleJsonOutput, captureConsoleLogAndMuteStdout, captureConsoleText } from '@/testkit/logger/captureOutput';
 import { cmdSessionHistory } from './history';
@@ -372,7 +373,12 @@ describe('happier session history (action executor)', () => {
         ok: false, errorCode: 'action_failed', error: 'Bad Gateway',
         failureCause: { phase: 'dispatch', errorClass: 'HttpStatusError', errorCode: null, httpStatus: 502 },
       })
-      .mockResolvedValueOnce({ ok: false, errorCode: 'server_unreachable', error: 'Home unavailable' })
+      .mockRejectedValueOnce(createActionExecuteFailureError({
+        ok: false,
+        errorCode: 'server_unreachable',
+        error: 'Account encryption currentness Home is unavailable',
+        failureCause: { phase: 'session_transport.account_currentness', errorClass: 'Error', errorCode: null, httpStatus: 502 },
+      }))
       .mockResolvedValueOnce(page(2, 'after-outage'))
       .mockResolvedValueOnce(refusal)
       .mockResolvedValueOnce({ ok: true, result: { ok: true, released: true } });
