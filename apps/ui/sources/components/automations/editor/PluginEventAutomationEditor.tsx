@@ -342,6 +342,12 @@ export function PluginEventAutomationEditor(props: Readonly<{
                 title={setup.waitingTitle?.(setupMachineName, applying ? 'applying' : 'opening') ?? t('common.loading')} />}
         </>;
         if (model.sourceStatus === 'configured') return null;
+        if (newSetup && !nativeWatcherId && model.sourceStatus === 'idle' && model.eventCatalogStatus === 'idle'
+            && model.pendingEventRef && model.watcherCandidates.length > 0) {
+            return <View style={styles.content}>
+                <PluginEventAutomationComposerContent model={model} watcherOnly />
+            </View>;
+        }
         return setup.renderUnavailable(retrySetup, setupMachineName, model.sourceFailure);
     }
     return (

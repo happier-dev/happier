@@ -67,6 +67,9 @@ const previewHealthSetup: NonNullable<NonNullable<Parameters<typeof createPlugin
 
 vi.mock('react-native', async () => await import('react-native-web'));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+// Test rendering has no measured viewport for the watcher's virtualized picker.
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 // The DOM portal painter is a renderer boundary; retain real overlay and target selection.
 vi.mock('@/utils/web/reactDomCjs', async () => (await import('@/dev/testkit/mocks/reactDomCjs')).createReactDomCjsRendererMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
@@ -109,7 +112,7 @@ describe('configures a prebound guided deployment and bound health starters', ()
 // Host-owned setup now crosses the Account Action HTTP boundary. The simulated
 // daemon delegates action.invoke to the same external plugin handler replies.
 async function restoreServerAccountForTest(params: Parameters<typeof restoreAccount>[0] & {
-    machineId?: string; peerMachineId?: string; installationId?: string;
+    machineId?: string; peerMachineIds?: readonly string[]; installationId?: string;
 }) {
     const { accountId, serverIdentityId } = params;
     if (!accountId || !serverIdentityId) throw new Error('Expected an identified Health Account');
@@ -132,28 +135,29 @@ async function restoreServerAccountForTest(params: Parameters<typeof restoreAcco
         },
     });
     const boundary = await createBoundary(params.machineId ?? healthSetupFixture().machineId);
-    const peer = params.peerMachineId ? await createBoundary(params.peerMachineId) : null;
+    const peers = await Promise.all((params.peerMachineIds ?? []).map(createBoundary));
+    const machines = [boundary, ...peers];
     const connection = await restoreAccount({ ...params, credentials: { token: createServedHomeAccountToken(accountId, true) },
         request: async (input, init) => {
             let response: Response | null;
             try {
                 const url = new URL(String(input));
-                if (peer && url.pathname === '/v1/machines') return Response.json([boundary.projectMachineRow(init), peer.projectMachineRow(init)]);
-                if (peer && url.pathname === '/v1/machines/read-batch') {
+                if (peers.length && url.pathname === '/v1/machines') return Response.json(machines.map(machine => machine.projectMachineRow(init)));
+                if (peers.length && url.pathname === '/v1/machines/read-batch') {
                     return createMachineReadBatchResponseFixture(init?.body, id =>
-                        id === boundary.machine.id ? boundary.projectMachineRow(init) : id === peer.machine.id ? peer.projectMachineRow(init) : null);
+                        machines.find(machine => machine.machine.id === id)?.projectMachineRow(init) ?? null);
                 }
-                const body = peer && url.pathname.startsWith('/v1/actions/') && typeof init?.body === 'string'
+                const body = peers.length && url.pathname.startsWith('/v1/actions/') && typeof init?.body === 'string'
                     ? JSON.parse(init.body) : null;
-                const targetsPeer = peer && (url.pathname.endsWith('/' + peer.machine.id)
+                const targetPeer = peers.find(peer => url.pathname.endsWith('/' + peer.machine.id)
                     || body?.machineId === peer.machine.id || body?.target?.machineId === peer.machine.id);
-                response = await (targetsPeer ? peer : boundary).handle(url, init);
+                response = await (targetPeer ?? boundary).handle(url, init);
             }
             catch (error) { healthBoundaryErrors.push(error); throw error; }
             if (response) return response;
             return params.request?.(input, init) ?? null;
         } });
-    return { ...connection, watcherMachines: [boundary.machine, ...(peer ? [peer.machine] : [])] };
+    return { ...connection, watcherMachines: machines.map(machine => machine.machine) };
 }
 
 it('keeps the Health Event sentence when the Machine catalog is present or absent', async () => {
@@ -1543,7 +1547,7 @@ it.each(['configured', 'refused', 'webhooks-off'] as const)('settles native Add 
 
 // The alternate Machine can finish its first origin read after the native form opens.
 // R17-D3 (refusedInDraft): the open form keeps its draft until the write settles, and a refused write comes back to it.
-it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompensated', 'replyLostAfterSave', 'cancelled', 'switched', 'refreshedBeforeWatcher', 'telemetryWatcherEstablishing', 'projectionRefused', 'rendererBlocked', 'schemaRefused', 'retiredWhileOpening', 'secondCheck', 'refusedInDraft', 'watcherOwnershipChanged', 'watcherRefreshedDuringWrite'] as const)('Add check writes once on Save and nothing on Cancel (%s)', async (outcome) => {
+it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machineServiceSavedReadRefused', 'invalidDefinition', 'replyLostAndCompensated', 'replyLostAfterSave', 'cancelled', 'switched', 'refreshedBeforeWatcher', 'telemetryWatcherEstablishing', 'projectionRefused', 'rendererBlocked', 'schemaRefused', 'retiredWhileOpening', 'secondCheck', 'refusedInDraft', 'watcherOwnershipChanged', 'watcherRefreshedDuringWrite'] as const)('Add check follows the saved source and watcher through setup (%s)', async (outcome) => {
     const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
     const { AddCheckSetup } = await import('@/components/projects/deployments/AddCheckSetup');
     const { Modal, ModalProvider } = await import('@/modal');
@@ -1558,7 +1562,9 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
     const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
     const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
     const disposeLoader = await installRealActionExecutorModuleLoader();
-    const machineService = outcome === 'machineService';
+    const multipleWatchers = outcome === 'machineServiceMultipleWatchers';
+    let refuseSavedSourceRead = outcome === 'machineServiceSavedReadRefused';
+    const machineService = outcome === 'machineService' || multipleWatchers || refuseSavedSourceRead;
     const withPeer = machineService || outcome === 'switched';
     const telemetry = outcome === 'telemetryWatcherEstablishing';
     const watcherOwnershipChanged = outcome === 'watcherOwnershipChanged';
@@ -1579,13 +1585,15 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
     const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
     const workflows = createWorkflowAutomationHttpBoundary();
     const peerMachineId = 'eadc2422-b42b-478d-97b1-af9b530d5f09';
+    const secondPeerMachineId = 'eadc2422-b42b-478d-97b1-af9b530d5f10';
+    const peerMachineIds = multipleWatchers ? [peerMachineId, secondPeerMachineId] : withPeer ? [peerMachineId] : [];
     let exactIntentRead: unknown;
     let signedSavedSourceReads = 0;
     let savedWithoutReceipt = false;
     let refusedByHome = 0;
     let refreshWatcherProjection = () => {};
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://native-add-check.test',
-        serverIdentityId, accountId, installationId, machineId: collectorMachineId, peerMachineId: withPeer ? peerMachineId : undefined, request: async (input, init) => {
+        serverIdentityId, accountId, installationId, machineId: collectorMachineId, peerMachineIds, request: async (input, init) => {
             const url = new URL(String(input));
             const path = url.pathname;
             if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'] && exactIntentRead)
@@ -1616,6 +1624,7 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
                 if (query && typeof query === 'object' && 'healthCheckSources' in query) {
                     expect(new Headers(init.headers).has('authorization')).toBe(true);
                     signedSavedSourceReads++;
+                    if (refuseSavedSourceRead) return Response.json({ error: 'automation_stored_content_unavailable' }, { status: 409 });
                 }
             }
             if (outcome === 'replyLostAndCompensated' && path === '/v3/automations' && init?.method === 'POST' && response?.ok) {
@@ -1638,6 +1647,10 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
         ? healthSetupFixture(connection.serverId, serverIdentityId, true,
             { eventId: HEALTH_CHECK_EVENT_REFS_V1.status.localId, actionId: 'health/setup' }, PLUGIN_MANIFEST, peerMachineId)
         : null;
+    const secondPeer = multipleWatchers
+        ? healthSetupFixture(connection.serverId, serverIdentityId, true,
+            { eventId: HEALTH_CHECK_EVENT_REFS_V1.status.localId, actionId: 'health/setup' }, PLUGIN_MANIFEST, secondPeerMachineId)
+        : null;
     const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
     const admitted = ingestPluginManifestV2(PLUGIN_MANIFEST);
     if (!admitted.ok) throw new Error('Expected the Machine services manifest');
@@ -1646,7 +1659,7 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
         availabilityCursor: 1, hostingCapability: { enabled: false },
         intent: { pluginId, enabled: true, desiredVersion: null, offlineUiHosting: 'disabled', writableCollections: [], revision: 'health-declaration' },
         release: null, uiArtifacts: [], packageAssets: [], currentDeclaration: null,
-        machineDeclarations: [machineId, ...(peer ? [peer.machineId] : [])].map(id => ({
+        machineDeclarations: [machineId, ...peerMachineIds].map(id => ({
             machineId: id, machineInstallationId: installationId, declaration: { declarationDigestSha256 },
         })),
     };
@@ -1668,7 +1681,9 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
         })) });
     let sourceFacts = telemetry
         ? { ...readSourceFacts([]), establishingTargets: [{ serverIdentityId, machineId }] }
-        : readSourceFacts(outcome === 'refreshedBeforeWatcher' ? [] : [{ machineId, inputs }, ...(machineService && peer ? [peer] : [])]);
+        : readSourceFacts(outcome === 'refreshedBeforeWatcher' ? [] : [
+            { machineId, inputs }, ...(machineService && peer ? [peer] : []), ...(secondPeer ? [secondPeer] : []),
+        ]);
     const projectionListeners = new Set<() => void>();
     const disposeProjection = publishCommittedAppShellPluginUiProjection(() => inputs.pluginUiProjection,
         id => id === pluginId ? sourceFacts : null, listener => {
@@ -1691,7 +1706,8 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
     rpc.respond = request => {
         if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
             if (refuseProjection) return { protocolVersion: 1 };
-            const selected = peer && peer.machineId === request.machineId ? peer : { projection, event };
+            const selected = peer && peer.machineId === request.machineId ? peer
+                : secondPeer && secondPeer.machineId === request.machineId ? secondPeer : { projection, event };
             if (request.machineId) describeMachines.add(request.machineId);
             const surface = selected.event.setupSurface;
             const currentEvent = blockRenderer && surface
@@ -1855,16 +1871,41 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
                 projectionListeners.forEach(listener => listener());
             });
         }
+        if (multipleWatchers) {
+            await waitForHomeGovernance(() => expect(signedSavedSourceReads).toBe(1));
+            await waitForHomeGovernance(() => expect(screen!.findByTestId('automation-event-watcher-picker'), screen!.getTextContent()).not.toBeNull());
+            await pressTestInstanceAsync(screen.findAllByType(HappierPressable)
+                .find(node => node.props.testID === 'automation-event-watcher-picker'));
+            const option = screen.findAll(node => typeof node.type !== 'string' && typeof node.props.onPress === 'function'
+                && typeof node.props.testID === 'string'
+                && node.props.testID.startsWith('automation-event-watcher-option-') && node.props.testID.includes(secondPeerMachineId))[0];
+            await pressTestInstanceAsync(option, 'second watcher option');
+        }
+        if (outcome === 'machineServiceSavedReadRefused') {
+            const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+            const { describeWorkflowOperationProblem } = await import('@/components/workflows/presentation/workflowProblemPresentation');
+            await waitForHomeGovernance(() => expect(screen!.findByType(SurfaceStateCard).props.diagnosticCode).toBe('content_unavailable'));
+            const failure = screen.findByType(SurfaceStateCard);
+            expect(failure.props.reason).toBe(describeWorkflowOperationProblem('content_unavailable').message);
+            expect(modal.mock.calls).toHaveLength(1);
+            refuseSavedSourceRead = false;
+            await act(async () => failure.props.action.onPress());
+        }
         const nativeCall = machineService ? 1 : 0;
         await waitForHomeGovernance(() => {
             const unavailable = screen!.findByTestId(machineService ? 'health-check-setup.unavailable' : 'add-check.unavailable');
             expect(modal.mock.calls, unavailable?.props.diagnosticCode ?? screen!.getTextContent()).toHaveLength(nativeCall + 1);
         });
         expect(rpc.hostActions).toEqual([]);
-        const observerMachineId = machineService ? peerMachineId : machineId;
+        const observerMachineId = multipleWatchers ? secondPeerMachineId : machineService ? peerMachineId : machineId;
         expect(modal.mock.calls[nativeCall]?.[0].props).toMatchObject({
             launchInput: { observerMachineId, initialInput: { subject: setupSubject } },
         });
+        if (multipleWatchers || outcome === 'machineServiceSavedReadRefused') {
+            expect(signedSavedSourceReads).toBe(multipleWatchers ? 1 : 2);
+            expect(workflows.creates).toEqual([]);
+            return;
+        }
         if (telemetry) {
             expect(modal.mock.calls[0]?.[0].props).toMatchObject({ launchInput: { initialInput: seed.setupInput } });
             return;
