@@ -722,7 +722,9 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
             const listExtensionsRead = daemonProjectionHasSections(entry, LIST_EXTENSION_PROJECTION_SECTIONS);
             publishForCurrentRequest((previous) => {
                 const connectedAccountProjection = connectedAccountsReady
-                    ? entry.inputs.connectedAccountProjection : previous.connectedAccountProjection;
+                    ? entry.inputs.connectedAccountProjection
+                    : previous.connectedAccountProjection === CONNECTED_ACCOUNT_PROJECTION_TRANSPORT_ERROR
+                        ? null : previous.connectedAccountProjection;
                 // A catalog's answered descriptor family settles independently
                 // of UI sections nobody has requested. It grants no UI authority.
                 // Installed packages always load first; they are current facts for
@@ -757,9 +759,12 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
                         && (held.listExtensionsRead ?? false) === listExtensionsRead
                         ? held : { authorityKey, projection: entry.inputs.pluginUiProjection, presentedPluginIds, mountedPresentationPluginIds,
                             currentPresentationSections, registrySourcesRead, voiceProvidersRead, skillsRead, themesRead, listExtensionsRead };
-                    return previous.connectedAccountProjection === connectedAccountProjection
+                    // A valid slice settles the failed read even while the rest of the catalog is pending.
+                    const phase = previous.phase === 'unavailable' ? 'establishing' : previous.phase;
+                    return previous.phase === phase && previous.failureReason === undefined
+                        && previous.connectedAccountProjection === connectedAccountProjection
                         && previous.installedPackages === installedPackages
-                        ? previous : { ...previous, connectedAccountProjection, installedPackages };
+                        ? previous : { ...previous, phase, failureReason: undefined, connectedAccountProjection, installedPackages };
                 }
                 const connectedAccountPurposeProjection = selection ? projection : undefined;
                 // A completed request and the shared subscription can deliver

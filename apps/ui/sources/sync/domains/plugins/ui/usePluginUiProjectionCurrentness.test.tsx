@@ -3649,8 +3649,22 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
         expect(modules.read(artifactDigest)).toBeNull();
     });
 
-    it('settles a passive source establishment when demanded deferred UI sections fail, and recovers on fresh demand', async () => {
+    it.each([
+        [
+            'invalid-response',
+            'plugin_daemon_invalid_response',
+            () => projectionRuntime.describe.mockResolvedValue({ invalidProjectionResponse: true }),
+        ],
+        [
+            'machine-unavailable',
+            'plugin_daemon_unavailable',
+            () => projectionRuntime.describe.mockRejectedValue(new RpcError('Machine unavailable', RPC_ERROR_CODES.FORBIDDEN,
+                { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 })),
+        ],
+    ] as const)('settles a passive source establishment on %s and recovers on fresh demand', async (reason, unavailableReasonCode, refuse) => {
         const { PLUGIN_UI_SECTIONS } = await import('./usePluginUiProjectionCurrentness');
+        const { mountedPluginUiSections } = await import('./projectionSections');
+        const { selectPresentedPluginUiProjection } = await import('./presentedPluginUiProjection');
         const deferred = buildDeferredDaemonProjectionSections({
             ...supportedProjection('Admitted UI'), projectionDigest: 'c'.repeat(64),
         });
@@ -3668,16 +3682,14 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
         const rendered = await renderHook(() => usePluginUiProjectionCurrentness({ ...target, load: false }));
         try {
             expect(rendered.getCurrent().phase).toBe('establishing');
-            // The actual network boundary answers, but neither the section nor
-            // full-response fallback supplies an admissible projection body.
-            projectionRuntime.describe.mockResolvedValue({ invalidProjectionResponse: true });
+            refuse();
             await act(async () => {
                 const failed = await loadDaemonMergedProjectionCacheEntry({ ...target, sections: PLUGIN_UI_SECTIONS,
                     reuseFreshReady: true });
-                expect(failed).toMatchObject({ kind: 'error', reason: 'invalid-response' });
+                expect(failed).toMatchObject({ kind: 'error', reason });
             });
             expect(rendered.getCurrent()).toMatchObject({ phase: 'unavailable', interactionEnabled: false,
-                unavailableReasonCode: 'plugin_daemon_invalid_response' });
+                unavailableReasonCode });
 
             const settledReads = projectionRuntime.describe.mock.calls.length;
             vi.useFakeTimers();
@@ -3685,6 +3697,14 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
             finally { vi.useRealTimers(); }
             expect(projectionRuntime.describe).toHaveBeenCalledTimes(settledReads);
             projectionRuntime.describe.mockImplementation(reply);
+            await act(async () => {
+                expect(await loadDaemonMergedProjectionCacheEntry({ ...target, sections: mountedPluginUiSections('acme.preview') }))
+                    .toMatchObject({ kind: 'ready' });
+            });
+            expect(rendered.getCurrent()).toMatchObject({ phase: 'establishing', interactionEnabled: false });
+            expect(rendered.getCurrent().unavailableReasonCode).toBeUndefined();
+            expect(selectPresentedPluginUiProjection(rendered.getCurrent()).projection?.translationsByPluginId['acme.preview']?.bundles)
+                .toEqual({ en: { title: 'Admitted UI' } });
             await act(async () => {
                 expect(await loadDaemonMergedProjectionCacheEntry({ ...target, sections: PLUGIN_UI_SECTIONS }))
                     .toMatchObject({ kind: 'ready' });
