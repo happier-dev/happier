@@ -1481,7 +1481,7 @@ export default {
           text: 'Open Insert on the canvas and pick icons and illustrations from the packs you installed, each with its licence attached. Device photos, repository images and SVG files come in the same way.',
           points: [
             '<b>Choose how an SVG arrives.</b> Editable layers shows what will be dropped. Keep original preserves the file as an image. <a href="https://docs.happier.dev/apps/design-assets">Import and reuse Design assets</a>.',
-            '<b>Unsplash photos keep their credit.</b> With Unsplash configured on your Home, choose a photo under Insert, Photos. Offline exports and frozen previews embed the photo with its credit. When you publish or refresh a link, you can choose to let guests load linked photos from Unsplash.',
+            '<b>Unsplash photos keep their credit.</b> With Unsplash configured on your Home, choose a photo under Insert, Photos. Offline exports and frozen previews embed the photo with its credit. When you create a link, you can let guests load linked photos from Unsplash. On an existing link with linked photos, switch off visual network access before updating to embed them.',
             '<b>Finished frame, straight to Social.</b> Send it to Social and a draft opens with the image attached, ready for review.',
           ],
           link: { href: '/features/growth#social-approval', label: 'Review the draft in Social →' },

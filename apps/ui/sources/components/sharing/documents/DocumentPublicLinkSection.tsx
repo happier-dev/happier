@@ -75,10 +75,11 @@ export function DocumentPublicLinkSection(props: Readonly<{
             : { label: t('shareSheet.publicLink.linkLabel'), description: t('shareSheet.publicLink.description'), grants: t('shareSheet.publicLink.grants') };
     const visual = props.kind === 'html' || props.kind === 'widget-definition.v1';
     const draftDesignPhotos = link.canChoosePhotoDelivery && !link.publication;
+    const canTurnPreviewNetworkOff = link.unsplashPhotoDelivery === 'linked_unsplash';
     const photoNetworkLabel = t('shareSheet.publicLink.unsplashNetwork', { host: unsplashHost });
     const networkConsequenceStatus = draftDesignPhotos ? 'ready' : !visual ? undefined : link.loading ? 'loading'
         : link.error || !link.networkPolicy ? 'unavailable' : 'ready';
-    const networkPolicyLabel = draftDesignPhotos ? photoNetworkLabel : !visual ? undefined : networkConsequenceStatus === 'ready'
+    const networkPolicyLabel = draftDesignPhotos || canTurnPreviewNetworkOff ? photoNetworkLabel : !visual ? undefined : networkConsequenceStatus === 'ready'
         ? describePublicLinkNetworkConsequence({ visualCount: 1,
             networkVisualCount: link.networkPolicy?.network !== 'none' ? 1 : 0,
             policies: link.networkPolicy && link.networkPolicy.network !== 'none' ? [link.networkPolicy] : [] })
@@ -237,10 +238,13 @@ export function DocumentPublicLinkSection(props: Readonly<{
                         title={t('shareSheet.publicLink.comments.changeFailed')} reason={commentsIssue.message}
                         diagnosticCode={commentsIssue.code} diagnosticDetail={commentsIssue.diagnosticDetail} /> : null}
             </View> : undefined}
+            updatePreview={props.updatePreview ? {
+                testID: `${idPrefix}document-share-public-link-update-preview`,
+                pending: previewPending,
+                canTurnNetworkOff: canTurnPreviewNetworkOff,
+                run: networkOff => { void updatePreview(networkOff ? 'embedded' : link.unsplashPhotoDelivery ?? 'embedded'); },
+            } : undefined}
             linkControl={<>
-                {props.updatePreview && link.publication && !link.readOnly ? <ToolbarButton
-                    testID={`${idPrefix}document-share-public-link-update-preview`} label={t('common.update')}
-                    disabled={previewPending} busy={previewPending} onPress={() => { void updatePreview(link.unsplashPhotoDelivery ?? 'embedded'); }} /> : null}
                 {link.refreshWorkflow && link.publication && !link.readOnly ? <ToolbarButton
                     testID={`${idPrefix}document-share-public-link-refresh-workflow`} label={t('common.update')}
                     disabled={previewPending} busy={previewPending} onPress={refreshWorkflow} /> : null}

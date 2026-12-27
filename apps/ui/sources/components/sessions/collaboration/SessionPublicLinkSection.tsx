@@ -229,6 +229,12 @@ export function SessionPublicLinkCard(props: Readonly<{
     unpublishedNote?: string;
     /** Settings of the issued link that change in place. */
     publishedSettings?: React.ReactNode;
+    updatePreview?: Readonly<{
+        testID: string;
+        pending: boolean;
+        canTurnNetworkOff: boolean;
+        run: (networkOff: boolean) => void;
+    }>;
     /** Another operation on the issued link, drawn in the card's action row. */
     linkControl?: React.ReactNode;
     /** What the owner of this link learned about it, drawn first among the card's notices. */
@@ -305,7 +311,10 @@ export function SessionPublicLinkCard(props: Readonly<{
         try {
             const options = readOptions(expiry, uses, consent, networkOff, comments);
             await props.onCreate(props.defaultNetworkOff === undefined ? options : { ...options, networkOff });
-            if (mounted.current) setConfiguring(false);
+            if (mounted.current) {
+                setConfiguring(false);
+                setNetworkOff(false);
+            }
         } catch (error) {
             if (mounted.current) setMutationFailure((props.presentFailure ?? presentSessionAccessFailure)(error));
         } finally {
@@ -340,6 +349,7 @@ export function SessionPublicLinkCard(props: Readonly<{
     };
 
     const networkChoice = describePublicLinkNetworkChoice(props.networkPolicyLabel);
+    const previewUpdate = publicShare && !props.readOnly ? props.updatePreview : undefined;
     return (
         <HappierPublicLinkCard
             presentation={props.presentation}
@@ -435,8 +445,20 @@ export function SessionPublicLinkCard(props: Readonly<{
                 disabled={mutationsDisabled}
                 onPress={configure}
             />}
-            linkControl={props.linkControl}
-            publishedSettings={props.publishedSettings}
+            linkControl={<>
+                {previewUpdate ? <ToolbarButton testID={previewUpdate.testID} label={t('common.update')}
+                    disabled={mutationsDisabled || previewUpdate.pending} busy={previewUpdate.pending}
+                    onPress={() => previewUpdate.run(previewUpdate.canTurnNetworkOff && networkOff)} /> : null}
+                {props.linkControl}
+            </>}
+            publishedSettings={<>
+                {previewUpdate?.canTurnNetworkOff ? <Item
+                    title={networkChoice.title} subtitle={networkChoice.description}
+                    rightElement={<PublicLinkNetworkSwitch networkOff={networkOff} onNetworkOffChange={setNetworkOff}
+                        disabled={mutationsDisabled || previewUpdate.pending} />}
+                /> : null}
+                {props.publishedSettings}
+            </>}
             commentsControl={comments ? <PublicLinkCommentControls idPrefix="session-public-link-options" settings={comments} disabled={busy}
                 onChange={change => setComments(current => ({ ...current, ...change }))} /> : undefined}
             turnOffControl={<ToolbarButton
@@ -497,7 +519,10 @@ export function SessionPublicLinkCard(props: Readonly<{
                 testID="session-public-link-options-cancel"
                 label={t('common.cancel')}
                 disabled={busy}
-                onPress={() => setConfiguring(false)}
+                onPress={() => {
+                    setConfiguring(false);
+                    setNetworkOff(false);
+                }}
             />}
             submitControl={<ShareSheetButton
                 testID="session-public-link-options-create"

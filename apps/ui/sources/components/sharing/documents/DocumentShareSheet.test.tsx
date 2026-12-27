@@ -2756,6 +2756,20 @@ describe('DocumentShareSheet', () => {
         await settle();
         expect(refresh).toHaveBeenLastCalledWith(expect.any(Function), photos);
         expect(screen.findByTestId('document-share-public-link-unsplash') !== null).toBe(photos === 'linked_unsplash');
+
+        const photoSwitch = screen.findByTestId('session-public-link-network-off');
+        if (photos === 'embedded') {
+            expect(photoSwitch).toBeNull();
+        } else {
+            expect(photoSwitch?.props.value).toBe(false);
+            expect(screen.getTextContent()).toContain(t('session.collaboration.pane.linkNetworkOff'));
+            await act(async () => { photoSwitch!.props.onValueChange(true); });
+            await screen.pressByTestIdAsync('document-share-public-link-update-preview');
+            await settle();
+            expect(refresh).toHaveBeenLastCalledWith(expect.any(Function), 'embedded');
+            expect(screen.findByTestId('session-public-link-network-off')).toBeNull();
+            expect(screen.findByTestId('document-share-public-link-unsplash')).toBeNull();
+        }
     });
 
     it('uses the frozen Work revision for the label and private-edit count on Home and Cloud', async () => {
@@ -2826,9 +2840,9 @@ describe('DocumentShareSheet', () => {
             { retainedContentKey: { publicKey: encodeBase64(cloudOwner.contentDataKey, 'base64'),
                 machineKey: encodeBase64(cloudOwner.getContentPrivateKey(), 'base64') } });
         const cloudDataKey = new Uint8Array(32).fill(41);
-        const cloudCopy = async (stamp?: Readonly<{ version: number; at: number }>) => ({
+        const cloudCopy = async (photos: 'linked_unsplash' | 'embedded', stamp?: Readonly<{ version: number; at: number }>) => ({
             header: await new ArtifactEncryption(cloudDataKey).encryptHeader({ kind: 'design_preview.v1', title: 'Review',
-                unsplashPhotoDelivery: 'embedded', ...(stamp ? { sourceVersion: stamp.version, frozenAt: stamp.at } : {}) }),
+                unsplashPhotoDelivery: photos, ...(stamp ? { sourceVersion: stamp.version, frozenAt: stamp.at } : {}) }),
             dataEncryptionKey: encodeBase64(await cloudOwner.encryptEncryptionKey(cloudDataKey, { suite: 'legacy', purpose: 'artifact' }), 'base64'),
         });
         // Cloud first serves a copy frozen before copies carried their facts.
@@ -2836,14 +2850,14 @@ describe('DocumentShareSheet', () => {
             publicShare: { id: 'existing-cloud-share', subject: { kind: 'artifact', id: CLOUD_PREVIEW_ID }, expiresAt: null, maxUses: null,
                 useCount: 0, isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'open' },
             viewerOrigin: CLOUD_ENDPOINT, headerVersion: 1, bodyVersion: 1, sealedDiscussionKey: null, discussionDataEncryptionKey: null,
-            ...await cloudCopy(),
+            ...await cloudCopy('linked_unsplash'),
         };
         const cloud = { key: CLOUD_ACCOUNT, destination: CLOUD_DESTINATION };
         // Home facts a Cloud link must never report: the Home preview is already at version 16.
         const cloudSubject = { key: 'work-1-cloud', list: async () => [{ artifactId: CLOUD_PREVIEW_ID,
             frozen: { at: Date.UTC(2026, 11, 14, 9, 30), version: 16 } }], prepare: async () => null };
         const cloudWrites = [{ version: 15, at: Date.UTC(2026, 11, 13, 8, 0) }, null, { version: 17, at: Date.UTC(2026, 11, 15, 10, 0) }];
-        const cloudRefresh = vi.fn(async () => {
+        const cloudRefresh = vi.fn(async (_isCurrent: () => boolean, photos: 'linked_unsplash' | 'embedded') => {
             const stamp = cloudWrites.shift();
             if (!stamp) {
                 return { ok: false as const, code: 'cloud_link_destination_outcome_unknown', reason: 'cloud_link_destination_outcome_unknown',
@@ -2851,7 +2865,7 @@ describe('DocumentShareSheet', () => {
             }
             // Stands for the Cloud write the real refresh makes; the Cloud server then serves the new copy.
             const bodyVersion = host.cloudPublication!.bodyVersion + 1;
-            host.cloudPublication = { ...host.cloudPublication!, bodyVersion, ...await cloudCopy(stamp) };
+            host.cloudPublication = { ...host.cloudPublication!, bodyVersion, ...await cloudCopy(photos, stamp) };
             return { ok: true as const, result: { publishedVersion: { kind: 'cloud', bodyVersion }, frozen: stamp } };
         });
         function CloudLink() {
@@ -2866,8 +2880,12 @@ describe('DocumentShareSheet', () => {
                 .toContain(t('shareSheet.publicLink.servedBy', { name: t('setupOnboarding.relayCloudTitle') })));
             expect(text(cloudScreen, 'document-share-public-link-frozen')).toBe(t('shareSheet.publicLink.frozenAt', { version: 1, when: '' }));
 
-            // The first successful refresh stamps Cloud's copy, and the open sheet shows it without reopening.
+            // The untouched switch keeps Cloud's stored photo choice during a regular Update.
+            const photoSwitchId = 'session-public-link-network-off';
+            expect(cloudScreen.findByTestId(photoSwitchId)?.props.value).toBe(false);
             await pressUpdate(cloudScreen);
+            expect(cloudRefresh).toHaveBeenLastCalledWith(expect.any(Function), 'linked_unsplash');
+            expect(cloudScreen.findByTestId(photoSwitchId)).not.toBeNull();
             expect(text(cloudScreen, 'document-share-public-link-frozen')).toContain(frozenLine(15, Date.UTC(2026, 11, 13, 8, 0)));
             expect(text(cloudScreen, 'document-share-public-link-frozen')).toContain(t('shareSheet.publicLink.newerVersions', { count: 2 }));
 
@@ -2878,8 +2896,12 @@ describe('DocumentShareSheet', () => {
             await waitForHomeGovernance(() => expect(text(cloudScreen, 'document-share-public-link-frozen'))
                 .toContain(frozenLine(15, Date.UTC(2026, 11, 13, 8, 0))));
 
+            const photoSwitch = cloudScreen.findByTestId(photoSwitchId)!;
+            await act(async () => photoSwitch.props.onValueChange(true));
             await pressUpdate(cloudScreen);
             expect(cloudRefresh).toHaveBeenCalledTimes(3);
+            expect(cloudRefresh).toHaveBeenLastCalledWith(expect.any(Function), 'embedded');
+            expect(cloudScreen.findByTestId(photoSwitchId)).toBeNull();
             expect(text(cloudScreen, 'document-share-public-link-frozen')).toContain(frozenLine(17, Date.UTC(2026, 11, 15, 10, 0)));
             expect(text(cloudScreen, 'document-share-public-link-frozen')).not.toContain(t('shareSheet.publicLink.newerVersions', { count: 2 }));
         } finally {
