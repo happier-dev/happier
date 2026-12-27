@@ -2121,7 +2121,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 }),
             }
             : {}),
-        createSessionRuntime: async (openIntent, hostRuntimeParams) => {
+        createSessionRuntime: async (openIntent, hostRuntimeParams, replacementReason) => {
             hostRuntimeParams.onToolNormalizationSource?.({
                 protocol: 'native', agent: { pluginId: identity.pluginId, localId: contributionId },
             });
@@ -2313,8 +2313,12 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     ?? (startProviderFilesRemoved && selectedProviderConnectionId !== null ? modelSelection : undefined);
                 const connectedAccountReplacement = successorSelection?.v === 2 && successorSelection.ref.source === 'connected_account'
                     ? successorSelection.ref : undefined;
+                const incumbentDeployment = (launchHandoff?.sessionBindingMetadata ?? hostRuntimeParams.metadata.providerBindingV1)
+                    ?.runtimeBindingBasis?.deployment.kind;
                 const replaceLaunchBinding = successorSelection !== undefined && (
                     connectedAccountReplacement !== undefined || launchHandoff?.selection !== undefined ||
+                    (replacementReason === 'runtime_recovery' && selectedProviderConnectionId !== null
+                        && incumbentDeployment !== 'managedLocal') ||
                     (startProviderFilesRemoved && selectedProviderConnectionId !== null) ||
                     selectedProviderConnectionId !== launchConnectionId
                     || (launchHandoff?.sessionBindingMetadata !== undefined

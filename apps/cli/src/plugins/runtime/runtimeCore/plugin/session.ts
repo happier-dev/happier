@@ -19,6 +19,7 @@ import { initialMachineMetadata } from '@/daemon/machine/metadata';
 import type { HostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
 import type {
     RuntimeTurnCompletionOptions,
+    RuntimeTurnDisposeReason,
     RuntimeTurnConfigUpdate,
     RuntimeTurnMessageHandler,
     RuntimeTurnPromptMeta,
@@ -108,6 +109,7 @@ type NativeAgentSessionRuntimeCreation = Readonly<{
 type NativeAgentSessionRuntimeCreate = (
     intent: NativeAgentSessionOpenIntent,
     hostRuntime: HostSessionRuntimeFactoryParams,
+    replacementReason?: RuntimeTurnDisposeReason,
 ) => PluginRuntimeHookOperations
     | NativeAgentSessionRuntimeCreation
     | Promise<PluginRuntimeHookOperations | NativeAgentSessionRuntimeCreation>;
@@ -157,6 +159,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         intent: RuntimeTurnSessionOpenIntent,
         selection: HostSessionRuntimeFactoryParams['replacementPersonalModelSelection'],
         binding: HostSessionRuntimeFactoryParams['replacementConnectedAccountBinding'],
+        reason: RuntimeTurnDisposeReason | undefined,
     ) => Promise<NativeAgentSessionRuntimeCreation>;
 }>): PluginRuntimeHookOperations & Readonly<{
     setRuntimeReplacementLifecycle?: (lifecycle: HostRuntimeReplacementLifecycle) => void;
@@ -319,11 +322,14 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         bindProviderInputHandlersToCurrentRuntime();
     };
 
-    const recreateClosedRuntime = async (intent: RuntimeTurnSessionOpenIntent): Promise<boolean> => {
+    const recreateClosedRuntime = async (
+        intent: RuntimeTurnSessionOpenIntent,
+        reason: RuntimeTurnDisposeReason | undefined,
+    ): Promise<boolean> => {
         if (!runtimeClosed) return false;
         const nextRuntime = await params.recreateOperations?.(
             intent, replacementLifecycle?.readPersonalModelSelection?.(),
-            replacementLifecycle?.readConnectedAccountBinding?.(),
+            replacementLifecycle?.readConnectedAccountBinding?.(), reason,
         );
         if (!nextRuntime) return false;
         const nextOperations = nextRuntime.operations;
@@ -781,7 +787,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
                 }
                 if (detachFailed) throw detachError;
                 if (nextSessionOpenIntent) {
-                    const recreated = await recreateClosedRuntime(nextSessionOpenIntent);
+                    const recreated = await recreateClosedRuntime(nextSessionOpenIntent, reason);
                     if (recreated) {
                         try {
                             await replacementLifecycle?.onSuccessorUsable();
@@ -1256,13 +1262,14 @@ export async function createNativeAgentHostSessionRuntimePlan(params: Readonly<{
                     );
                     const operations = bindReplaceableNativeAgentSessionOperations({
                         initialRuntime,
-                        recreateOperations: async (intent, replacementPersonalModelSelection, replacementConnectedAccountBinding) => {
+                        recreateOperations: async (intent, replacementPersonalModelSelection, replacementConnectedAccountBinding, reason) => {
                             return normalizeNativeAgentSessionRuntimeCreation(
                                 await params.createSessionRuntime(
                                     Object.freeze({ ...intent }),
                                     { ...runtimeParams, replacementPersonalModelSelection, replacementConnectedAccountBinding,
                                         metadata: runtimeParams.readConfigurationMetadata?.()
                                             ?? runtimeParams.session.getMetadataSnapshot() ?? runtimeParams.metadata },
+                                    reason,
                                 ),
                             );
                         },

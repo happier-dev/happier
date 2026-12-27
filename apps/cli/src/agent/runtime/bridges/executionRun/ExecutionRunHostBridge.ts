@@ -1,3 +1,4 @@
+import { shouldReopenAfterPersonalProviderCredentialRefusal } from '@/providers/lifecycle/shouldReopenAfterPersonalProviderCredentialRefusal';
 import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
@@ -4257,9 +4258,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
     if (options?.retainedSessionInput && controller?.kind === 'backend' && !controller.turnInFlight) {
       const cause = controller.lastInputTurn?.error?.runtimeIssueV1?.failureCause;
-      const model = run.launch?.modelSelection;
-      if (cause?.failureReason === 'authentication_required' && cause.httpStatus === 401
-        && model && readSessionModelRefProviderConnectionId(model) !== null
+      if (shouldReopenAfterPersonalProviderCredentialRefusal(cause, run.launch?.modelSelection)
         && resolveExecutionRunLifecycle(run, null, 'input').projection.state === 'recoverable') {
         // Acquire the current App-managed Provider key on the next admitted message.
         // The failed turn has already settled and is never replayed here.

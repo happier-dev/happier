@@ -66,6 +66,7 @@ import type { UnsettledReplaySeedRetirement } from '@/agent/runtime/replaySeed/u
 import { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeError';
 import { INPUT_STOPPED_PREVIEW, SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
+import { shouldReopenAfterPersonalProviderCredentialRefusal } from '@/providers/lifecycle/shouldReopenAfterPersonalProviderCredentialRefusal';
 import { isConnectedServicePoolAdmissionPending, isStaleTeamEndpointAdmissionRefusal } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { isAgentNativeResumeIdentityMismatchError } from '@/session/agentTransition/agentNativeReturn';
@@ -747,19 +748,20 @@ export async function runPermissionModePromptLoop(opts: {
   const prepareHostContext: PermissionModePromptLoopTurnOperations['prepareHostContext'] = opts.prepareHostContext
     ?? (async (input) => await opts.runtime.prepareHostContext?.(input) ?? null);
   let wasStarted = false;
-  let runtimeNeedsTeamBindingRecovery = false;
-  const observeTeamBindingRefusal = (error: unknown): void => {
+  let runtimeNeedsBindingRecovery = false;
+  const observeBindingRefusal = (error: unknown, settledTurn = false): void => {
     const cause = readSessionRuntimeFailureCause(error);
     // Withdrawn Team access, or a brokered endpoint the daemon no longer holds
     // (daemon restart, resource moved past the pinned revision): the next input
     // reopens the runtime through a fresh binding admission.
-    if (cause?.phase === 'turn_start' && ((cause.code === 'session_team_credential_binding_rejected'
-      && cause.providerErrorCode === 'access_removed') || cause.code === TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT)) {
-      runtimeNeedsTeamBindingRecovery = true;
+    if ((cause?.phase === 'turn_start' && ((cause.code === 'session_team_credential_binding_rejected'
+      && cause.providerErrorCode === 'access_removed') || cause.code === TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT))
+      || (settledTurn && shouldReopenAfterPersonalProviderCredentialRefusal(cause, opts.readActiveModelSelection?.()))) {
+      runtimeNeedsBindingRecovery = true;
     }
   };
   const reopensRuntimeForRecovery = (): boolean => (
-    runtimeNeedsTeamBindingRecovery || opts.runtime.getRuntimeLifetimeSignal?.()?.aborted === true
+    runtimeNeedsBindingRecovery || opts.runtime.getRuntimeLifetimeSignal?.()?.aborted === true
   );
   let currentRuntimeRestartModeHash: string | null = null;
   let pending: QueuedPermissionModeMessage | null = null;
@@ -827,7 +829,7 @@ export async function runPermissionModePromptLoop(opts: {
   const unsubscribeCheckpointRuntimeMessages = (() => {
     try {
       return opts.runtime.subscribeRuntimeEvents((event) => {
-        if (event.kind === 'turn-failed') observeTeamBindingRefusal(event.diagnostic);
+        if (event.kind === 'turn-failed') observeBindingRefusal(event.diagnostic, true);
         if (event.kind === 'context-compaction' && event.phase !== 'progress') {
           opts.manualCompaction?.setRunning(event.phase === 'started');
         } else if (event.kind === 'runtime-ended') {
@@ -1038,7 +1040,7 @@ export async function runPermissionModePromptLoop(opts: {
     await opts.runtime.resetOrDisposeRuntime(reason, intent);
     openedProviderSessionId = intent.kind === 'resume' ? intent.providerSessionId : null;
     modelRequestScope = createPromptCompositionScope();
-    runtimeNeedsTeamBindingRecovery = false;
+    runtimeNeedsBindingRecovery = false;
   };
 
   const reopenRuntimeForRecovery = async (admittedPermissionMode: PermissionMode): Promise<void> => {
@@ -1282,7 +1284,8 @@ export async function runPermissionModePromptLoop(opts: {
         if (!isInitialPrompt) refusedPreparation = { error };
       }
     }
-    const runtimeRestartRequired = (wasStarted && restartSettingsChanged) || permissionModeRequiresRestart;
+    const runtimeRestartRequired = !runtimeNeedsBindingRecovery
+      && ((wasStarted && restartSettingsChanged) || permissionModeRequiresRestart);
     // A selected model and permission/settings change share one admitted
     // replacement, after the model owner has admitted the requested target.
     if (runtimeRestartRequired && !refusedPreparation && !readRequestedModelSelection()) {
@@ -1440,8 +1443,7 @@ export async function runPermissionModePromptLoop(opts: {
       if (refusedPreparation) throw refusedPreparation.error;
       if (reopensRuntimeForRecovery()) {
         // A failed replacement can leave the previous native lifetime closed.
-        // Reopen only for new input, also giving a refused Team binding fresh
-        // admission without retrying the failed input or renewing withdrawn authority.
+        // Reopen for new input with fresh Provider binding admission.
         await reopenRuntimeForRecovery(message.mode.permissionMode);
         pendingSessionSystemPromptDelivery = null;
       }
@@ -2181,7 +2183,7 @@ export async function runPermissionModePromptLoop(opts: {
         await settleInputStoppedBeforeTurn(message);
         continue;
       }
-      observeTeamBindingRefusal(error);
+      observeBindingRefusal(error);
       const preparation = readStructuredInputPreparationFailure(error);
       const preTurnFailure = !beganTurn && !isAbortLikeError(error)
         ? readPreTurnFailure(error)
@@ -2344,7 +2346,7 @@ export async function runPermissionModePromptLoop(opts: {
               if (isAbortLikeError(completionError)) {
                 throw completionError;
               }
-              observeTeamBindingRefusal(completionError);
+              observeBindingRefusal(completionError);
               if (await reportStrictInitialResumeFailure(completionError)) {
                 shouldSendReady = false;
                 suppressFlushTurnFailure = true;
