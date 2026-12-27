@@ -869,7 +869,7 @@ export async function executeExecutionRunAction(
 }
 
 export async function ensureExecutionRun(
-    params: ExecutionRunRpcContext & Readonly<{ request: unknown }>,
+    params: (ExecutionRunRpcContext | ExecutionRunStartRpcContext) & Readonly<{ request: unknown }>,
 ): Promise<ExecutionRunServiceResult<unknown>> {
     return await callExecutionRunControlRpc({
         ...params,

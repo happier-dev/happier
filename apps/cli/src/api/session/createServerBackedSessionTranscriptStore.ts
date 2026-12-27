@@ -220,7 +220,7 @@ function cursorForLastEmittedItem(items: readonly SessionTranscriptActionItem[])
 
 export function createServerBackedSessionTranscriptStore(
     params: ServerBackedSessionTranscriptStoreParams,
-): FileBackedTranscriptSessionStore<SessionTranscriptActionItem> {
+): FileBackedTranscriptSessionStore<SessionTranscriptActionItem> & { observeChanges: ObserveChanges } {
     let tailCursor: string | null = null;
     const sequenceState = createTranscriptHistoryNormalizationSequenceState();
 
@@ -232,7 +232,7 @@ export function createServerBackedSessionTranscriptStore(
         return item ? [item] : [];
     });
 
-    const store: FileBackedTranscriptSessionStore<SessionTranscriptActionItem> & { observeChanges: ObserveChanges } = {
+    const store: ReturnType<typeof createServerBackedSessionTranscriptStore> = {
         warm: async () => undefined,
         dispose: async () => undefined,
         setLifecycleState: async () => undefined,
