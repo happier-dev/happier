@@ -12006,6 +12006,12 @@ describe("external Action execution authorization", () => {
                 const initial = { localId: 'queued-work', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'hold' } } }, requestedAction: { v: 1, kind: 'reset_start', reset } };
                 const initialPath = `/v2/sessions/${session.id}/pending`;
                 expect(await verify('POST', initialPath, initial)).not.toBeNull();
+                const usageTimingV1 = { v: 1, minMs: 100, maxMs: 100 };
+                expect(await verify('POST', initialPath, { ...initial, usageTimingV1 })).not.toBeNull();
+                expect(await verify('POST', initialPath, { ...initial, automatedInput: true })).not.toBeNull();
+                expect(await verify('POST', initialPath, { ...initial, usageTimingV1, automatedInput: true })).not.toBeNull();
+                expect(await verify('POST', initialPath, { ...initial, automatedInput: false })).toBeNull();
+                expect(await verify('POST', initialPath, { ...initial, usageTimingV1: { ...usageTimingV1, minMs: '100' } })).toBeNull();
                 expect(await verify('POST', initialPath, { ...initial, resumeWhenAvailable: true })).toBeNull();
                 expect(await verify('GET', '/v1/account/encryption/currentness', undefined)).not.toBeNull();
                 const sourcePath = `/v4/connect/qualified/provider-account-usage/sources/resolve?${new URLSearchParams({ source: JSON.stringify(reset.source) })}`;

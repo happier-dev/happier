@@ -847,6 +847,8 @@ Existing Pending updates, reconnect, and settled quota-loop ticks wake this owne
 the hold has no arbitrary expiry or separate durable queue.
 
 A held message in a Session on another person's computer goes by its reset time alone.
+The signed reset-start Action can queue a new message and place it on hold in one POST.
+That initial request can carry the message's usage timing and automated-input marker.
 The App or command line that opened the readings for the press adds `resetAtMs` to the
 binding. For an encrypted Account this is the one time its Home learns, and it is sent
 only when the Session's Machine has another custodian; meters and all other readings stay
