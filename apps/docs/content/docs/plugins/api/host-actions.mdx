@@ -5121,7 +5121,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `computer.clipboard.read`
 
-**Copy from the computer clipboard** — Read text from the selected computer desktop clipboard. Approval defaults to Ask for automation and is user-changeable. Clipboard content stays private to the live invocation.
+**Copy from the computer clipboard** — Read text from the selected computer desktop clipboard. Agent, MCP, plugin, and API calls ask by default; the person can change that. Clipboard content stays private to the live invocation.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -5141,7 +5141,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `computer.clipboard.write`
 
-**Paste to the computer clipboard** — Write text to the selected computer desktop clipboard. Agents and plugins ask first by default; the person can change that. Clipboard content stays private to the live invocation.
+**Paste to the computer clipboard** — Write text to the selected computer desktop clipboard. Agent, MCP, plugin, and API calls ask by default; the person can change that. Clipboard content stays private to the live invocation.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -5222,7 +5222,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `computer.input`
 
-**Send computer input** — Send one click, move, key press, typed text, drag, wheel, or element click/set_value to a Use-enabled target, against its current capture: &#123;captureId, operation: &#123;kind: "click", x, y&#125;&#125; or &#123;captureId, operation: &#123;kind: "type", text&#125;&#125;. One operation per call; the result carries the next captureId. Happier Hosted Voice (Gemini) uses 0..1000 for click, move, drag and wheel positions. Its adapter supplies coordinateSpace: normalized_1000. Other callers default to image pixels in [0, captureWidth - 1] × [0, captureHeight - 1]. Wheel deltas retain their original units. An optional provider selects an enabled installed provider; element IDs remain bound to their producing provider and observation. See-only access refuses input. human_interrupted means the person stopped you or took control: do not retry, tell them they can hand control back (in Voice by saying "continue"). Dispatched means input was sent; report the effect only after it is verified or visible in a fresh capture.
+**Send computer input** — Send one click, move, key press, typed text, drag, wheel, or element click/set_value to a Use-enabled target, against its current capture: &#123;captureId, operation: &#123;kind: "click", x, y&#125;&#125; or &#123;captureId, operation: &#123;kind: "type", text&#125;&#125;. One operation per call. After each input, call computer.capture again and use its captureId for the next input. Happier Hosted Voice (Gemini) uses 0..1000 for click, move, drag and wheel positions. Its adapter supplies coordinateSpace: normalized_1000. Other callers default to image pixels in [0, captureWidth - 1] × [0, captureHeight - 1]. Wheel deltas retain their original units. An optional provider selects an enabled installed provider; element IDs remain bound to their producing provider and observation. See-only access refuses input. human_interrupted means the person stopped you or took control: do not retry, tell them they can hand control back (in Voice by saying "continue"). Dispatched means input was sent; report the effect only after it is verified or visible in a fresh capture.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -6975,6 +6975,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedRevision` (json): Expected revision — Exact Environment revision captured by preparation; compact rollback and teardown requests resolve it automatically.
 - `expectedTargetLinkRevision` (json): Expected target link revision — Exact target-link revision captured by preparation.
 - `pendingDeploy` (json): Pending deploy
+- `retryDeploymentId` (json): Retry deployment id
 - `brokerReview` (json): Broker review
 
 ## `deployments.domains.add`
