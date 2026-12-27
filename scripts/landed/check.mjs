@@ -1004,7 +1004,8 @@ async function follow(folder) {
       await new Promise(next => setTimeout(next, 60 * MINUTE));
     }
   };
-  await Promise.all([...steps.map(name => loops[name]()), ...get('Sweeps').split(' ').filter(Boolean).map(sweep)]);
+  // The tests of new landings take the first turn after a start, before the types of the small packages.
+  await Promise.all([...steps.toSorted((a, b) => (b === 'tests') - (a === 'tests')).map(name => loops[name]()), ...get('Sweeps').split(' ').filter(Boolean).map(sweep)]);
 }
 const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
 
