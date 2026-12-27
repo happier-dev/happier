@@ -261,6 +261,7 @@ describe('PluginWebhookAdministrationScreen', () => {
             const account = await captureLazyActionAccountContext(serverId);
             const accountSigningPublicKey = await resolvePlainHostedDataViewBrokerPublicKey({ accountLifetime: account.accountLifetime })
                 .finally(() => account.dispose());
+            if (!accountSigningPublicKey) throw new Error('The test Account has no signing key');
             const enrollment = { v: 1 as const, binding: { homeId, accountId, brokerId: 'broker', tenantId: 'tenant', projectId: 'project',
                 resourceId: 'broker:webhook', resourceRevision: 1 }, target: { provider: 'github-hmac', routeId: 'route',
                 endpointId: endpoint.webhookEndpointId, endpointRevision: endpoint.revision } as const,

@@ -320,7 +320,7 @@ function createManagedComputerHttpBoundary(homeId: string) {
     const preset = { id: 'box', homeId, revision: 1, owner: { kind: 'account' as const, accountId }, contentEncryptionMode: 'plain' as const,
         launch, hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 } };
     const content = { t: 'plain' as const, v: { v: 1 as const, name: 'Box', launch } };
-    const draft = createManagedMachineSelectionDraft({ deferredAuthorPreset: true, archiveEffect: 'keep',
+    const draft = createManagedMachineSelectionDraft({ deferredAuthorPreset: true,
         selection: { kind: 'preset', homeId, id: preset.id, revision: preset.revision },
         presetContentOverride: { content }, presetOrigin: { ...managedMachinePresetOrigin(preset), name: 'Box' } });
     const rows = new Map<string, ManagedOpaquePresetMachineV1>();
