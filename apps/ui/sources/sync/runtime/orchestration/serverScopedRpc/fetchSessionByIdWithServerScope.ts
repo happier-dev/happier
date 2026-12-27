@@ -293,7 +293,7 @@ async function withMetadataTupleWriterContext<T extends Awaited<
     // Session projection may have changed since that read.
     const sessionMode = params.result.encryptionMode;
     if (!mutationSnapshot && !(params.requestedTuple && sessionMode === 'e2ee'
-        && params.result.session?.access?.role === 'owner')) return params.result;
+        && (params.result.session as Session | null)?.access?.role === 'owner')) return params.result;
 
     const sharedEditor = mutationSnapshot?.mode === 'shared_editor';
     const accountCurrentness = sharedEditor ? params.accountCurrentnessSource.peek() : await params.accountCurrentnessSource.read();
