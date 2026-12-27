@@ -115,11 +115,8 @@ describe('runGuidedRepair', () => {
 
         const childArgs = spawnSyncMock.mock.calls[0]?.[1] as string[] | undefined;
         expect(childArgs).toBeDefined();
-        const daemonArgIndex = childArgs?.lastIndexOf('daemon') ?? -1;
-        expect(daemonArgIndex).toBeGreaterThanOrEqual(0);
-        expect(childArgs?.slice(daemonArgIndex)).toEqual(isRuntimeOnly
-            ? ['daemon', 'start']
-            : ['daemon', 'start', '--server', 'scoped-server']);
+        const expected = isRuntimeOnly ? ['daemon', 'start'] : ['--server', 'scoped-server', 'daemon', 'start'];
+        expect(childArgs?.slice(-expected.length)).toEqual(expected);
     });
 
     it.each([false, true])('updates the installed system Relay only after confirmation (confirmed: %s)', async (confirmed) => {
