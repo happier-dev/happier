@@ -178,6 +178,34 @@ describe.skipIf(process.platform === 'win32')('repository-controlled code at the
         expect(existsSync(markerPath)).toBe(false);
     });
 
+    it('updates only the configured default push remote when the Action omits its destination', async () => {
+        const { repository } = createFixture();
+        const upstream = createBareGitRemoteFixture('happier-git-upstream-');
+        const publication = createBareGitRemoteFixture('happier-git-publication-');
+        directories.push(upstream.remotePath, publication.remotePath);
+        const git = (...args: string[]) => runScmExecutable(repository.rootPath, 'git', args);
+        const ref = `refs/heads/${repository.branchName}`;
+        git('remote', 'add', 'origin', upstream.remotePath);
+        git('remote', 'add', 'publication', publication.remotePath);
+        git('push', '-u', 'origin', repository.branchName);
+        git('push', 'publication', repository.branchName);
+        git('config', 'push.default', 'current');
+        git('config', 'remote.pushDefault', 'publication');
+        writeFileSync(join(repository.rootPath, repository.trackedPath), 'ready to publish\n');
+        git('commit', '-am', 'publish work');
+
+        const result = await executeScmActionOperation({ actionId: 'scm.remote.push',
+            input: { cwd: repository.rootPath }, registry, workingDirectory: repository.rootPath,
+        });
+
+        expect(result).toMatchObject({
+            success: true,
+            outcome: { effect: { kind: 'remote', remote: 'publication', branch: repository.branchName } },
+        });
+        expect(runScmExecutable(upstream.remotePath, 'git', ['rev-parse', ref])).toBe(repository.headCommit);
+        expect(runScmExecutable(publication.remotePath, 'git', ['rev-parse', ref])).toBe(git('rev-parse', 'HEAD'));
+    });
+
     it.each(['admitted', 'denied', 'retired after push'] as const)('preserves credentialed set-upstream custody (%s)', async availability => {
         const { repository, privateRoot, quote } = createFixture();
         const remote = createBareGitRemoteFixture('happier-upstream-remote-');

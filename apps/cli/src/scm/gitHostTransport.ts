@@ -8,7 +8,7 @@ import type { ScmCommandInput, ScmCommandRunner, ScmExecResult } from './runtime
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
-const PUSH_DATA_CONFIG = /^(?:remote\..+\.(?:url|pushurl|push|fetch|mirror)|branch\..+\.(?:remote|pushremote|merge)|push\.(?:default|followtags|autosetupremote|pushoption))$/i;
+const PUSH_DATA_CONFIG = /^(?:remote\.pushdefault|remote\..+\.(?:url|pushurl|push|fetch|mirror)|branch\..+\.(?:remote|pushremote|merge)|push\.(?:default|followtags|autosetupremote|pushoption))$/i;
 
 function entries(output: string): Array<readonly [string, string]> {
     return output.split('\0').filter(Boolean).map(entry => {
