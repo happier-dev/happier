@@ -4043,6 +4043,7 @@ const addFlowsTranslations = { ca: {
         commandHomeUnreadable: 'No s’ha pogut arribar a aquest Home per llegir com instal·la Happier. L’ordre apareixerà aquí quan respongui.',
         commandCliUndeclared: 'Aquest Home no indica quina versió de Happier instal·len les seves màquines, així que encara no hi ha cap ordre per copiar.',
         commandPayloadNotShared: 'Aquest Home encara no pot donar una ordre d’instal·lació a altres màquines. Uneix-t’hi amb un enllaç al Home, o afegeix la màquina per SSH des d’una que ja estigui connectada.',
+        commandPayloadNotSharedOverSsh: 'Aquest Home encara no pot donar una ordre d’instal·lació a altres màquines. Uneix-t’hi amb un enllaç al Home.',
         commandPayloadNotForSystem: 'Aquest Home encara no té ordre d’instal·lació per a aquest sistema. Tria un altre sistema, o uneix-t’hi amb un enllaç al Home.',
         sshOnServerTitle: 'Al servidor',
         whereHomeTitle: 'On hauria de viure aquest Home?',

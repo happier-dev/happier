@@ -45,8 +45,12 @@ const UNAVAILABLE_REASON_TEXT_KEY = {
     payload_not_for_target: 'addFlows.commandPayloadNotForSystem',
 } as const satisfies Readonly<Record<MachineAddCommandUnavailableReason, TranslationKeyNoParams>>;
 
-/** The one sentence a person reads for a missing command: the outcome and what still works. */
-export function describeMachineAddCommandUnavailable(target: UnavailableSetupHandoffTarget): string {
+/**
+ * The one sentence a person reads for a missing command: the outcome and what still works. `overSsh`: they are already
+ * adding it over SSH, which needs the same install command, so only the Home link is left to offer.
+ */
+export function describeMachineAddCommandUnavailable(target: UnavailableSetupHandoffTarget, overSsh = false): string {
+    if (overSsh && 'reason' in target && target.reason === 'payload_not_shared') return t('addFlows.commandPayloadNotSharedOverSsh');
     return 'reason' in target ? t(UNAVAILABLE_REASON_TEXT_KEY[target.reason]) : t('managedMachines.creation.homeNotGuestReachable');
 }
 export type MachineAddHomeTarget = Readonly<{

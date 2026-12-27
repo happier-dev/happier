@@ -4037,6 +4037,7 @@ const addFlowsTranslations = { pt: {
         commandHomeUnreadable: 'Não foi possível contactar este Home para ler como instala o Happier. O comando aparece aqui assim que ele responder.',
         commandCliUndeclared: 'Este Home não indica que versão do Happier as suas máquinas instalam, por isso ainda não há comando para copiar.',
         commandPayloadNotShared: 'Este Home ainda não consegue dar um comando de instalação a outras máquinas. Junta-te com um link para o Home, ou adiciona a máquina por SSH a partir de uma já ligada.',
+        commandPayloadNotSharedOverSsh: 'Este Home ainda não consegue dar um comando de instalação a outras máquinas. Junta-te antes com um link para o Home.',
         commandPayloadNotForSystem: 'Este Home ainda não tem comando de instalação para este sistema. Escolhe outro sistema, ou junta-te com um link para o Home.',
         sshOnServerTitle: 'No servidor',
         whereHomeTitle: 'Onde este Home deve ficar?',

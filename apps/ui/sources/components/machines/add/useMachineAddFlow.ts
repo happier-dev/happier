@@ -263,7 +263,7 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
         && (commandTarget.code === 'home_not_guest_reachable' || paths.find(path => path.id === draft.path)?.runs === 'command');
     const commandUnavailableDetails = React.useMemo(() => commandTarget.kind === 'unavailable'
         ? [commandTarget.code] : undefined, [commandTarget]);
-    const commandUnavailableMessage = commandTarget.kind === 'unavailable' ? describeMachineAddCommandUnavailable(commandTarget) : null;
+    const commandUnavailableMessage = commandTarget.kind === 'unavailable' ? describeMachineAddCommandUnavailable(commandTarget, draft.path === 'ssh') : null;
     const commandUnavailableLinkJoins = commandTarget.kind === 'unavailable' && commandTarget.code === 'guest_payload_missing';
     const commandUnavailableNeedsHomeAddress = commandTarget.kind === 'unavailable'
         && (commandTarget.code === 'home_not_guest_reachable' || ('reason' in commandTarget && commandTarget.reason === 'payload_needs_https'));

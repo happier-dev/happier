@@ -3947,6 +3947,7 @@ const addFlowsTranslations = { 'zh-Hans': {
         commandHomeUnreadable: '无法连接这个 Home 来读取它如何安装 Happier。它一响应，命令就会出现在这里。',
         commandCliUndeclared: '这个 Home 没有说明它的机器安装哪个 Happier 版本，所以还没有可复制的命令。',
         commandPayloadNotShared: '这个 Home 还不能给其他机器提供安装命令。请用 Home 链接加入，或从已连接的机器通过 SSH 添加。',
+        commandPayloadNotSharedOverSsh: '这个 Home 还不能给其他机器提供安装命令。请改用 Home 链接加入。',
         commandPayloadNotForSystem: '这个 Home 还没有适用于此系统的安装命令。请选择其他系统，或用 Home 链接加入。',
         sshOnServerTitle: '在服务器上',
         whereHomeTitle: '这个 Home 放在哪里？',

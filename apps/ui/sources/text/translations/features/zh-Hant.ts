@@ -3968,6 +3968,7 @@ const addFlowsTranslations = { 'zh-Hant': {
         commandHomeUnreadable: '無法連到這個 Home 來讀取它如何安裝 Happier。它一回應，命令就會出現在這裡。',
         commandCliUndeclared: '這個 Home 沒有說明它的機器安裝哪個 Happier 版本，所以還沒有可複製的命令。',
         commandPayloadNotShared: '這個 Home 還不能給其他機器提供安裝命令。請用 Home 連結加入，或從已連線的機器透過 SSH 新增。',
+        commandPayloadNotSharedOverSsh: '這個 Home 還不能給其他機器提供安裝命令。請改用 Home 連結加入。',
         commandPayloadNotForSystem: '這個 Home 還沒有適用於此系統的安裝命令。請選擇其他系統，或用 Home 連結加入。',
         sshOnServerTitle: '在伺服器上',
         whereHomeTitle: '這個 Home 要放在哪裡？',

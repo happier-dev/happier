@@ -4055,6 +4055,7 @@ const addFlowsTranslations = { ru: {
         commandHomeUnreadable: 'Не удалось связаться с этим Home, чтобы узнать, как он устанавливает Happier. Команда появится здесь, как только он ответит.',
         commandCliUndeclared: 'Этот Home не сообщает, какую версию Happier устанавливают его машины, поэтому команды для копирования пока нет.',
         commandPayloadNotShared: 'Этот Home пока не может дать другим машинам команду установки. Подключитесь по ссылке на Home или добавьте машину по SSH с уже подключённой.',
+        commandPayloadNotSharedOverSsh: 'Этот Home пока не может дать другим машинам команду установки. Подключитесь по ссылке на Home.',
         commandPayloadNotForSystem: 'У этого Home пока нет команды установки для этой системы. Выберите другую систему или подключитесь по ссылке на Home.',
         sshOnServerTitle: 'На сервере',
         whereHomeTitle: 'Где будет работать этот Home?',

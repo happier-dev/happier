@@ -4002,6 +4002,7 @@ const addFlowsTranslations = { ja: {
         commandHomeUnreadable: 'この Home に接続できず、Happier のインストール方法を読み取れませんでした。応答があり次第、ここにコマンドが表示されます。',
         commandCliUndeclared: 'この Home はマシンにインストールする Happier のバージョンを示していないため、まだコピーできるコマンドがありません。',
         commandPayloadNotShared: 'この Home はまだ他のマシンにインストールコマンドを渡せません。Home のリンクで参加するか、接続済みのマシンから SSH で追加してください。',
+        commandPayloadNotSharedOverSsh: 'この Home はまだ他のマシンにインストールコマンドを渡せません。代わりに Home のリンクで参加してください。',
         commandPayloadNotForSystem: 'この Home にはまだこのシステム用のインストールコマンドがありません。別のシステムを選ぶか、Home のリンクで参加してください。',
         sshOnServerTitle: 'サーバー上',
         whereHomeTitle: 'この Home をどこに置きますか？',
