@@ -31,14 +31,16 @@ export async function sendDueTeamUsageBudgetNotices(env: NodeJS.ProcessEnv, now:
     const lastDay = new Date(startOfUtcDay(now.getTime()) - 1).toISOString().slice(0, 10);
     if ((await db.simpleCache.findUnique({ where: { key: CHECKED_DAY_KEY }, select: { value: true } }))?.value === lastDay) return;
     const teams = await db.team.findMany({ where: { archivedAt: null }, select: { id: true, name: true, managedDefaults: true, authenticationPolicy: true } });
+    let allTeamsChecked = true;
     for (const team of teams) {
         try {
             await notifyTeam(env, team, lastDay);
         } catch (error) {
+            allTeamsChecked = false;
             warn({ module: logModule, error }, 'A Team\'s usage budgets could not be checked');
         }
     }
-    await remember(CHECKED_DAY_KEY, lastDay);
+    if (allTeamsChecked) await remember(CHECKED_DAY_KEY, lastDay);
 }
 
 async function notifyTeam(env: NodeJS.ProcessEnv, team: Readonly<{ id: string; name: string; managedDefaults: unknown; authenticationPolicy: unknown }>, lastDay: string): Promise<void> {

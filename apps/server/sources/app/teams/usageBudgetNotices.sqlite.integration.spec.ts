@@ -7,6 +7,7 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
 import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 
 import { registerTeamRoutes } from './registerTeamRoutes';
 import { sendDueTeamUsageBudgetNotices } from './usageBudgetNotices';
@@ -113,6 +114,31 @@ describe('Team usage budget notices', () => {
         await team.setBudgets({ subject: { kind: 'team' }, monthlyUsd: 44 });
         await sendDueTeamUsageBudgetNotices(env, at('2026-08-03'));
         expect((await noticesOf(team.owner.id)).map(notice => notice.teamUsageBudget?.monthlyUsd)).toEqual([40, 40, 44]);
+    });
+
+    it('retries a failed Team the same day without repeating another Team’s last-day notice', async () => {
+        const [checked, failed] = [await crew(), await crew()];
+        for (const team of [checked, failed]) {
+            await team.setBudgets({ subject: { kind: 'team' }, monthlyUsd: 40 });
+            await spend(team.ada.id, '2026-06-30', 50);
+        }
+        const stop = observePrismaRequests(db, { before(request) {
+            if (request.model === 'TeamMembership' && request.action === 'findMany' && JSON.stringify(request.args).includes(failed.teamId)) {
+                throw new Error('Membership read failed for one Team');
+            }
+        } });
+        try {
+            await sendDueTeamUsageBudgetNotices(env, at('2026-07-01'));
+        } finally {
+            stop();
+        }
+        expect(await aboutOf(checked.owner.id)).toEqual(['team']);
+        expect(await aboutOf(failed.owner.id)).toEqual([]);
+        await sendDueTeamUsageBudgetNotices(env, at('2026-07-01'));
+        await sendDueTeamUsageBudgetNotices(env, at('2026-07-01'));
+        for (const team of [checked, failed]) {
+            expect((await noticesOf(team.owner.id)).map(({ teamUsageBudget }) => teamUsageBudget?.month)).toEqual(['2026-06']);
+        }
     });
 
     it('stays silent for today, a reached but not passed amount, a Project, a withdrawn choice, a person who left and an archived Team', async () => {
