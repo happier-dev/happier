@@ -31,6 +31,7 @@ import { createExternalContributionFixtures, createLease, createNativeAgentRunti
 import { resolveAccountConfiguredAcpLaunch } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
 import { resolveBackendRuntimeCore } from '@/agent/runtime/registry/engineRegistry/runtimeCore';
 import { resolveBackendRuntimeOwner } from '@/agent/runtime/registry/engineRegistry/runtimeOwnerResolution';
+import { ApiSessionClient } from '@/api/session/sessionClient';
 import { createCurrentSessionTranscriptPort } from '@/api/session/createCurrentSessionTranscriptPort';
 import { commitSessionMediaForTranscript } from '@/api/session/client/transcript/sessionMediaBridge';
 import type { McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
@@ -320,6 +321,7 @@ export async function openSession(
   authorizeNewTurn?: Parameters<typeof createNativeAgentRuntimeSessionPlanFixture>[0]['authorizeNewTurn'],
   homeSession?: CloudHomeSession,
   permissionMode: PermissionMode = 'default',
+  closedTranscript: readonly unknown[] = [],
 ): Promise<EngineConversation & {
   readMetadata(): Metadata | null;
   readTranscriptSources: EngineConversation['readAppTranscriptSources'];
@@ -366,6 +368,15 @@ export async function openSession(
   const session = homeSession?.client ?? createMutableApiSessionClientFixture({ sessionId: fixtureSessionId,
     metadata: stored ?? applySessionConfigOptionOverridesToMetadata(createTestMetadata({ permissionMode, permissionModeUpdatedAt: 0,
       ...(engine.providerBinding ? { machineId: ENGINE_MACHINE_ID, [SESSION_PROVIDER_BINDING_METADATA_KEY_V1]: engine.providerBinding } : {}) }), options(engine)), overrides: { ownAccountId: readAccountIdFromToken(credentials.token), rpcHandlerManager: rpc as never,
+      ...(engine.sessionPlan?.externalSessionHostOperations ? {
+        settleExplicitStopTurn: ApiSessionClient.prototype.settleExplicitStopTurn,
+        // Home reports the committed rows from both the previous and current host.
+        fetchCommittedTranscriptLocalIdBaseline: async () => ({ complete: true,
+          localIds: new Set([...closedTranscript, ...written].flatMap(row => {
+            const localId = Array.isArray(row) ? row[2]?.localId : undefined;
+            return typeof localId === 'string' ? [localId] : [];
+          })) }),
+      } : {}),
       enqueueAgentMessageCommitted: writeAgentRow as never, enqueueUserTextMessageCommitted: write, enqueueSessionEventCommitted: write, enqueueSessionTurnMutation: writeTurn,
       sendAgentSessionMediaCommitted: (provider, request) => commitSessionMediaForTranscript({
         sessionId: fixtureSessionId, workingDirectory: engine.cwd, provider, request,
@@ -384,6 +395,7 @@ export async function openSession(
     agent: agent.catalogEntry, settings: {}, environment: engine.env ?? {}, directory: engine.cwd,
   });
   const plan = await createNativeAgentRuntimeSessionPlanFixture({
+    ...engine.sessionPlan,
     ...(configured ? { sessionCapabilities: configured.sessionCapabilities, sessionProjection: configured.sessionProjection,
       resolveAcpHostLaunch: configured.resolveHostLaunch, acpRuntimeDefinition: configured.runtimeDefinition } : {}),
     runtime: engine.runtime, agent, backend, lease: { ...createLease(agent.id), pluginId },
@@ -505,7 +517,11 @@ export async function openSession(
     stop: async () => { await stopTurn!(); },
     async reopen(message) {
       await close();
-      return await openSession(engine, message, session.getMetadataSnapshot() as Metadata);
+      const metadata = session.getMetadataSnapshot() as Metadata;
+      if (engine.sessionPlan?.externalSessionHostOperations) {
+        return await openSession(engine, message, metadata, undefined, undefined, permissionMode, [...closedTranscript, ...written]);
+      }
+      return await openSession(engine, message, metadata);
     },
     shown: () => JSON.stringify(written),
     readOutcomes: () => outcomes.slice(),

@@ -424,12 +424,15 @@ const readTemporaryFolders = () => {
     : entry.name === own ? readdirSync(join(tmpdir(), own)).filter(name => !name.endsWith(MARKER)) : [entry.name]);
 };
 
-/** Every scenario against one engine, as a Session and as a background Run. */
+/** The shared contract, with a focused Session journey for a route used only from the terminal. */
 export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, recording?: VendorRecording,
-  withToolOnlyEngine = withEngine) => describe(agent, () => {
+  withToolOnlyEngine = withEngine, terminalJourney?: {
+    name: string;
+    run(engine: SimulatedEngine, conversation: EngineConversation): Promise<void>;
+  }) => describe(agent, () => {
   // These ACP doubles emit an assistant preamble when they receive the prompt.
   const preamble = ['Antigravity', 'Copilot', 'Cursor', 'FX', 'Kiro', 'Oh My Pi'].includes(agent) ? 'Working on it.' : '';
-  it.each(['Session', 'kept Run', 'one-time Run'] as const)('tool, then no last word as a %s', surface => withToolOnlyEngine(async engine => {
+  if (!terminalJourney) it.each(['Session', 'kept Run', 'one-time Run'] as const)('tool, then no last word as a %s', surface => withToolOnlyEngine(async engine => {
     const conversation = surface === 'Session'
       ? await openSession(engine, 'Run true using a tool.')
       : await startRun(engine, 'Run true using a tool.', surface === 'one-time Run' ? { bounded: true } : undefined);
@@ -450,7 +453,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       await conversation.dispose();
     }
   }));
-  if (agent === 'OpenCode' || agent === 'Pi') {
+  if (!terminalJourney && (agent === 'OpenCode' || agent === 'Pi')) {
     it('tool, then no last word rejects an ordinary missing answer', () => withEngine(async engine => {
       const session = await openSession(engine, 'Check the empty answer.');
       try {
@@ -462,7 +465,8 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       }
     }));
   }
-  describe.each([['Session', openSession], ['background Run', startRun]] as const)('as a %s', (surface, start) => {
+  const surfaces = [['Session', openSession], ['background Run', startRun]] as const;
+  describe.each(terminalJourney ? surfaces.slice(0, 1) : surfaces)('as a %s', (surface, start) => {
     /** `notApplicable` reports a scenario as skipped with its reason, never as passed. */
     const check = (name: string, act: (engine: SimulatedEngine, notApplicable: (why: string) => never) => Promise<void>) => {
       const fault = Object.entries(OPEN_FAULTS).find(([scenarioStart]) => `${agent}, ${surface}: ${name}`.startsWith(scenarioStart.replace('*', agent)))?.[1];
@@ -500,6 +504,11 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       if (agent === 'OpenCode' || agent === 'Pi') await vendor.say('The requested work is complete.');
       await vendor.finishTurn();
     };
+
+    if (terminalJourney) {
+      scenario(terminalJourney.name, terminalJourney.run);
+      return;
+    }
 
     scenario('sends the first message with the chosen model and effort and shows the answer', async ({ vendor, model, effort }, conversation) => {
       const rows = observeAppRows(conversation);

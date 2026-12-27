@@ -79,6 +79,8 @@ export type SimulatedEngine = Readonly<{
   readLiveRelayClients?: () => number;
   /** Host owners of a Session that the simulated vendor calls back into. */
   sessionOwners?: Partial<NativeAgentSessionHostServiceOwners>;
+  sessionPlan?: Pick<Parameters<typeof import('@/agent/runtime/registry/engineRegistry/nativeAgentSession').createNativeAgentRuntimeSessionPlan>[0],
+    'externalSessionHostOperations' | 'reportSessionMetadataToDaemon'>;
   /** What the plugin declares about its connected accounts; needed for a Run on one. */
   connectedAccountLaunch?: AgentConnectedAccountLaunchContributionV1;
   cliSessionCommand?: AgentCliSessionCommandDeclarationV1;

@@ -1,0 +1,188 @@
+import { randomUUID } from 'node:crypto';
+import { appendFile, mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
+import { expect, vi } from 'vitest';
+
+import {
+  createEventsFixture, createManualTranscriptFollowFixture, createPluginContextFixture, createTerminalHostFixture,
+} from '../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
+import {
+  CLAUDE_UNIFIED_TERMINAL_FEATURE_ID, CLAUDE_UNIFIED_TERMINAL_SETTING_KEY,
+} from '../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/selection';
+import { createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
+import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
+import { mapPluginExternalTerminalSourceItem } from '@/session/external/pluginExternalSessionsAdapter';
+import type { ExternalSessionHostOperationPort } from '@/session/external/hostOperationOwner';
+import { pageClaudeExternalSessionTranscript, readAfterClaudeExternalSessionTranscript } from '../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/transcript';
+import { withClaudeEngine } from './claude';
+import { describeEngine } from './engineContract';
+import type { VendorPrompt, WithSimulatedEngine } from './types';
+
+const withTerminal: WithSimulatedEngine = run => withClaudeEngine(async engine => {
+  const terminal = createTerminalHostFixture();
+  const transcript = createManualTranscriptFollowFixture();
+  const { settings } = createPluginContextFixture(terminal.service, createEventsFixture().service, {
+    settingsValues: {
+      [CLAUDE_UNIFIED_TERMINAL_SETTING_KEY]: true,
+      claudeUnifiedTerminalPermissionResponseLocation: 'app_only',
+    },
+  });
+  const owners = createSessionHostServiceOwners();
+  let hooks: Parameters<typeof owners.sessionHooks.startServer>[0] | undefined;
+  const prompts: VendorPrompt[] = [];
+  let providerSessionId = '';
+  let resumed: string | null = null;
+  let running = 0;
+  let stops = 0;
+  let lastRowId: string | undefined;
+  let startup = Promise.resolve();
+  let input = Promise.resolve();
+  const configDir = join(engine.cwd, '.claude');
+  const projectId = '-workspace';
+  const projectDir = join(configDir, 'projects', projectId);
+  await mkdir(projectDir, { recursive: true });
+  const source = { kind: 'claudeConfig' as const, configDir, projectId };
+  const scope = () => ({ session_id: providerSessionId, cwd: engine.cwd, transcript_path: join(projectDir, providerSessionId + '.jsonl') });
+  let pushSource: (() => Promise<void>) | undefined;
+  // The daemon is across a process boundary. Read its reply from the same real
+  // Claude codec it uses, backed by the scripted program's JSONL file.
+  const follow: ExternalSessionHostOperationPort['executeProviderSessionFollow'] = async request => {
+    const read = { source, env: { CLAUDE_CONFIG_DIR: configDir }, providerSessionId: request.providerSessionId,
+      projection: 'terminal' as const, signal: request.options.signal,
+      maxBytes: EXTERNAL_SESSIONS_INVOCATION_POLICY.readAfterTranscript.maxSerializedBytes,
+      maxItems: EXTERNAL_SESSIONS_INVOCATION_POLICY.readAfterTranscript.maxItems };
+    const baseline = await pageClaudeExternalSessionTranscript({ ...read, direction: 'newer' });
+    let cursor = baseline.tailCursor;
+    if (!cursor) throw new Error('Claude has no transcript cursor');
+    if (request.options.replay === 'fresh' && baseline.items.length) {
+      await request.listener({ kind: 'data', phase: 'initial_replay', providerSessionId, source,
+        items: baseline.items.map(mapPluginExternalTerminalSourceItem), fromCursor: null, nextCursor: cursor });
+    }
+    pushSource = async () => {
+      if (!cursor) throw new Error('Claude has no transcript cursor');
+      const next = await readAfterClaudeExternalSessionTranscript({ ...read, cursor });
+      if (!next.nextCursor || !next.items.length) return;
+      await request.listener({ kind: 'data', providerSessionId, source,
+        items: next.items.map(mapPluginExternalTerminalSourceItem), fromCursor: cursor, nextCursor: next.nextCursor });
+      cursor = next.nextCursor;
+    };
+    return { status: 'following', startingCursor: cursor, subscription: { dispose: () => { pushSource = undefined; } } };
+  };
+  const hook = async (payload: Record<string, unknown>) => {
+    await hooks?.onSessionHook?.(providerSessionId, { ...scope(), ...payload });
+  };
+  const row = async (payload: Record<string, unknown>) => {
+    const uuid = randomUUID();
+    const nativeRow = { uuid, parentUuid: lastRowId, sessionId: providerSessionId,
+      timestamp: new Date().toISOString(), isSidechain: false, ...payload };
+    await appendFile(scope().transcript_path, `${JSON.stringify(nativeRow)}\n`);
+    await transcript.emitRow(nativeRow);
+    await pushSource?.();
+    lastRowId = uuid;
+  };
+  vi.mocked(terminal.service.createOrAttachHost).mockImplementation(async ({ launch }) => {
+    const args = launch?.args ?? [];
+    resumed = args.includes('--resume') ? args[args.indexOf('--resume') + 1] ?? null : null;
+    providerSessionId = resumed ?? randomUUID();
+    if (!resumed) await writeFile(scope().transcript_path, '');
+    running++;
+    // The native program sends the startup hook after the host has returned its handle.
+    startup = setImmediate().then(() => hook({ hook_event_name: 'SessionStart', source: resumed ? 'resume' : 'startup' }));
+    void startup.catch(() => undefined);
+    return terminal.handle;
+  });
+  const inject = vi.mocked(terminal.service.injectUserPrompt);
+  const write = inject.getMockImplementation()!;
+  inject.mockImplementation(async (handle, payload) => {
+    const receipt = await write(handle, payload);
+    // Claude follows the terminal input with its hook and native JSONL user row.
+    const text = payload.text;
+    input = setImmediate().then(async () => {
+      await startup;
+      await hook({ hook_event_name: 'UserPromptSubmit', prompt: text });
+      await row({ type: 'user', message: { role: 'user', content: text } });
+      prompts.push({ text, conversation: providerSessionId, resumed, model: null, effort: null });
+    });
+    void input.catch(() => undefined);
+    return receipt;
+  });
+  vi.mocked(terminal.service.interruptTurn).mockImplementation(async () => {
+    stops++;
+    await row({ type: 'user', message: { role: 'user', content: '[Request interrupted by user]' } });
+  });
+  vi.mocked(terminal.service.dispose).mockImplementation(async () => { running--; });
+  await run({ ...engine, effort: null,
+    env: { HAPPIER_CLAUDE_CONFIG_DIR: configDir },
+    services: { ...engine.services, settings },
+    sessionPlan: { reportSessionMetadataToDaemon: async () => {}, externalSessionHostOperations: { bindSession: () => ({
+      async executeFollow() { throw new Error('Expected Claude to Follow by provider Session id'); },
+      executeProviderSessionFollow: follow,
+      async retire() { pushSource = undefined; },
+    }) } },
+    sessionOwners: {
+      features: { isEnabled: key => key === CLAUDE_UNIFIED_TERMINAL_FEATURE_ID },
+      terminalHost: terminal.service,
+      transcripts: { fileFollow: transcript.service.fileFollow },
+      sessionHooks: { ...owners.sessionHooks, startServer: async request => {
+        hooks = request;
+        return owners.sessionHooks.startServer(request);
+      } },
+    },
+    vendor: {
+      ...engine.vendor, prompts, get running() { return running; }, get stops() { return stops; },
+      async say(text) {
+        await input;
+        await row({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }], stop_reason: 'end_turn' } });
+      },
+      async finishTurn() { await hook({ hook_event_name: 'Stop', stop_hook_active: false }); },
+      async askForTool({ name, input }) {
+        const tool = { ...scope(), tool_name: name, tool_input: input };
+        await hook({ hook_event_name: 'PreToolUse', ...tool, tool_use_id: 'toolu_terminal_smoke' });
+        const reply = await hooks?.onPermissionHook?.({ hook_event_name: 'PermissionRequest', ...tool }, { signal: new AbortController().signal });
+        expect(reply).toMatchObject({ hookSpecificOutput: { decision: { behavior: 'deny' } } });
+        return 'refused';
+      },
+    },
+  });
+}, true);
+
+describeEngine('Claude unified terminal', withTerminal, undefined, withTerminal, {
+  name: 'sends, stops, continues, refuses a tool and reopens the same terminal conversation',
+  async run({ vendor }, session) {
+    const seen = (index: number, text: string) => vi.waitFor(() => {
+      expect(vendor.prompts).toHaveLength(index + 1);
+      expect(vendor.prompts[index]!.text).toContain(text);
+    });
+    const answer = async (conversation: typeof session, text: string) => {
+      await vendor.say(text);
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
+      expect(conversation.shown()).toContain(text);
+    };
+    await seen(0, 'First message');
+    await answer(session, 'First terminal answer.');
+    await session.send('Start a long answer.');
+    await seen(1, 'Start a long answer.');
+    await session.stop();
+    expect(await session.outcome()).toEqual({ status: 'cancelled', reason: '' });
+    expect(vendor.stops).toBe(1);
+
+    await session.send('Try a tool next.');
+    await seen(2, 'Try a tool next.');
+    const nativeId = vendor.prompts[0]!.conversation;
+    expect(vendor.prompts[2]!.conversation).toBe(nativeId);
+    const tool = vendor.askForTool({ name: 'Bash', input: { command: 'echo terminal-smoke' } });
+    await Promise.all([tool, session.answer('denied')]);
+    await answer(session, 'The terminal refused the tool.');
+
+    const reopened = await session.reopen('Continue after reopening.');
+    try {
+      await seen(3, 'Continue after reopening.');
+      expect(vendor.prompts[3]).toMatchObject({ conversation: nativeId, resumed: nativeId });
+      await answer(reopened, 'Reopened terminal answer.');
+    } finally {
+      await reopened.dispose();
+    }
+  },
+});

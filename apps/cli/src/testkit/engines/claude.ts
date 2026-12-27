@@ -32,7 +32,7 @@ const readText = (content: unknown): string => typeof content === 'string' ? con
   : Array.isArray(content) ? content.flatMap((part: { type?: string; text?: string }) => part.type === 'text' ? [part.text ?? ''] : []).join('') : '';
 
 /** Claude Code's stream-json process. */
-export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: ClaudeVendor }) => Promise<void>) => withTempDir('happier-engine-claude-', async cwd => {
+export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: ClaudeVendor }) => Promise<void>, terminal = false) => withTempDir('happier-engine-claude-', async cwd => {
   const sdk = createSdkExecFixture();
   let args: readonly string[] = [];
   let sessionId = '';
@@ -157,7 +157,7 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
   if (!runtime.sessions) throw new Error('The Claude fixture expects a Session runtime');
   const sessions = runtime.sessions;
   await run({ agentId: 'claude', cwd, runtime: { ...runtime, sessions: { ...sessions, async open(request, context) {
-    if (!context.session) return sessions.open(request, context);
+    if (!context.session || terminal) return sessions.open(request, context);
     // The simulated process delivers its startup hook and writes its native transcript to these fixtures.
     const host = context.session.services;
     return await sessions.open(request, { ...context, session: { ...context.session, services: {
