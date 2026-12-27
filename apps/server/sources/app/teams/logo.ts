@@ -30,9 +30,9 @@ import { toTeamViewer } from "./viewer";
  * `UploadedFile` row is deleted with its uploader during Account erasure, which
  * would silently strip a company's branding when an employee leaves.
  *
- * There is no blob-cleanup queue. A replacement deletes exactly the reference it
- * displaced, read inside the committing transaction, and a failed commit deletes
- * only the candidate it just uploaded.
+ * A replacement deletes exactly the reference it displaced. A confirmed refusal
+ * deletes the candidate. A thrown transaction error leaves the candidate in place
+ * because the committed Team may already reference it.
  */
 
 export type TeamLogoError =
@@ -111,23 +111,17 @@ export async function setTeamLogo(input: Readonly<{
         thumbhash: processed.image.thumbhash,
     };
 
-    let committed: LogoCommit;
-    try {
-        committed = await inTx(async (tx): Promise<LogoCommit> => {
-            const denial = await authorizeLogoMutationInTx(tx, input);
-            if (denial !== null) return { ok: false, error: denial };
-            return await commitTeamLogoInTx(tx, {
-                teamId: input.teamId,
-                actorAccountId: input.actorAccountId,
-                logo,
-                storedSizeBytes: BigInt(processed.image.bytes.byteLength),
-                authentication: input.authentication,
-            });
-        }, { isolationLevel: "ReadCommitted" /* The Team guard precedes fresh authority and displaced-logo capture. */ });
-    } catch (error) {
-        await deleteTeamLogoObject(input.teamId, path);
-        throw error;
-    }
+    const committed = await inTx(async (tx): Promise<LogoCommit> => {
+        const denial = await authorizeLogoMutationInTx(tx, input);
+        if (denial !== null) return { ok: false, error: denial };
+        return await commitTeamLogoInTx(tx, {
+            teamId: input.teamId,
+            actorAccountId: input.actorAccountId,
+            logo,
+            storedSizeBytes: BigInt(processed.image.bytes.byteLength),
+            authentication: input.authentication,
+        });
+    }, { isolationLevel: "ReadCommitted" /* The Team guard precedes fresh authority and displaced-logo capture. */ });
 
     if (!committed.ok) {
         // Nothing was displaced, so the only object to remove is the candidate

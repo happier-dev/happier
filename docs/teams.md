@@ -919,9 +919,9 @@ erasure cannot select it.
 
 Replacement commits the new reference first and then deletes exactly the reference it
 displaced, read inside the committing transaction — so concurrent replacements can only
-delete the object they actually superseded. A refused or failed commit deletes only the
-candidate it just uploaded and never touches the current logo. Blob deletion is best-effort
-and idempotent; there is no cleanup queue.
+delete the object they actually superseded. A confirmed refusal deletes the candidate.
+A transaction error leaves the candidate in place because the Team may already reference
+it. This can leave an unused blob. Blob deletion remains best-effort and idempotent.
 
 Archive retains the logo, so restore needs no re-upload.
 

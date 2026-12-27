@@ -214,6 +214,27 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
         }
     });
 
+    it("keeps the published logo when the database commits but loses the acknowledgement", async () => {
+        const input = await fixture();
+        const original = db.$transaction;
+        const failure = new Error("Connection lost after commit");
+        db.$transaction = new Proxy(original, { async apply(target, receiver, args: unknown[]) {
+            const result = await Reflect.apply(target, receiver, args);
+            const { logo } = await db.team.findUniqueOrThrow({ where: { id: input.teamId }, select: { logo: true } });
+            if (logo !== null) throw failure;
+            return result;
+        } });
+        try {
+            await expect(setTeamLogo({ ...input, image })).rejects.toBe(failure);
+        } finally {
+            db.$transaction = original;
+        }
+        const { logo } = await db.team.findUniqueOrThrow({ where: { id: input.teamId }, select: { logo: true } });
+        const published = readStoredTeamLogo(logo);
+        expect(published).not.toBeNull();
+        expect(await objectExists(published?.path ?? "")).toBe(true);
+    });
+
     it("deletes the actual displaced logo when two ReadCommitted replacements overlap", async () => {
         const input = await fixture();
         const initial = await setTeamLogo({ ...input, image });
