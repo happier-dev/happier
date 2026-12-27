@@ -270,9 +270,10 @@ export function useSimulatorRelayIngestion(
             pendingAvcc.length = 0;
             requestController.abort();
             renewal.close();
-            // A late accepted capture needs its own final Stop before the carrier retires.
-            if (openSettled) unsubscribe();
+            // Stop goes out first: the connection of a closing viewer retires with its last subscriber.
+            // A capture accepted later sends its own final Stop.
             stop();
+            if (openSettled) unsubscribe();
         }
         function fail(diagnostic: LiveStreamPlayerDiagnostic) {
             if (disposed || ended) return;
