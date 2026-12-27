@@ -26,6 +26,7 @@ import { homeGuestCliEnv } from '../../../../../../../server/sources/app/workers
 import { db } from '../../../../../../../server/sources/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../../../../server/sources/testkit/lightSqliteHarness';
 import { plainPrivateLabel } from '../../../../../../../server/sources/testkit/privateLabelFixture';
+import { resolveSandboxResourceTier } from '../../../../../../../server/sources/app/sandboxes/sandboxLedger';
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -158,7 +159,7 @@ it.each([
     const selectedHomeId = otherHome ? otherHomeId : homeId;
     const scope = { accountId, serverId };
     try {
-        const funding = { kind: 'home', size: 'small', ...(team ? { teamId: team.id } : {}) };
+        const funding = { kind: 'home', size: team ? 'standard' : 'small', ...(team ? { teamId: team.id } : {}) };
         const saved = await post('/v1/machines/presets/create', { homeId, id: presetId, owner: { kind: 'account', accountId },
             contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Cloud box', funding } }, recipients: [] });
         expect(saved.statusCode, saved.body).toBe(200);
@@ -185,9 +186,16 @@ it.each([
             }
             const screen = await renderScreen(<Picker />);
             try {
-                const presetRow = () => screen.find(node => typeof node.props.testID === 'string'
+                const presetRows = () => screen.findAll(node => typeof node.props.testID === 'string'
                     && node.props.testID.startsWith(`funded-managed-machine:${selectedHomeId}:preset:${presetId}:`));
-                await vi.waitFor(() => expect(presetRow()).not.toBeNull());
+                if (team && !otherHome) {
+                    const genericOffer = () => screen.find(node =>
+                        node.props.testID === `funded-managed-machine:${homeId}:cloud:${team.id}`);
+                    await vi.waitFor(() => expect(genericOffer()).not.toBeNull());
+                    expect(presetRows()).toHaveLength(0);
+                } else {
+                    await vi.waitFor(() => expect(presetRows().length).toBeGreaterThan(0));
+                }
                 await screen.pressByTestIdAsync(`funded-pool-option:${serverId}:${poolId}`);
                 await vi.waitFor(() => expect(chosen).toHaveBeenCalledOnce());
                 const managedMachineSelection = chosen.mock.calls[0]![0];
@@ -218,7 +226,7 @@ it.each([
             const { id } = reply.json<{ machine: { id: string } }>().machine;
             expect(await db.managedMachine.findUniqueOrThrow({ where: { id } })).toMatchObject({ machinePoolId: poolId, presetId });
             const lease = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: id } });
-            expect(lease).toMatchObject({ accountId, teamId: team?.id ?? null, status: 'reserved' });
+            expect(lease).toMatchObject({ accountId, teamId: team?.id ?? null, resourceTier: resolveSandboxResourceTier(funding.size), status: 'reserved' });
             expect(lease.includedReservedCredits).toBeGreaterThan(0);
             return id;
         };

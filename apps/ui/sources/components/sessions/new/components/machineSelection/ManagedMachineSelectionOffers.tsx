@@ -2,7 +2,7 @@ import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import * as React from 'react';
 import { shallow } from 'zustand/shallow';
-import { createMachinePresetCollectionClient, hasOpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { createMachinePresetCollectionClient, hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type OpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { getStorage, useMachineDisplayNamesById } from '@/sync/domains/state/storage';
@@ -66,9 +66,10 @@ export type PresentManagedMachineConfiguration = (request: ManagedMachineConfigu
 type OffersProps = Readonly<{
     serverId: string;
     expectedAccountId?: string;
+    poolPresetId?: string;
     currentUiContextForegroundOverlay?: boolean;
     initialConfiguration?: ManagedMachineConfigurationContinuation;
-    onOffers: (serverId: string, offers: readonly ManagedMachineSelectionOffer[], projection: ManagedMachineDestinationProjection) => void;
+    onOffers: (serverId: string, offers: readonly ManagedMachineSelectionOffer[], projection: ManagedMachineDestinationProjection, poolOffer?: ManagedMachineSelectionOffer) => void;
     /** The presets read failed (with its Retry) or holds again: the picker says so in one row inside Presets. */
     onFailure?: (failure: Readonly<{ onRetry: () => void }> | null) => void;
     onUse?: ManagedMachineUse;
@@ -274,6 +275,9 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
             if (mounted.current) Modal.alert(t('common.error'), t('cloudComputers.makeFailed'));
         } finally { making.current = false; }
     });
+    const choosePreset = React.useCallback((funding: CloudComputerFunding, preset: OpenedManagedMachinePresetV1 | null, poolId?: string) => {
+        fireAndForget(choose(funding, preset, poolId), { tag: 'ManagedMachineSelectionOffers.cloudComputer' });
+    }, [choose]);
     const read = loading ? 'pending' as const : failed ? 'failed' as const : null;
     const offers = React.useMemo(() => !homeId ? NO_CLOUD_OFFERS : read ? [buildCloudComputerReadRow(homeId, read, retry)] : buildCloudComputerOffers({ homeId, offer, compact: phone, presets: presets ?? [],
         homeName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId), accountId: binding.accountId,
@@ -283,9 +287,19 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
             columns: phone ? <MachineSizeFact size={cloudComputerSizeFacts(size)} />
                 : <MachineSizeColumns size={cloudComputerSizeFacts(size)} metrics={MACHINE_PICKER_METRICS} />,
         }),
-        onChoose: (funding, preset, poolId) => fireAndForget(choose(funding, preset, poolId), { tag: 'ManagedMachineSelectionOffers.cloudComputer' }),
-    }), [homeId, offer, presets, serverId, binding, project.teamId, read, retry, phone, choose, running, openRunning]);
-    return { offers, loading };
+        onChoose: choosePreset,
+    }), [homeId, offer, presets, serverId, binding, project.teamId, read, retry, phone, choosePreset, running, openRunning]);
+    const poolPresetId = input.poolPresetId;
+    const poolOffer = React.useMemo((): ManagedMachineSelectionOffer | undefined => {
+        if (!homeId || !poolPresetId) return undefined;
+        const preset = presets?.find(entry => entry.homeId === homeId && entry.id === poolPresetId);
+        if (!preset || !isOpenedManagedMachinePresetV1(preset) || preset.archivedAt !== undefined
+            || hasOpenedManagedMachinePresetCreationV1(preset) || preset.funding?.kind !== 'home') return undefined;
+        const funding = preset.funding;
+        return { id: preset.id, homeId, presetId: preset.id, title: preset.name,
+            onSelect: options => choosePreset(funding, preset, options?.poolId) };
+    }, [homeId, poolPresetId, presets, choosePreset]);
+    return { offers, loading, poolOffer };
 }
 
 const NO_CLOUD_OFFERS: readonly ManagedMachineSelectionOffer[] = Object.freeze([]);
@@ -317,7 +331,7 @@ function CurrentManagedMachineSelectionOffers(props: OffersProps & Readonly<{ bi
         [allOffers, choosesPreset, cloud.offers]);
     React.useEffect(() => { props.onOffers(props.serverId, offers, {
         state: !binding?.isCurrent() || cloud.loading || state?.loading !== false || !!state?.error ? 'pending' : 'available', rowCount: offers.length,
-    }); }, [offers, binding, cloud.loading, state?.loading, state?.error, props.serverId, props.onOffers]);
+    }, cloud.poolOffer); }, [offers, binding, cloud.loading, cloud.poolOffer, state?.loading, state?.error, props.serverId, props.onOffers]);
     const onFailure = props.onFailure;
     const failed = Boolean(state?.error);
     // One stable Retry, so a re-render with the same failure publishes nothing new.
