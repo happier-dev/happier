@@ -1399,7 +1399,7 @@ describe('McpServerEditorScreen', () => {
         server: {
           ...first!.server,
           packages: undefined,
-          remotes: [{ type: 'streamable-http' as const, url: 'https://docs.example.test/mcp' }],
+          remotes: [{ type: 'streamable-http' as const, url: 'https://docs.example.test/mcp', headers: [] }],
         },
       }, ...others],
     };
