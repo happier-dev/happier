@@ -48,17 +48,23 @@ export async function setupGitlabRepositoryEvent(input: unknown, context: Plugin
   });
 }
 
+type GitlabWebhookPayload = NonNullable<ReturnType<typeof normalizeGitlabWebhookDelivery>>['payload'];
+type GitlabLifecyclePayload = Parameters<typeof withGitlabEventVersion>[0];
+// A merged request names its item too, but has no version left to review.
+const isLifecyclePayload = (payload: GitlabWebhookPayload): payload is GitlabLifecyclePayload =>
+  'pullRequest' in payload && 'headSha' in payload.pullRequest;
+
 /**
  * A Review can start after a newer push, so its event keeps the version it was sent for: GitLab's webhook names
  * the head but not the base. Before GitLab lists that version, the event keeps the head alone, which can be
  * reviewed while it is current.
  */
 async function withQueuedVersion(
-  payload: NonNullable<ReturnType<typeof normalizeGitlabWebhookDelivery>>['payload'],
+  payload: GitlabWebhookPayload,
   definitions: readonly Readonly<{ sourceConfig: unknown }>[],
   context: PluginInvocationContext,
 ) {
-  if (!('reviewTarget' in payload)) return payload;
+  if (!isLifecyclePayload(payload)) return payload;
   const config = definitions.map(definition => GitlabEventSourceConfigSchema.safeParse(definition.sourceConfig)).find(parsed => parsed.success);
   const origin = config?.success ? normalizeGitlabConfiguredBaseUrl(config.data.repository.baseUrl) : null;
   if (!config?.success || !origin) return payload;
