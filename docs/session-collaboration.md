@@ -961,7 +961,8 @@ and access changes can make a Session match. The App uses the same canonical rul
 Activity and foreground viewing. On first open, a current match uses the existing read-cursor
 advance to start at the sequence the App observed, bounded by the Home's publication ceiling.
 Later opens advance that position. The automatic advance leaves Follow Once receipts intact.
-Unfollow takes precedence, and loss of transcript access retires the recipient's read position.
+Unfollow takes precedence for that Session, including when a private Follow rule matched it. The rule
+still applies to other matching Sessions. Loss of transcript access retires the recipient's read position.
 A re-granted default starts again on first open. Owner tracking remains implicit.
 
 Activity on a Home advertising Account Follow candidates pages through readable

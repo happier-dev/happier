@@ -22,20 +22,28 @@ export type FollowPolicyEditorModelV1 = Readonly<{
 }>;
 
 /** Account, Session and rule editors render the same source-supported choices. */
-export function projectFollowPolicyEditorV1(policy: FollowPolicyV1, supportedFollowEvents?: readonly FollowEventKindV1[]): FollowPolicyEditorModelV1 {
+export function projectFollowPolicyEditorV1(
+  policy: FollowPolicyV1,
+  supportedFollowEvents?: readonly FollowEventKindV1[],
+  additionalPolicies: readonly FollowPolicyV1[] = [],
+): FollowPolicyEditorModelV1 {
   const value = FollowPolicyV1Schema.parse(policy);
+  const policies = [value, ...additionalPolicies];
   const events = projectFollowEventConditionPickerV1({ usage: 'follow', supportedFollowEvents })
     .flatMap((choice): FollowEventV1[] => {
       const kind = FollowEventKindV1Schema.parse(choice.condition.kind);
       return kind === 'needs_you' ? FollowNeedsYouTypeV1Schema.options.map(type => ({ kind, type })) : [{ kind }];
     })
     .map((event): FollowPolicyEditorEventV1 => {
-      const route = resolveFollowDeliveryV1({ policies: [value], event });
+      const route = resolveFollowDeliveryV1({ policies, event });
       return { event, delivery: !route.selected ? 'off' : route.interrupt ? 'interrupt' : 'quiet', voice: route.voice };
     });
   return { policy: value, preset: value.preset,
     presets: [...FOLLOW_POLICY_PRESET_KINDS_V1, 'custom'] as const,
-    voice: events.some(event => event.voice), events };
+    // The overall switch edits this choice; the event rows can also show inherited delivery.
+    voice: additionalPolicies.length === 0 ? events.some(event => event.voice)
+      : events.some(({ event }) => resolveFollowDeliveryV1({ policies: [value], event }).voice),
+    events };
 }
 
 function customPolicy(policy: FollowPolicyV1): Extract<FollowPolicyV1, { preset: 'custom' }> {

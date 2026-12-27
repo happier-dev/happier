@@ -52,15 +52,19 @@ export type AccountSessionFollowEditorSnapshot = Readonly<{
 export function projectAccountSessionFollowPolicyEditor(
     snapshot: AccountSessionFollowEditorSnapshot,
     supportedEvents?: readonly FollowEventKindV1[],
+    matchedPolicies: readonly FollowPolicyV1[] = [],
 ) {
     const effective = snapshot.projection ? projectAccountSessionFollowEditorStateV1(snapshot.projection) : null;
-    const policy = snapshot.policyDraft ?? effective?.policy ?? null;
-    const model = policy ? projectFollowPolicyEditorV1(policy, supportedEvents) : null;
+    const activeMatches = effective && !effective.suppressed ? matchedPolicies : [];
+    const savedPolicy = effective?.policy ?? null;
+    const selectedPolicy = snapshot.policyDraft ?? savedPolicy;
+    const policy = selectedPolicy ?? activeMatches[0];
+    const model = policy ? projectFollowPolicyEditorV1(policy, supportedEvents, selectedPolicy ? activeMatches : activeMatches.slice(1)) : null;
     return {
         /** Owner relevance is independent of an active delivery choice. */
-        following: effective?.tracked === true,
+        following: effective?.tracked === true || activeMatches.length > 0,
         suppressed: effective?.suppressed === true,
-        deliveryEnabled: effective?.policy != null,
+        deliveryEnabled: savedPolicy !== null || activeMatches.length > 0,
         includeInVoice: snapshot.policyDraft ? model?.voice === true : effective?.includeInVoice === true,
         model,
         once: snapshot.projection?.follow?.once ?? null,

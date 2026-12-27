@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { PersonalFollowOnceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import type { FollowPolicyEditorEditV1 } from '@happier-dev/protocol/sessions/follow/followPolicyEditorV1';
+import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 
 import { HappierDivider, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
@@ -35,6 +36,7 @@ export type AccountSessionFollowEditorParts = Readonly<{
 
 export type AccountSessionFollowEditorProps = Readonly<{
     state: AccountSessionFollowEditorSnapshot;
+    matchedPolicies?: readonly FollowPolicyV1[];
     /** One policy edit, applied by the controller's existing writer. */
     onEditPolicy(edit: FollowPolicyEditorEditV1): void;
     voiceReadiness: AccountVoiceFollowReadiness;
@@ -80,7 +82,8 @@ export function AccountSessionFollowEditor(props: AccountSessionFollowEditorProp
     const { state } = props;
     const isSessionOwner = state.projection?.isSessionOwner === true;
     // The same canonical projection the controller hook exposes, read from this editor's snapshot.
-    const editorState = React.useMemo(() => projectAccountSessionFollowPolicyEditor(state), [state]);
+    const editorState = React.useMemo(() => projectAccountSessionFollowPolicyEditor(state, undefined, props.matchedPolicies),
+        [state, props.matchedPolicies]);
     const policyModel = editorState.model;
     const deliveryEnabled = editorState.deliveryEnabled;
     // Voice is read from the canonical editor projection and written as a policy edit.
