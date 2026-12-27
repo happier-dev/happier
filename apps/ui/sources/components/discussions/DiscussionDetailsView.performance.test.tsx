@@ -1240,6 +1240,35 @@ it('gives a bare New route a fresh document while preserving the abandoned singl
     expect(getSessionDraftSnapshot(scope, { kind: 'newDiscussion' })?.document).toMatchObject({ composer: { text: { value: 'An older abandoned draft' } } });
 });
 
+it('tells a person with Home-managed storage why an encrypted Discussion stays closed', async () => {
+    const { serverId, client, fixture } = await prepareDiscussionHome();
+    expect((await client.create({ creationLocalId: 'team-e2ee', messageLocalId: 'root', title: 'Team talk',
+        content: { v: 1, parts: [{ t: 'text', text: 'Question' }] } })).kind).toBe('succeeded');
+    const stored = fixture.stored()!.discussion;
+    const encrypted = { t: 'encrypted' as const, c: 'unavailable' };
+    homes.answer(serverId, 'GET /v1/discussions/committed-thread', { body: { discussion: {
+        ...stored, encryptionMode: 'e2ee', keyReadiness: false, titleContent: encrypted, ownerAccountId: 'colleague', access: 'view',
+        capabilities: { ...stored.capabilities, postMessages: false, manageAccess: false },
+        latestMessage: { ...stored.latestMessage, content: encrypted },
+    } } });
+    fixture.messages[0] = { ...fixture.messages[0]!, content: encrypted };
+    const { t } = await import('@/text');
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={connection!.credentials} authenticatedDisplay>
+        <AppPaneProvider><DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }}
+            active standaloneSurface /></AppPaneProvider>
+    </InjectedAuthProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.plainBody')));
+        for (const words of ['session.access.preparing', 'session.collaboration.discussion.locked', 'common.retry'] as const) {
+            expect(screen.getTextContent()).not.toContain(t(words));
+        }
+        expect(screen.findHostByTestId('session-discussion-freshness')).toBeNull();
+    } finally {
+        await screen.unmount();
+    }
+});
+
 it('creates a plain Discussion while an older encrypted Discussion is locked', async () => {
     const { serverId, scope, client, fixture: old } = await prepareDiscussionHome();
     expect((await client.create({ creationLocalId: 'old-readable', messageLocalId: 'old-root', title: 'Still readable',

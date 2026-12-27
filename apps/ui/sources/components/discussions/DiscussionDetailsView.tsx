@@ -166,6 +166,10 @@ import { useDiscussionParticipantProfiles } from './useDiscussionParticipantProf
 import { joinList } from '@/utils/text/joinList';
 import { formatAccountDisplayName, resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { useDiscussionParticipantManagement } from './useDiscussionParticipantManagement';
+import { presentLockedArtifact } from '@/components/artifacts/presentLockedArtifact';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { discussionParticipantSessionId, resolveDiscussionParticipantPresentations } from './discussionParticipantPresentation';
 import { isSelectableDiscussionMessage, prepareDiscussionSelectionHandoff, projectWorkflowRunPublishedAnswerIds } from '@/components/discussions/prepareDiscussionSelectionHandoff';
 import { sendDiscussionSelectionToSession } from '@/components/discussions/sendDiscussionSelectionToSession';
@@ -1044,6 +1048,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const draftUnavailable = draft.status === 'offline' || draft.status === 'error' || draft.status === 'conflict';
     const threadUnavailable = thread?.status === 'offline' || thread?.status === 'locked' || thread?.status === 'error';
     const mutationsDisabled = draftUnavailable || threadUnavailable;
+    // No key can come to an Account with Home-managed storage: it reads why, as for an encrypted Document.
+    const lockedByEncryption = props.active && thread?.status === 'locked' && discussion?.encryptionMode === 'e2ee';
+    const focusedServerId = useActiveServerSnapshot(lockedByEncryption).serverId;
+    const closedToPlainAccount = useAccountEncryptionMode({ enabled: lockedByEncryption }) === 'plain'
+        && areServerProfileIdentifiersEquivalent(focusedServerId, props.scope.serverId);
     React.useEffect(() => {
         if (sourceRefused) void draft.purgeSourcePresentation();
         else if (accessRevoked) void draft.purgePresentation();
@@ -1676,8 +1685,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // Retained content stays at full strength; a failed or offline refresh is one line under the
     // header with its Retry, never a second state over the messages.
     // With no messages to keep, a failed read is the thread's own state in its body, not a line over nothing.
-    const threadReadFailed = items.length === 0
-        && (thread.status === 'offline' || thread.status === 'locked' || thread.status === 'error');
+    const threadReadFailed = closedToPlainAccount || (items.length === 0
+        && (thread.status === 'offline' || thread.status === 'locked' || thread.status === 'error'));
+    const plainAccountNotice = closedToPlainAccount
+        ? presentLockedArtifact({ availability: { kind: 'locked', reason: 'plain_account' }, access: 'view' }) : null;
     const threadStaleLabel = threadReadFailed ? null : thread.status === 'offline'
         ? t('session.collaboration.discussion.offline')
         : thread.status === 'locked'
@@ -1918,7 +1929,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         content={<DiscussionReactorResolverContext.Provider value={resolveReactor}>
             <View style={styles.messages}>
                 {threadReadFailed ? <View style={[styles.stateLine, threadColumn, styles.readFailure]}>
-                    <SurfaceStateCard testID="session-discussion-thread-state" {...threadReadFailureCard(thread, retryAction)} />
+                    <SurfaceStateCard testID="session-discussion-thread-state" {...(plainAccountNotice
+                        ? { kind: 'denied' as const, title: plainAccountNotice.title, reason: plainAccountNotice.body }
+                        : threadReadFailureCard(thread, retryAction))} />
                 </View> : <TranscriptListShell<DiscussionTimelineItem<DiscussionDisplayMessage>>
                     ref={transcriptListRef}
                     key={dataKey}
@@ -2013,6 +2026,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     <DiscussionCheckInBanner serverId={props.scope.serverId} participantSessionIds={rosterSessionIds} />
 
                     </>
+                    : closedToPlainAccount ? null
                     : <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard testID="session-discussion-read-only" size="line" kind="denied" title={t('session.collaboration.discussion.locked')} /></View>}
                 </>}
         composer={externalComment || (discussion.archivedAt === null && discussion.capabilities.postMessages) ? { scope: props.scope, accountLifetime: props.accountLifetime, address: props.target.address, discussionId,
