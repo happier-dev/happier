@@ -14267,7 +14267,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
         },
         machineWhatRunsHere: {
             title: "這裡執行的內容",
-            description: ({ count }: { count: number }) => count === 1 ? "這台機器上執行著 1 個環境。" : `這台機器上執行著 ${count} 個環境。`,
+            description: ({ count }: { count: number }) => count === 1 ? "這台機器上設定了 1 個環境。" : `這台機器上設定了 ${count} 個環境。`,
         },
         machineDataDisclosure: {
             title: "離開這台機器的內容",

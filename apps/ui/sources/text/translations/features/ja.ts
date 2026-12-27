@@ -14307,7 +14307,7 @@ const machineDetailPageTranslations = { ja: translated({
         },
         machineWhatRunsHere: {
             title: "ここで動いているもの",
-            description: ({ count }: { count: number }) => count === 1 ? "このマシンで 1 個の環境が動いています。" : `このマシンで ${count} 個の環境が動いています。`,
+            description: ({ count }: { count: number }) => count === 1 ? "このマシンに 1 個の環境が設定されています。" : `このマシンに ${count} 個の環境が設定されています。`,
         },
         machineDataDisclosure: {
             title: "このマシンから出るもの",

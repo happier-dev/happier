@@ -1576,7 +1576,7 @@ const deploymentPlatformLinkTranslations = {
     grant: 'Daj dostęp',
     refused: 'Nie udało się sprawdzić tego projektu',
     linkRefused: 'Nie udało się połączyć tego projektu',
-    onMachine: 'Maszynie',
+    onMachine: 'Maszyna, którą masz',
     platformLater: 'Projekt na platformie wybierasz zaraz po utworzeniu.',
     deploysFrom: 'Wdraża z',
     deploysFromBody: "Happier wdraża na platformę z tej maszyny.",
@@ -14387,7 +14387,7 @@ const machineDetailPageTranslations = { pl: translated({
         },
         machineWhatRunsHere: {
             title: "Co tu działa",
-            description: ({ count }: { count: number }) => count === 1 ? "1 środowisko działa na tej maszynie." : `${count} środowisk działa na tej maszynie.`,
+            description: ({ count }: { count: number }) => count === 1 ? "1 środowisko jest skonfigurowane na tej maszynie." : `Środowiska skonfigurowane na tej maszynie: ${count}.`,
         },
         machineDataDisclosure: {
             title: "Co opuszcza tę maszynę",

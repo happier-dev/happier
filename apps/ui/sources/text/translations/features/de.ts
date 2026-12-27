@@ -1580,7 +1580,7 @@ const deploymentPlatformLinkTranslations = {
     grant: 'Zugriff geben',
     refused: 'Dieses Projekt konnte nicht geprüft werden',
     linkRefused: 'Dieses Projekt konnte nicht verknüpft werden',
-    onMachine: 'Eines Rechners',
+    onMachine: 'Ein Rechner, den du hast',
     platformLater: 'Das Plattform-Projekt wählst du direkt nach dem Erstellen.',
     deploysFrom: 'Deployt von',
     deploysFromBody: "Happier stellt von diesem Rechner aus auf der Plattform bereit.",
@@ -14361,7 +14361,7 @@ const machineDetailPageTranslations = { de: translated({
         },
         machineWhatRunsHere: {
             title: "Was hier läuft",
-            description: ({ count }: { count: number }) => count === 1 ? "1 Umgebung läuft auf diesem Rechner." : `${count} Umgebungen laufen auf diesem Rechner.`,
+            description: ({ count }: { count: number }) => count === 1 ? "1 Umgebung ist auf diesem Rechner eingerichtet." : `${count} Umgebungen sind auf diesem Rechner eingerichtet.`,
         },
         machineDataDisclosure: {
             title: "Was diesen Rechner verlässt",

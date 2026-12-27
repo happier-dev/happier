@@ -14360,7 +14360,7 @@ const machineDetailPageTranslations = { it: translated({
         },
         machineWhatRunsHere: {
             title: "Cosa gira qui",
-            description: ({ count }: { count: number }) => count === 1 ? "1 ambiente gira su questa macchina." : `${count} ambienti girano su questa macchina.`,
+            description: ({ count }: { count: number }) => count === 1 ? "1 ambiente è configurato su questa macchina." : `${count} ambienti sono configurati su questa macchina.`,
         },
         machineDataDisclosure: {
             title: "Cosa esce da questa macchina",

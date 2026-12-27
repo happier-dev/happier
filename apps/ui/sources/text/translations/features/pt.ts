@@ -14346,7 +14346,7 @@ const machineDetailPageTranslations = { pt: translated({
         },
         machineWhatRunsHere: {
             title: "O que roda aqui",
-            description: ({ count }: { count: number }) => count === 1 ? "1 ambiente roda nesta máquina." : `${count} ambientes rodam nesta máquina.`,
+            description: ({ count }: { count: number }) => count === 1 ? "1 ambiente está configurado nesta máquina." : `${count} ambientes estão configurados nesta máquina.`,
         },
         machineDataDisclosure: {
             title: "O que sai desta máquina",

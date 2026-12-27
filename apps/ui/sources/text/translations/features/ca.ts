@@ -14352,7 +14352,7 @@ const machineDetailPageTranslations = { ca: translated({
         },
         machineWhatRunsHere: {
             title: "Què s’hi executa",
-            description: ({ count }: { count: number }) => count === 1 ? "1 entorn s’executa en aquesta màquina." : `${count} entorns s’executen en aquesta màquina.`,
+            description: ({ count }: { count: number }) => count === 1 ? "1 entorn està configurat en aquesta màquina." : `${count} entorns estan configurats en aquesta màquina.`,
         },
         machineDataDisclosure: {
             title: "Què surt d’aquesta màquina",

@@ -14247,7 +14247,7 @@ const machineDetailPageTranslations = { es: translated({
         },
         machineWhatRunsHere: {
             title: "Qué se ejecuta aquí",
-            description: ({ count }: { count: number }) => count === 1 ? "1 entorno se ejecuta en esta máquina." : `${count} entornos se ejecutan en esta máquina.`,
+            description: ({ count }: { count: number }) => count === 1 ? "1 entorno está configurado en esta máquina." : `${count} entornos están configurados en esta máquina.`,
         },
         machineDataDisclosure: {
             title: "Qué sale de esta máquina",

@@ -2606,7 +2606,7 @@ export const english = {
     },
     machineWhatRunsHere: {
         title: "What runs here",
-        description: ({ count }: { count: number }) => count === 1 ? "1 environment runs on this machine." : `${count} environments run on this machine.`,
+        description: ({ count }: { count: number }) => count === 1 ? "1 environment is set up on this machine." : `${count} environments are set up on this machine.`,
     },
     machineDataDisclosure: {
         title: "What leaves this machine",

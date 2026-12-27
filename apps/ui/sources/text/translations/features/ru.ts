@@ -1585,7 +1585,7 @@ const deploymentPlatformLinkTranslations = {
     grant: 'Дать доступ',
     refused: 'Не удалось проверить этот проект',
     linkRefused: 'Не удалось связать этот проект',
-    onMachine: 'Машине',
+    onMachine: 'Ваша машина',
     platformLater: 'Проект на платформе вы выберете сразу после создания.',
     deploysFrom: 'Развёртывает с',
     deploysFromBody: "Happier выполняет развёртывание на платформе с этой машины.",
@@ -14396,7 +14396,7 @@ const machineDetailPageTranslations = { ru: translated({
         },
         machineWhatRunsHere: {
             title: "Что здесь работает",
-            description: ({ count }: { count: number }) => count === 1 ? "На этой машине работает 1 окружение." : `На этой машине работает окружений: ${count}.`,
+            description: ({ count }: { count: number }) => count === 1 ? "На этой машине настроено 1 окружение." : `На этой машине настроено окружений: ${count}.`,
         },
         machineDataDisclosure: {
             title: "Что покидает эту машину",

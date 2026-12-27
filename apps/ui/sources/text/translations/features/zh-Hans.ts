@@ -14247,7 +14247,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
         },
         machineWhatRunsHere: {
             title: "这里运行的内容",
-            description: ({ count }: { count: number }) => count === 1 ? "这台机器上运行着 1 个环境。" : `这台机器上运行着 ${count} 个环境。`,
+            description: ({ count }: { count: number }) => count === 1 ? "这台机器上设置了 1 个环境。" : `这台机器上设置了 ${count} 个环境。`,
         },
         machineDataDisclosure: {
             title: "离开这台机器的内容",

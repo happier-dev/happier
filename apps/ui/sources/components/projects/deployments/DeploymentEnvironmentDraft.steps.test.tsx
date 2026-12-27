@@ -376,7 +376,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
         });
         await settle(() => expect(frame().handoff?.phase, JSON.stringify(homes.requests.map(({ method, path }) => [method, path])
           .filter(([, path]) => path?.includes('/deployments/') || path?.includes('/artifacts')))).toBe('failed'));
-        await settle(() => expect(frame().primary.title).toBe(translate('projects.deployments.receipt.deployAgain')));
+        await settle(() => expect(frame().primary.title).toBe(translate('projects.deployments.deployAgain')));
         expect(frame().runHead?.lead).toContain(translate('projects.deployments.nothingChanged'));
         await act(async () => frame().press());
         await settle(() => expect(deployed).toHaveLength(2));
@@ -2228,7 +2228,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
           .find(node => node.props.testID === 'project-deployments.draft.productionField');
         expect(productionField).toBeDefined();
         expect(productionField!.props.label).toBe(translate('projects.deployments.production'));
-        expect(productionField!.props.hint).toBe(translate('newApp.deploy.productionHint'));
+        expect(productionField!.props.hint).toBe(translate('projects.deployments.productionHint'));
 
         const toggle = productionField!.findAllByType(HappierToggle)
           .find(node => node.props.testID === 'project-deployments.draft.production');
@@ -2239,6 +2239,9 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
           restartsRow.findAllByType(HappierToggle)
             .find(node => node.props.testID === 'project-deployments.draft.production')!.props.value,
         ).toBe(false);
+        expect(restartsRow.findAllByType(HappierField)
+          .find(node => node.props.testID === 'project-deployments.draft.productionField')!.props.hint)
+          .toBe(translate('newApp.deploy.productionHint'));
 
         await screen.unmount();
       } finally {
