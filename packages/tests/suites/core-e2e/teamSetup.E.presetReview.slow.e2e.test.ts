@@ -3,13 +3,14 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import { connectUiActionClient } from '@happier-tests/ui-action-client';
-import { openManagedMachinePresetRecipientProjectionV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { hydrateManagedOpaqueSetupSourcePresentationsV1 } from '@happier-dev/cli-common/machines/managed';
 import { ManagedMachinePresetRecipientCensusResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { MachineSetupPlanResultV1Schema, machineSetupApplyTargetFromPlanV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MachineSetupApplyResultV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
+import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { createManagedPresetHydrator } from '../../../../apps/cli/src/machines/managed/presetHydration';
 
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -79,9 +80,10 @@ it('TS.E.presetReview publishes setup-only counters and bodyless notices through
   if (census.kind !== 'ready') throw new Error(`Expected recipient census: ${JSON.stringify(census)}`);
   const seal = (name: string, body: string, presetId = id) => sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee',
     content: { v: 1, name, setup: { scripts: [{ body, affects: 'none' }] } },
+    homeId, actor: { accountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(account.credentials) },
     recipientCensus: census.recipients, randomBytes: length => new Uint8Array(randomBytes(length)) });
   const created = await action('machines.presets.create', { id, homeId, owner, contentEncryptionMode: 'e2ee',
-    ...seal('Initial', initialScript) }, true);
+    ...await seal('Initial', initialScript) }, true);
   expect(created).toMatchObject({ ok: true, result: { kind: 'saved', preset: { id } } });
   if (!created.ok || !created.result || typeof created.result !== 'object' || !('preset' in created.result)) {
     throw new Error(`Expected saved preset: ${JSON.stringify(created)}`);
@@ -89,7 +91,7 @@ it('TS.E.presetReview publishes setup-only counters and bodyless notices through
   const original = created.result.preset as { revision: number };
   const retainedId = randomUUID();
   const retained = await action('machines.presets.create', { id: retainedId, homeId, owner, contentEncryptionMode: 'e2ee',
-    ...seal('Retained', `printf RETAINED >> '${retainedMarker.replace(/'/g, "'\\''")}'`, retainedId) }, true);
+    ...await seal('Retained', `printf RETAINED >> '${retainedMarker.replace(/'/g, "'\\''")}'`, retainedId) }, true);
   expect(retained).toMatchObject({ ok: true, result: { kind: 'saved' } });
   if (!retained.ok || !retained.result || typeof retained.result !== 'object' || !('preset' in retained.result))
     throw new Error('Expected retained preset');
@@ -123,14 +125,14 @@ it('TS.E.presetReview publishes setup-only counters and bodyless notices through
   expect(await action('machines.presets.archive', { homeId, id: retainedId, expectedRevision: retainedRevision }, true))
     .toMatchObject({ ok: true, result: { kind: 'saved' } });
   const renamed = await action('machines.presets.update', { id, homeId, expectedRevision: original.revision,
-    patch: seal('Renamed', initialScript) }, true);
+    patch: await seal('Renamed', initialScript) }, true);
   expect(renamed).toMatchObject({ ok: true, result: { kind: 'saved', preset: { setupRevision: 0 } } });
   if (!renamed.ok || !renamed.result || typeof renamed.result !== 'object' || !('preset' in renamed.result)) {
     throw new Error(`Expected renamed preset: ${JSON.stringify(renamed)}`);
   }
   const next = renamed.result.preset as { revision: number };
   const changed = await action('machines.presets.update', { id, homeId, expectedRevision: next.revision,
-    patch: seal('Renamed', changedScript) }, true);
+    patch: await seal('Renamed', changedScript) }, true);
   expect(changed).toMatchObject({ ok: true, result: { kind: 'saved', preset: { setupRevision: 1 } } });
   const notice = await action('machines.presets.list', { homeId, projection: 'revisions', includeArchived: true });
   expect(notice).toMatchObject({ ok: true, result: { kind: 'revisions', presets: expect.arrayContaining([{ id,
@@ -157,11 +159,10 @@ it('TS.E.presetReview publishes setup-only counters and bodyless notices through
   const candidate = await planCandidate();
   expect(candidate).toMatchObject({ candidatePreset: { presetId: id, presetRevision: candidateRevision },
     review: { presetUpdateEffects: { toolchain: false, scripts: [{ sourceIndex: 0, scriptIndex: 0 }] } } });
-  if (!account.credentials.encryption) throw new Error('Review fixture requires E2EE custody');
-  const accountKey = resolveAccountContentSecretKey(account.credentials.encryption);
+  const hydrator = createManagedPresetHydrator({ credentials: account.credentials, serverUrl: fixture.server.baseUrl });
   const review = await hydrateManagedOpaqueSetupSourcePresentationsV1({ sources: candidate.sources,
     resolvedSources: candidate.resolvedSources ?? [], open: ({ presetId, projection }) =>
-      openManagedMachinePresetRecipientProjectionV1({ presetId, mode: 'e2ee', accountId, accountKey, projection }) });
+      hydrator.openRecipientProjection({ presetId, mode: 'e2ee', owner, projection }) });
   expect(review).toMatchObject([
     { kind: 'opened', source: { presetId: id, presetRevision: candidateRevision, setup: { scripts: [{ body: changedScript }] } } },
     { kind: 'unavailable', source: { presetId: retainedId } },
