@@ -62,8 +62,9 @@ graph LR
 ```
 
 The server encrypts certain OAuth/service tokens and may seal selected plain-account
-settings, connected-service credentials, and Artifact content at rest. These values
-use a server-only KeyTree derived from the active storage sealing key; they are not end-to-end
+settings, connected-service credentials, and Artifact content at rest. The Home applies
+those policies to new writes at startup, with deployment environment values taking
+precedence over saved Home settings. Sealed values use a server-only KeyTree derived from the active storage sealing key; they are not end-to-end
 encrypted. New ciphertext carries its key ID. The server also reads legacy ciphertext
 derived from `HANDY_MASTER_SECRET` and ciphertext from listed previous storage keys.
 An unknown key ID fails closed. Light Homes keep the keyring with their local data
