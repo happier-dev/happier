@@ -2258,7 +2258,9 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
           diagnosticSource,
           error,
         });
-        if (failure.errorCode === 'restart_disallowed_by_execution_policy') {
+        if (failure.errorCode === 'restart_disallowed_by_execution_policy'
+          && changedServiceIds.some(serviceId => (previousByServiceId.get(serviceId)?.profileId ?? null)
+            !== (nextByServiceId.get(serviceId)?.profileId ?? null))) {
           const [serviceId] = changedServiceIds;
           const group = serviceId && changedServiceIds.length === 1
             ? normalized.groupMetadataByServiceId.get(serviceId)

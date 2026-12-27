@@ -19220,6 +19220,7 @@ describe('startDaemonSessionControlRuntime', () => {
             'unchanged during reattachment', 'empty during reattachment', 'second move after reattachment'] as const)
             .map(scenario => ({ scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' as const })),
         { scenario: 'Pi startup during machine recovery', ...poolMoveAgents[3] },
+        { scenario: 'terminal unrelated pool', agent: 'claude', pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' } as const,
         ...([
             { agent: 'claude', pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' },
             { agent: 'copilot', ...GITHUB_CONNECTED_ACCOUNT_SERVICE, legacyService: 'github' },
@@ -19229,7 +19230,8 @@ describe('startDaemonSessionControlRuntime', () => {
         ...poolMoveAgents.flatMap(agent => (['idle', 'queued during reattachment'] as const)
             .map(scenario => ({ scenario, ...agent }))),
     ])('handles pending input when the pool account changes ($agent, $scenario)', async ({ scenario, agent, pluginId, localId, legacyService }) => {
-        const terminal = scenario === 'terminal automatic' || scenario === 'terminal manual';
+        const unrelatedPoolChange = scenario === 'terminal unrelated pool';
+        const terminal = unrelatedPoolChange || scenario === 'terminal automatic' || scenario === 'terminal manual';
         const startedBy = terminal ? 'happy directly - likely by user from terminal' : 'daemon';
         const processCommand = `node /fixture/index.mjs ${agent} --happy-starting-mode ${terminal ? 'local' : 'remote'} --started-by ${terminal ? 'terminal' : 'daemon'}`;
         const hotApply = agent === 'codex';
@@ -19288,7 +19290,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity,
                 environmentVariables: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
                     kind: 'group', serviceId, groupId, activeProfileId: accountA, fallbackProfileId: accountA,
-                    generation: 1, credentialRevision: revisionA,
+                    ...(!unrelatedPoolChange ? { generation: 1, credentialRevision: revisionA } : {}),
                 }]) },
             },
         };
@@ -19571,7 +19573,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 await runtime.initializeReattachedSessions();
                 await runtime.reconcileReattachedConnectedServiceCredentialProjection();
                 expect(registry.getBySessionId(sessionId)?.activeBindings).toEqual([
-                    expect.objectContaining({ serviceId, groupId, profileId: accountA, groupGeneration: 1 }),
+                    expect.objectContaining({ serviceId, groupId, profileId: accountA, groupGeneration: unrelatedPoolChange ? 0 : 1 }),
                 ]);
             } else if (scenario !== 'reattachment' && !duringReattachment && !claimedBeforeStartup && !piRecovery) {
                 registry.registerTarget({ pid: tracked.pid, sessionId, agentId: agent, spawnTrackingKey: tracked.trackingKey,
@@ -19584,7 +19586,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 const started = await lifecycle({ ...inFlight, event: 'task_started' });
                 expect(started).toMatchObject({ status: 'continue', turnCustody: { status: 'recorded' } });
             }
-            if (scenario !== 'unchanged during reattachment') {
+            if (scenario !== 'unchanged during reattachment' && !unrelatedPoolChange) {
                 pool = { accountId: scenario === 'empty during reattachment' ? null : accountB, generation: 2 };
             }
             const move = scenario === 'terminal manual'
@@ -19610,6 +19612,10 @@ describe('startDaemonSessionControlRuntime', () => {
             const retirement = exit.promise.then(() => 'runner exit');
             if (terminal) {
                 expect(await Promise.race([retirement, settlement])).not.toBe('runner exit');
+                if (unrelatedPoolChange) {
+                    expect(terminalSwitchAttempts).toEqual([]);
+                    return;
+                }
                 if (scenario === 'terminal manual') {
                     expect(await move).toMatchObject({
                         ok: false, errorCode: 'restart_disallowed_by_execution_policy',
