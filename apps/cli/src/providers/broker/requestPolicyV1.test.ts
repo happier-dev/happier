@@ -382,6 +382,9 @@ describe('evaluateTeamCredentialRequestPolicyV1', () => {
           'X-Happier-Provider-Broker-Authority': 'caller-control',
           'Content-Type': 'application/json',
           'X-Request-Trace': 'trace-1',
+          'X-XAI-Token-Auth': 'agent-own',
+          'X-Upstream-Api-Token': 'caller-secret',
+          'Idempotency-Key': 'request-1',
         },
       },
     });
@@ -407,13 +410,6 @@ describe('evaluateTeamCredentialRequestPolicyV1', () => {
       request: {
         ...request('/v1/responses', { model: 'gpt-5' }),
         headers: { 'X-Trace': 'line-one\nline-two' },
-      },
-    })).toEqual({ ok: false, reasonCode: 'request_malformed' });
-    expect(evaluateTeamCredentialRequestPolicyV1({
-      policy,
-      request: {
-        ...request('/v1/responses', { model: 'gpt-5' }),
-        headers: { 'X-Upstream-Api-Token': 'caller-secret' },
       },
     })).toEqual({ ok: false, reasonCode: 'request_malformed' });
     expect(evaluateTeamCredentialRequestPolicyV1({

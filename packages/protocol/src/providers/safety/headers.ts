@@ -37,7 +37,7 @@ function normalizeHeaderName(name: string): string {
   return normalized;
 }
 
-function isSecretBearingHeaderName(name: string): boolean {
+export function isProviderSecretBearingHeaderName(name: string): boolean {
   if (isBaseCredentialDiagnosticKey(name) || isUnsafeTelemetryDataKey(name)) return true;
   const tokens = splitSensitiveDiagnosticKeySegments(name);
   return tokens.some((token) => [
@@ -61,7 +61,7 @@ export function normalizeProviderPublicHeaders(
   const normalized = new Map<string, string>();
   for (const [rawName, value] of entries) {
     const name = normalizeHeaderName(rawName);
-    if (TRANSPORT_OWNED_HEADER_NAMES.has(name) || isSecretBearingHeaderName(name)) {
+    if (TRANSPORT_OWNED_HEADER_NAMES.has(name) || isProviderSecretBearingHeaderName(name)) {
       throw new Error('Provider public headers must not contain transport-owned or secret-bearing names.');
     }
     if (normalized.has(name)) throw new Error('Provider public headers contain a case-equivalent duplicate.');

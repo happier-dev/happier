@@ -11,7 +11,7 @@ import {
     normalizeProviderOriginRelativePathSyntax,
     projectAnthropicNativeBasePath,
 } from '@happier-dev/protocol/providers/safety/url';
-import { normalizeProviderPublicHeaders } from '@happier-dev/protocol/providers/credential-headers';
+import { isProviderSecretBearingHeaderName, normalizeProviderPublicHeaders } from '@happier-dev/protocol/providers/credential-headers';
 import { TeamCredentialRequestPolicyV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { TeamCredentialRequestPolicyV1, TeamCredentialRequestProtocolKindV1 } from '@happier-dev/protocol/teams';
 
@@ -43,8 +43,6 @@ const HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u;
 const CONTROL_CHARACTER_PATTERN = /[\u0000-\u001f\u007f]/u;
 const OBJECT_KEY_POISON_HEADER_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 const STRIPPED_REQUEST_HEADERS = new Set([
-    'api-key',
-    'authorization',
     'connection',
     'content-length',
     'cookie',
@@ -57,7 +55,6 @@ const STRIPPED_REQUEST_HEADERS = new Set([
     'trailer',
     'transfer-encoding',
     'upgrade',
-    'x-api-key',
 ]);
 
 function isObject(value: unknown): value is JsonObject {
@@ -124,7 +121,9 @@ export function sanitizeProviderBrokerRequestV1(request: ManagedServiceRequest):
 
     const headers: Record<string, string> = {};
     for (const [name, value] of normalized) {
+        // An Agent's own credential headers never travel on; the admitted source sets its own.
         if (STRIPPED_REQUEST_HEADERS.has(name)
+            || isProviderSecretBearingHeaderName(name)
             || connectionNominated.has(name)
             || name === 'forwarded'
             || name.startsWith('x-forwarded-')
