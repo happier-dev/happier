@@ -334,10 +334,14 @@ export function buildBackgroundServiceRepairPlan(params: Readonly<{
     return { currentReleaseChannel: params.currentReleaseChannel, existingServices: [...params.services], actions: [], manualWarnings: sharedPlan.manualWarnings };
   }
 
+  const removedPaths = new Set(sharedPlan.actions.flatMap((action) =>
+    action.kind === 'remove-service' ? [action.service.definitionPath] : [],
+  ));
   const driftedCompatibleDefaultService = orderedRepairableServices.find((service) =>
     service.targetMode === 'default-following'
     && service.releaseChannel === params.currentReleaseChannel
     && service.installed === true
+    && !removedPaths.has(service.path)
     && service.installedDefinitionMatchesExpected === false,
   ) ?? null;
 

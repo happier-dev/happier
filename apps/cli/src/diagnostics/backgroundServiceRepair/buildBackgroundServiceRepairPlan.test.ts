@@ -212,9 +212,10 @@ describe('buildBackgroundServiceRepairPlan', () => {
     ]);
   });
 
-  it('keeps the preferred-mode compatible default service and removes the duplicate from the other mode', () => {
+  it('keeps the exact preferred-mode default service without reinstalling a drifted duplicate', () => {
     const plan = buildBackgroundServiceRepairPlan({
       currentReleaseChannel: 'stable',
+      uid: 0,
       currentServerId: 'default',
       preferredMode: 'user',
       services: [{
@@ -227,6 +228,7 @@ describe('buildBackgroundServiceRepairPlan', () => {
         releaseChannel: 'stable',
         label: 'happier-daemon.default',
         targetMode: 'default-following',
+        installedDefinitionMatchesExpected: true,
       }, {
         serverId: 'default',
         name: 'Default background service',
@@ -237,6 +239,7 @@ describe('buildBackgroundServiceRepairPlan', () => {
         releaseChannel: 'stable',
         label: 'happier-daemon.default',
         targetMode: 'default-following',
+        installedDefinitionMatchesExpected: false,
       }],
     });
 
