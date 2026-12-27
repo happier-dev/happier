@@ -29,6 +29,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { t } from '@/text';
 import { getSessionName, readUnreadSessionName } from '@/utils/sessions/sessionUtils';
 import type { SideChatTarget } from './SideChatProvider';
@@ -141,6 +142,7 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
             recentChats: admit([...recents, ...pagedRecents]),
         };
     }, [active, isRecordingVisible, pagedRecents, recents, recordRef, recordRows, serverId]);
+    useSessionContentDemand(forRecord, { tag: 'sideChat.recordHistory', hydrate: 'unsettled', contentDemand: 'list-display' });
     const choose = React.useCallback(async (target: SideChatTarget, record?: CurrentUiContextRecordRef) => {
         if (presentSideChatOpenResult(await (record ? open(target, record) : open(target)))) onClose();
     }, [onClose, open]);

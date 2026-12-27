@@ -13,7 +13,9 @@ import {
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionWithDisplayRecordFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
+import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { isSessionListRowVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { storage } from '@/sync/domains/state/storage';
 import { getHomeAccountChangeDemandedServerIds, publishSessionRecordHistorySocketUpdate } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
@@ -50,6 +52,25 @@ it('loads only visible record history, retires an old page and applies exact row
     const next = { sessionId: 'session-next-record', createdAt: 321 };
     const later = { sessionId: 'session-later-record', createdAt: 300 };
     const laterTitle = 'Release checklist decisions';
+    const titles = new Map([
+        [first.sessionId, 'Initial planning'], [next.sessionId, 'Current planning'],
+        [later.sessionId, laterTitle], ['pushed-session', 'Recently linked'],
+    ]);
+    const sessions = createSessionReadBatchHttpBoundary(request => {
+        if (request.home !== 'record' || request.method !== 'GET') return undefined;
+        if (request.path === '/v2/sessions') return Response.json({
+            sessions: [createPlainSessionWithDisplayRecordFixture({
+                id: 'unrelated-session', metadata: { path: '/release', host: 'runner', name: 'Unrelated planning' },
+            })],
+            hasNext: false, nextCursor: null,
+        });
+        if (!request.path.startsWith('/v2/sessions/')) return undefined;
+        const id = request.path.slice('/v2/sessions/'.length);
+        const name = titles.get(id);
+        return name ? Response.json({ session: createPlainSessionWithDisplayRecordFixture({
+            id, metadata: { path: '/release', host: 'runner', name },
+        }) }) : undefined;
+    });
     const firstPageKey = deriveSessionRecordAssociationKeyV1({ accountId, record: firstRecord });
     const nextPageKey = deriveSessionRecordAssociationKeyV1({ accountId, record: nextRecord });
     let finishOldPage: ((response: Response) => void) | undefined;
@@ -68,7 +89,7 @@ it('loads only visible record history, retires an old page and applies exact row
             { key: 'focused', serverUrl: 'https://side-chat-focused.test', accountId: 'side-chat-focused-account' },
         ],
         route(request) {
-            if (request.path !== SESSION_RECORD_HISTORY_PATH_V1) return undefined;
+            if (request.path !== SESSION_RECORD_HISTORY_PATH_V1) return sessions.handle(request);
             const input = SessionRecordHistoryRequestV1Schema.parse(request.body);
             if (input.associationKey === nextPageKey) return Response.json(input.cursor
                 ? { sessions: [later], nextCursor: null }
@@ -80,14 +101,6 @@ it('loads only visible record history, retires an old page and applies exact row
     });
     const home = homes.homes.record!.id;
     const previousRows = storage.getState().sessionListRowsByServerId;
-    storage.setState({
-        sessionListRowsByServerId: { ...previousRows, [home]: {
-            ...previousRows[home],
-            [later.sessionId]: createSessionListRenderableSessionFixture({
-                id: later.sessionId, metadata: { path: '/release', host: 'runner', name: laterTitle },
-            }),
-        } },
-    });
     const initialDemand = getHomeAccountChangeDemandedServerIds();
     const initialSocketCount = socketCount;
     const initialRpcCount = rpcCount;
@@ -137,7 +150,7 @@ it('loads only visible record history, retires an old page and applies exact row
         expect(getHomeAccountChangeDemandedServerIds()).toEqual(initialDemand);
 
         await act(async () => root.render(<Harness record={firstRecord} />));
-        await vi.waitFor(() => expect(historyRow(first.sessionId)).not.toBeNull());
+        await vi.waitFor(() => expect(historyRow(first.sessionId)?.textContent).toContain(titles.get(first.sessionId)));
         expect(getHomeAccountChangeDemandedServerIds()).toContain(home);
         expect(historyRequests()).toHaveLength(1);
         await act(async () => testNode('side-chat-switcher-record-more')?.click());
@@ -146,7 +159,8 @@ it('loads only visible record history, retires an old page and applies exact row
 
         await act(async () => root.render(<Harness record={nextRecord} />));
         expect(historyRow(first.sessionId)).toBeNull();
-        await vi.waitFor(() => expect(historyRow(next.sessionId)).not.toBeNull());
+        expect(isSessionListRowVisible(first.sessionId, home)).toBe(false);
+        await vi.waitFor(() => expect(historyRow(next.sessionId)?.textContent).toContain(titles.get(next.sessionId)));
         expect(historyRequests()[1]?.signal?.aborted).toBe(true);
         await act(async () => finishOldPage?.(Response.json({ sessions: [first], nextCursor: null })));
         expect(historyRow(first.sessionId)).toBeNull();
@@ -186,25 +200,35 @@ it('loads only visible record history, retires an old page and applies exact row
         act(() => recordMore!.click());
         await vi.waitFor(() => expect(historyRequests()).toHaveLength(4));
         expect(historyRequests()[3]?.body).toMatchObject({ cursor: next });
-        await vi.waitFor(() => expect(historyRow(later.sessionId)).not.toBeNull());
-        expect(historyRow(later.sessionId)?.textContent).toContain(laterTitle);
+        await vi.waitFor(() => expect(historyRow(later.sessionId)?.textContent).toContain(laterTitle));
         expect(testNode('side-chat-switcher-recent-' + later.sessionId)).toBeNull();
         await act(async () => root.render(<Harness record={nextRecord} visible={false} />));
         expect(getHomeAccountChangeDemandedServerIds()).toEqual(initialDemand);
         expect(socketCount).toBe(initialSocketCount);
         expect(rpcCount).toBe(initialRpcCount);
-        // Besides the ordinary Session page each open switcher lists under Recent, only record history was read.
-        const sessionPaths = homes.httpRequests
-            .filter(request => request.home === 'record' && /^\/v[12]\/sessions(?:\/|$)/.test(request.path)
-                && request.path !== '/v2/sessions')
-            .map(request => request.path);
-        expect(sessionPaths).toEqual(Array(4).fill(SESSION_RECORD_HISTORY_PATH_V1));
+        expect(isSessionListRowVisible(later.sessionId, home)).toBe(false);
+        const sessionReads = () => homes.httpRequests.filter(request => /^\/v[12]\/sessions(?:\/|$)/.test(request.path)
+            && request.path !== '/v2/sessions' && request.path !== SESSION_RECORD_HISTORY_PATH_V1);
+        const displayReads = sessionReads();
+        expect(displayReads.length).toBeGreaterThan(0);
+        expect(displayReads.every(request => request.home === 'record' && request.accountId === accountId
+            && request.path === '/v2/sessions/read-batch')).toBe(true);
+        expect(displayReads).toHaveLength(4);
+        for (const [index, id] of [first.sessionId, next.sessionId, pushedSession.id, later.sessionId].entries()) {
+            expect(displayReads[index]?.body).toMatchObject({
+                sessionIds: [id], includeSnapshot: true, includeTurns: false, includeMessages: false,
+            });
+        }
+        expect(sessions.componentRequests.map(request => request.path)).toEqual(
+            [first.sessionId, next.sessionId, pushedSession.id, later.sessionId].map(id => '/v2/sessions/' + id),
+        );
 
         // Opening a Session explicitly creates Home demand after the passive history checks.
         await act(async () => root.render(<Harness record={nextRecord} />));
         await vi.waitFor(() => expect(historyRow(next.sessionId)).not.toBeNull());
         await act(async () => testNode('side-chat-switcher-record-more')!.click());
-        await vi.waitFor(() => expect(historyRow(later.sessionId)).not.toBeNull());
+        await vi.waitFor(() => expect(historyRow(later.sessionId)?.textContent).toContain(laterTitle));
+        expect(sessionReads()).toEqual(displayReads);
         await act(async () => {
             historyRow(later.sessionId)!.click();
             expect(await open.mock.results[0]?.value).toEqual({ status: 'applied' });
