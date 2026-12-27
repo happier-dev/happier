@@ -1,10 +1,15 @@
+import { randomBytes, randomUUID } from 'node:crypto';
 import fastify, { type FastifyRequest } from 'fastify';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { expect, it, vi } from 'vitest';
 
-import { PRIVATE_PROVISION_BROKER_ARM_RELAY_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { PRIVATE_PROVISION_BROKER_ARM_RELAY_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1, PrivateProvisionBrokerArmAcceptedV1Schema } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { createBrokerTestDatabase } from '@/app/deployments/privateBroker/privateBroker.testFixture';
+import { createPrivateDeploymentBroker } from '@/app/deployments/privateBroker/privateDeploymentBroker';
 import { createSignedArm } from '@/app/deployments/privateBroker/privateProvisionBroker.testFixture';
 
 import { PRESENT_USER_REQUIRED_ERROR } from '../../utils/requirePresentUser';
@@ -81,3 +86,58 @@ it('passes the Broker key, a new version and a withdrawal on, only for a person 
         vi.unstubAllEnvs();
     }
 });
+
+it('relays a signed arm larger than 1 MiB from Home to the Broker', async () => {
+    const origin = 'https://test-broker.invalid';
+    const scope = { brokerId: 'private-broker', homeId: `srv_${'r'.repeat(32)}`, accountId: 'account-a' };
+    const token = randomBytes(32).toString('base64url');
+    const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
+    const key = { keyId: 'key-a', publicKey, privateKey };
+    const storage = await createBrokerTestDatabase();
+    let closeBroker: (() => Promise<void>) | undefined;
+    try {
+        const broker = await createPrivateDeploymentBroker({
+            databaseUrl: storage.url, brokerId: scope.brokerId, submissionTokens: [{ homeId: scope.homeId, token }], key,
+        });
+        closeBroker = broker.close;
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', origin);
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', token);
+        const brokerTransport: typeof fetch = async (url, init) => {
+            const target = new URL(String(url));
+            expect(target.origin).toBe(origin);
+            const response = await broker.app.inject({
+                method: 'POST', url: target.pathname,
+                headers: Object.fromEntries(new Headers(init?.headers)), payload: String(init?.body),
+            });
+            return new Response(response.body, { status: response.statusCode });
+        };
+        vi.stubGlobal('fetch', brokerTransport);
+        const { arm } = await createSignedArm({
+            ...scope, ...key, recoverySecret: randomBytes(32),
+            workflowCopy: { children: { [randomUUID()]: {
+                definition: { version: 1, blocks: [{ kind: 'wait', id: 'large',
+                    document: { text: 'x'.repeat(768 * 1024), references: [], attachments: [] } }] },
+                revision: { headerVersion: 1, bodyVersion: 1 },
+                savedBy: { kind: 'person', accountId: scope.accountId },
+            } } },
+        });
+        const payload = JSON.stringify(arm);
+        expect(Buffer.byteLength(payload)).toBeGreaterThan(1024 * 1024);
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async home => {
+            const response = await home.inject({
+                method: 'POST', url: PRIVATE_PROVISION_BROKER_ARM_RELAY_HTTP_PATH_V1,
+                headers: { 'x-test-user-id': scope.accountId, 'content-type': 'application/json' }, payload,
+            });
+            expect(response.statusCode).toBe(200);
+            expect(PrivateProvisionBrokerArmAcceptedV1Schema.safeParse(response.json()).success).toBe(true);
+        }, { bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
+    } finally {
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+        try {
+            await closeBroker?.();
+        } finally {
+            await storage.close();
+        }
+    }
+}, 60_000);

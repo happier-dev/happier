@@ -39,6 +39,7 @@ import {
     type PrivateProvisionBrokerOperationReceiptV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 
 import {
     completePrivateProvisionBrokerOperation,
@@ -143,7 +144,7 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         brokerId: settings.brokerId, keyId: settings.key.keyId, publicKey: encodeBase64(settings.key.publicKey, 'base64url'),
     }));
 
-    app.post(PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, async (request, reply) => {
+    app.post(PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, { bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 }, async (request, reply) => {
         const parsed = requestSchema.safeParse(request.body);
         if (!parsed.success) return reply.code(400).send(brokerUnavailable());
 
