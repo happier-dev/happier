@@ -107,18 +107,32 @@ function canReuseSession(
         && areNullableValuesEqual(sourceSession.workspace, item.workspace);
 }
 
+/**
+ * The group a projected row was lifted out of: where the source list files it, when the projection
+ * placed it in another group. A row that keeps its group has no home to remember. Every placement
+ * (pinned, attention, working) lands here, so none has to record it.
+ */
+function resolveHomeGroupKey(
+    item: Extract<SessionListIndexItem, { type: 'session' }>,
+    sourceSession: Extract<SessionListViewItem, { type: 'session' }>,
+): string | undefined {
+    return sourceSession.groupKey !== item.groupKey ? sourceSession.groupKey : undefined;
+}
+
 function rehydrateSession(
     item: Extract<SessionListIndexItem, { type: 'session' }>,
     sourceItem: SessionListViewItem | null | undefined,
     previousItem: SessionListViewItem | null | undefined,
 ): Extract<SessionListViewItem, { type: 'session' }> | null {
     if (sourceItem?.type !== 'session') return null;
+    const homeGroupKey = resolveHomeGroupKey(item, sourceItem);
     // The previously BUILT row is the baseline that can actually match: it already carries this
     // index's grouping and placement. The source row is pre-grouping, so once attention promotion,
     // pinning or a variant applies it can never match — measured at a 16% hit rate, paying a
     // full field comparison to fail. Checking `previous` first also subsumes the separate
     // previous-vs-rebuilt comparison this function used to be followed by, so the row's field list
     // is compared by one function instead of two that had drifted apart.
+    // The home group is not an index field: it follows the source row, so it is compared here.
     if (
         previousItem?.type === 'session'
         && previousItem.session === sourceItem.session
@@ -126,6 +140,7 @@ function rehydrateSession(
             || (previousItem.pathlessProjectHeader && sourceItem.pathlessProjectHeader
                 && areHeaderRowsEquivalent(previousItem.pathlessProjectHeader, sourceItem.pathlessProjectHeader)))
         && canReuseSession(item, previousItem)
+        && areNullableValuesEqual(previousItem.homeGroupKey, homeGroupKey)
     ) {
         return previousItem;
     }
@@ -145,6 +160,7 @@ function rehydrateSession(
         section: item.section,
         groupKey: item.groupKey,
         groupKind: item.groupKind,
+        ...(homeGroupKey === undefined ? {} : { homeGroupKey }),
         folderId: item.folderId,
         folderDepth: item.folderDepth,
         pinned: item.pinned,

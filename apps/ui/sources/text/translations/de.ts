@@ -6625,6 +6625,7 @@ export const de: TranslationStructure = {
         folderSortMixedDisabledInDateMode: 'Die gemischte Ordnerreihenfolge gibt es nur bei eigener Sortierung.',
         filters: 'Filter',
         moveToFolder: 'In Ordner verschieben',
+        goToProject: 'Zum Projekt springen',
         moveToWorkspaceRoot: 'Workspace-Root',
         sessionFallbackLabel: 'Session',
         moveSheetTitle: ({ item }: { item: string }) => 'Verschiebe ' + item,

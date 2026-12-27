@@ -6626,6 +6626,7 @@ deps: {
         folderSortMixedDisabledInDateMode: 'L’ordre barrejat de carpetes està disponible amb l’ordre personalitzat.',
         filters: 'Filtres',
         moveToFolder: 'Mou a carpeta',
+        goToProject: 'Ves al projecte',
         moveToWorkspaceRoot: "Arrel de l'espai de treball",
         sessionFallbackLabel: 'Session',
         moveSheetTitle: ({ item }: { item: string }) => 'Move ' + item,

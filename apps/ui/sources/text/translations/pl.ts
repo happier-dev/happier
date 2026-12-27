@@ -7009,6 +7009,7 @@ export const pl: TranslationStructure = {
     folderSortMixedDisabledInDateMode: 'Mieszana kolejność folderów jest dostępna w trybie kolejności niestandardowej.',
     filters: 'Filtry',
     moveToFolder: 'Przenieś do folderu',
+    goToProject: 'Przejdź do projektu',
     moveToWorkspaceRoot: 'Katalog główny przestrzeni roboczej',
         sessionFallbackLabel: 'Session',
         moveSheetTitle: ({ item }: { item: string }) => 'Move ' + item,

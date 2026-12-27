@@ -5929,6 +5929,7 @@ export const ru: TranslationStructure = {
     folderSortMixedDisabledInDateMode: 'Смешанный порядок папок доступен в пользовательском порядке.',
     filters: 'Фильтры',
     moveToFolder: 'Переместить в папку',
+    goToProject: 'Перейти к проекту',
     moveToWorkspaceRoot: 'Корень рабочей области',
         sessionFallbackLabel: 'Session',
         moveSheetTitle: ({ item }: { item: string }) => 'Move ' + item,

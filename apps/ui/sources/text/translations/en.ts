@@ -6652,6 +6652,7 @@ export const en = {
         folderSortMixedDisabledInDateMode: 'Mixed folder order is available in Custom order.',
         filters: 'Filters',
         moveToFolder: 'Move to folder',
+        goToProject: 'Go to project',
         moveToWorkspaceRoot: 'Workspace root',
         sessionFallbackLabel: 'Session',
         moveSheetTitle: ({ item }: { item: string }) => 'Move ' + item,

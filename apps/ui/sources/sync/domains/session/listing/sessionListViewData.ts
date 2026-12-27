@@ -52,6 +52,11 @@ export type SessionListViewItem =
         groupKey?: string;
         pathlessProjectHeader?: Extract<SessionListViewItem, { type: 'header' }>;
         groupKind?: 'active' | 'date' | 'project' | 'pinned' | 'attention' | 'working' | 'shared' | 'folder';
+        /**
+         * The group the unprojected source list files this row under, kept only when a placement (pinned,
+         * attention, working) moved the row into another group, so a surface can still find where it came from.
+         */
+        homeGroupKey?: string;
         folderId?: string | null;
         folderDepth?: number;
         pinned?: boolean;
