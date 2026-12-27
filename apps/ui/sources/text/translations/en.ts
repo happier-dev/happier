@@ -17665,7 +17665,7 @@ const enSettingsVoice = {
     frontWindowNote: "Choose the window in Computer Control.",
     seeNote: "Happier can read a browser tab or look at a window or screen. If you ask it to click or type, it offers to switch to See and use.",
     useNote: "Happier can also click and type. Take control back any time.",
-    autoNote: "Reads the page where it can, takes a picture when it must",
+    autoNote: "While you share, a picture goes with each thing you say. It also reads the page where it can.",
     liveWatchNote: "Continuous visual observation is unavailable. You can still share a picture.",
     sharingDescription: "What Happier sees when you summon it. Pictures go to the service that runs your conversation, outside end-to-end encryption unless it runs on your machines.",
     observationDescription: "Automatic suits most people.",

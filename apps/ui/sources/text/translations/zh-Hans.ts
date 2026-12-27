@@ -15641,7 +15641,7 @@ settingsSession: {
       frontWindowNote: "请在电脑控制中选择窗口。",
       seeNote: "Happier 可以读取浏览器标签页，也可以查看窗口或屏幕。如果你请它点击或输入，它会建议切换到「查看和操作」。",
       useNote: "Happier 也可以点击和输入。你可以随时收回控制权。",
-      autoNote: "尽可能读取页面，必要时截图",
+      autoNote: "共享期间，你每说一句话都会附上一张图片。可以时也会读取页面。",
       liveWatchNote: "暂不支持持续视觉观察。你仍然可以共享截图。",
       sharingDescription: "召唤 Happier 时它能看到的内容。截图会发送到处理对话的服务；除非该服务运行在你的机器上，否则不受端到端加密保护。",
       observationDescription: "大多数人适合使用自动。",

@@ -15247,7 +15247,7 @@ settingsSession: {
           frontWindowNote: "Tria la finestra a Control de l’ordinador.",
           seeNote: "Happier pot llegir una pestanya del navegador o veure una finestra o pantalla. Si li demanes que faci clic o escrigui, et proposa canviar a «Veure i utilitzar».",
           useNote: "Happier també pot fer clic i escriure. Pots recuperar el control en qualsevol moment.",
-          autoNote: "Llegeix la pàgina quan pot i fa una captura quan cal",
+          autoNote: "Mentre comparteixes, cada cosa que dius va amb una captura. També llegeix la pàgina quan pot.",
           liveWatchNote: "L’observació contínua no està disponible. Encara pots compartir una imatge.",
           sharingDescription: "Què veu Happier quan el crides. Les imatges van al servei que fa la conversa, fora del xifratge d’extrem a extrem tret que funcioni a les teves màquines.",
           observationDescription: "L’opció automàtica és la millor per a la majoria.",

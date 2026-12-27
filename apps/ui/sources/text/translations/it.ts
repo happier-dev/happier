@@ -16266,7 +16266,7 @@ settingsSession: {
       frontWindowNote: "Scegli la finestra in Controllo computer.",
       seeNote: "Happier può leggere una scheda del browser o guardare una finestra o uno schermo. Se gli chiedi di fare clic o digitare, ti propone di passare a «Visualizza e usa».",
       useNote: "Happier può anche fare clic e digitare. Riprendi il controllo in qualsiasi momento.",
-      autoNote: "Legge la pagina quando può e acquisisce un’immagine quando serve",
+      autoNote: "Mentre condividi, ogni frase è accompagnata da un’immagine. Legge anche la pagina quando può.",
       liveWatchNote: "L’osservazione continua non è disponibile. Puoi comunque condividere un’immagine.",
       sharingDescription: "Cosa vede Happier quando lo chiami. Le immagini vanno al servizio che gestisce la conversazione, fuori dalla crittografia end-to-end a meno che non giri sulle tue macchine.",
       observationDescription: "Automatico va bene per la maggior parte delle persone.",

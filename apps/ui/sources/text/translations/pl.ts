@@ -15874,7 +15874,7 @@ settingsSession: {
       frontWindowNote: "Wybierz okno w panelu sterowania komputerem.",
       seeNote: "Happier może odczytać kartę przeglądarki albo obejrzeć okno lub ekran. Jeśli poprosisz o kliknięcie lub wpisanie tekstu, zaproponuje przełączenie na „Podgląd i sterowanie”.",
       useNote: "Happier może również klikać i wpisywać tekst. Możesz w każdej chwili przejąć sterowanie.",
-      autoNote: "Odczytuje stronę, kiedy może, a w razie potrzeby robi zrzut ekranu",
+      autoNote: "Podczas udostępniania do każdej wypowiedzi dołączany jest obraz. Jeśli to możliwe, odczytuje też stronę.",
       liveWatchNote: "Ciągła obserwacja jest niedostępna. Nadal możesz udostępnić obraz.",
       sharingDescription: "Co Happier widzi, gdy go wzywasz. Obrazy trafiają do usługi prowadzącej rozmowę, poza szyfrowaniem end-to-end, chyba że działa ona na twoich maszynach.",
       observationDescription: "Automatycznie sprawdza się u większości osób.",

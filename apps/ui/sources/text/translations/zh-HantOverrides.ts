@@ -13604,7 +13604,7 @@ settingsSession: {
       frontWindowNote: "請在電腦控制中選擇視窗。",
       seeNote: "Happier 可以讀取瀏覽器分頁，也可以檢視視窗或螢幕。如果你請它點擊或輸入，它會建議切換到「檢視與操作」。",
       useNote: "Happier 也可以點擊和輸入。你可以隨時取回控制權。",
-      autoNote: "盡可能讀取頁面，必要時擷取畫面",
+      autoNote: "分享期間，你每說一句話都會附上一張圖片。可以時也會讀取頁面。",
       liveWatchNote: "目前無法持續進行視覺觀察。你仍然可以分享截圖。",
       sharingDescription: "召喚 Happier 時它能看到的內容。截圖會傳送到處理對話的服務；除非該服務在你的機器上執行，否則不受端對端加密保護。",
       observationDescription: "大多數人適合使用自動。",

@@ -16029,7 +16029,7 @@ settingsSession: {
           frontWindowNote: "Wähle das Fenster in der Computersteuerung.",
           seeNote: "Happier kann einen Browser-Tab lesen oder ein Fenster oder einen Bildschirm ansehen. Wenn du es bittest, zu klicken oder zu tippen, bietet es dir an, zu „Ansehen und bedienen“ zu wechseln.",
           useNote: "Happier kann auch klicken und tippen. Du kannst jederzeit wieder übernehmen.",
-          autoNote: "Liest die Seite, wenn möglich, und macht bei Bedarf ein Bild",
+          autoNote: "Solange du teilst, geht mit allem, was du sagst, ein Bild mit. Wenn möglich, liest es auch die Seite.",
           liveWatchNote: "Dauerhafte Beobachtung ist nicht verfügbar. Du kannst weiterhin ein Bild teilen.",
           sharingDescription: "Was Happier sieht, wenn du es rufst. Bilder gehen an den Dienst, der dein Gespräch führt – außerhalb der Ende-zu-Ende-Verschlüsselung, außer er läuft auf deinen Geräten.",
           observationDescription: "Automatisch passt für die meisten.",
