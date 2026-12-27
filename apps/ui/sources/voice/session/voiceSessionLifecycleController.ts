@@ -518,16 +518,15 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         sessionId: string,
         reason?: 'continued_elsewhere',
     ): Promise<void> => {
-        const endedBinding = recoveryBinding;
+        // Ending an attempt that had already failed acknowledges that failure.
+        const endedBinding = adapter.getSnapshot().canStop ? recoveryBinding : null;
         recoveryBinding = null;
         await stopAdapter(adapter, sessionId, true, reason);
         const snapshot = adapter.getSnapshot();
         if (!disposed && endedBinding?.providerId === adapter.id && configuredProviderId === adapter.id
             && recoveryBinding === null && snapshot.sessionId === sessionId
-            && snapshot.errorCode === 'provider_error'
-            && snapshot.errorMessage === 'voice_previous_session_stop_failed'
             && isTerminalRetryableRecovery(snapshot)) {
-            // End released local media but could not confirm remote Stop. Keep
+            // End released local media but could not confirm remote Stop, whatever the reason shown. Keep
             // Retry bound to that exact Home/target; normal Start remains free.
             recoveryBinding = endedBinding;
             publishSnapshot();

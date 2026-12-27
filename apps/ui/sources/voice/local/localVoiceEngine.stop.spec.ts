@@ -631,6 +631,54 @@ describe('local voice engine stop', () => {
     }
   });
 
+  it('starts the same conversation again when its computer went away before End and came back', async () => {
+    const storage = await getStorage();
+    const { settings, machines } = storage.getState();
+    const local = readLocalConversationVoiceSettings(settings.voice);
+    const machine = machines['machine-1'];
+    const publishPresence = (active: boolean) => storage.__setState({ machines: { ...storage.getState().machines,
+      'machine-1': { ...machine, active, presenceProtocolVersion: 1 } } });
+    storage.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_conversation',
+      providers: { ...settings.voice.providers, local_conversation: { schemaVersion: 1, config: {
+        ...local, conversationMode: 'agent', agent: { ...local.agent, prewarmOnConnect: true },
+        tts: { ...local.tts, autoSpeakReplies: false },
+      } } },
+    } } });
+    await loadLocalVoiceEngineWithCompatState();
+    const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+    const { registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
+    const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+    const { localVoiceHomeId } = await import('./localVoiceEngine.testHarness');
+    registerVoiceAdapters([createLocalConversationVoiceAdapter()]);
+    const lifecycle = createVoiceSessionLifecycleController();
+    lifecycle.setConfiguredProviderId('local_conversation');
+    const respond = sessionRpcWithServerScope.getMockImplementation()!;
+    let away = false;
+    sessionRpcWithServerScope.mockImplementation(async request => {
+      if (away) throw Object.assign(new Error('target unavailable'), { rpcErrorCode: 'target_unavailable' });
+      return respond(request);
+    });
+    try {
+      await lifecycle.toggle({ serverId: localVoiceHomeId, sessionId: 's1' });
+      await waitForLocalVoiceBoundaryEvent('agent-start');
+      const { voiceAgentSessions } = await import('@/voice/agent/voiceAgentSessions');
+      await voiceAgentSessions.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
+      away = true;
+      publishPresence(false);
+      await lifecycle.stop(VOICE_AGENT_GLOBAL_SESSION_ID).catch(() => undefined);
+      const failed = lifecycle.getSnapshot();
+      expect(failed).toMatchObject({ canStop: false, errorMessage: 'machine_offline', errorRecoveryAction: 'retry' });
+      away = false;
+      publishPresence(true);
+      await lifecycle.retry(failed.sessionId ?? '');
+      expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
+      expect(lifecycle.getAttemptTargetSessionAddress()).toEqual({ serverId: localVoiceHomeId, sessionId: 's1' });
+    } finally {
+      away = false;
+      await lifecycle.dispose();
+    }
+  });
+
   it('stops Say before acquiring a fresh conversation microphone', async () => {
     const localVoiceEngine = await loadLocalVoiceEngineWithCompatState();
     const storage = await getStorage();
