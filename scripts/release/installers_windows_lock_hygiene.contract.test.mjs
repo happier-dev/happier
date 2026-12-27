@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -29,7 +31,7 @@ test('install.ps1 performs deterministic Windows lock hygiene before payload pro
     'expected lock hygiene to transfer managed background services before payload promotion',
   );
   assert.ok(
-    trimmed.includes('@("daemon", "stop", "--all", "--transfer-managed-local-services", "--json")'),
+    trimmed.includes('@("daemon", "stop", "--all", "--ring", $Channel, "--transfer-managed-local-services", "--json")'),
     'expected lock hygiene to transfer daemon ownership without stopping managed sessions',
   );
   assert.doesNotMatch(
@@ -52,6 +54,79 @@ test('install.ps1 performs deterministic Windows lock hygiene before payload pro
     /Wait-InstallerLockHygieneProcessesToExit/i,
     'expected lock hygiene to wait for holders to exit before promotion proceeds',
   );
+});
+
+test('install.ps1 inventories only holders of the selected Windows payload', async (t) => {
+  const shell = ['powershell.exe', 'pwsh'].find((name) =>
+    spawnSync(name, ['-NoProfile', '-Command', 'exit 0']).status === 0);
+  if (!shell) return t.skip('PowerShell is unavailable');
+
+  const raw = await readFile(join(repoRoot, 'scripts', 'release', 'installers', 'install.ps1'), 'utf8');
+  const functions = [
+    'Resolve-CliShimName',
+    'Resolve-CliInstallRootName',
+    'Test-InstallerDefaultChannelMatchesSelectedChannel',
+    'Normalize-InstallerLockHygienePathNeedle',
+    'Resolve-InstallerLockHygieneExecutablePathFromCommandLine',
+    'Test-InstallerLockHygienePathInScope',
+    'Test-InstallerLockHygieneTextBoundaryCharacter',
+    'Test-InstallerLockHygieneTextContainsScopedPath',
+    'Test-InstallerLockHygieneDaemonServiceLabelInScope',
+    'Test-InstallerLockHygieneProcessIsQuiesceOwner',
+    'Get-InstallerLockHygieneMatchNeedles',
+    'Get-InstallerScopedHappierProcesses',
+    'Get-InstallerScopedHappierServices',
+    'Get-InstallerScopedHappierScheduledTasks',
+  ].map((name) => extractInstallerFunction(raw, name)).join('\n\n');
+
+  const dir = await mkdtemp(join(tmpdir(), 'happier lock hygiene '));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const scriptPath = join(dir, 'scope.ps1');
+  await writeFile(scriptPath, `param ([string] $InstallDir)
+$ErrorActionPreference = 'Stop'
+${functions}
+
+$Channel = 'stable'
+$stableRoot = Join-Path $InstallDir 'cli/versions/test/happier.exe'
+$devRoot = Join-Path $InstallDir 'cli-dev/versions/test/happier.exe'
+$stableShim = Join-Path $InstallDir 'bin/happier.exe'
+$devShim = Join-Path $InstallDir 'bin/hdev.exe'
+
+function Get-CimInstance($ClassName, $Filter) {
+  if ($ClassName -eq 'Win32_Process') {
+    foreach ($entry in @(@{Id=1; Path=$stableRoot}, @{Id=2; Path=$devRoot}, @{Id=3; Path=$stableShim})) {
+      [pscustomobject]@{ProcessId=$entry.Id; Name='happier.exe'; CommandLine=('"'+$entry.Path+'" daemon start-sync')}
+    }
+  } else {
+    foreach ($entry in @(@{Id='stable'; Path=$stableRoot}, @{Id='dev'; Path=$devRoot})) {
+      [pscustomobject]@{Name="happier-daemon.$($entry.Id)"; State='Running'; PathName=('host.exe "'+$entry.Path+'" daemon start-sync')}
+    }
+  }
+}
+
+function Get-ScheduledTask($TaskPath) {
+  foreach ($entry in @(@{Id='stable'; Path=$stableShim}, @{Id='dev-shim'; Path=$devShim}, @{Id='dev-root'; Path=$devRoot})) {
+    [pscustomobject]@{
+      TaskPath=$TaskPath; TaskName="happier-daemon.$($entry.Id)"; State='Running'
+      Actions=@([pscustomobject]@{Execute='host.exe'; Arguments=('"'+$entry.Path+'" daemon start-sync')})
+    }
+  }
+}
+
+$needles = Get-InstallerLockHygieneMatchNeedles -InstallHomeDir $InstallDir
+@{
+  processes=@((Get-InstallerScopedHappierProcesses -MatchNeedles $needles).ProcessId)
+  services=@((Get-InstallerScopedHappierServices -MatchNeedles $needles).Name)
+  tasks=@((Get-InstallerScopedHappierScheduledTasks -MatchNeedles $needles).TaskName)
+} | ConvertTo-Json -Compress
+`, 'utf8');
+  const result = spawnSync(shell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, dir], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    processes: [1, 3],
+    services: ['happier-daemon.stable'],
+    tasks: ['happier-daemon.stable'],
+  });
 });
 
 test('install.ps1 preserves adoptable Agent and managed-wrapper processes during A to B promotion', async () => {

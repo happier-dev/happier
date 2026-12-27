@@ -90,6 +90,11 @@ describe('quiesceInstalledCliWindowsPayloadOwners', () => {
   });
 
   it('transfers managed services and force-kills only same-home daemon owners before payload promotion', async () => {
+    const stableDaemon = {
+      pid: 15,
+      command: '"C:\\Users\\tester\\.happier\\cli\\versions\\1.2.3\\happier.exe" daemon start-sync',
+      type: 'daemon',
+    };
     findAllHappyProcessesMock
       .mockResolvedValueOnce([
         {
@@ -114,8 +119,9 @@ describe('quiesceInstalledCliWindowsPayloadOwners', () => {
             'C:\\Users\\tester\\.happier\\cli-dev\\versions\\1.2.3\\tools\\unpacked\\happier-cliproxyapi-managed.exe --config C:\\Users\\tester\\.happier\\state.json',
           type: 'user-session',
         },
+        stableDaemon,
       ])
-      .mockResolvedValueOnce([]);
+      .mockResolvedValueOnce([stableDaemon]);
 
     await withPlatform('win32', async () => {
       const { quiesceInstalledCliWindowsPayloadOwners } = await import('./quiesceInstalledCliWindowsPayloadOwners');
@@ -147,7 +153,7 @@ describe('quiesceInstalledCliWindowsPayloadOwners', () => {
     expect(spawnSyncMock).toHaveBeenNthCalledWith(
       2,
       'C:\\Users\\tester\\.happier\\bin\\hdev.exe',
-      ['daemon', 'stop', '--all', '--json'],
+      ['daemon', 'stop', '--all', '--ring', 'publicdev', '--json'],
       expect.objectContaining({
         env: expect.objectContaining({
           HAPPIER_HOME_DIR: 'C:\\Users\\tester\\.happier',
@@ -198,7 +204,7 @@ describe('quiesceInstalledCliWindowsPayloadOwners', () => {
     expect(spawnSyncMock).toHaveBeenNthCalledWith(
       2,
       'C:\\Users\\tester\\.happier\\bin\\hdev.exe',
-      ['daemon', 'stop', '--all', '--json'],
+      ['daemon', 'stop', '--all', '--ring', 'publicdev', '--json'],
       expect.objectContaining({
         timeout: 7000,
         stdio: 'ignore',

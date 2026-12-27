@@ -2421,21 +2421,17 @@ function Get-InstallerLockHygieneMatchNeedles {
   $managedBinDir = Join-Path $InstallHomeDir "bin"
   $shimName = Resolve-CliShimName
 
-  $candidates = if ($Channel -eq "alpha") { @(
-    $cliInstallRoot
-    (Join-Path $managedBinDir "$shimName.exe")
-    (Join-Path $managedBinDir "$shimName")
-  ) } else { @(
-    $InstallHomeDir
+  $candidates = @(
     $cliInstallRoot
     $versionsRoot
-    $managedBinDir
-    (Join-Path $managedBinDir "$shimName.exe")
-    (Join-Path $managedBinDir "$shimName")
-    (Join-Path $managedBinDir "happier.exe")
-    (Join-Path $managedBinDir "hprev.exe")
-    (Join-Path $managedBinDir "hdev.exe")
-  ) }
+    if ($shimName -ne "happier") {
+      Join-Path $managedBinDir "$shimName.exe"
+      Join-Path $managedBinDir "$shimName"
+    }
+    if ($Channel -ne "alpha" -and (Test-InstallerDefaultChannelMatchesSelectedChannel)) {
+      Join-Path $managedBinDir "happier.exe"
+    }
+  )
 
   $needles = New-Object System.Collections.Generic.List[string]
   foreach ($candidate in $candidates) {
@@ -2655,7 +2651,7 @@ function Invoke-InstallerPreInstallLockHygiene {
     $preInstallCommandTimeoutMs = Resolve-InstallerPreInstallCommandTimeoutMs
     foreach ($commandArgs in @(
         @("service", "stop", "--transfer-managed-local-services", "--json"),
-        @("daemon", "stop", "--all", "--transfer-managed-local-services", "--json")
+        @("daemon", "stop", "--all", "--ring", $Channel, "--transfer-managed-local-services", "--json")
       )) {
       try {
         $commandResult = Invoke-InstallerCommandWithDaemonServiceContextCapturingOutputWithTimeout -CliPath $existingInvoker -CommandArgs $commandArgs -HomeDir $InstallHomeDir -TimeoutMs $preInstallCommandTimeoutMs

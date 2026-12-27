@@ -3,6 +3,7 @@ import { access, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type {
   CredentialReadinessState,
@@ -26,6 +27,7 @@ type NormalizedDaemonState = Readonly<{
   httpPort: number;
   startedAt: number;
   startedWithCliVersion: string;
+  startedWithPublicReleaseChannel?: PublicReleaseRingLabel;
   controlToken?: string;
   startupSource?: DaemonStartupSource;
   serviceLabel?: string;
@@ -35,7 +37,13 @@ type NormalizedDaemonState = Readonly<{
 
 type StopDaemonOptions = Readonly<{
   stopSessions?: boolean;
+  ring?: PublicReleaseRingLabel;
 }>;
+
+function matchesDaemonStopRing(state: NormalizedDaemonState, ring?: PublicReleaseRingLabel): boolean {
+  const channel = state.startedWithPublicReleaseChannel;
+  return ring === undefined || channel === undefined || channel === ring;
+}
 
 function parseDaemonStateFromJson(value: unknown): NormalizedDaemonState | null {
   const parsed = DaemonLocallyPersistedStateSchema.safeParse(value);
@@ -48,6 +56,7 @@ function parseDaemonStateFromJson(value: unknown): NormalizedDaemonState | null 
       httpPort: data.httpPort,
       startedAt: data.startedAt,
       startedWithCliVersion: data.startedWithCliVersion,
+      startedWithPublicReleaseChannel: data.startedWithPublicReleaseChannel,
       controlToken: typeof data.controlToken === 'string' ? data.controlToken : undefined,
       startupSource: typeof data.startupSource === 'string' ? data.startupSource : undefined,
       serviceLabel: typeof data.serviceLabel === 'string' ? data.serviceLabel : undefined,
@@ -526,7 +535,10 @@ async function requestPublishedDaemonStop(state: NormalizedDaemonState, opts: St
   }
 }
 
-async function assertNoLiveDaemonPublicationAfterStop(hiddenPublicationPaths: ReadonlySet<string>): Promise<void> {
+async function assertNoLiveDaemonPublicationAfterStop(
+  hiddenPublicationPaths: ReadonlySet<string>,
+  ring?: PublicReleaseRingLabel,
+): Promise<void> {
   const { DaemonStopIncompleteError, observePublishedDaemonOwner } = await import('@/daemon/controlClient');
   let statePaths: readonly string[];
   try {
@@ -551,6 +563,7 @@ async function assertNoLiveDaemonPublicationAfterStop(hiddenPublicationPaths: Re
       return null;
     }
     const { state } = entry;
+    if (!matchesDaemonStopRing(state, ring)) return null;
     if (await observePublishedDaemonOwner(state, `${statePath}.lock`, { unobservablePidIsUnverified: hiddenPublicationPaths.has(statePath) }).isPresent()) {
       return new DaemonStopIncompleteError({
         reason: 'graceful_stop_unconfirmed',
@@ -645,6 +658,7 @@ export async function stopAllDaemonsBestEffort(opts: StopDaemonOptions = {}): Pr
       await reclaimDeadDaemonPublication({ stateFile: statePath });
       return { incomplete: null, stopped: false, hidden: false };
     }
+    if (!matchesDaemonStopRing(entry.state, opts.ring)) return { incomplete: null, stopped: false, hidden: false };
     return await stopPublishedDaemonAtPath(entry.state, statePath, opts, 2500);
   }));
   let incomplete: DaemonStopIncompleteError | null = null;
@@ -657,6 +671,6 @@ export async function stopAllDaemonsBestEffort(opts: StopDaemonOptions = {}): Pr
     if (outcome.hidden) hiddenPublicationPaths.add(statePaths[index]!);
   }
   if (incomplete) throw incomplete;
-  await assertNoLiveDaemonPublicationAfterStop(hiddenPublicationPaths);
+  await assertNoLiveDaemonPublicationAfterStop(hiddenPublicationPaths, opts.ring);
   return stoppedCount > 0 ? { status: 'stopped', stoppedCount } : { status: 'not_running' };
 }

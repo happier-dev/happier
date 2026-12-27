@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { handleDaemonCliCommand } from '@/cli/commands/daemon';
+
 import {
     spawnSleepyDetachedProcess,
     withConfiguredDaemonTestHome,
@@ -15,6 +17,59 @@ import {
 import { stopAllDaemonsBestEffort } from './multiDaemon';
 
 describe('stopAllDaemonsBestEffort completion', { concurrent: false }, () => {
+  it('stops only the selected ring and unlabelled daemons in a shared Home', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'happier-multi-daemon-stop-ring-' }, async ({ homeDir }) => {
+      await writeDaemonSettingsFixture(homeDir);
+      const daemons = (['stable', 'dev', undefined] as const).map((channel, index) => ({
+        channel,
+        port: 43210 + index,
+        child: spawnSleepyDetachedProcess(),
+      }));
+      const stoppedPorts: number[] = [];
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const { pathname, port } = new URL(String(input));
+        if (pathname === '/ping') return Response.json({ status: 'ok' });
+        const target = daemons.find((daemon) => daemon.port === Number(port));
+        if (pathname !== '/stop' || !target) throw new Error(`unexpected daemon control request: ${input}`);
+        stoppedPorts.push(target.port);
+        await target.child.kill();
+        return Response.json({ status: 'ok' });
+      });
+      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code) => {
+        throw new Error(`exit:${code}`);
+      });
+
+      try {
+        for (const { channel, port, child } of daemons) {
+          const publication = {
+            pid: child.pid,
+            httpPort: port,
+            controlToken: 'test-token',
+            startedWithPublicReleaseChannel: channel,
+          };
+          await writeDaemonStateFixture(homeDir, channel ?? 'legacy-profile', publication);
+        }
+        const stopInRing = (ring: string) => handleDaemonCliCommand({
+          args: ['daemon', 'stop', '--all', '--ring', ring],
+          rawArgv: [],
+          terminalRuntime: null,
+        });
+
+        await expect(stopInRing('stable')).rejects.toThrow('exit:0');
+        expect(stoppedPorts.sort()).toEqual([43210, 43212]);
+        expect(() => process.kill(daemons[1]!.child.pid, 0)).not.toThrow();
+
+        await expect(stopInRing('unknown-ring')).rejects.toThrow('Invalid --ring');
+        expect(stoppedPorts).toHaveLength(2);
+        expect(() => process.kill(daemons[1]!.child.pid, 0)).not.toThrow();
+      } finally {
+        exitSpy.mockRestore();
+        fetchSpy.mockRestore();
+        await Promise.all(daemons.map(({ child }) => child.kill()));
+      }
+    });
+  }, 10_000);
+
   it('surfaces the blocking Session when a live daemon refuses shutdown', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'happier-multi-daemon-sessions-incomplete-' }, async ({ homeDir }) => {
       await writeDaemonSettingsFixture(homeDir);

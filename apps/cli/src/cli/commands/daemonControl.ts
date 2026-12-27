@@ -1,5 +1,6 @@
 import { printDaemonHelp, shouldPrintDaemonHelp } from './daemonHelp';
 import type { RestartSessionRunnerResultV1 } from '@happier-dev/protocol';
+import { getReleaseRingPublicLabel, normalizePublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import type { DaemonRunningInspection, RestartAllDaemonSessionRunnersResult } from '@/daemon/controlClient';
 import type { RestartDaemonAndWaitFailure } from '@/daemon/restartDaemonAndWait';
 
@@ -467,9 +468,16 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       process.exit(1);
     };
     if (args.includes('--all')) {
+      const ringArg = readFlagValueUnlessFlagToken(args, '--ring');
+      const ringId = normalizePublicReleaseRingId(ringArg);
+      if (hasFlagValue(args, '--ring') && !ringId) {
+        throw new Error(`Invalid --ring value "${ringArg ?? ''}" (expected stable|preview|dev|alpha)`);
+      }
+      const ring = ringId ? getReleaseRingPublicLabel(ringId) : undefined;
+      const target = ring ? `${ring} daemons` : 'all daemons';
       const { stopAllDaemonsBestEffort } = await import('@/daemon/multiDaemon');
       try {
-        await steps.run('Stopping all daemons', () => stopAllDaemonsBestEffort(stopOptions), (result) => result.status === 'stopped' ? 'Stopped all daemons' : 'No daemons were running');
+        await steps.run(`Stopping ${target}`, () => stopAllDaemonsBestEffort(ring ? { ...stopOptions, ring } : stopOptions), (result) => result.status === 'stopped' ? `Stopped ${target}` : 'No daemons were running');
       } catch (error) {
         return await reportStopError(error);
       }
