@@ -7,6 +7,7 @@ import { RecoveryKeyUnlockModal } from '@/components/account/RecoveryKeyUnlockMo
 import { SecretKeyBackupModal } from '@/components/account/SecretKeyBackupModal';
 import { completeApiTokenSettingsSignOutEverywhere } from '@/components/settings/apiTokens/apiTokenSettingsSignOutLifecycle';
 import { Modal } from '@/modal';
+import { t } from '@/text';
 import { fetchAccountSecurity } from '@/sync/api/auth/accountSecurity';
 import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 import type { ServerFetch } from '@/sync/http/client';
@@ -84,10 +85,13 @@ export async function rotateAccountRecoveryKeyOnClient(
                         homeId: audience.serverIdentityId, homeOrigin: audience.origin, accountId: account.accountId });
                     if (!isCurrent()) return finish(cancelled);
                     backupPresented = true;
+                    const dismissBackup = () => { if (!saving) dismiss(); };
                     modalId = Modal.show({
                         component: SecretKeyBackupModal,
                         props: {
                             secret: candidate.backup,
+                            description: t('settingsAccount.rotateRecoveryKeyBackupDescription'),
+                            secondaryLabel: t('common.cancel'),
                             onSaved: async () => {
                                 if (saving || !isCurrent()) return;
                                 saving = true;
@@ -103,7 +107,8 @@ export async function rotateAccountRecoveryKeyOnClient(
                                 }
                             },
                         },
-                        onHostUnmount: () => { if (!saving) dismiss(); },
+                        onRequestClose: dismissBackup,
+                        onHostUnmount: dismissBackup,
                     });
                     if (!modalId) finish(refuse('target_unavailable'));
                 } catch (error) {

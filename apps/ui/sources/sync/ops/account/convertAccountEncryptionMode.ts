@@ -309,7 +309,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         let rotatedRecipient: AccountRecoveryRotationBindingV1 | undefined;
         let recoveryLocator: Uint8Array | undefined;
         const enterRecoveryKey = async () => {
-            const entered = await presentAccountRecoveryKeyEntry(t('settingsAccount.enableEncryptionRecoveryKeyRequired'));
+            const entered = await presentAccountRecoveryKeyEntry(t('settingsAccount.encryptionRecoveryKeyRequired'));
             temporaryRecoverySecret = entered?.secret;
             recoveryLocator = entered?.locator;
             requireCurrentScope();

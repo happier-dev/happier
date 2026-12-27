@@ -23,6 +23,12 @@ const modal = vi.hoisted(() => ({ alert: vi.fn(), confirm: vi.fn<() => Promise<b
 const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 const phone = vi.hoisted(() => ({ platform: 'web', authenticate: vi.fn<() => Promise<{ success: boolean }>>() }));
 vi.mock('expo-local-authentication', () => ({ authenticateAsync: phone.authenticate }));
+vi.mock('@/utils/web/radixCjs', async () => {
+    const boundary = (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock();
+    const layers = boundary.requireRadixDismissableLayer();
+    const focus = boundary.requireRadixFocusScope();
+    return { ...boundary, requireRadixDismissableLayer: () => layers, requireRadixFocusScope: () => focus };
+});
 installSettingsViewCommonModuleMocks({ storage: 'real', router: async () =>
     (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: navigation.push } }).module,
     modal: async () =>
@@ -92,6 +98,10 @@ async function renderSecurity() {
 async function pressRotationReview(screen: Awaited<ReturnType<typeof renderSecurity>>, confirmed: boolean) {
     await import('@/components/approvals/ActionConfirmationReview');
     await screen.pressByTestIdAsync('settings-account-rotate-recovery-key');
+    await answerRotationReview(confirmed);
+}
+
+async function answerRotationReview(confirmed: boolean) {
     await vi.waitFor(() => expect(modal.show).toHaveBeenCalledOnce());
     const review = modal.show.mock.calls[0]?.[0] as {
         chrome: { testID: string; subtitle?: string };
@@ -321,12 +331,14 @@ it('offers rotation only after admitted projection and waits for explicit opt-in
 
 
 it.each([
+    { reply: 'cancelled' },
+    { reply: 'closed' },
     { reply: 'confirmed' },
     { reply: 'lost' },
     { reply: 'stale' },
     { reply: 'handoff' },
     { reply: 'handoff_with_items' },
-])('prepares under the current Home and commits once after the new backup is saved with a $reply reply', async ({ reply }) => {
+])('settles recovery key replacement with a $reply outcome', async ({ reply }) => {
     await prepare({ email: null, localSecret: true });
     const path = '/v1/account/encryption/recovery/rotation';
     const items = ['readable', 'keyless'].map(artifactId => ({ artifactId, teamId: 'team', kind: null }));
@@ -365,6 +377,41 @@ it.each([
     } });
     const screen = await renderSecurity();
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-rotate-recovery-key')).not.toBeNull());
+    if (reply === 'cancelled' || reply === 'closed') {
+        const { createAccountSecurityActionClient } = await import('./accountSecurityActionClient');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverProfiles');
+        const { CustomModal } = await import('@/modal/components/CustomModal');
+        await import('@/components/approvals/ActionConfirmationReview');
+        const action = createAccountSecurityActionClient().rotateRecoveryKey({
+            serverId: getActiveServerSnapshot().serverId, accountId: 'account-a',
+        });
+        let result: Awaited<typeof action> | undefined;
+        void action.then(value => { result = value; }, () => {});
+        await answerRotationReview(true);
+        await vi.waitFor(() => expect(modal.show).toHaveBeenCalledTimes(2));
+        const config = modal.show.mock.calls[1]?.[0] as Omit<React.ComponentProps<typeof CustomModal>['config'], 'type' | 'id'>;
+        try {
+            const dialog = await renderScreen(<CustomModal
+                config={{ ...config, type: 'custom', id: 'rotation-backup' }}
+                onClose={vi.fn()}
+                visible
+            />);
+            const button = reply === 'cancelled' ? 'recovery-key-later' : 'secret-key-backup-close';
+            await dialog.pressByTestIdAsync(button);
+            expect(homes.requestsFor(path).map(request => AccountRecoveryRotationRequestV1Schema.parse(request.input).operation))
+                .toEqual(['read', 'challenge']);
+            await vi.waitFor(() => expect(result).toEqual({ status: 'cancelled' }));
+            if (reply === 'cancelled') {
+                const secondary = dialog.findHostByTestId(button);
+                expect(secondary).not.toBeNull();
+                if (secondary) expect(dialog.getTextContent(secondary)).toBe('common.cancel');
+            }
+        } finally {
+            config.onHostUnmount?.();
+            await action;
+        }
+        return;
+    }
     await pressRotationReview(screen, true);
     await vi.waitFor(() => expect(modal.show).toHaveBeenCalledTimes(2));
     expect(homes.requestsFor(path).map(request => AccountRecoveryRotationRequestV1Schema.parse(request.input).operation))

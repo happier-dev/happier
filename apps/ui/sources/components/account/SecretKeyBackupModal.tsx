@@ -72,6 +72,8 @@ type Props = CustomModalInjectedProps & Readonly<{
     secret: string | Uint8Array;
     /** Another secret saved the same way, shown exactly as given. Absent: the Account's own recovery key. */
     wording?: Readonly<{ title: string; description: string; download: string; copyFailed: string; fileName: string }>;
+    description?: string;
+    secondaryLabel?: string;
     onSaved?: () => void | Promise<void>;
     /** `false`: the person keeps the key after all, so it stays open. */
     onDefer?: () => void | false | Promise<void | false>;
@@ -133,9 +135,9 @@ export function SecretKeyBackupModal(props: Props) {
     const footer = React.useMemo(() => (
         <View style={[styles.footerContent, { gap: theme.space.s8 }]}>
             <RoundButton testID="recovery-key-saved" title={t('settingsApiTokens.reveal.savedIt')} onPress={() => finish('saved')} size="normal" />
-            <RoundButton testID="recovery-key-later" display="inverted" title={t('settingsAccount.nativePassword.recoveryKeyLater')} onPress={() => finish('later')} size="normal" />
+            <RoundButton testID="recovery-key-later" display="inverted" title={props.secondaryLabel ?? t('settingsAccount.nativePassword.recoveryKeyLater')} onPress={() => finish('later')} size="normal" />
         </View>
-    ), [finish]);
+    ), [finish, props.secondaryLabel]);
 
     const chrome = React.useMemo(() => ({
         kind: 'card' as const,
@@ -151,7 +153,7 @@ export function SecretKeyBackupModal(props: Props) {
 
     return (
         <View style={styles.body}>
-            <Text style={styles.description}>{wording?.description ?? t('settingsAccount.backupDescription')}</Text>
+            <Text style={styles.description}>{props.description ?? wording?.description ?? t('settingsAccount.backupDescription')}</Text>
 
             <View style={styles.keyContainer}>
                 <Text style={styles.keyText}>{revealed ? formattedSecret : maskedSecret}</Text>

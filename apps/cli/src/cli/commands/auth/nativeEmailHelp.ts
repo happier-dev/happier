@@ -1,4 +1,6 @@
 
+import { ACCOUNT_EMAIL_CHANGE_REQUEST_HELP } from './accountSecurityHelp';
+
 export const NATIVE_EMAIL_USAGE = [
   'Usage:',
   '  happier auth email login --email <email> --password <password> [--invitation-token <token>] [--yes] [--json]',
@@ -8,7 +10,7 @@ export const NATIVE_EMAIL_USAGE = [
   '  happier auth email verify-request --email <email> [--json]',
   '  happier auth email reset-request --email <email> [--json]',
   '  happier auth email reset-submit --token <bearer> --new-password <password> [--json]',
-  '  happier auth email change-request --email <new-email> [--yes] [--json]   Approve and finish in the signed-in Happier app under Account Security',
+  `  ${ACCOUNT_EMAIL_CHANGE_REQUEST_HELP}`,
   '  happier auth email change-complete --verification-token <token> [--json]   Approve and finish in the signed-in Happier app under Account Security',
   '  happier auth recovery-key validate --key <recovery-key> [--json]',
   '  happier auth recovery-key login --key <recovery-key> [--yes] [--json]',

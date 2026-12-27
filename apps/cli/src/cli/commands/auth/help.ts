@@ -2,7 +2,7 @@ import chalk from 'chalk';
 import { cmd, warn } from '@happier-dev/cli-common/output';
 import { USAGE as API_TOKEN_USAGE } from './apiTokensHelp';
 import { AUTH_DEVICES_USAGE } from './devicesHelp';
-import { ACCOUNT_SECURITY_COMMAND_USAGE, ACCOUNT_SECURITY_USAGE } from './accountSecurityHelp';
+import { ACCOUNT_EMAIL_CHANGE_REQUEST_HELP, ACCOUNT_SECURITY_COMMAND_USAGE, ACCOUNT_SECURITY_USAGE } from './accountSecurityHelp';
 import { NATIVE_EMAIL_USAGE } from './nativeEmailHelp';
 import { USAGE as AUTH_SERVICE_USAGE } from './serviceHelp';
 
@@ -60,7 +60,7 @@ ${chalk.bold('Usage:')}
   happier auth email verify-request --email <email> [--json]
   happier auth email reset-request --email <email> [--json]
   happier auth email reset-submit --token <bearer> --new-password <password> [--json]
-  happier auth email change-request --email <new-email> [--yes] [--json]   Approve and finish in the signed-in Happier app under Account Security
+  ${ACCOUNT_EMAIL_CHANGE_REQUEST_HELP}
   happier auth email change-complete --verification-token <token> [--json]   Approve and finish in the signed-in Happier app under Account Security
   happier auth recovery-key validate --key <recovery-key> [--json]
   happier auth recovery-key login --key <recovery-key> [--force --keep-machine-id] [--keep-encryption-keys] [--yes] [--json]
