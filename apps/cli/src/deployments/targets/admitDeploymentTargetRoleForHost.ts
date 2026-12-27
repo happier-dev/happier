@@ -276,7 +276,7 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
         ? parentOperation ?? undefined : undefined;
     // A Deploy or Rollback can reserve its receipt without an interactive review.
     // Match the host operation here; the accepted receipt still binds the effect below.
-    if (!admittedParent && !preparation && acceptance && 'deploymentId' in input && acceptance.operationId === input.actionOperationId) {
+    if (!admittedParent && !preparation && acceptance?.actionId && 'deploymentId' in input && acceptance.operationId === input.actionOperationId) {
         admittedOperation = deploymentOperationForRootActionV1(acceptance.actionId);
     }
     const reviewedTeardownRole = matched.every(entry => entry.binding.role === 'branches.delete') ? 'branches.delete'
