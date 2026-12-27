@@ -120,12 +120,26 @@ export async function resolveNewMtlsMappingAdmissionInTx(
     mapping = readMtlsMappingAdmission(env, settings),
 ): Promise<"compatible" | "changed" | "inherited" | "first_link"> {
     if (mapping === "compatible" && readRecordedHomeCertificateMapping(env).source === undefined) {
-        const links = await tx.accountIdentity.findMany({ where: { provider: "mtls" }, select: { providerUserId: true, profile: true } });
-        const readable = links.flatMap(({ providerUserId, profile }) => {
-            const evidence = MtlsIdentityProfileSchema.safeParse(profile);
-            return evidence.success ? [projectMtlsIdentity(evidence.data, settings)?.providerUserId === providerUserId] : [];
-        });
-        return readable.length > 0 && !readable.includes(true) ? "inherited" : "compatible";
+        // One link that agrees settles it, and on most Homes the first one read does. The order is the unique index's.
+        const pageSize = 20;
+        let disagrees = false;
+        let after: string | undefined;
+        for (;;) {
+            const links = await tx.accountIdentity.findMany({
+                where: { provider: "mtls", ...(after === undefined ? {} : { providerUserId: { gt: after } }) },
+                select: { providerUserId: true, profile: true },
+                orderBy: { providerUserId: "asc" },
+                take: pageSize,
+            });
+            for (const { providerUserId, profile } of links) {
+                const evidence = MtlsIdentityProfileSchema.safeParse(profile);
+                if (!evidence.success) continue;
+                if (projectMtlsIdentity(evidence.data, settings)?.providerUserId === providerUserId) return "compatible";
+                disagrees = true;
+            }
+            if (links.length < pageSize) return disagrees ? "inherited" : "compatible";
+            after = links[links.length - 1].providerUserId;
+        }
     }
     if (mapping !== "unrecorded") return mapping;
     const existing = await tx.accountIdentity.findFirst({ where: { provider: "mtls" }, select: { id: true } });

@@ -16,6 +16,7 @@ import { AuthEntryProjectionV1Schema } from "@happier-dev/protocol/auth/entry";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
+import { resolveNewMtlsMappingAdmissionInTx } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { registerMtlsAuthRoutes } from "@/app/auth/providers/mtls/registerMtlsAuthRoutes";
 import { registerKeyChallengeAuthRoute } from "./registerKeyChallengeAuthRoute";
 import { registerAuthEntryRoute } from "./registerAuthEntryRoute";
@@ -205,6 +206,42 @@ describe("authRoutes (mTLS) (integration)", () => {
             actorAccountId: owner.id, write: { expectedRevision: 0, values: { [key]: "san_email" } },
         })).toMatchObject({ status: "applied" });
         expect((await enter("dana@example.com")).statusCode).toBe(200);
+    });
+
+    it("finds the one link that uses the default among many, and stops reading there", async () => {
+        const { app, enter } = useDeploymentCertificateMapping("keyless");
+        delete process.env.HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE;
+        const link = async (name: string, providerUserId: string) => {
+            const { id: accountId } = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
+            await db.accountIdentity.create({ data: { accountId, provider: "mtls", providerUserId, profile: {
+                email: `${name}@example.com`, upn: null, subject: null, fingerprint: null, issuer: null,
+            } } });
+        };
+        const readRows = async () => {
+            let rows = 0;
+            const settings = readAuthMtlsFeatureEnv(process.env);
+            const admission = await inTx(tx => resolveNewMtlsMappingAdmissionInTx(new Proxy(tx, {
+                get: (target, key) => key !== "accountIdentity" ? Reflect.get(target, key) : {
+                    findMany: async (args: Parameters<typeof tx.accountIdentity.findMany>[0]) => {
+                        const links = await target.accountIdentity.findMany(args);
+                        rows += links.length;
+                        return links;
+                    },
+                },
+            }), process.env, settings));
+            return { admission, rows };
+        };
+        await app.ready();
+        for (let index = 10; index < 55; index += 1) await link(`old${index}`, `aa${index}`);
+        expect((await enter("carol@example.com")).statusCode).toBe(403);
+        expect(await readRows()).toEqual({ admission: "inherited", rows: 45 });
+
+        await link("zoe", "zoe@example.com");
+        expect(await readRows()).toEqual({ admission: "compatible", rows: 46 });
+        expect((await enter("carol@example.com")).statusCode).toBe(200);
+
+        for (let index = 10; index < 55; index += 1) await link(`a${index}`, `a${index}@example.com`);
+        expect((await readRows()).rows).toBeLessThanOrEqual(20);
     });
 
     it("protects the member password when the deployed certificate mapping disagrees with the saved mapping", async () => {
