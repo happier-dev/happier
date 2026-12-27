@@ -554,6 +554,11 @@ the remaining predecessor range. Server startup does no turn inventory scan,
 and interrupted conversion resumes on the next projected read. Existing
 per-row consistency checks still withhold inconsistent external snapshots.
 
+An `externalShareableV1` message page includes its transaction witnesses in
+the 2 MiB response budget. When that budget shortens a page, continue from its
+`nextAfterSeq` or `nextBeforeSeq`. If the first row and its required witnesses
+cannot fit, the route returns `503 session_transcript_stored_content_unavailable`.
+
 UI sockets with purpose `sync` or `concurrent-server-cache` replace their own current
 content demand through `session-consumption-replace`:
 `{ v: 1, liveSessionIds: string[], durableSessionIds: string[] }`. The response is

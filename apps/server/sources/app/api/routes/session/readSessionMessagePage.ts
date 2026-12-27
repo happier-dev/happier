@@ -4,7 +4,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import type { Prisma } from "@prisma/client";
 import type { FastifyRequest } from "fastify";
 import { catchupFollowupFetchesCounter } from "@/app/monitoring/metrics/index";
-import { EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_PAGE_ROWS_V1, EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_REFERENCED_USER_ROWS_V1, EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_SNAPSHOT_TURNS_V1, ExternalShareableTranscriptSnapshotV1Schema } from '@happier-dev/protocol/sessions/messages/sessionExternalShareableTranscriptV1';
+import { EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_PAGE_ROWS_V1, EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_REFERENCED_USER_ROWS_V1, EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_SNAPSHOT_TURNS_V1, ExternalShareableTranscriptSnapshotShapeV1Schema, isExternalShareableTranscriptWirePayloadWithinLimitV1, type ExternalShareableTranscriptSnapshotV1 } from '@happier-dev/protocol/sessions/messages/sessionExternalShareableTranscriptV1';
 import { projectSessionMessageAccountActors } from "@/app/session/messages/projectSessionMessageAccountActors";
 import { parseSessionMessageSidechainId } from "@/app/session/parseSessionMessageSidechainId";
 import { buildSessionMessagePublicationWhere, buildShareableSessionMessagePublicationWhere, isExternalShareableSessionTurnVisible, isSessionTranscriptPublicationBlocked, hasSessionTranscriptPublicationLiveFacts, loadSessionTranscriptPublication, POSTGRES_MESSAGE_PUBLICATION_CEILING_CLAUSE, resolveExternalShareableTranscriptBlockedFromSeq, resolveExternalShareableTranscriptTurnSettlementBlockedFromSeq, resolveSessionTranscriptPublicationCeiling } from "@/app/session/sessionTranscriptPublicationPolicy";
@@ -622,7 +622,7 @@ export async function readSessionMessagePage(input: Readonly<{
             ? await readSessionMessagePageActivity(tx, { sessionId, messages,
                 includeActivity: beforeSeq === undefined && afterSeq === undefined })
             : undefined;
-        let externalShareableSnapshot: ReturnType<typeof ExternalShareableTranscriptSnapshotV1Schema.parse> | undefined;
+        let externalShareableSnapshot: ExternalShareableTranscriptSnapshotV1 | undefined;
         let turnSettlementBlockedFromSeq: number | null = null;
         let publicationBlockedFromSeq: number | null = null;
         if (externalShareableProjection) {
@@ -752,7 +752,7 @@ export async function readSessionMessagePage(input: Readonly<{
                     || exactInputWitnessBlockedFromSeq < turnSettlementBlockedFromSeq)) {
                 turnSettlementBlockedFromSeq = exactInputWitnessBlockedFromSeq;
             }
-            externalShareableSnapshot = ExternalShareableTranscriptSnapshotV1Schema.parse({
+            externalShareableSnapshot = ExternalShareableTranscriptSnapshotShapeV1Schema.parse({
                 turns: visibleTurns,
                 ...(publicationBlockedFromSeq !== null ? { publicationBlockedFromSeq } : {}),
                 ...(turnSettlementBlockedFromSeq !== null ? { turnSettlementBlockedFromSeq } : {}),
@@ -810,6 +810,11 @@ export async function readSessionMessagePage(input: Readonly<{
     if (messageSeq !== undefined && resultMessages.length === 0) {
         return { status: 404, body: { error: SESSION_MESSAGE_NOT_FOUND_ERROR } };
     }
-    return projectSessionMessagePage({ sessionId, resultMessages, hasMore, publicationBlocked, externalShareableSnapshot,
+    const page = projectSessionMessagePage({ sessionId, resultMessages, hasMore, publicationBlocked, externalShareableSnapshot,
         turnProjectionNextBeforeSeq, pageAccountActors, activity, pendingOwnsTranscriptLocalIds, availableToolOutputIds, exactToolOutput, reactionFactsByTarget, sessionListPreviewProjection, externalShareableProjection, turnProjection, afterSeq, selectedMessageSeq: messageSeq });
+    if (!externalShareableProjection || page.status !== 200 || isExternalShareableTranscriptWirePayloadWithinLimitV1(page.body)) return page;
+    // Its reader refuses a page this large, so read a shorter one, with that page's own witnesses and cursor.
+    return resultMessages.length > 1
+        ? await readSessionMessagePage({ ...input, query: { ...query, limit: Math.ceil(resultMessages.length / 2) } })
+        : { status: 503, body: { error: "session_transcript_stored_content_unavailable" } };
 }
