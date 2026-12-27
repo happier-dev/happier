@@ -2079,6 +2079,53 @@ describe('sync.sendMessage optimistic thinking', () => {
         }
     });
 
+    it('surfaces a fresh sign-in refusal before retrying a disconnected send', async () => {
+        const answerProbe = async () => {
+            await new Promise(resolve => setTimeout(resolve, 10));
+            return Response.json({ error: 'invalid_token' }, { status: 401 });
+        };
+        const sessionId = 'retry-after-disconnect';
+        const snapshot = getActiveServerSnapshot();
+        const token = 'session-token';
+        storage.getState().applySessions([createSession({ sessionId })]);
+        const encryption = await Encryption.create(new Uint8Array(32).fill(9));
+        await encryption.initializeSessions(new Map([[sessionId, null]]));
+        const { sync } = await import('./sync');
+        Object.assign(sync, { credentials: { token }, encryption });
+        vi.spyOn(apiSocket, 'sessionRPC').mockRejectedValue(createRpcMethodNotAvailableError());
+
+        const { acquireEndpointSupervisorForServer } = await import('@/sync/runtime/connectivity/endpointSupervisorPool');
+        const { resetRuntimeFetch, setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        let disconnected = false;
+        setRuntimeFetch(async (input) => {
+            if (disconnected && new URL(String(input)).pathname === '/v1/auth/ping') {
+                return await answerProbe();
+            }
+            return new Response(null, { status: 200 });
+        });
+        const lease = await acquireEndpointSupervisorForServer({
+            serverId: snapshot.serverId, serverUrl: snapshot.serverUrl, tokenOverride: token,
+        });
+        const send = vi.fn();
+        sync.setMessageTransport({
+            emitWithAck: vi.fn(async () => {
+                disconnected = true;
+                throw new Error('transport disconnected');
+            }),
+            send,
+        });
+        try {
+            expect(lease.supervisor.getState().phase).toBe('online');
+            await expect(sync.sendMessage(sessionId, 'retry after disconnect')).rejects.toMatchObject({
+                code: 'not_authenticated',
+            });
+            expect(send).not.toHaveBeenCalled();
+        } finally {
+            await lease.release({ immediate: true });
+            resetRuntimeFetch();
+        }
+    });
+
     it('uses the pooled active endpoint supervisor for stale-auth send guards', async () => {
         const sessionId = 's_stale_auth_pooled_endpoint';
         storage.getState().applySessions([createSession({ sessionId })]);

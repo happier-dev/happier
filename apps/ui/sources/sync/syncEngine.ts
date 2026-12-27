@@ -130,6 +130,8 @@ import { getActionOperation } from '@/sync/ops/actionOperations';
 import { actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
 import {
     assertServerReachabilityAuthenticated,
+    peekServerReachabilityState,
+    waitForServerReachable,
     invalidateAllServerReachabilitySupervisors,
     recheckPlainHttpHomesOnReturn,
     isServerReachabilityNetworkAllowed,
@@ -2717,14 +2719,15 @@ class Sync {
         );
     }
 
-    private getActiveEndpointTarget(): { serverId: string; serverUrl: string } | null {
+    private getActiveEndpointTarget(): SyncServerTarget | null {
         const activeServer = this.getAppliedTransportTarget();
-        const serverId = String(activeServer?.serverId ?? '').trim();
-        const serverUrl = String(activeServer?.serverUrl ?? '').trim();
+        if (!activeServer) return null;
+        const serverId = activeServer.serverId.trim();
+        const serverUrl = activeServer.serverUrl.trim();
         if (!serverId || !serverUrl) {
             return null;
         }
-        return { serverId, serverUrl };
+        return { ...activeServer, serverId, serverUrl };
     }
 
     private getProductionActiveEndpointSupervisor(): ManagedEndpointSupervisor | null {
@@ -2758,8 +2761,9 @@ class Sync {
         }
         if (isEmbedWindowContext()) throw new StaleServerGenerationError();
         const target = this.getActiveEndpointTarget();
+        const token = this.credentials?.token ?? null;
         if (target) {
-            assertServerReachabilityAuthenticated(target.serverUrl, this.credentials?.token ?? null);
+            assertServerReachabilityAuthenticated(target.serverUrl, token);
         }
 
         const supervisors = this.getActiveEndpointAuthSupervisors();
@@ -2783,6 +2787,22 @@ class Sync {
                     throw createNotAuthenticatedError();
                 }
                 if (current.phase === 'online') {
+                    if (target && token) {
+                        const { serverUrl, certificateEndpoint } = target;
+                        await waitForServerReachable({
+                            serverUrl,
+                            token,
+                            certificateEndpoint,
+                            recheckAfterFailure: true,
+                            acceptAuthFailed: true,
+                            stopOnOffline: true,
+                            timeoutMs: USER_SEND_NO_ACK_AUTH_PROBE_WAIT_MS,
+                        }).catch(() => {});
+                        if (peekServerReachabilityState(serverUrl, token, certificateEndpoint)?.phase === 'auth_failed') {
+                            throw createNotAuthenticatedError();
+                        }
+                        continue;
+                    }
                     supervisor.invalidate();
                     const next = await waitForEndpointProbeToSettle(supervisor, USER_SEND_NO_ACK_AUTH_PROBE_WAIT_MS);
                     if (next.phase === 'auth_failed') {
