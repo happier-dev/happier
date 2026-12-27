@@ -17,7 +17,6 @@ import { killProcessTree } from './utils/proc/proc.mjs';
 import { SOURCE_CONDITION, createWorkspaceSourceResolver, readWorkspacePackages } from '../../../packages/cli-common/sourceRuntimeEntries.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
-const runScript = join(repoRoot, 'apps/stack/scripts/run.mjs');
 const canonicalServer = join(repoRoot, 'apps/server');
 const requireServer = createRequire(join(canonicalServer, 'package.json'));
 
@@ -52,6 +51,8 @@ for (const shared of [false, true]) {
         process.platform === 'win32' ? 'junction' : 'dir');
       // Compile the real deploy owner as the source builder's SQLite sidecar does.
       // Only its repository-only schema generation is unnecessary for copied SQL.
+      const { buildPublicProfileRenderer } = await import('../../server/scripts/buildPublicProfileRenderer.mjs');
+      await buildPublicProfileRenderer();
       const { build } = requireServer('esbuild');
       await build({ stdin: {
         contents: `import { runSqliteMigrationDeploy } from ${JSON.stringify(join(canonicalServer, 'scripts/migrate.sqlite.deploy.ts'))};
@@ -122,6 +123,7 @@ await runSqliteMigrationDeploy({serverRoot:${JSON.stringify(serverDir)},runSchem
         identity: 'selected-migration-source', entrypoint, runtimeDir: serverDir, serverDir,
         args: [], env: { HAPPIER_SQLITE_MIGRATIONS_DIR: migrationsDir },
         serverComponent: 'happier-server-light', dbProvider: 'sqlite',
+        runtimeDependencyClosure: { packageFiles: [] },
         migration: { mode: 'external', command: migration, args: [], cwd: serverDir },
       };
       await writeFile(join(output, 'source-bundle.json'), JSON.stringify(sourceRuntimeServer));
@@ -169,7 +171,9 @@ await runSqliteMigrationDeploy({serverRoot:${JSON.stringify(serverDir)},runSchem
       ].join('\n'));
       const port = await pickNextFreeTcpPort(40_000);
       env.HAPPIER_STACK_SERVER_PORT = String(port);
-      const runner = spawn(process.execPath, [runScript, '--runtime=source', '--reuse-source-runtime', '--restart',
+      const runner = spawn(process.execPath, ['--conditions=happier-source', '--import',
+        join(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs'), join(repoRoot, 'apps/stack/scripts/run.mjs'),
+        '--runtime=source', '--reuse-source-runtime', '--restart',
         '--no-dev-targets', '--no-daemon', ...(shared ? ['--no-ui'] : ['--prepared-source-reload']), '--no-browser'],
       { cwd: repoRoot, env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', signal: t.signal });
       const completion = new Promise(resolve => runner.once('close', resolve));

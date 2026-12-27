@@ -1,11 +1,11 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { appendFile, copyFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import { readServerKeyrings } from '../../server/sources/modules/serverKeyring.ts';
 import { buildStackHarnessEnv, writeLoggedJsonBin } from './testkit/core/fake_bin_harness.mjs';
 import { runNodeCapture } from './testkit/core/run_node_capture.mjs';
 import { writeFakeServerDatabaseOwner } from './testkit/core/server_database_fixture.mjs';
@@ -47,6 +47,7 @@ async function createMigrationFixture(t, { sourceProvider, targetProvider, targe
 
 async function runMigration(fixture, ...args) {
   return await runNodeCapture([
+    '--conditions=happier-source', '--import', new URL('../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href,
     join(import.meta.dirname, 'migrate.mjs'),
     'light-to-server',
     '--from-stack=from',
@@ -84,6 +85,7 @@ test('light-to-server preserves the target master secret when it cannot admit th
     targetProvider: 'postgres',
     targetDatabaseUrl: 'mysql://db.example.test/happier',
   });
+  await appendFile(fixture.toEnvPath, 'HAPPIER_STACK_MANAGED_INFRA=0\n');
   const targetSecretPath = join(fixture.targetDataDir, 'handy-master-secret.txt');
   await mkdir(fixture.sourceDataDir, { recursive: true });
   await mkdir(fixture.targetDataDir, { recursive: true });
@@ -128,7 +130,7 @@ async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0, 
       const empty = { findMany: async () => [], count: async () => 0 };
       const account = { ...empty, count: async () => ${targetAccountCount} };
       return { session, sessionMessage: empty, account, machine: empty,
-        sessionGrant: { findFirst: async () => null },
+        sessionGrant: { findFirst: async () => null }, simpleCache: { findUnique: async () => null },
         accountIdentity: empty, accountEmail: empty, accountPasswordCredential: empty, accountSignIn: empty,
         accessKey: empty, sessionDataKeyEnvelope: empty, sessionPendingMessage: empty,
         async $queryRaw() { return [{ acquired: true }]; },
@@ -137,9 +139,20 @@ async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0, 
   });
   await writeFile(join(serverDir, 'sources', 'storage', 'openPgliteDatabase.ts'),
     'export async function openPgliteDatabase() { return { async close() {} }; }\n');
-  const serverModules = join(serverDir, 'sources', 'modules');
-  await mkdir(serverModules, { recursive: true });
-  await copyFile(new URL('../../server/sources/modules/serverKeyring.ts', import.meta.url), join(serverModules, 'serverKeyring.ts'));
+  for (const [module, name] of [
+    ['modules/serverKeyring.ts', 'readServerKeyrings'],
+    ['app/serverIdentity/serverIdentity.ts', 'carryServerIdentityIntoDatabaseCopy'],
+  ]) {
+    const path = join(serverDir, 'sources', module);
+    await mkdir(dirname(path), { recursive: true });
+    const owner = new URL(`../../server/sources/${module}`, import.meta.url);
+    await writeFile(path, `export { ${name} } from ${JSON.stringify(owner.href)};\n`);
+  }
+  await writeFile(join(serverDir, 'scripts', 'runTsx.mjs'), `
+    const configArg = process.argv.indexOf('--tsconfig') + 1;
+    process.argv[configArg] = ${JSON.stringify(fileURLToPath(new URL('../../server/tsconfig.exec.json', import.meta.url)))};
+    await import(${JSON.stringify(new URL('../../server/scripts/runTsx.mjs', import.meta.url).href)});
+  `);
   await writeFile(join(serverDir, 'sources', 'storage', 'pgliteFramedSocketServer.mjs'), `
     export class FramedPgliteSocketServer {
       async start() {}
@@ -236,7 +249,9 @@ test('light-to-server preserves the startup signing and storage keyrings with th
   const result = await runMigration(fixture);
 
   assert.equal(result.code, 0, result.stderr);
-  assert.deepEqual(readServerKeyrings(await readEnvObjectFromFile(fixture.toEnvPath), 'source-secret'), { signing, storage });
+  const targetEnv = await readEnvObjectFromFile(fixture.toEnvPath);
+  assert.deepEqual(JSON.parse(targetEnv.HAPPIER_SERVER_AUTH_KEYRING), signing);
+  assert.deepEqual(JSON.parse(targetEnv.HAPPIER_SERVER_STORAGE_KEYRING), storage);
   assert.equal((await stat(fixture.toEnvPath)).mode & 0o077, 0);
 });
 

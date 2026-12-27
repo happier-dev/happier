@@ -1,8 +1,9 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { mkdir, symlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -21,6 +22,10 @@ test('the retained daemon can project bundled and external plugin Workflows with
   const requireFromProject = createRequire(join(cliDir, 'package.json'));
   const { build } = requireFromProject('esbuild');
   const entrypoint = fixture.path('daemon.mjs');
+  // The retained daemon resolves this legacy CommonJS dependency from its install.
+  await mkdir(fixture.path('node_modules'));
+  await symlink(dirname(requireFromProject.resolve('qrcode-terminal/package.json')), fixture.path('node_modules/qrcode-terminal'),
+    process.platform === 'win32' ? 'junction' : 'dir');
   await build({
     stdin: {
       resolveDir: cliDir,
@@ -59,7 +64,7 @@ test('the retained daemon can project bundled and external plugin Workflows with
     plugins: [createWorkspaceSourceResolver({
       workspacePackages: await readWorkspacePackages(repoDir),
       requireFromProject,
-      externalPackages: [],
+      externalPackages: ['qrcode-terminal'],
     })],
   });
   // The actual retained daemon gets its internal workspaces from the bundle.

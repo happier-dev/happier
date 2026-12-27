@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const execute = promisify(execFile);
 
 test('plain-Node bundled help publication loads metadata, never command presentation callbacks', async () => {
-  const registry = new URL('../../../cli/scripts/build-owned/bundledPlugins/registry.ts', import.meta.url).href;
+  const registry = new URL('../../../cli/scripts/build-owned/bundledPlugins/registry.ts', import.meta.url);
   const { stdout } = await execute(process.execPath, ['--conditions=happier-source', '--input-type=module', '--eval', `
     import { Session } from 'node:inspector';
     const inspector = new Session();
@@ -15,11 +15,11 @@ test('plain-Node bundled help publication loads metadata, never command presenta
     inspector.connect();
     inspector.on('Debugger.scriptParsed', ({ params }) => scripts.push(params.url));
     await new Promise((resolve, reject) => inspector.post('Debugger.enable', error => error ? reject(error) : resolve()));
-    const { renderCliBundledActionCliHelpAssets } = await import(${JSON.stringify(registry)});
+    const { renderCliBundledActionCliHelpAssets } = await import(${JSON.stringify(registry.href)});
     const assets = renderCliBundledActionCliHelpAssets({ pluginPackages: [] });
     inspector.disconnect();
     console.log(JSON.stringify({ scripts, paths: assets.map(asset => asset.relativePath) }));
-  `], { cwd: fileURLToPath(new URL('../../../../', import.meta.url)), maxBuffer: 8 * 1024 * 1024 });
+  `, '--', fileURLToPath(registry)], { cwd: fileURLToPath(new URL('../../../../', import.meta.url)), maxBuffer: 8 * 1024 * 1024 });
   const { scripts, paths } = JSON.parse(stdout);
   assert.ok(scripts.some(path => path.endsWith('/build-owned/bundledPlugins/registry.ts')),
     'the real generator projection owner is evaluated');

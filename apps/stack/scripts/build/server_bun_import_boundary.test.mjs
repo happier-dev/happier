@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { findPackageJSON } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { preparePublicRendererAssets } from '../../../server/scripts/preparePublicRendererAssets.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 
@@ -13,17 +15,18 @@ function resolveCurrentBunTarget() {
   return `bun-${os}-${process.arch}`;
 }
 
-function compileServer({ entrypoint, outfile }) {
+function compileServer({ entrypoint, outfile, cwd = repoRoot, externals = ['redis'] }) {
   const result = spawnSync(
     process.env.HAPPIER_BUN_PATH || 'bun',
     [
+      '--conditions=happier-source',
       join(repoRoot, 'packages', 'cli-common', 'scripts', 'buildServerBunBinary.mjs'),
       `--target=${resolveCurrentBunTarget()}`,
       `--entrypoint=${entrypoint}`,
       `--outfile=${outfile}`,
-      '--external=redis',
+      ...externals.map(name => `--external=${name}`),
     ],
-    { cwd: repoRoot, encoding: 'utf8' },
+    { cwd, encoding: 'utf8' },
   );
   assert.equal(
     result.status,
@@ -41,6 +44,7 @@ test('the server main and migration Bun graphs stay server-safe and their binary
     const target = componentArtifacts.resolveCurrentBinaryTarget({
       availableTargets: componentArtifacts.SERVER_BINARY_TARGETS,
     });
+    await preparePublicRendererAssets();
     const payloadDir = join(outputDir, 'server-payload');
     const buildDbProviders = 'all';
     const entries = await componentArtifacts.resolveServerRuntimeSupportEntries({
@@ -119,17 +123,20 @@ test('server native entries consume authored workspace exports despite poisoned 
     }));
     write(join(root, 'packages/fixture/src/index.ts'), 'export const value = "authored source";');
     write(join(root, 'packages/fixture/dist/index.js'), 'throw new Error("workspace dist consumed");');
-    write(join(root, 'apps/server/node_modules/@happier-dev/fixture/package.json'), '{"main":"index.js"}');
-    write(join(root, 'apps/server/node_modules/@happier-dev/fixture/index.js'), 'console.log("installed shadow consumed");');
+    const installed = join(root, 'apps/server/node_modules');
+    const serverManifest = pathToFileURL(join(repoRoot, 'apps/server/package.json'));
+    for (const name of ['@electric-sql/pglite', 'pglite-pg17', '@electric-sql/pglite-tools']) {
+      const path = join(installed, name);
+      mkdirSync(dirname(path), { recursive: true });
+      symlinkSync(dirname(findPackageJSON(name, serverManifest)), path, process.platform === 'win32' ? 'junction' : 'dir');
+    }
+    write(join(installed, '@happier-dev/fixture/package.json'), '{"main":"index.js"}');
+    write(join(installed, '@happier-dev/fixture/index.js'), 'console.log("installed shadow consumed");');
     for (const name of ['main.light.ts', 'main.ts', 'migrateFullRuntime.ts']) {
       const entrypoint = join(root, 'apps/server', name);
       const outfile = join(root, `server-${name}`);
       write(entrypoint, 'import {value} from "@happier-dev/fixture"; console.log(value);');
-      const built = spawnSync(process.env.HAPPIER_BUN_PATH || 'bun', [
-        join(repoRoot, 'packages/cli-common/scripts/buildServerBunBinary.mjs'),
-        `--target=${resolveCurrentBunTarget()}`, `--entrypoint=${entrypoint}`, `--outfile=${outfile}`,
-      ], { cwd: root, encoding: 'utf8' });
-      assert.equal(built.status, 0, built.stderr);
+      compileServer({ entrypoint, outfile, cwd: root, externals: [] });
       const ran = spawnSync(outfile, [], { cwd: root, encoding: 'utf8' });
       assert.equal(ran.status, 0, ran.stderr);
       assert.equal(ran.stdout.trim(), 'authored source');

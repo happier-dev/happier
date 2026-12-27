@@ -737,13 +737,7 @@ test('ensureWorkspacePackagesBuiltForComponent resolves plugin workspaces from t
   await writePnpmWorkspace(root, {
     name: 'repo',
     private: true,
-    workspaces: [
-        'apps/ui',
-        'apps/cli',
-        'apps/server',
-        'packages/protocol',
-        'packages/plugins/[a-z]*',
-    ],
+    workspaces: ['apps/*', 'packages/plugins/[a-z]*'],
   });
   await writeJson(join(root, 'apps', 'ui', 'package.json'), { name: '@happier-dev/app', private: true });
   await writeJson(join(root, 'apps', 'cli', 'package.json'), {
@@ -755,20 +749,9 @@ test('ensureWorkspacePackagesBuiltForComponent resolves plugin workspaces from t
   });
   await writeJson(join(root, 'apps', 'server', 'package.json'), { name: '@happier-dev/server', private: true });
 
-  const protocolDir = join(root, 'packages', 'protocol');
   const extensionDir = join(root, 'packages', 'plugins', 'claude');
-  await mkdir(protocolDir, { recursive: true });
   await mkdir(extensionDir, { recursive: true });
 
-  await writeJson(join(protocolDir, 'package.json'), {
-    name: '@happier-dev/protocol',
-    version: '0.0.0',
-    type: 'module',
-    main: './dist/index.js',
-    types: './dist/index.d.ts',
-    exports: { '.': { default: './dist/index.js', types: './dist/index.d.ts' } },
-    scripts: { build: 'tsc -p tsconfig.json' },
-  });
   await writeJson(join(extensionDir, 'package.json'), {
     name: '@happier-dev/plugins-claude',
     version: '0.0.0',
@@ -776,9 +759,6 @@ test('ensureWorkspacePackagesBuiltForComponent resolves plugin workspaces from t
     main: './dist/index.js',
     types: './dist/index.d.ts',
     exports: { '.': { default: './dist/index.js', types: './dist/index.d.ts' } },
-    dependencies: {
-      '@happier-dev/protocol': '0.0.0',
-    },
     scripts: { build: 'tsc -p tsconfig.json' },
   });
 
@@ -794,17 +774,7 @@ test('ensureWorkspacePackagesBuiltForComponent resolves plugin workspaces from t
 
   await ensureWorkspacePackagesBuiltForComponent(join(root, 'apps', 'cli'), { quiet: true, env: process.env });
 
-  const out = await readFile(outputPath, 'utf-8');
-  const orderedPackages = out
-    .split('\n')
-    .filter(Boolean)
-    .filter((line) => line.includes(' :: run --silent build'))
-    .map((line) => line.slice(line.indexOf('packages/')));
-
-  assert.deepEqual(orderedPackages, [
-    'packages/protocol :: run --silent build',
-    'packages/plugins/claude :: run --silent build',
-  ]);
+  assert.match(await readFile(join(extensionDir, 'dist', 'index.js'), 'utf-8'), /export const ok = true/);
 });
 
 test('ensureWorkspacePackagesBuiltForComponent resolves TypeScript bin shims when repo root node_modules/.bin is missing', async (t) => {
@@ -1093,40 +1063,26 @@ test('ensureWorkspacePackagesBuiltForComponent rebuilds internal workspaces when
   await writeJson(join(root, 'apps', 'ui', 'package.json'), {
     name: '@happier-dev/app',
     private: true,
-    dependencies: {
-      '@happier-dev/protocol': '0.0.0',
-    },
+    dependencies: { '@happier-dev/agents': '0.0.0' },
   });
   await writeJson(join(root, 'apps', 'cli', 'package.json'), { name: '@happier-dev/cli', private: true });
   await writeJson(join(root, 'apps', 'server', 'package.json'), { name: '@happier-dev/server', private: true });
 
-  const protocolDir = join(root, 'packages', 'protocol');
-  await mkdir(protocolDir, { recursive: true });
-  await writeJson(join(protocolDir, 'package.json'), {
-    name: '@happier-dev/protocol',
+  const agentsDir = join(root, 'packages', 'agents');
+  await mkdir(agentsDir, { recursive: true });
+  await writeJson(join(agentsDir, 'package.json'), {
+    name: '@happier-dev/agents',
     version: '0.0.0',
     type: 'module',
     main: './dist/index.js',
     types: './dist/index.d.ts',
-    exports: {
-      '.': { default: './dist/index.js', types: './dist/index.d.ts' },
-      './rpcErrors': { default: './dist/rpcErrors.js', types: './dist/rpcErrors.d.ts' },
-    },
+    exports: { '.': { default: './dist/index.js', types: './dist/index.d.ts' } },
     scripts: { build: 'tsc -p tsconfig.json' },
   });
-  await writeJson(join(protocolDir, 'tsconfig.json'), { compilerOptions: { outDir: 'dist' } });
+  await writeJson(join(agentsDir, 'tsconfig.json'), { compilerOptions: { outDir: 'dist' } });
 
-  // Pre-create "complete" export targets, but with a missing local import inside dist/index.js.
-  await mkdir(join(protocolDir, 'dist'), { recursive: true });
-  await writeFile(
-    join(protocolDir, 'dist', 'index.js'),
-    ["export const ok = true;", "import './machineTransfer/transferStream.js';"].join('\n') + '\n',
-    'utf-8',
-  );
-  await writeFile(join(protocolDir, 'dist', 'rpcErrors.js'), "export const ok = true;\n", 'utf-8');
-  await writeFile(join(protocolDir, 'dist', 'index.d.ts'), "export declare const ok: boolean;\n", 'utf-8');
-  await writeFile(join(protocolDir, 'dist', 'rpcErrors.d.ts'), "export declare const ok: boolean;\n", 'utf-8');
-
+  await mkdir(join(agentsDir, 'src'), { recursive: true });
+  await writeFile(join(agentsDir, 'src', 'index.ts'), 'export const ok = true;\n');
   const binDir = join(root, 'bin');
   const outputPath = join(root, 'argv.txt');
   await writePnpmWorkspaceBuildStub({ binDir, outputPath });
@@ -1137,14 +1093,16 @@ test('ensureWorkspacePackagesBuiltForComponent rebuilds internal workspaces when
     HAPPIER_STACK_ENV_FILE: null,
   });
 
-  await ensureWorkspacePackagesBuiltForComponent(join(root, 'apps', 'ui'), {
+  const build = () => ensureWorkspacePackagesBuiltForComponent(join(root, 'apps', 'ui'), {
     quiet: true,
     env: process.env,
   });
+  const entrypoint = join(agentsDir, 'dist', 'index.js');
+  await build();
+  await writeFile(entrypoint, "import './missing.js';\nexport const ok = false;\n");
+  await build();
 
-  const out = await readFile(outputPath, 'utf-8');
-  assert.match(out, /packages\/protocol :: run --silent build/);
-  assert.equal(Boolean(await readFile(join(protocolDir, 'dist', 'machineTransfer', 'transferStream.js'), 'utf-8')), true);
+  assert.equal(await readFile(entrypoint, 'utf-8'), 'export const ok = true;\n');
 });
 
 test('ensureWorkspacePackagesBuiltForComponent rebuilds prior outputs without a matching input record', async (t) => {

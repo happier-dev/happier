@@ -150,7 +150,7 @@ test('an exporting direct Home serves while its guest package failure is logged'
     if (line.startsWith('[guest-package] failed')) { failures.push(line); break; }
     if (line === 'fixture listening' && !spec.env.HAPPIER_STACK_SOURCE_GUEST_PACKAGE) break;
   }
-  assert.match(failures.join(''), /failed;.*(?:ENOENT|Cannot find)/u);
+  assert.match(failures.join(''), /failed;.*missing its tool archives/u);
   assert.equal((await fetch(`http://127.0.0.1:${port}/health`)).status, 200);
 });
 
