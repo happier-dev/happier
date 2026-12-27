@@ -12,6 +12,7 @@ import { freezeRegistryWorkflowV1, type RegistryWorkflowPublicationV1 } from '..
 import { formatWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
 import { resolveWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionResolverV1.js';
 import type { WorkflowMaterializationEffectsV1 } from '../workflows/materializeWorkflowAcceptedSnapshotV1.js';
+import { materializeWorkflowAcceptedSnapshotV1 } from '../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { hashRegistryCopyContentV1 } from '../registries/registryCopyLineageV1.js';
 import { createRegistryHostV1 } from '../registries/registryHostV1.js';
 import type { RegistrySourceStatusV1 } from '../registries/registryListV1.js';
@@ -300,6 +301,54 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
   }, context)).toMatchObject({ ok: true });
   expect(await executor.execute(ids.version, { definitionId: bundleId, latestVersion: '2' }, context))
     .toMatchObject({ ok: true, result: { comparison: { members: [{ local: { definition: memberLocal } }] } } });
+
+  const agent = (definitionId: string) => ({ kind: 'agent' as const,
+    identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId });
+  const handler = (id: string, definitionId: string) => ({
+    kind: 'step' as const, id, document: { text: id, references: [], attachments: [] },
+    input: [], result: { kind: 'text' as const }, execution: { agentTarget: agent(definitionId) },
+  });
+  const recipientDefinition = { ...v1, defaults: { permissionMode: 'default' as const },
+    onRunFailure: [handler('record-failure', 'recipient-recorder')],
+    alwaysAtEnd: [handler('cleanup', 'recipient-cleaner')],
+  };
+  bundlePublication = freezeRegistryWorkflowV1({ version: '1', definition: v1 });
+  const initialCopy = await executor.execute(ids.adopt, { source }, context);
+  if (!initialCopy.ok) throw new Error(JSON.stringify(initialCopy));
+  const handlerCopy = WorkflowActionOutputSchemasV1[ids.adopt].parse(initialCopy.result).definitionId;
+  const editedHandlers = await executor.execute('workflow.definition.update', { definitionId: handlerCopy,
+    expectedRevision: { headerVersion: 1, bodyVersion: 1 }, definition: recipientDefinition,
+    metadata: WorkflowDefinitionArtifactHeaderV1Schema.parse(stored.get(handlerCopy)!.header).metadata,
+  }, context);
+  expect(editedHandlers, JSON.stringify(editedHandlers)).toMatchObject({ ok: true });
+  bundlePublication = freezeRegistryWorkflowV1({ version: '2', definition: { ...v2,
+    defaults: { permissionMode: 'read-only' },
+    onRunFailure: [handler('record-failure', 'author-recorder')],
+    alwaysAtEnd: [handler('cleanup', 'author-cleaner')],
+  } });
+  const project = { machineId: 'requester-machine', directory: '/repo', checkoutRootPath: '/repo' };
+  for (const mode of ['copy_separate', 'replace_confirmed'] as const) {
+    const applied = await applyApproved({ definitionId: handlerCopy, latestVersion: '2',
+      expectedRevision: { headerVersion: 2, bodyVersion: 2 }, mode }, `store-handler-${mode}`);
+    expect(applied).toMatchObject({ ok: true, result: { execution: { ok: true,
+      result: { definitionId: expect.any(String) } } } });
+    if (!applied.ok) throw new Error('Store update failed');
+    const { execution } = applied.result as { execution: { result: { definitionId: string } } };
+    const saved = await definitions.get({ definitionId: execution.result.definitionId });
+    const admitted = await materializeWorkflowAcceptedSnapshotV1({ definition: saved.definition,
+      context: { source: { kind: 'inline', sourceArtifactId: saved.definitionId }, inputs: {},
+        machineId: project.machineId, workspaceTarget: { project }, executionTarget: { kind: 'session' },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+    });
+    expect(admitted).toMatchObject({ ok: true, snapshot: { materializedLeaves: expect.arrayContaining([
+      expect.objectContaining({ kind: 'step', blockId: 'record-failure',
+        selection: expect.objectContaining({ agentTarget: agent('recipient-recorder'), permissionMode: 'read-only' }) }),
+      expect.objectContaining({ kind: 'step', blockId: 'cleanup',
+        selection: expect.objectContaining({ agentTarget: agent('recipient-cleaner'), permissionMode: 'read-only' }) }),
+    ]) } });
+  }
+
   stored.delete(invocation.workflowRef);
   expect(await executor.execute(ids.version, { definitionId: bundleId, latestVersion: '2' }, context))
     .toMatchObject({ ok: false, errorCode: expect.any(String) });

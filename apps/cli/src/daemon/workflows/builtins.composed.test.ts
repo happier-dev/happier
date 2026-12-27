@@ -1482,6 +1482,44 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       evidence: { reviewers: engineReviewers([engine]), then: 'fix' } };
   }
 
+  it('passes the previous Run handler result to the next round', async () => {
+    const { step } = authoredEmptyReviewFixture();
+    const h = harness({ session: (id) => id === 'record-failure'
+      ? 'The first failure handler found an empty repository.' : 'Cleanup finished.' });
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1, blocks: [{ ...step('check'), result: { kind: 'json', schema: { type: 'object' } } }],
+      inputs: [ { name: 'previousRoundContext', valueType: 'json', required: false }],
+      onRunFailure: [{ ...step('record-failure'), name: 'Record failure' }],
+      alwaysAtEnd: [{ ...step('cleanup'), name: 'Clean up',
+        input: [{ kind: 'input', name: 'previousRoundContext' }] }],
+    });
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'read-only',
+      serverId: 'home', defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+      externalActionTarget: { kind: 'machine', machineId: workspace.machineId, project: workspace },
+    } as const;
+    const runId = '00000000-0000-4000-8000-000000000bef';
+    const nextRunId = '00000000-0000-4000-8000-000000000bee';
+    const start = await h.executeAction('workflow.run.start', {
+      runId, source: { kind: 'inline', definition }, inputs: { previousRoundContext: { outcomes: [] } },
+    }, context);
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    expect(await h.runRetained(runId)).toMatchObject({ state: 'failed', reason: 'invalid_result_contract' });
+    expect(h.sessionInputs.map(input => input.stepId)).toEqual(['check', 'record-failure', 'cleanup']);
+
+    const repeat = await h.executeAction('workflow.run.start', {
+      runId: nextRunId, source: { kind: 'inline', definition, replay: { runId, intent: 'another_round' } },
+    }, context);
+    expect(repeat, JSON.stringify(repeat)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+    expect(await h.runRetained(nextRunId)).toMatchObject({ state: 'failed', reason: 'invalid_result_contract' });
+    const [first, second] = h.sessionInputs.filter(input => input.stepId === 'cleanup');
+    expect(first?.text).not.toContain('The first failure handler found an empty repository.');
+    expect(second?.text).toContain('The first failure handler found an empty repository.');
+    expect(h.openRetainedSnapshot(nextRunId).authoredDefinition).toMatchObject({
+      onRunFailure: [{ name: 'Record failure' }], alwaysAtEnd: [{ name: 'Clean up' }],
+    });
+  });
+
   it.each(['step', 'run', 'successor'] as const)('honors authored %s failure handling after an empty Review', async (owner) => {
     const { h, review, step, inputs, defaults, evidence } = authoredEmptyReviewFixture();
     const handler = step('handle-empty');

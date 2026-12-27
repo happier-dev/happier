@@ -9,7 +9,7 @@ import type { RegistryWorkflowPublicationV1 } from '../../registries/registryWor
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinitionV1.js';
 import { assertRevisionMatches } from './workflowDefinitions.js';
 import type { WorkflowDefinitionCreateRequestV1, WorkflowDefinitionCreateResultV1, WorkflowDefinitionUpdateRequestV1, WorkflowDefinitionUpdateResultV1, WorkflowDefinitionGetResultV1 } from '../../workflows/actionsV1.js';
-import { walkWorkflowBlocks, type WorkflowDefinitionV1, type WorkflowStepSelectionV1 } from '../../workflows/workflowV1.js';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1, type WorkflowStepSelectionV1 } from '../../workflows/workflowV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { readWorkflowBundleMembers } from './workflowStoreBundle.js';
 import { isRecord, readRecord } from '../../inputs/inputRecords.js';
@@ -329,9 +329,9 @@ function keepRecipientAgent(published: WorkflowDefinitionV1, copy: WorkflowDefin
   if (checked.valid) return published;
   const open = new Set(checked.issues.flatMap(issue => issue.code === 'target_unavailable' ? [issue.blockId] : []));
   const kept = { ...structuredClone(published), defaults: withRecipientChoice(published.defaults, copy.defaults) };
-  const chosen = new Map(walkWorkflowBlocks(copy.blocks).flatMap(block =>
+  const chosen = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(copy)).flatMap(block =>
     block.kind === 'step' && block.execution ? [[block.id, block.execution] as const] : []));
-  for (const block of walkWorkflowBlocks(kept.blocks)) {
+  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(kept))) {
     const own = block.kind === 'step' && open.has(block.id) ? chosen.get(block.id) : undefined;
     if (own && block.kind === 'step') block.execution = withRecipientChoice(block.execution, own);
   }
