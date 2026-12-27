@@ -1,5 +1,5 @@
 import { ExecutionRunScmDiffSummaryInputV1Schema, EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
-import { ScmDiffSummaryGenerateOutputSchema, ScmDiffSummaryModelOutputSchema, ScmDiffSummaryOutputKindSchema, ScmDiffSummaryMetadataSchema, ScmDiffSummaryFailureReasonCodeSchema, normalizeScmDiffSummaryModelOutput } from '@happier-dev/protocol/scm/diffSummary';
+import { ScmDiffSummaryGenerateOutputSchema, ScmDiffSummaryModelOutputSchema, ScmDiffSummaryOutputKindSchema, ScmDiffSummaryMetadataSchema, normalizeScmDiffSummaryModelOutput } from '@happier-dev/protocol/scm/diffSummary';
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
 import { ScmDiffSummaryGeneratorSelectionSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
 import type { ScmDiffSummaryOutputs } from '@happier-dev/protocol';
@@ -15,7 +15,7 @@ import { presentScmDiffSummaryModelContext, scopeScmDiffSummaryComparison } from
 import { advanceDiffSummaryAnalysis, hasActiveDiffSummaryAnalysis, planDiffSummaryAnalysis,
   readDiffSummaryPartProgress } from './advanceDiffSummaryAnalysis';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
-import { buildPendingScmDiffSummaryOutput, buildScmDiffSummaryTurnProducer, publishSavedScmDiffSummaryTurn, readOrCreateSavedScmResult, readInitialScmDiffSummaryInputId, readScmDiffSummaryProducerModelId } from './publishSavedScmDiffSummaryTurn';
+import { buildPendingScmDiffSummaryOutput, buildScmDiffSummaryTurnProducer, publishSavedScmDiffSummaryTurn, readOrCreateSavedScmResult, readScmDiffSummaryFailureReasonCode, readInitialScmDiffSummaryInputId, readScmDiffSummaryProducerModelId } from './publishSavedScmDiffSummaryTurn';
 import { buildReviewNarrationInputContext, readReviewNarration, readReviewFindingCitationContext } from '@/agent/executionRuns/profiles/review/reviewNarrationContext';
 import { findingCitationInstructions, publishReviewFindingCitations } from '@/agent/executionRuns/profiles/review/reviewFindingCitations';
 import { resolveScmDiffSummarySettings } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
@@ -430,10 +430,10 @@ export const ScmDiffSummaryProfile: ExecutionRunIntentProfile = bindScmExecution
     for (const kind of output.requestedOutputs ?? []) {
       const current = outputs[kind];
       if (!current || current.state === 'pending' || current.state === 'writing' || current.state === 'partial') {
-        const reasonCode = ScmDiffSummaryFailureReasonCodeSchema.safeParse(diagnostic?.code);
+        const reasonCode = readScmDiffSummaryFailureReasonCode(diagnostic);
         Object.assign(outputs, { [kind]: { ...current, state: status === 'failed' && current?.value !== undefined ? 'partial' : status,
           reason: status === 'cancelled' ? undefined : diagnostic?.message ?? diagnostic?.code ?? `Generation ${status} at ${finishedAtMs}.`,
-          reasonCode: status === 'cancelled' ? 'generation_cancelled' : reasonCode.success ? reasonCode.data : undefined,
+          reasonCode: status === 'cancelled' ? 'generation_cancelled' : reasonCode,
         } });
         changed = true;
       }

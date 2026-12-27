@@ -19,6 +19,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { selectSessionScmWalkthroughKey } from '@/sync/domains/scm/diffSummary/selection';
 import type { CapabilitiesDescribeResponse } from '@happier-dev/protocol/capabilities';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 
@@ -266,6 +267,33 @@ describe('SCM diff summary operations', () => {
         ops.applySavedResult(workspace!, { ...result, revision: 4, output: { ...result.output, revision: 4 } });
         expect(getScmDiffSummaryOperationState(ops.getState(), otherMachine!).revision).toBe(3);
         expect(getScmDiffSummaryOperationState(ops.getState(), workspace!).revision).toBe(4);
+    });
+    it.each([false, true])('shows the saved proposal when restoration beats Start (terminal before Start: %s)', async (terminalBeforeStart) => {
+        const scope = { serverId: 'home', accountId: 'account' };
+        const source = { kind: 'workingTree' } as const;
+        const captured = { ...comparison, source };
+        const initial = { ...pending, comparison: captured, metadata: { ...pending.metadata, source },
+            requestedOutputs: ['commitPlan'], outputs: { commitPlan: { state: 'pending' } } } satisfies ScmDiffSummaryGenerateSuccess;
+        const finished = { ...initial, revision: 2, outputs: { commitPlan: { state: 'complete',
+            value: { groups: [], leftOutChangeRefs: [] } } } } satisfies ScmDiffSummaryGenerateSuccess;
+        const receipt = Promise.withResolvers<ScmDiffSummaryGenerateOutput>();
+        const ops = createScmDiffSummaryOperations({ generateSummary: () => receipt.promise, nowMs: () => 10 });
+        const generation = ops.generateFromUserAction({ sessionId: 'session_1', scope,
+            input: { cwd: '/repo', source, outputs: ['commitPlan'] } });
+        const load = (output: ScmDiffSummaryGenerateSuccess) => ops.loadSavedResult({ sessionId: 'session_1', scope, savedAtMs: 20,
+            result: { resultId: output.resultId, revision: output.revision, canUndo: false, output } });
+        load(terminalBeforeStart ? finished : initial);
+        receipt.resolve(initial);
+        const generated = await generation;
+        if (!terminalBeforeStart) load(finished);
+
+        const state = ops.getState();
+        const selected = selectSessionScmWalkthroughKey(state, 'session_1', source, 'commitPlan', serverAccountScopeKeySuffix(scope));
+        expect(selected).toBe(generated.key);
+        expect(Object.keys(state.entriesByKey)).toEqual([generated.key]);
+        expect(getScmDiffSummaryOperationState(state, selected!, 'commitPlan')).toMatchObject({
+            resultId: initial.resultId, revision: 2, status: 'succeeded', outputs: { commitPlan: { state: 'complete' } },
+        });
     });
     it('passes the explicitly chosen text model on to generation', async () => {
         const generate = vi.fn<ScmDiffSummaryGenerateRpc>(async () => pending);

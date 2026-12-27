@@ -54,6 +54,22 @@ describe('ScmDiffSummaryFailureNotice', () => {
         expect(screen.getTextContent().split('walkthrough.notice.chooseModel')).toHaveLength(2);
     });
 
+    it('shows the free model limit and both recovery actions on a saved proposal', async () => {
+        const output = ScmDiffSummaryGenerateOutputSchema.parse({ success: false, errorCode: 'SUMMARY_FAILED',
+            error: 'Run failed', outputs: { commitPlan: { state: 'failed', reasonCode: 'FreeUsageLimitError' } } });
+        const state = applyScmDiffSummaryEvent(createInitialScmDiffSummaryState(), { type: 'request_started',
+            key: 'free-model-refused', sessionId: 'session', actionId: 'scm.diffSummary.generate',
+            input: { cwd: '/repo', source: { kind: 'workingTree' }, outputs: ['commitPlan'] },
+            structuredOutput: output, runId: null, requestedAtMs: 1, intent: 'generate' });
+        const view = selectScmDiffSummaryViewModel(state, 'free-model-refused', 'commitPlan');
+        if (!view.error) throw new Error('Expected the saved proposal failure');
+        const screen = await renderScreen(<ScmDiffSummaryFailureNotice testID="proposal" failure={view.error}
+            onChooseModel={() => {}} onRetry={() => {}} />);
+        expect(screen.getTextContent()).toContain('session.runtimeFailure.freeModelsLimit');
+        expect(screen.findByTestId('proposal-choose-model')).not.toBeNull();
+        expect(screen.findByTestId('proposal-retry')).not.toBeNull();
+    });
+
     it('explains that the selected Agent is unavailable when Generate returns a model failure', async () => {
         const output = ScmDiffSummaryGenerateOutputSchema.parse({ success: false, errorCode: 'MODEL_UNAVAILABLE',
             error: 'Diff-summary model is unavailable', nextAction: 'chooseModel',

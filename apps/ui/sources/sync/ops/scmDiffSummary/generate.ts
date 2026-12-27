@@ -183,6 +183,10 @@ function buildRequestKey(params: GenerateScmDiffSummaryParams): string {
     return params.scope ? `${serverAccountScopeKeySuffix(params.scope)}|${key}` : key;
 }
 
+function savedResultEntryKey(scopeKey: string, host: ScmDiffSummaryHost, rootPath: string, resultId: string): string {
+    return JSON.stringify([scopeKey, host.sessionId ?? null, host.machineId ?? null, rootPath, 'saved', resultId]);
+}
+
 function hasDurableCheckpointHint(params: GenerateScmDiffSummaryParams): boolean {
     if (params.input.source.kind !== 'turnCheckpoint') return false;
     const checkpointReceiptId = (params.input.source.checkpointReceiptId ?? params.input.checkpointReceiptId)?.trim();
@@ -413,18 +417,35 @@ export function createScmDiffSummaryOperations(deps: ScmDiffSummaryOperationsDep
             };
         }
 
-        setState(applyScmDiffSummaryEvent(state, {
+        const scopeKey = params.scope ? serverAccountScopeKeySuffix(params.scope) : undefined;
+        let next = applyScmDiffSummaryEvent(state, {
             type: 'request_started',
             key,
             sessionId: params.sessionId ?? null, ...(params.machineId ? { machineId: params.machineId } : {}),
-            scopeKey: params.scope ? serverAccountScopeKeySuffix(params.scope) : undefined,
+            scopeKey,
             actionId: SCM_DIFF_SUMMARY_GENERATE_ACTION_ID,
             input: params.input,
             runId: output.runId ?? null,
             structuredOutput: output,
             requestedAtMs,
             intent,
-        }), [key]);
+        });
+        const restoredKey = scopeKey && output.comparison
+            ? savedResultEntryKey(scopeKey, params, output.comparison.repository.rootPath, output.resultId)
+            : null;
+        const restored = restoredKey && restoredKey !== key ? next.entriesByKey[restoredKey] : undefined;
+        // A saved-result hint can arrive before Start assigns its receipt to the request.
+        if (restored?.savedResult) {
+            if (output.success || (output.revision !== undefined && restored.savedResult.revision > output.revision)) {
+                next = applyScmDiffSummaryEvent(next, {
+                    type: 'saved_result', key, result: restored.savedResult, observedAtMs: restored.observedAtMs ?? nowMs(),
+                });
+            }
+            const entriesByKey = { ...next.entriesByKey };
+            delete entriesByKey[restored.key];
+            next = { ...next, entriesByKey };
+        }
+        setState(next, restored ? [key, restored.key] : [key]);
         if (!output.success) {
             return { ok: false, key, resultId: output.resultId, error: output.error, errorCode: output.errorCode, state, viewModel: selectScmDiffSummaryViewModel(state, key) };
         }
@@ -616,7 +637,7 @@ export function createScmDiffSummaryOperations(deps: ScmDiffSummaryOperationsDep
             const scopeKey = serverAccountScopeKeySuffix(params.scope);
             const existing = Object.values(state.entriesByKey).find((entry) => entry.scopeKey === scopeKey
                 && entry.sessionId === (params.sessionId ?? null) && entry.machineId === params.machineId && entry.input.cwd === output.comparison?.repository.rootPath && (entry.savedResult?.resultId ?? entry.latestOutput?.resultId) === params.result.resultId);
-            const key = existing?.key ?? JSON.stringify([scopeKey, params.sessionId ?? null, params.machineId ?? null, output.comparison.repository.rootPath, 'saved', params.result.resultId]);
+            const key = existing?.key ?? savedResultEntryKey(scopeKey, params, output.comparison.repository.rootPath, params.result.resultId);
             let next = state;
             if (!existing) next = applyScmDiffSummaryEvent(next, { type: 'request_started', key, scopeKey,
                 sessionId: params.sessionId ?? null, ...(params.machineId ? { machineId: params.machineId } : {}), actionId: SCM_DIFF_SUMMARY_GENERATE_ACTION_ID,

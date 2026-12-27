@@ -194,6 +194,7 @@ export function selectScmDiffSummaryProducerModel(viewModel: Pick<ScmDiffSummary
 export type ScmDiffSummaryFailurePresentation =
     | Readonly<{ reason: 'invalidRequest'; messageKey: 'walkthrough.generationFailure.invalidRequest'; nextAction: 'reviewRequest'; nextActionKey: 'walkthrough.generationFailure.reviewRequest' }>
     | Readonly<{ reason: 'modelUnavailable'; messageKey: 'walkthrough.generationFailure.modelUnavailable'; nextAction: 'chooseModel'; nextActionKey: 'walkthrough.notice.chooseModel' }>
+    | Readonly<{ reason: 'freeModelLimit'; messageKey: 'session.runtimeFailure.freeModelsLimit'; nextAction: 'chooseModel'; nextActionKey: 'walkthrough.notice.chooseModel' }>
     | Readonly<{ reason: 'agentUnavailable'; messageKey: 'newSession.agentUnavailable'; nextAction: 'chooseModel'; nextActionKey: 'walkthrough.notice.chooseModel' }>
     | Readonly<{ reason: 'modelCatalogUnavailable'; messageKey: 'walkthroughSettings.loadModelsFailed'; nextAction: 'chooseModel'; nextActionKey: 'walkthrough.notice.chooseModel' }>
     | Readonly<{ reason: 'machineUnavailable'; messageKey: 'walkthrough.generationFailure.machineUnavailable'; nextAction: 'reconnectMachine'; nextActionKey: 'walkthrough.generationFailure.reconnectMachine' }>
@@ -239,7 +240,10 @@ function presentScmDiffSummaryFailure(error: NonNullable<ScmDiffSummaryEntry['er
         return { reason: 'invalidRequest', messageKey: 'walkthrough.generationFailure.invalidRequest',
             nextAction: 'reviewRequest', nextActionKey: 'walkthrough.generationFailure.reviewRequest' };
     }
-    switch (error.reasonCode === 'invalid_output' ? error.reasonCode : error.code) {
+    switch (error.reasonCode === 'invalid_output' || error.reasonCode === 'FreeUsageLimitError' ? error.reasonCode : error.code) {
+        case 'FreeUsageLimitError':
+            return { reason: 'freeModelLimit', messageKey: 'session.runtimeFailure.freeModelsLimit',
+                nextAction: 'chooseModel', nextActionKey: 'walkthrough.notice.chooseModel' };
         case 'invalid_output':
             return { ...SCM_DIFF_SUMMARY_GENERIC_FAILURE, messageKey: 'session.startFailure.cause.invalid_output' };
         case 'generation_cancelled':

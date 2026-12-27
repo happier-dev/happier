@@ -4,13 +4,13 @@ import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
 import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
 import { ScmDiffSummaryMetadataSchema, ScmDiffSummaryModelOutputSchema, ScmDiffSummaryGenerateOutputSchema, ScmDiffSummaryOutputKindSchema, ScmDiffSummaryOutputLanguageSchema, ScmDiffSummaryFailureReasonCodeSchema } from '@happier-dev/protocol/scm/diffSummary';
 import type { ScmComparison, ScmDiffSummaryModelOutput, ScmDiffSummaryOutputs } from '@happier-dev/protocol';
-import type { ExecutionRunProfileTurnCompleteParams, ExecutionRunProfileBoundedCompleteResult } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
+import type { ExecutionRunProfileTurnCompleteParams, ExecutionRunProfileBoundedCompleteResult, ExecutionRunProfileDiagnostic } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import { buildDiffSummaryPrompt } from './buildDiffSummaryPrompt';
 import { parseDiffSummaryModelOutput } from './parseDiffSummaryModelOutput';
 import { presentScmDiffSummaryModelContext } from './presentScmDiffSummaryModelContext';
 import { buildReviewNarrationInputContext, readReviewNarration } from '@/agent/executionRuns/profiles/review/reviewNarrationContext';
 import { findingCitationInstructions } from '@/agent/executionRuns/profiles/review/reviewFindingCitations';
-import { readScmDiffSummaryProducerModelId } from './publishSavedScmDiffSummaryTurn';
+import { readScmDiffSummaryFailureReasonCode, readScmDiffSummaryProducerModelId } from './publishSavedScmDiffSummaryTurn';
 
 const FragmentSchema = z.strictObject({ path: z.string(), startOffset: z.number().check(z.int(), z.nonnegative()),
   endOffset: z.number().check(z.int(), z.nonnegative()), hunkHeader: z.string(), contextBefore: z.string(), contextAfter: z.string(),
@@ -349,7 +349,7 @@ function combine(parts: readonly ScmDiffSummaryModelOutput[]): ScmDiffSummaryMod
 
 /** Native rejection refines planned boundaries, or selects them when capacity is unknown. */
 export function advanceDiffSummaryAnalysis(params: ExecutionRunProfileTurnCompleteParams & Readonly<{
-  diagnostic?: Readonly<{ code: string; message?: string }>;
+  diagnostic?: ExecutionRunProfileDiagnostic;
 }>): ExecutionRunProfileBoundedCompleteResult | null {
   const input = record(params.start.intentInput);
   const captured = ScmComparisonSchema.safeParse(input.comparison);
@@ -382,8 +382,8 @@ export function advanceDiffSummaryAnalysis(params: ExecutionRunProfileTurnComple
       state.totalParts += 1;
     } else {
       state.failures.push(params.diagnostic.message ?? params.diagnostic.code);
-      const reasonCode = ScmDiffSummaryFailureReasonCodeSchema.safeParse(params.diagnostic.code);
-      if (reasonCode.success) state.failureReasonCode = reasonCode.data;
+      const reasonCode = readScmDiffSummaryFailureReasonCode(params.diagnostic);
+      if (reasonCode) state.failureReasonCode = reasonCode;
       state.failedRefs.push(...state.current);
       if (params.diagnostic.code !== 'agent_context_window_exceeded' || state.phase === 'merge') state.phase = 'done';
       else nextPart(state);

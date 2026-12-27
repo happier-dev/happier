@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { LlmTaskRunnerPicker } from '@/components/settings/llmTasks/LlmTaskRunnerPicker';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -31,7 +32,9 @@ export function describeScmDiffSummaryFailure(failure: ScmDiffSummaryFailurePres
     const next = failure.nextAction === 'retry' ? null : t(failure.nextActionKey);
     const pressable = failure.nextAction === 'chooseModel' || failure.nextAction === 'enableExplain';
     return {
-        message: t(failure.messageKey),
+        message: failure.reason === 'freeModelLimit'
+            ? t(failure.messageKey, { agent: resolveAgentCatalogTitle('opencode') })
+            : t(failure.messageKey),
         nextStep: pressable ? null : next,
         action: pressable ? next : null,
         nextAction: failure.nextAction,

@@ -1492,7 +1492,13 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         } finally { await attachment.release(); }
     }));
 
-    it('keeps native failure prose out of saved SCM progress and its transcript', async () => runWithScmAccountScope('retained-input-fixture-account', async () => {
+    it.each([
+        { code: 'provider_input_too_large', reasonCode: 'provider_input_too_large', failureReason: 'unknown' },
+        { code: 'opencode_provider_session_error', reasonCode: 'FreeUsageLimitError', failureReason: 'rate_limit',
+            source: 'usage_limit', providerErrorCode: 'FreeUsageLimitError', httpStatus: 429 },
+    ])('carries the native refusal into saved SCM progress without provider prose ($reasonCode)', async ({
+        code, reasonCode, failureReason, source, providerErrorCode, httpStatus,
+    }) => runWithScmAccountScope('retained-input-fixture-account', async () => {
         const { internals, attachment, acceptInput, transcriptPublications } = composeRetainedRun();
         const comparison = ScmComparisonSchema.parse({ id: 'refusal-comparison', source: { kind: 'workingTree' },
             repository: { rootPath: '/repo' }, endpoints: {}, inventory: { state: 'complete', reasons: [], files: [] } });
@@ -1503,16 +1509,17 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         try {
             await acceptInput('write-reading', 'refused-turn');
             const controller = internals.controllers.get('run-1')!;
-            const code = 'provider_input_too_large';
             const message = 'PRIVATE_SCM_PROVIDER_RESPONSE';
             expect(await publishExecutionRunTurn({ runId: 'run-1', turnId: 'refused-turn', inputIds: ['write-reading'],
                 rawText: '', finishedAtMs: 2, diagnostic: { code, severity: 'error', message,
-                    details: { failureCause: { code, phase: 'turn', failureReason: 'unknown', providerErrorMessage: message } } },
+                    details: { ...(source ? { v: 1, source, agentId: 'opencode' } : {}),
+                        failureCause: { ...(source ? {} : { code }), phase: 'turn', failureReason, providerErrorMessage: message,
+                            ...(providerErrorCode ? { providerErrorCode, httpStatus } : {}) } } },
                 controller, controllers: internals.controllers, runs: internals.runs, parentProvider: 'test.agent',
                 sendAcp: async (_provider, body, options) => { transcriptPublications.push({ body, meta: options?.meta }); },
             })).toBe(true);
             expect(internals.runs.get('run-1')?.latestToolResult).toMatchObject({
-                outputs: { walkthrough: { state: 'failed', reasonCode: code } },
+                outputs: { walkthrough: { state: 'failed', reasonCode } },
             });
             expect(JSON.stringify({ run: internals.runs.get('run-1'), transcriptPublications })).not.toContain(message);
         } finally { await attachment.release(); }

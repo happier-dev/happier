@@ -53,8 +53,11 @@ export async function publishExecutionRunTurn(args: Readonly<{
   const failure = source && 'severity' in source
     ? projectExecutionRunError(createExecutionRunDiagnosticError(source, args.finishedAtMs, run.backendId)) : undefined;
   // Saved with the result, so it takes the published line. The Run's own error carries the Agent's reason.
-  const diagnostic = source && { code: source.code, message: failure
-    ? failure.runtimeIssueV1?.sanitizedPreview ?? failure.message : readExecutionRunErrorMessage(source, source.code) };
+  const diagnostic = source && {
+    code: source.code,
+    message: failure ? failure.runtimeIssueV1?.sanitizedPreview ?? failure.message : readExecutionRunErrorMessage(source, source.code),
+    runtimeIssueV1: failure?.runtimeIssueV1,
+  };
   const profile = args.profileCatalog
     ? resolveExecutionRunIntentProfileFromCatalog(args.profileCatalog, run.intent, run.profileId, run.profileSourceCustody)
     : resolveExecutionRunIntentProfile(run.intent);

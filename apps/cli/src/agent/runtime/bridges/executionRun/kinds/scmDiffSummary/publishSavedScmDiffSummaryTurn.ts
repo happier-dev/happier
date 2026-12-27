@@ -1,16 +1,23 @@
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
-import { ScmDiffSummaryGenerateOutputSchema, ScmDiffSummaryMetadataSchema } from '@happier-dev/protocol/scm/diffSummary';
+import { ScmDiffSummaryFailureReasonCodeSchema, ScmDiffSummaryGenerateOutputSchema, ScmDiffSummaryMetadataSchema } from '@happier-dev/protocol/scm/diffSummary';
 import type { ScmDiffSummaryGenerateOutput, ScmDiffSummaryOutputKind, ScmDiffSummaryResultResponse } from '@happier-dev/protocol';
 import { ScmDiffSummaryPublicationReceiptSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
 import type {
-  ExecutionRunProfileStartParams, ExecutionRunProfileTurnCompleteParams, ExecutionRunProfileBoundedCompleteResult,
+  ExecutionRunProfileDiagnostic, ExecutionRunProfileStartParams, ExecutionRunProfileTurnCompleteParams, ExecutionRunProfileBoundedCompleteResult,
 } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import { scmDiffSummaryResultStore, type ScmDiffSummaryResultScope } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { parseDiffSummaryModelOutput, type DiffSummaryModelOutput } from './parseDiffSummaryModelOutput';
 import { resolveExecutionRunInitialInputLocalId } from '../../initialInput';
 import { readReviewNarration } from '@/agent/executionRuns/profiles/review/reviewNarrationContext';
 import { readScmDiffSummaryIntent } from './readScmDiffSummaryIntent';
+
+export function readScmDiffSummaryFailureReasonCode(diagnostic: ExecutionRunProfileDiagnostic | undefined) {
+  const issue = diagnostic?.runtimeIssueV1;
+  const providerCode = issue?.failureCause?.providerErrorCode;
+  const code = issue?.source === 'usage_limit' && providerCode === 'FreeUsageLimitError' ? providerCode : diagnostic?.code;
+  return ScmDiffSummaryFailureReasonCodeSchema.safeParse(code).data;
+}
 
 export function readScmDiffSummaryProducerModelId(start: ExecutionRunProfileStartParams): string | undefined {
   // Native usage wins; without it, retain the Run's admitted model selection.

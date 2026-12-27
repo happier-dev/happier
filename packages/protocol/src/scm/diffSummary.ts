@@ -276,7 +276,7 @@ export const ScmDiffSummaryFailureReasonCodeSchema = lazyZodSchema(() => z.union
   ExecutionRunTransportErrorCodeSchema,
   z.enum(AGENT_START_REFUSAL_CODES_V1),
   z.enum(['generation_cancelled', 'invalid_output', 'RPC_CLIENT_NOT_AVAILABLE', 'DIFF_UNAVAILABLE', 'MODEL_UNAVAILABLE', 'SUMMARY_FAILED',
-    'action_failed', 'approval_required', 'provider_input_too_large', 'provider_request_rejected', 'agent_context_window_exceeded',
+    'action_failed', 'approval_required', 'provider_input_too_large', 'provider_request_rejected', 'agent_context_window_exceeded', 'FreeUsageLimitError',
     // Auto found nothing ready on the Session's (or default) Agent.
     'LLM_TASK_RUNNER_UNAVAILABLE']),
 ]));

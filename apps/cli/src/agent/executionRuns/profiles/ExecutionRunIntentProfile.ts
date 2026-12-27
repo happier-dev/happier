@@ -10,9 +10,16 @@ import type {
   ReviewScmScopeV1,
   ConnectedServiceBindingsV2,
 } from '@happier-dev/protocol';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { ScmCommitMessageContext, ScmCommitMessageContextInput } from '@/agent/runtime/bridges/executionRun/kinds/scmCommitMessage/loadScmCommitMessageContext';
 import type { CapturedScmComparison, CaptureScmComparisonInput } from '@/scm/comparisons/captureScmComparison';
+
+export type ExecutionRunProfileDiagnostic = Readonly<{
+  code: string;
+  message?: string;
+  runtimeIssueV1?: SessionRuntimeIssueV1;
+}>;
 
 export type ExecutionRunProfileStartParams = Readonly<{
   /** Host-only original admission, excluded from provider inputs and retained state. */
@@ -200,14 +207,14 @@ export type ExecutionRunIntentProfile = Readonly<{
   buildInitialInputContext?: (params: Readonly<{ start: ExecutionRunProfileStartParams; structuredMeta?: ExecutionRunStructuredMeta }>) => string;
   onTerminal?: (params: Readonly<{ start: ExecutionRunProfileStartParams; status: 'failed' | 'cancelled';
     finishedAtMs: number; rawText?: string; structuredMeta?: ExecutionRunStructuredMeta;
-    diagnostic?: Readonly<{ code: string; message?: string }> }>) =>
+    diagnostic?: ExecutionRunProfileDiagnostic }>) =>
     Pick<ExecutionRunProfileBoundedCompleteResult, 'toolResultOutput' | 'structuredMeta'> | null |
     Promise<Pick<ExecutionRunProfileBoundedCompleteResult, 'toolResultOutput' | 'structuredMeta'> | null>;
   /** Valid structured output from a retained turn. Ordinary prose returns null. */
   onTurnComplete?: (params: ExecutionRunProfileTurnCompleteParams) =>
     ExecutionRunProfileBoundedCompleteResult | null | Promise<ExecutionRunProfileBoundedCompleteResult | null>;
   onTurnFailed?: (params: ExecutionRunProfileTurnCompleteParams & Readonly<{
-    diagnostic: Readonly<{ code: string; message?: string }>;
+    diagnostic: ExecutionRunProfileDiagnostic;
   }>) => ExecutionRunProfileBoundedCompleteResult | null | Promise<ExecutionRunProfileBoundedCompleteResult | null>;
   createSidechainStreamText?: () => (fullText: string, appendedFrom?: number) => string;
   computeSidechainStreamText?: (params: ExecutionRunProfileSidechainTextParams) => string;
