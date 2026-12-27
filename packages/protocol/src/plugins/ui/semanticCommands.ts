@@ -34,8 +34,8 @@ export const PluginUiLaunchInputV1Schema = asProtocolZod(launchInput);
 export type PluginUiLaunchInputV1 = PluginUiJsonValueV1;
 
 /**
- * The bound on a full-page destination's plugin-local location. A location may name a file or checkout by its
- * encoded path, and as part of a page's address it stays within the 8 KB request line web servers accept.
+ * The bound on a full-page destination's plugin-local location, which may name a file or checkout by its path.
+ * It counts the location's own bytes; characters a page's address percent-encodes take up to three times as many there.
  */
 export const PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 = 4_096;
 
