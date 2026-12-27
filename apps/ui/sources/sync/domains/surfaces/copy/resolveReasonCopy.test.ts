@@ -931,6 +931,20 @@ describe('resolveReasonCopy — simulator / stream / plugin-runtime kinds (L0-3)
 });
 
 describe('resolvePluginSurfaceStatePresentation', () => {
+  it.each([
+    ['database_engine_error', 'errors.dataViewQueryFailed'],
+    ['database_connection_unavailable', 'plugins.database.failure.database_connection_unavailable'],
+    ['database_target_unavailable', 'plugins.database.failure.database_target_unavailable'],
+  ] as const)('shows the safe database reason on a retained Dashboard card for %s', (code, key) => {
+    const presentation = resolvePluginSurfaceStatePresentation({
+      state: 'unavailable', reasonCode: 'plugin_resource_unavailable',
+      diagnostics: [code, 'postgres://private connection details'], hasRetainedContent: true,
+    });
+    expect(presentation.contentNotice?.reason).toBe(t(key));
+    expect(presentation.contentNotice?.reason).not.toContain('private connection details');
+    expect(presentation.diagnosticCode).toBe(code);
+  });
+
   it('keeps last-known-good content distinct from an initial or terminal replacement state', () => {
     const available = resolvePluginSurfaceStatePresentation({
       state: 'available',

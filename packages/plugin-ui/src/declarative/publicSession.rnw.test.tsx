@@ -86,6 +86,32 @@ describe('public Session portable declarative rendering', () => {
             expect(stacks.map(stack => getComputedStyle(stack).flexWrap)).toEqual(['nowrap', 'wrap']);
         } finally { mounted.unmount(); }
     });
+    it('keeps every SQL result column reachable inside a 390 px table', () => {
+        const columns = ['label', 'value', 'note'];
+        const result = {
+            label: 'Long synthetic label for a SQL result',
+            value: '-9007199254740993',
+            note: 'A note beside the value returned by the saved query',
+        };
+        const root = PluginDeclarativeNodeV2Schema.parse({ kind: 'table', rows: [],
+            data: { kind: 'value', value: [result] },
+            columns: columns.map(label => ({ label, field: { path: [label], type: 'string' } })),
+        });
+        const mounted = mountThroughReactNativeWeb(createElement('div', { style: { width: 390 } },
+            buildPublicSessionDeclarativeView({ version: 1, root }, createSurfaceContext().theme)));
+        try {
+            const table = mounted.container.querySelector('[role="table"]')!;
+            const measure = Reflect.get(table, '__reactLayoutHandler') as (event: unknown) => void;
+            act(() => measure({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 100 } } }));
+            expect([...table.querySelectorAll('[role="columnheader"]')].map(cell => cell.textContent)).toEqual(columns);
+            expect([...table.querySelectorAll('[role="cell"]')].map(cell => cell.textContent)).toEqual(Object.values(result));
+            const cells = [...table.querySelectorAll('[role="columnheader"], [role="cell"]')];
+            const viewport = [...table.querySelectorAll('div')].find(element =>
+                ['auto', 'scroll'].includes(getComputedStyle(element).overflowX) && cells.every(cell => element.contains(cell)));
+            expect(viewport).toBeDefined();
+        } finally { mounted.unmount(); }
+    });
+
     it('renders Markdown, exact table values and state semantics through the portable owner', () => {
         const mounted = mountThroughReactNativeWeb(createElement('div', null,
             buildPublicSessionDeclarativeView(document, createSurfaceContext().theme)));

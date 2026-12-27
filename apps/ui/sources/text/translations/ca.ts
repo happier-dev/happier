@@ -8318,6 +8318,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         requesterCredentialDisclosureRequired: "Configurar una sincronització cap a una màquina d’una altra persona, o moure-hi un servei, encara no està disponible. No s’ha enviat res.",
         requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `El que has desat al teu compte no es pot obrir a ${machine}. Prova de fer-ho al teu ordinador.`,
         requesterReadmissionRequired: "Torna a demanar l’aprovació des del teu dispositiu per actualitzar les credencials del compte.",
+        dataViewQueryFailed: "La base de dades no ha pogut executar la consulta. Revisa la consulta desada i les seves columnes.",
         heartbeatPluginWebhooksDisabled: "Els webhooks dels connectors estan desactivats en aquest Home. Un propietari del Home pot activar-los a la secció Funcions de la configuració del Home.",
         /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
         envelopeRefusal: {

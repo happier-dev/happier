@@ -465,6 +465,9 @@ const PLUGIN_RUNTIME_KEYS = {
     'encryption-unavailable': 'pluginRuntime.responseInvalid',
     aborted: 'pluginRuntime.transportUnavailable',
     error: 'pluginRuntime.transportUnavailable',
+    database_engine_error: 'errors.dataViewQueryFailed',
+    database_connection_unavailable: 'plugins.database.failure.database_connection_unavailable',
+    database_target_unavailable: 'plugins.database.failure.database_target_unavailable',
     local_artifact_failure: 'pluginRuntime.localArtifactFailure',
     load_error: 'pluginRuntime.localArtifactLoadFailure',
     load_failed: 'pluginRuntime.localArtifactLoadFailure',
@@ -644,6 +647,9 @@ type StreamPlayerMessageKey =
     | 'streamPlayer.status.decoderUnavailable';
 
 type PluginRuntimeMessageKey =
+    | 'errors.dataViewQueryFailed'
+    | 'plugins.database.failure.database_connection_unavailable'
+    | 'plugins.database.failure.database_target_unavailable'
     | 'errors.authenticationFailed'
     | 'errors.permissionDenied'
     | 'errors.pluginArchiveAuthorshipRequired'

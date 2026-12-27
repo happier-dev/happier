@@ -300,6 +300,24 @@ describe('Add check while every computer is off', () => {
     }
   });
 
+  it('explains how to enable plugin webhooks when the Home refuses a new heartbeat', async () => {
+    const view = await openMonitoring({ placement: () => ({ status: 409,
+      body: { ok: false, error: 'feature_unavailable' } }) });
+    try {
+      await view.call('monitoring.empty.addCheck', 'onPress');
+      await view.call('health-setup-kind', 'onChange', 'heartbeat');
+      await vi.waitFor(() => expect(view.node('home-check.add', 'onPress')?.props.disabled, view.status()).toBe(false));
+      await view.call('home-check.add', 'onPress');
+      await vi.waitFor(() => {
+        expect(view.placements).toMatchObject([{ definition: { kind: 'heartbeat' } }]);
+        expect(view.automations.rows.size).toBe(0);
+        expect(view.status()).toBe(t('errors.heartbeatPluginWebhooksDisabled'));
+      });
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
   it('keeps the form and leaves no Workflow behind when the Home has no room for the check', async () => {
     const view = await openMonitoring({ placement: () => ({ status: 409,
       body: { ok: false, error: 'server_monitor_limit', included: 25, current: 25, pricePreview: null } }) });

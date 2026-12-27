@@ -6,6 +6,7 @@ import {
 } from '@happier-dev/protocol/automations/automationApiV3';
 import { MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 import { createAutomationInTx, loadAutomationTx, publishHomeMonitorTriggerMutationInTx } from '@/app/automations/automationCrudService';
 import { admitAutomationDeploymentMutationInTx } from '@/app/automations/automationDeploymentEnvironment';
@@ -92,9 +93,10 @@ export async function setHomeMonitor(params: Readonly<{
             }
             let definition: HomeMonitorDefinitionV1;
             if (input.definition.kind === 'heartbeat') {
+                if (!isServerFeatureEnabledForRequest('plugins.webhooks', env)) return { ok: false, ...PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1 };
                 const webhookEndpointId = await resolveHomeHeartbeatEndpointInTx(tx, { accountId, triggerId: input.triggerId,
                     webhookEndpointId: input.definition.target.webhookEndpointId,
-                    reachable: isServerFeatureEnabledForRequest('plugins.webhooks', env) && resolveConfiguredPublicServerUrl(env) !== undefined });
+                    reachable: resolveConfiguredPublicServerUrl(env) !== undefined });
                 if (!webhookEndpointId) return { ok: false, error: 'heartbeat_endpoint_unavailable' };
                 definition = { ...input.definition, target: { ...input.definition.target, webhookEndpointId } };
             } else definition = input.definition;

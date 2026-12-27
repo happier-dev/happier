@@ -140,12 +140,12 @@ it('keeps the address when the check changes', async () => {
 });
 
 it.each([
-    ['takes no webhooks', { HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: '0' }],
-    ['has no public address', { HAPPIER_PUBLIC_SERVER_URL: '' }],
-])('says so when the Home %s, and saves nothing', async (_name, env) => {
+    ['takes no webhooks', { HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: '0' }, 'feature_unavailable'],
+    ['has no public address', { HAPPIER_PUBLIC_SERVER_URL: '' }, 'heartbeat_endpoint_unavailable'],
+] as const)('says so when the Home %s, and saves nothing', async (_name, env, error) => {
     const check = await noComputer();
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
-    expect(await check.place(new Date())).toEqual({ ok: false, error: 'heartbeat_endpoint_unavailable' });
+    expect(await check.place(new Date())).toEqual({ ok: false, error });
     expect(await db.automationTrigger.count({ where: { automationId: check.automationId } })).toBe(0);
     expect(await db.pluginWebhookEndpoint.count({ where: { accountId: check.accountId } })).toBe(0);
 });

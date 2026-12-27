@@ -12,6 +12,11 @@ import {
     type LookedAfterByMachine,
 } from '@happier-dev/plugin-ui/components';
 
+import {
+    PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1, PLUGIN_WEBHOOK_HEARTBEAT_ENROLL_FAILURE_PHASE_V1,
+} from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatPlanCheckoutActionError } from '@/components/plans/planSurfaceCopy';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
@@ -128,6 +133,11 @@ export function alwaysOnOutcomeLine(outcome: AlwaysOnLookAfterOutcome, home: str
     }
     if (outcome.kind === 'homeUnsupported' || (outcome.code !== null && MONITOR_HOME_UNSUPPORTED_CODES.has(outcome.code))) {
         return t('alwaysOnLookAfter.monitorHomeUnsupported', { home });
+    }
+    if (outcome.code === PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1.error) {
+        return resolveActionExecutionErrorMessage({
+            code: outcome.code, failureCause: { phase: PLUGIN_WEBHOOK_HEARTBEAT_ENROLL_FAILURE_PHASE_V1 },
+        }, t('common.requestFailed'), { closedCodesOnly: true });
     }
     if (outcome.code === 'add_on_change_pending') return t('alwaysOnLookAfter.addOnChangePending');
     if (outcome.code === 'monitor_address_not_public') return t('alwaysOnLookAfter.monitorAddressNotPublic', { home });

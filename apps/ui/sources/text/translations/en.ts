@@ -9189,6 +9189,7 @@ const enErrors = {
   requesterCredentialDisclosureRequired: "Setting up a Sync to, or moving a Service to, a machine that belongs to another person isn’t available yet. Nothing was sent.",
   requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `What you saved in your Account can't be opened on ${machine}. Try it on your own computer.`,
   requesterReadmissionRequired: "Request approval again from your device to refresh your Account credentials.",
+  dataViewQueryFailed: "The database couldn’t run the query. Check the saved query and its columns.",
   heartbeatPluginWebhooksDisabled: "Plugin webhooks are off on this Home. A Home owner can turn them on in Home settings, under Features.",
   /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
   envelopeRefusal: {

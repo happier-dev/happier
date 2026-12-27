@@ -8927,6 +8927,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     requesterCredentialDisclosureRequired: "Configurar uma sincronização para uma máquina de outra pessoa, ou mover um serviço para ela, ainda não está disponível. Nada foi enviado.",
     requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `O que você salvou na sua conta não pode ser aberto em ${machine}. Tente executar no seu próprio computador.`,
     requesterReadmissionRequired: "Solicite a aprovação novamente no seu dispositivo para atualizar as credenciais da sua conta.",
+    dataViewQueryFailed: "A base de dados não conseguiu executar a consulta. Verifica a consulta guardada e as respetivas colunas.",
     heartbeatPluginWebhooksDisabled: "Os webhooks de plugins estão desativados neste Home. Um proprietário do Home pode ativá-los na seção Recursos das configurações do Home.",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
     envelopeRefusal: {

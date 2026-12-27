@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import type { HappierUiTheme } from '../../environment/types.js';
 import type { HappierLayoutChangeEvent } from '../portableTypes.js';
 import { HAPPIER_PAGE_METRICS, readHappierVisibleLayoutWidth } from '../layout/pageMetrics.js';
+import { HappierScrollArea } from '../layout/Layout.js';
 import { HappierBodyEdgeContext } from '../layout/columnEdge.js';
 import { useHappierPageSheetFrameStyle, useHappierPageSection } from '../layout/PageSection.js';
 import { resolveHappierUiPalette, useOptionalHappierUiPalette } from '../../environment/context.js';
@@ -279,7 +280,7 @@ export function HappierDataRows(props: HappierDataRowsProps) {
 /** A cell that reads as a figure: an optional sign or qualifier and currency, then digits ("$1.05", "~12%", "1.2M"), or a dash. */
 const FIGURE_INK = /^(?:[-−~≈<>+]?\s*[^\s\d]{0,3}\s*\d[\d.,\s]*\S{0,4}|[—–-])$/u;
 
-export function HappierDataTable(props: HappierDataRowsProps) {
+export function HappierDataTable(props: HappierDataRowsProps & Readonly<{ columnsOverflow?: 'scroll' }>) {
   const text = useHappierDataTextStyles(props.theme);
   const interactive = useChartInteractionAvailable();
   const [width, setWidth] = useState<number | null>(null);
@@ -328,9 +329,12 @@ export function HappierDataTable(props: HappierDataRowsProps) {
   const [labelWidths, setLabelWidths] = useState<readonly (number | undefined)[]>([]);
   const measured = useMemo(() => ({ ...sizing, measuredLabelWidths: labelWidths }), [labelWidths, sizing]);
   const widths = useMemo(() => estimateHappierDataColumnWidths(measured), [measured]);
+  const fitWidth = props.columnsOverflow === 'scroll' ? null : width;
   const visible = useMemo(() => resolveHappierDataTableColumns({
-    ...measured, availableWidth: width, gap: HAPPIER_DATA_METRICS.columnGapPx, columnWidths: widths,
-  }), [measured, width, widths]);
+    ...measured, availableWidth: fitWidth, gap: HAPPIER_DATA_METRICS.columnGapPx, columnWidths: widths,
+  }), [fitWidth, measured, widths]);
+  const contentWidth = widths.reduce((total, columnWidth) => total + columnWidth, 0)
+    + Math.max(0, widths.length - 1) * HAPPIER_DATA_METRICS.columnGapPx;
   const measureLabel = (index: number, labelWidth: number) => setLabelWidths((previous) => {
     if (previous[index] !== undefined && Math.abs(previous[index]! - labelWidth) < 0.5) return previous;
     const next = [...previous];
@@ -369,7 +373,7 @@ export function HappierDataTable(props: HappierDataRowsProps) {
   const align = (index: number, position: number) => (position > 0 && (index === lastVisible || figureColumns.has(index))
     ? { textAlign: 'right' as const } : {});
   const divider = { borderBottomWidth: 1, borderBottomColor: props.theme.colors.divider };
-  return (
+  const tableFrame = (rows: ReactNode) => (
     <View
       testID={props.testID}
       role="table"
@@ -392,6 +396,17 @@ export function HappierDataTable(props: HappierDataRowsProps) {
           </View>
         ))}
       </View>
+      {props.columnsOverflow === 'scroll' ? (
+        <HappierScrollArea horizontal showsHorizontalScrollIndicator style={{ flexGrow: 0, minWidth: 0 }}
+          contentContainerStyle={{ flexGrow: 1 }}>
+          <View style={{ minWidth: contentWidth, flexGrow: 1 }}>{rows}</View>
+        </HappierScrollArea>
+      ) : rows}
+      {props.incomplete ? <IncompleteLine text={props.incomplete} styles={text} testID={props.testID} /> : null}
+    </View>
+  );
+  return tableFrame(
+    <>
       <View role="row" style={{ flexDirection: 'row', columnGap: HAPPIER_DATA_METRICS.columnGapPx, paddingBottom: HAPPIER_DATA_METRICS.cellPaddingVerticalPx - 1, ...divider }}>
         {visible.map((index, position) => (
           <View key={index} role="columnheader" style={cellStyle(index, position)}>
@@ -517,7 +532,6 @@ export function HappierDataTable(props: HappierDataRowsProps) {
           })}
         </View>
       ) : null}
-      {props.incomplete ? <IncompleteLine text={props.incomplete} styles={text} testID={props.testID} /> : null}
-    </View>
+    </>
   );
 }

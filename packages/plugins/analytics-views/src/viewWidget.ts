@@ -160,7 +160,7 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             const { chart, measure, source, observedAtMs } = value as ProductChart;
             const { query } = source;
             const about: PluginUiDeclarativeNodeV2[] = [{ kind: 'text', text: 'Source: Product Analytics' }];
-            const observation = detailPage ? addSourceObservation(about, observedAtMs) : undefined;
+            const observation = addSourceObservation(about, observedAtMs);
             const document = renderChart({ kind: 'text', text: value.title }, [...about, ...openView], productMeasureLabels[measure], chart, query.operation === 'breakdown' ? 'category' : 'period');
             if (!detailPage) return JSON.stringify(document);
             return resourceContent(document, {
@@ -191,7 +191,7 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             throw new PluginError({ code: failure.code, details: failure });
         }
         const observedAtMs = 'observedAtMs' in value && typeof value.observedAtMs === 'number' ? value.observedAtMs : undefined;
-        const observation = detailPage ? addSourceObservation(about, observedAtMs, result.provenance?.savedQuery.revision) : undefined;
+        const observation = addSourceObservation(about, observedAtMs, detailPage ? result.provenance?.savedQuery.revision : undefined);
         if (result.completeness?.complete === false) about.unshift({ kind: 'text', text: 'Some results are unavailable.' });
         about.push(...openView);
         if ('chartSeries' in value && observedAtMs !== undefined) {

@@ -8550,6 +8550,7 @@ export const zhHans: TranslationStructure = {
     requesterCredentialDisclosureRequired: "尚不支持设置同步到他人的机器，或将服务移到他人的机器。未发送任何内容。",
     requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `你保存在账户中的内容无法在 ${machine} 上打开。请尝试在自己的电脑上运行。`,
     requesterReadmissionRequired: "请从您的设备重新请求批准，以刷新账户凭据。",
+    dataViewQueryFailed: "数据库无法运行查询。请检查已保存的查询及其列。",
     heartbeatPluginWebhooksDisabled: "此 Home 已关闭插件 Webhook。Home 所有者可以在 Home 设置的「功能」中开启它们。",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
     envelopeRefusal: {

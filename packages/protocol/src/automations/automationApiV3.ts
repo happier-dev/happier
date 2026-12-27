@@ -1,4 +1,5 @@
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
+import { PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1 } from '../plugins/webhooks/endpointV1.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { AutomationArmingResourceV1Schema, HostedRestrictedRunGrantOriginV2Schema, RestrictedArmingDelegationV1Schema } from '../deployments/machineSecretGrantV1.js';
 import { HomeMonitorPlacementDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1, type HomeMonitorDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
@@ -1959,5 +1960,5 @@ export const HomeMonitorPlacementSetFailureV1Schema = lazyZodSchema(() => z.unio
   AlwaysOnLimitFailureV1Schema,
   z.strictObject({ ok: z.literal(false), error: z.enum(['not_found', 'revision_conflict', 'plan_config_unavailable',
     'monitor_interval_too_short', 'monitor_address_not_public', 'heartbeat_endpoint_unavailable', 'environment_unavailable',
-    'machine_monitor_unavailable']) }),
+    'machine_monitor_unavailable', PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1.error]) }),
 ]));

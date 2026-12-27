@@ -405,7 +405,7 @@ const renderDeclarativeData: DeclarativeNodeRenderer = (value, context) => {
         }
         // A collection's length is the source's; a first read reserves the shared few rows, in the rows' own shape.
         const reserved = { ...collection!, rows: [], pendingRows: DECLARATIVE_DATA_PENDING_ROWS };
-        return node.kind === 'table' ? <HappierDataTable key={key} {...reserved} /> : <HappierDataRows key={key} {...reserved} />;
+        return node.kind === 'table' ? <HappierDataTable key={key} {...reserved} columnsOverflow="scroll" /> : <HappierDataRows key={key} {...reserved} />;
     }
     const data = node.data.value;
     const { readDataField: readPluginDeclarativeDataFieldV1, readDataRows: readPluginDeclarativeDataRowsV1 } = context.host;
@@ -450,7 +450,7 @@ const renderDeclarativeData: DeclarativeNodeRenderer = (value, context) => {
                 const state = passed ? node.mark!.whenTrue : node.mark!.whenFalse;
                 return { passed, label: context.localize(state.label), meaning: state.meaning };
             }) } : {}) };
-        return node.kind === 'table' ? <HappierDataTable key={key} {...shared} /> : <HappierDataRows key={key} {...shared} />;
+        return node.kind === 'table' ? <HappierDataTable key={key} {...shared} columnsOverflow="scroll" /> : <HappierDataRows key={key} {...shared} />;
     } catch {
         return null;
     }
