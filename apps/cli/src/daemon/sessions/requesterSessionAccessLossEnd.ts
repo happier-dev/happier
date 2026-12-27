@@ -48,6 +48,7 @@ export function createRequesterSessionAccessLossEnd(
   ports: Readonly<{
     serverId: string;
     happyHomeDir: string;
+    readHomeServerIdentityId(): Promise<string | null>;
     activeServerDir: string;
     readSessions(): Iterable<TrackedSession>;
     /** The daemon's live-work producer: the runner's own pushed work, read without requester authority. */
@@ -141,7 +142,7 @@ export function createRequesterSessionAccessLossEnd(
   ): Promise<MachineAccessLossCustodyResponseV1> => {
     const restricted = input.remainingClass === 'restricted';
     const installation = { happyHomeDir: ports.happyHomeDir, serverId: ports.serverId, machineId: input.machineId,
-      installationId: input.installationId };
+      installationId: input.installationId, homeServerIdentityId: await ports.readHomeServerIdentityId() };
     const readTheirSessions = () => [...ports.readSessions()].flatMap(tracked => {
       const attribution = readTrackedRequester(tracked, ports.serverId);
       return tracked.happySessionId
@@ -198,7 +199,7 @@ export function createRequesterSessionAccessLossEnd(
     } finally {
       if (onAbort) input.signal.removeEventListener('abort', onAbort);
     }
-    return outcomes !== 'aborted' &&
+    return outcomes !== 'aborted' && installation.homeServerIdentityId !== null &&
       outcomes.every((outcome) => outcome !== 'incomplete')
       ? { kind: 'settled' }
       : { kind: 'incomplete' };

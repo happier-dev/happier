@@ -10650,8 +10650,10 @@ export async function startDaemonSessionControlRuntime(
     localServicesRuntime.previewRoutes,
   );
   {
+    const readHomeServerIdentityId = async () => (await params.resolveCurrentMachineExecutionOriginContext?.())?.serverIdentityId ?? null;
     const machineAccessLossReceiver: Parameters<ApiMachineClient['registerMachineAccessLossReceiver']>[0] = {
       serverId: params.serverId,
+      readHomeServerIdentityId,
       readLiveWorkInventory: params.readLiveWorkInventory,
       readRequesterMachineResourceAccountIds: () => [
         ...params.readRequesterServiceForwardAccountIds?.() ?? [],
@@ -10665,6 +10667,7 @@ export async function startDaemonSessionControlRuntime(
       endRequesterSessions: createRequesterSessionAccessLossEnd({
         serverId: params.serverId,
         happyHomeDir: configuration.happyHomeDir,
+        readHomeServerIdentityId,
         activeServerDir: configuration.activeServerDir,
         readSessions: () => params.trackedSessionsByKey.values(),
         // The runner pushes its own live work and can answer a local read when a report is missing.

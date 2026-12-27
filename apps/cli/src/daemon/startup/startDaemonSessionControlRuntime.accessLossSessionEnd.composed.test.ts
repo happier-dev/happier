@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import axios from 'axios';
@@ -28,7 +29,7 @@ import { registerSessionLifecycleRpcHandlers } from '@/rpc/handlers/sessionLifec
 import { MACHINE_SESSION_STOP_RPC_SCOPES } from '@/rpc/handlers/actionSpecRpcRegistration';
 import { createMachineSessionStopLifecycleActionExecutor } from '@/session/actions/sessionLifecycleActions';
 import { readTrackedSessionRequester } from '../sessionEncryption/requesterSessionAccountContextCustody';
-import type { RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
+import { createWorkspaceSyncRelationshipCredentialCustody, type RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import { registerMachineAccessLossReceiver } from '../externalActions/registerMachineAccessLossReceiver';
 import { createDaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
 import { reopenWaitingScopedSessions } from '../sessions/reopenScopedSession';
@@ -185,6 +186,7 @@ it.each([
           beforeShutdown: async () => {},
           onHappySessionWebhook: async () => {},
           requestShutdown: () => {},
+          resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home-identity', machineId: 'machine' }),
           resolveRequesterSessionRuntimeContext: async () => null,
           releaseRequesterSessionRuntimeContext: async (context) => {
             await context.dispose();
@@ -223,6 +225,8 @@ it.each([
         registerMachineAccessLossReceiver(rpc, {
           ...receiverOptions,
           machineId: 'machine',
+          // As the Machine client adds it.
+          happyHomeDir: configuration.happyHomeDir,
         });
         // Only what Stop reads of a person's saved sign-in on this Machine.
         let savedSignIn: RequesterSessionRuntimeContext | null = null;
@@ -441,9 +445,16 @@ it.each([
               encryptionMode,
             },
           });
+          // The Sync links of guests with their own Linux user are stored under the Home's identity.
+          const [guestLink, secondLink] = await Promise.all(['guest', 'second-guest'].map(async accountId => {
+            const attribution = { ...requester, accountId, serverId: 'home-identity' };
+            return (await createWorkspaceSyncRelationshipCredentialCustody({ happyHomeDir: configuration.happyHomeDir,
+              relationshipId: `${accountId}-link`, attribution, credentials: { token: accountId, encryption: null },
+              executionIdentity: { kind: 'isolated', requester: attribution, separationRequired: true } })).path;
+          }));
           if (restartedOn) {
             // On reconnect the Home withdraws from whoever is named here. This stand-in runner answers no read, so coverage stays open.
-            expect(await askAsHome({ kind: 'requesters' })).toMatchObject({ kind: 'requesters', accountIds: ['guest'] });
+            expect(await askAsHome({ kind: 'requesters' })).toMatchObject({ kind: 'requesters', accountIds: expect.arrayContaining(['guest', 'second-guest']) });
           }
           const withdrawal = askAsHome({ subjectAccountId: 'guest' });
           if (turn === 'stopped') {
@@ -470,6 +481,8 @@ it.each([
             ]),
           ).toEqual({ kind: 'settled' });
           expect(sessions.size).toBe(0);
+          await expect(access(guestLink!)).rejects.toMatchObject({ code: 'ENOENT' });
+          await expect(access(secondLink!)).resolves.toBeUndefined();
           await exited;
         } finally {
           if (child.exitCode === null && child.signalCode === null)

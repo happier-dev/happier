@@ -352,6 +352,7 @@ it.each(['the Session ends', "the guest's access ends"] as const)(
         readTerminalAttachmentInfo: async () => null, waitForTrackedRunnersExit: async () => { await exited; return true; }, retireUpstreamAuthorityBeforeProcessStop: trackingKey =>
           retireUpstreamAuthorityBeforeProcessStop({ trackingKey, spawnResourceCleanupByKey: cleanup }) });
       const end = createRequesterSessionAccessLossEnd({ serverId: 'home', happyHomeDir: configuration.happyHomeDir,
+        readHomeServerIdentityId: async () => 'home-identity',
         activeServerDir: configuration.activeServerDir, readSessions: () => adopted.values(), readLiveWorkItems: async () => [{
           category: 'session', state: 'settled', ownerRef: session, attribution: facts.requesterWorkAttributionV1 }],
         subscribeLiveWork: () => () => {}, isRequesterAccessCurrent: async () => false, lifetimeSignal: new AbortController().signal,

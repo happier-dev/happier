@@ -43,6 +43,7 @@ it('advertises sessionless access-loss custody when the Machine client arrives a
     resolveQualifiedConnectedAccountV4Support: () => 'advertised', getApiMachineForSessions: () => active,
     startup: {
       pluginRuntimeController,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'custody-home-identity', machineId: 'machine-custody' }),
       onMachineAccessLossReceiverReady: attachments.attachMachineAccessLossReceiver,
     },
   });

@@ -101,7 +101,7 @@ describe('Machine access-loss installation custody receiver', () => {
       serverId: 'home', readLiveWorkInventory,
       resolveInstallationId: () => installationId,
       memberOperations: createMembers?.(() => installationId),
-      cleanupRequesterMachineResources, happyHomeDir,
+      cleanupRequesterMachineResources, happyHomeDir, readHomeServerIdentityId: async () => 'home-identity',
     });
     const request = { method: `machine-a:${RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS}`,
       params: { v: 1, subjectAccountId: 'bob' }, authorization: MACHINE_ACCESS_LOSS_SERVER_ORIGIN, machineAdmission };

@@ -3,24 +3,29 @@ import { removeConnectedServiceNativeHomeCredentials } from '../connectedService
 import { listRequesterSessionCredentialBindings, retireRequesterSessionCredentialCustody } from './requesterSessionCredentials';
 import { resolveRequesterSessionRuntimeDirectories } from './requesterSessionRuntimeDirectories';
 
-type Installation = Readonly<{ happyHomeDir: string; serverId: string; machineId: string; installationId: string }>;
+type Installation = Readonly<{ happyHomeDir: string; serverId: string; machineId: string; installationId: string;
+  /** Null while this computer can't tell which Home it is connected to; the list is incomplete then. */
+  homeServerIdentityId: string | null }>;
 
 /** Everything that stores another person's sign-in here, except their Workflow Runs, which keep it until they end. */
 const STORED_KINDS = [
   {},
-  { scope: 'workspace_sync_relationship' },
   { scope: 'workspace_sync_relationship', endpointRole: 'source' },
   { scope: 'workspace_sync_relationship', endpointRole: 'managed_target' },
 ] as const;
+/** The Sync link of a person with their own Linux user is stored under the Home's identity, not the local profile name. */
+const STORED_UNDER_HOME_IDENTITY = { scope: 'workspace_sync_relationship' } as const;
 
-export async function listStoredRequesterSignIns({ happyHomeDir, serverId, machineId, installationId }: Installation) {
-  const inventories = await Promise.all(STORED_KINDS.map(async kind =>
-    await listRequesterSessionCredentialBindings({ happyHomeDir, serverId, machineId, installationId, ...kind })));
+export async function listStoredRequesterSignIns({ happyHomeDir, serverId, machineId, installationId, homeServerIdentityId }: Installation) {
+  const inventories = await Promise.all([
+    ...STORED_KINDS.map(kind => ({ serverId, ...kind })),
+    ...(homeServerIdentityId ? [{ serverId: homeServerIdentityId, ...STORED_UNDER_HOME_IDENTITY }] : []),
+  ].map(async kind => await listRequesterSessionCredentialBindings({ happyHomeDir, machineId, installationId, ...kind })));
   const bindings = inventories.flatMap(inventory => {
     if (inventory.status !== 'ready') throw new Error(inventory.reason);
     return inventory.bindings;
   });
-  return { bindings, complete: inventories.every(inventory => inventory.status === 'ready' && !inventory.unreadable) };
+  return { bindings, complete: homeServerIdentityId !== null && inventories.every(inventory => inventory.status === 'ready' && !inventory.unreadable) };
 }
 
 /** The files go; a Session and its conversation stay. */
