@@ -18980,6 +18980,7 @@ settingsSession: {
     friendRemoved: "Ami retiré",
     confirmRemove: "Retirer cet ami",
     confirmRemoveMessage: "Veux-tu vraiment retirer cet ami ?",
+    directSharesStay: 'Ce que vous avez partagé directement avec cette personne le reste jusqu’à ce que vous retiriez son accès dans les paramètres de partage correspondants.',
     cannotAddYourself: "Tu ne peux pas t’envoyer une demande d’ami à toi-même",
     bothNeedUsername: "Vous avez tous les deux besoin d’un nom d’utilisateur pour devenir amis. Si tu n’en as pas encore, choisis-le dans les réglages de ton compte.",
     bothMustHaveGithub:

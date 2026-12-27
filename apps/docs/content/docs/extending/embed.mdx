@@ -79,6 +79,68 @@ encryption it returns `proof` as well. Pass both on unchanged. Keep the SDK resu
 `tokenId` on the backend; do not forward it as an extra credential field because
 the bridge validates a strict schema.
 
+### Forward credential errors from the SDK
+
+The snippets in **Settings → Embeds** classify failures by HTTP status alone.
+If the SDK refuses to mint a credential, that can turn a reason such as
+`session_key_pending` into `credential_unavailable`. For an existing Session, use
+this credential endpoint in place of the snippet’s endpoint. Keep your own
+`requireSignedInUser` middleware and `canOpenSession` authorization rule.
+
+```ts
+import { HappierTransportError } from '@happier-dev/sdk';
+import { EmbedErrorCodeV1Schema, projectEmbedCredentialV1 } from '@happier-dev/protocol/embed';
+
+app.post('/api/happier/credential', requireSignedInUser, async (req, res) => {
+  const { sessionId, embedPublicKey, reason, createdByTokenId } = req.body;
+  if (!sessionId || reason === 'created' || createdByTokenId) {
+    return res.status(400).json({ code: 'credential_rejected' });
+  }
+  if (!(await canOpenSession(req.user.id, sessionId))) {
+    return res.status(403).json({ code: 'credential_rejected' });
+  }
+  try {
+    const credential = await happier.embed.createCredential({
+      sessionId, embedPublicKey, expiresInSeconds: 900,
+    });
+    return res.json(projectEmbedCredentialV1(credential));
+  } catch (error) {
+    if (error instanceof HappierTransportError) {
+      const reason = EmbedErrorCodeV1Schema.safeParse(error.code);
+      if (reason.success) return res.status(422).json({ code: reason.data });
+      // An HTTP authentication or authorization refusal has a bridge-level reason.
+      if (error.status === 401 || error.status === 403) {
+        return res.status(error.status).json({ code: 'credential_rejected' });
+      }
+    }
+    return res.status(503).json({ code: 'credential_unavailable' });
+  }
+});
+```
+
+Use this callback as the `getCredential` prop or mount option. The embed host
+forwards the recognized `code` on the thrown error to the frame.
+
+```ts
+import type { EmbedCredentialRequestV1 } from '@happier-dev/protocol/embed';
+
+async function getCredential(request: EmbedCredentialRequestV1) {
+  const response = await fetch('/api/happier/credential', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(request),
+  });
+  if (response.ok) return response.json();
+  const body = await response.json().catch(() => null);
+  throw Object.assign(new Error('Credential request failed'), {
+    code: body?.code ?? (response.status === 401 || response.status === 403
+      ? 'credential_rejected' : 'credential_unavailable'),
+  });
+}
+```
+
+### New chats
+
 For a new chat, omit the Session ID when creation is granted
 and the saved new-chat choice is enabled. First Send creates on the bound computer and Agent
 in a managed directory with the chosen folder/tags. The host receives

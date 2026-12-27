@@ -7,6 +7,8 @@ import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { Modal } from '@/modal';
+import { storage } from '@/sync/domains/state/storageStore';
+import { handleRelationshipUpdatedSocketUpdate } from '@/sync/engine/social/syncFeed';
 import { t } from '@/text';
 import { router } from 'expo-router';
 
@@ -41,6 +43,45 @@ beforeEach(async () => {
 afterEach(async () => { await homes.reset(); });
 
 describe('Person route profile settlement', () => {
+    it('updates the open Person page when the other person declines and later accepts', async () => {
+        const viewer = { ...alice, id: accountId, username: accountId };
+        const requestedAlice = { ...alice, status: 'requested' } as const;
+        const originalProfile = storage.getState().profile;
+        storage.setState({ profile: { ...originalProfile, id: accountId } });
+        storage.getState().applyFriends([requestedAlice]);
+        homes.answer(serverId, `/v1/user/${alice.id}`, { body: { user: requestedAlice } });
+        const screen = await openAlice();
+        async function deliver(status: 'none' | 'requested' | 'friend', timestamp: number) {
+            await act(async () => handleRelationshipUpdatedSocketUpdate({
+                relationshipUpdate: {
+                    fromUserId: alice.id, toUserId: accountId, status, timestamp,
+                    fromUser: { ...alice, status }, toUser: viewer,
+                },
+                applyRelationshipUpdate: storage.getState().applyRelationshipUpdate,
+                // Demand refresh is separate from applying a relationship update as it arrives.
+                invalidateFriends: () => {},
+                invalidateFeed: () => {},
+            }));
+        }
+
+        try {
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('friends.cancelRequest')));
+            await deliver('none', 1);
+            expect.soft(screen.getTextContent()).toContain(t('friends.requestFriendship'));
+            expect.soft(screen.getTextContent()).not.toContain(t('friends.cancelRequest'));
+            await deliver('requested', 2);
+            expect(screen.getTextContent()).toContain(t('friends.cancelRequest'));
+            await deliver('friend', 3);
+            expect.soft(screen.getTextContent()).toContain(t('friends.alreadyFriends'));
+            expect.soft(screen.getTextContent()).toContain(t('friends.removeFriend'));
+            expect.soft(screen.getTextContent()).not.toContain(t('friends.cancelRequest'));
+        } finally {
+            await screen.unmount();
+            await deliver('none', 4);
+            storage.setState({ profile: originalProfile });
+        }
+    });
+
     it.each(['success', 'failure'] as const)('leaves Bob open after the previous Alice request returns %s', async (outcome) => {
         const aliceReply = createDeferred<void>();
         const bobReply = createDeferred<void>();

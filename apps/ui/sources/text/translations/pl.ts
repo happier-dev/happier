@@ -18934,6 +18934,7 @@ settingsSession: {
     friendRemoved: "Przyjaciel usunięty",
     confirmRemove: "Usuń przyjaciela",
     confirmRemoveMessage: "Czy na pewno chcesz usunąć tego przyjaciela?",
+    directSharesStay: 'To, co udostępniasz bezpośrednio tej osobie, pozostanie udostępnione, dopóki nie odbierzesz jej dostępu w ustawieniach udostępniania danej rzeczy.',
     cannotAddYourself: "Nie możesz wysłać zaproszenia do siebie",
     bothNeedUsername: "Aby zostać przyjaciółmi, oboje potrzebujecie nazwy użytkownika. Jeśli jeszcze jej nie masz, wybierz ją w ustawieniach konta.",
     bothMustHaveGithub:

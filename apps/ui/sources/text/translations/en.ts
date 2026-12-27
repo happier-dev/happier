@@ -21587,6 +21587,7 @@ const enFriends = {
   friendRemoved: 'Friend removed',
   confirmRemove: 'Remove friend',
   confirmRemoveMessage: 'Are you sure you want to remove this friend?',
+  directSharesStay: 'Anything shared directly with this person stays shared until you remove it in its sharing settings.',
   cannotAddYourself: 'You cannot send a friend request to yourself',
   bothNeedUsername: 'You both need a username to become friends. If you don’t have one yet, choose it in your Account settings.',
   bothMustHaveGithub:

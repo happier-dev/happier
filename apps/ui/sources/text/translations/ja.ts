@@ -19382,6 +19382,7 @@ settingsSession: {
     friendRemoved: "友達が削除されました",
     confirmRemove: "友達を削除",
     confirmRemoveMessage: "この友達を削除してもよろしいですか？",
+    directSharesStay: 'この人と直接共有したものは、その共有設定でアクセスを取り消すまで共有されたままです。',
     cannotAddYourself: "自分自身に友達リクエストを送信することはできません",
     bothNeedUsername: "友達になるには、双方にユーザー名が必要です。まだ設定していない場合は、アカウント設定で選んでください。",
     bothMustHaveGithub:

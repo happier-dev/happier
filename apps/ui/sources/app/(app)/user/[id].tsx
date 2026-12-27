@@ -21,7 +21,8 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { trackFriendsConnect } from '@/track';
 import { useAllSessions } from '@/sync/domains/state/storage';
-import { useProfile } from '@/sync/store/hooks';
+import { useFriend, useProfile } from '@/sync/store/hooks';
+import { FRIENDS_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { HappyError } from '@/utils/errors/errors';
 import { getAuthProvider } from '@/auth/providers/registry';
@@ -47,11 +48,12 @@ export default function UserProfileScreen() {
     const { theme } = useUnistyles();
     const sessions = useAllSessions();
     const viewerAccountId = useProfile(profile => profile?.id ?? null, ['id']);
+    const relationshipStatus = useFriend(id !== viewerAccountId ? id : undefined)?.status ?? 'none';
     const isSessionVisible = useSessionRecordingVisibility();
     // This route is explicitly an active-Home social surface, so the runtime-
     // scoped decision is the exact one; a Session-qualified target is not known here.
     const sharingSupported = useFeatureEnabled('sharing.session');
-    const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+    const [userProfile, setUserProfile] = useState<Omit<UserProfile, 'status'> | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const currentProfile = useRef<(() => boolean) | null>(null);
 
@@ -67,7 +69,10 @@ export default function UserProfileScreen() {
             if (!credentials || !id) return;
             try {
                 const profile = await getUserProfile(credentials, id);
-                if (isCurrent()) setUserProfile(profile);
+                if (profile && isCurrent()) {
+                    const { status: _relationshipStatus, ...details } = profile;
+                    setUserProfile(details);
+                }
             } catch (error) {
                 if (!isCurrent() || !focus.get()) return;
                 console.error('Failed to load user profile:', error);
@@ -99,7 +104,6 @@ export default function UserProfileScreen() {
             const updatedProfile = readFriendMutationProfile(result);
             if (updatedProfile) {
                 trackFriendsConnect();
-                setUserProfile(updatedProfile);
             } else if (focus.get()) {
                 await Modal.alert(t('friends.userNotFound'));
             }
@@ -127,10 +131,8 @@ export default function UserProfileScreen() {
         if (!credentials || !userProfile || !isCurrent?.()) return;
 
         try {
-            const result = await execute('friends.remove', { uid: userProfile.id });
-            if (!isCurrent()) return;
-            const updatedProfile = readFriendMutationProfile(result);
-            if (updatedProfile) setUserProfile(updatedProfile);
+            const result = await execute(FRIENDS_REMOVE_ACTION_ID_V1, { uid: userProfile.id });
+            if (isCurrent()) readFriendMutationProfile(result);
         } catch (error) {
             if (isCurrent() && focus.get()) throw error;
         }
@@ -177,7 +179,7 @@ export default function UserProfileScreen() {
         if (isOwnProfile) return [
             { key: 'edit-profile', testID: 'user-profile.edit-profile', title: t('settingsAccount.editProfile'), display: 'secondary' as const, onPress: () => router.push('/settings/account'), loading: false },
         ];
-        switch (userProfile.status) {
+        switch (relationshipStatus) {
             case 'friend':
                 return [];
             case 'pending':
@@ -200,7 +202,7 @@ export default function UserProfileScreen() {
         }
     })();
 
-    const sharedSessions = userProfile.status === 'friend' && sharingSupported
+    const sharedSessions = relationshipStatus === 'friend' && sharingSupported
         ? sessions.filter(session => session.owner === userProfile.id && typeof session.serverId === 'string'
             && isSessionVisible({ sessionId: session.id, serverId: session.serverId }))
         : [];
@@ -208,7 +210,7 @@ export default function UserProfileScreen() {
     const handle = formatAccountHandle(userProfile);
     const headerFacts: PageHeaderMetaFact[] = [
         ...(handle === null ? [] : [{ key: 'username', text: handle }]),
-        ...(userProfile.status === 'friend'
+        ...(relationshipStatus === 'friend'
             ? [{ key: 'friends', text: t('friends.alreadyFriends'), icon: 'check-circle' as const }]
             : []),
     ];
@@ -248,7 +250,7 @@ export default function UserProfileScreen() {
             />
 
             {/* Sessions shared by this friend */}
-            {userProfile.status === 'friend' && sharingSupported && (
+            {relationshipStatus === 'friend' && sharingSupported && (
                 <ItemGroup
                     title={t('friends.sharedSessions')}
                     description={t('detailPages.person.sharedSessionsDescription')}
@@ -322,7 +324,7 @@ export default function UserProfileScreen() {
                 </ItemGroup>
             ) : null}
 
-            {userProfile.status === 'friend' ? (
+            {relationshipStatus === 'friend' ? (
                 <ItemGroup surface="none">
                     <View style={styles.closingActions}>
                         <RoundButton

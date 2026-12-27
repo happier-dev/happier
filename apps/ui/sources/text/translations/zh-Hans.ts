@@ -18752,6 +18752,7 @@ settingsSession: {
     friendRemoved: "好友已删除",
     confirmRemove: "删除好友",
     confirmRemoveMessage: "确定要删除这位好友吗？",
+    directSharesStay: '直接与此人共享的内容会继续共享，直到你在相应的共享设置中撤销访问权限。',
     cannotAddYourself: "您不能向自己发送好友请求",
     bothNeedUsername: "双方都需要用户名才能成为好友。如果你还没有用户名，请在账户设置中选择一个。",
     bothMustHaveGithub: "双方都必须连接所需的提供方才能成为好友",

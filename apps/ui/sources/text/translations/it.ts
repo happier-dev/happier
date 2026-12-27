@@ -19477,6 +19477,7 @@ settingsSession: {
     friendRemoved: "Amico rimosso",
     confirmRemove: "Rimuovi amico",
     confirmRemoveMessage: "Sei sicuro di voler rimuovere questo amico?",
+    directSharesStay: 'Ciò che hai condiviso direttamente con questa persona resta condiviso finché non rimuovi il suo accesso nelle relative impostazioni di condivisione.',
     cannotAddYourself: "Non puoi inviare una richiesta di amicizia a te stesso",
     bothNeedUsername: "Per diventare amici serve un nome utente a entrambi. Se non ne hai ancora uno, sceglilo nelle impostazioni del tuo account.",
     bothMustHaveGithub:

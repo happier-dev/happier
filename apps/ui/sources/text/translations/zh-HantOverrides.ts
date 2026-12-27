@@ -15992,6 +15992,7 @@ settingsSession: {
         friendRemoved: '好友已刪除',
         confirmRemove: '刪除好友',
         confirmRemoveMessage: '確定要刪除這位好友嗎？',
+        directSharesStay: '直接與此人共用的內容會繼續共用，直到你在相應的共用設定中撤銷存取權。',
         cannotAddYourself: '您不能向自己傳送好友請求',
         bothMustHaveGithub: '雙方都必須連結所需的提供方才能成為好友',
         status: {

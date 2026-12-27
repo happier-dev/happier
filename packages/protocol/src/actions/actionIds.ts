@@ -18,6 +18,7 @@ import { RPC_METHODS } from '../rpc/methods.js';
 import { PET_ACTION_IDS_V1 } from './actionIdsPetsV1.js';
 export { PET_IMPORT_ACTION_ID_V1, PET_DELETE_ACTION_ID_V1, PET_ACTION_IDS_V1, isPetActionIdV1 } from './actionIdsPetsV1.js';
 export { isProjectCheckoutRemovalActionIdV1 } from './projectActionIdsV1.js';
+export const FRIENDS_REMOVE_ACTION_ID_V1 = 'friends.remove' as const;
 export const SESSION_HANDOFF_ACTION_ID_V1 = 'session.handoff' as const;
 export const EXECUTION_RUN_START_ACTION_ID_V1 = 'execution.run.start' as const;
 export const EXECUTION_RUN_SEND_ACTION_ID_V1 = 'execution.run.send' as const;
@@ -779,7 +780,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   project_definitions: PROJECT_DEFINITION_ACTION_IDS,
   observation: ['wait'],
   account_profile: ['account.profile.get', 'account.name.set', 'account.avatar.set', 'account.avatar.remove', 'account.username.set', 'account.username.check', 'account.username.release', ...PUBLIC_PROFILE_ACTION_IDS_V1],
-  friends: ['friends.add', 'friends.remove'],
+  friends: ['friends.add', FRIENDS_REMOVE_ACTION_ID_V1],
   project_workers: PROJECT_WORKER_ACTION_IDS_V1,
   operation_output: ACTION_OPERATION_ACTION_IDS_V1,
   capture_viewing: ['capture.view'],

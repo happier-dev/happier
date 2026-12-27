@@ -18058,6 +18058,7 @@ settingsSession: {
         friendRemoved: 'Amic eliminat',
         confirmRemove: 'Eliminar amic',
         confirmRemoveMessage: 'Estàs segur que vols eliminar aquest amic?',
+        directSharesStay: 'El que hagis compartit directament amb aquesta persona continuarà compartit fins que en retiris l’accés a la configuració de compartició.',
         cannotAddYourself: 'No pots enviar-te una sol·licitud d\'amistat a tu mateix',
         bothNeedUsername: 'Tots dos necessiteu un nom d’usuari per ser amics. Si encara no en tens, tria’l a la configuració del teu compte.',
         bothMustHaveGithub: 'Ambdós usuaris han de tenir connectat el proveïdor requerit per ser amics',

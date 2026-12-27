@@ -19200,6 +19200,7 @@ settingsSession: {
     friendRemoved: "Amigo removido",
     confirmRemove: "Remover amigo",
     confirmRemoveMessage: "Tem certeza de que deseja remover este amigo?",
+    directSharesStay: 'O que você compartilhou diretamente com esta pessoa continuará compartilhado até você remover o acesso nas configurações de compartilhamento correspondentes.',
     cannotAddYourself:
       "Você não pode enviar uma solicitação de amizade para si mesmo",
     bothNeedUsername: "Vocês dois precisam de um nome de usuário para se tornarem amigos. Se você ainda não tem um, escolha-o nas configurações da sua conta.",
