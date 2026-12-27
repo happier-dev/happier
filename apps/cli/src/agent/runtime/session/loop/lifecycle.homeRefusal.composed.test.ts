@@ -17,6 +17,7 @@ const home = vi.hoisted(() => {
 });
 
 import { startSessionHost } from '@/agent/runtime/lifecycle/sessionHost';
+import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { WITHHELD_SESSION_CREDENTIALS } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
@@ -101,7 +102,7 @@ async function openHome() {
 
 type Person = 'guest' | 'guest without a sign-in here' | 'owner';
 
-async function openRunner(account: Person, startedBy: 'daemon' | 'terminal' = 'daemon', refusedDuringStart = false) {
+async function openRunner(account: Person, startedBy: 'daemon' | 'terminal' = 'daemon', refusedDuringStart = false, installedAccount = false) {
   const registry = await pluginReloadController.acquireRuntimeRegistry({ resolveRuntimeRegistry: async () =>
     resolveExecutablePluginRuntimeRegistry({ contributes: getResolvedContributionRegistry(), pluginIds: [] }) });
   const homeServer = await openHome();
@@ -137,11 +138,20 @@ async function openRunner(account: Person, startedBy: 'daemon' | 'terminal' = 'd
   let stop: (() => Promise<void>) | undefined;
   let sessionClient: ApiSessionClient | undefined;
   let disposed = false;
+  let reportInstalledAccountRefusal: (() => void) | undefined;
   const errors: unknown[] = [];
   const hostProcess = new EventEmitter();
   const host = await startSessionHost({ process: hostProcess, exit: () => {}, readTrustedCaller: () => captureProcessBirthWitness(process.pid),
-    runSessionCommand: async () => {
+    runSessionCommand: async (_argv, _launch, bindInstalledAccountContact) => {
       try {
+        if (installedAccount) {
+          expect(bindInstalledAccountContact('fixture-token')).toBe(true);
+          const reportRefusal = readHostedSessionScope()?.onInstalledAccountAuthRefusal;
+          expect(reportRefusal).toBeTypeOf('function');
+          reportInstalledAccountRefusal = () => reportRefusal?.(
+            { status: 'auth_failed', reasonCode: 'account_access_revoked', statusCode: 401 }, 'fixture-token',
+          );
+        }
         const fixture = createPlainSessionFixture({ id: SESSION_ID, metadataLayoutVersion: 1 });
         const client = new ApiSessionClient('fixture-token', fixture, {
           getServerFeaturesSnapshot: () => snapshot, metadataAuthority: { kind: 'shared_editor' }, runtimePrincipalAccountId: 'bob',
@@ -182,7 +192,7 @@ async function openRunner(account: Person, startedBy: 'daemon' | 'terminal' = 'd
             runtimeActivityApplicability: 'not_applicable',
             machineMetadata: { host: 'fixture-host', platform: 'linux', happyCliVersion: 'test', homeDir: home, happyHomeDir: home },
             loadTerminalDisplay: async () => () => null, shouldRenderTerminalDisplay: () => false,
-            formatPromptErrorMessage: String, processLifecycleOwnership: 'caller', onRuntimeStopReady: value => { stop = value; },
+            formatPromptErrorMessage: String, processLifecycleOwnership: installedAccount ? 'self' : 'caller', onRuntimeStopReady: value => { stop = value; },
           },
           api: { push: () => null }, session: client, runtime, hookRuntime: runtime,
           registerProviderAcceptedEffect: () => {}, resolveFreshSessionSystemPrompt: async () => '',
@@ -201,7 +211,9 @@ async function openRunner(account: Person, startedBy: 'daemon' | 'terminal' = 'd
     },
   });
   let ended = false;
-  const session = host.addSession({ trackingKey: 'runner', argv: [SESSION_ID, '--started-by', startedBy], cwd: home, env: {} });
+  const session = host.addSession({ trackingKey: 'runner', argv: [SESSION_ID, '--started-by', startedBy], cwd: home, env: {},
+    ...(installedAccount ? { launch: { account: { accountId: 'bob', credentialEpoch: 1, machineId: 'fixture-machine' } } } : {}),
+  });
   void session.then(() => { ended = true; }, () => { ended = true; });
   await vi.waitFor(() => { expect(errors).toEqual([]);
     if (refusedDuringStart) return expect(refusedBeforeLoop).toBe(true);
@@ -226,6 +238,7 @@ async function openRunner(account: Person, startedBy: 'daemon' | 'terminal' = 'd
       if (typeof observe !== 'function') throw new Error('Missing the Run observation');
       Reflect.apply(observe, sessionClient!, [{ runId: 'run-1', status, runClass: 'bounded' }]);
     },
+    reportInstalledAccountRefusal: () => reportInstalledAccountRefusal!(),
     stop: () => stop!(),
     /** One request of the running Session beside its connection. */
     readTranscript: () => sessionClient!.fetchCommittedTranscriptIdentitySnapshot().catch(() => undefined),
@@ -303,6 +316,22 @@ it.each(['the Run ends', 'the person stops the Session'] as const)('keeps a runn
     else void runner.stop();
     await vi.waitFor(() => expect(runner.hasEnded()).toBe(true), { timeout: 20_000 });
     expect(await runner.resume()).toBeNull();
+  } finally { await runner.close(); }
+});
+
+it('drains an installed Account runner after its admitted turn and background Run finish', { timeout: 60_000 }, async () => {
+  const runner = await openRunner('owner', 'daemon', false, true);
+  try {
+    await runner.startTurn();
+    runner.publishRun('running');
+    runner.reportInstalledAccountRefusal();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(runner.isDisposed()).toBe(false);
+    runner.finishTurn();
+    await vi.waitFor(() => expect(runner.homeServer.turns.map(turn => turn.action)).toContain('complete'));
+    expect(runner.hasEnded()).toBe(false);
+    runner.publishRun('succeeded');
+    await vi.waitFor(() => expect(runner.hasEnded()).toBe(true), { timeout: 20_000 });
   } finally { await runner.close(); }
 });
 

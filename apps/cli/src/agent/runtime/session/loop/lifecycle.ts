@@ -1294,11 +1294,13 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   };
   if (lentAccessEndsAtMs) awaitLentAccessEnd();
   // This process keeps the sign-in it started with, so a refusal is final here; the next start brings the present one.
-  const unsubscribeHomeConnection = params.session.subscribeToSessionConnectionState?.(state => {
-    if (state.phase !== 'auth_failed') return;
+  const onHomeRefused = (): void => {
     homeRefused = true;
     // A program somebody has open in their terminal stays with them.
     if (params.opts.startedBy !== 'terminal') endAfterCurrentTurn();
+  };
+  const unsubscribeHomeConnection = params.session.subscribeToSessionConnectionState?.(state => {
+    if (state.phase === 'auth_failed') onHomeRefused();
   });
   let abortController = new AbortController();
   let cleanupPromise: Promise<void> | null = null;
@@ -1634,6 +1636,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       ? { processLifecycleOwnership: params.config.processLifecycleOwnership }
       : {}),
     sessionExitReport: { sessionId: params.session.sessionId },
+    ...(params.opts.startedBy !== 'terminal' ? { onInstalledAccountAccessLost: onHomeRefused } : {}),
     readObservedProviderSessionId: () => {
       try {
         return readNonBlankOpaqueIdentifier(runtimeForPromptLoop.readSessionIdentity().sessionId) ?? undefined;

@@ -215,6 +215,7 @@ export function registerRunnerTerminationHandlers(params: Readonly<{
   process: ProcessLike;
   exit: (code: number) => void;
   onTerminate: (event: RunnerTerminationEvent, outcome: RunnerTerminationOutcome) => void | Promise<void>;
+  onInstalledAccountAccessLost?: () => void;
   /**
    * A composition root that owns process close decisions can retain the
    * canonical runtime termination path without installing a competing set of
@@ -297,7 +298,13 @@ export function registerRunnerTerminationHandlers(params: Readonly<{
   };
 
   const registration: SessionRegistration = {
-    terminate,
+    terminate(event) {
+      if (event.kind === 'account_access_revoked' && params.onInstalledAccountAccessLost) {
+        if (!terminated) params.onInstalledAccountAccessLost();
+        return;
+      }
+      terminate(event);
+    },
     ...(params.shouldTerminateOnUnhandledRejection
       ? { shouldTerminateOnUnhandledRejection: params.shouldTerminateOnUnhandledRejection }
       : {}),
