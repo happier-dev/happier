@@ -310,6 +310,32 @@ describe('SimulatorPreviewPane', () => {
         }
     });
 
+    it('shows the native Launch reason and exposes its operation and exit code', async () => {
+        const { Modal } = await import('@/modal');
+        const { createActionExecuteFailureError } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => undefined);
+        try {
+            const base = selectedViewModel();
+            const failure = { ok: false as const, errorCode: 'simulator_tool_failed', step: 'app_launch',
+                exitCode: 14, nativeErrorText: 'The application is not installed.' };
+            const screen = await renderPane({
+                ...base,
+                resource: { ...base.resource!, appId: 'example.app' },
+                controls: { ...base.controls, deviceOperations: ['app_launch'] },
+            }, { runDeviceOperation: async () => {
+                throw createActionExecuteFailureError({ ...failure, error: failure.errorCode, details: failure });
+            } });
+            await screen.pressByTestIdAsync('simulator-preview-bar-tools');
+            await screen.pressByTestIdAsync('simulator-preview-sidebands-app-launch');
+            expect(alert.mock.calls[0]?.[1]).toBe(failure.nativeErrorText);
+            await alert.mock.calls[0]?.[2]?.find(button => button.text === 'approvals.technicalDetails')?.onPress?.();
+            expect(alert.mock.calls[1]?.[1]).toContain('app_launch');
+            expect(alert.mock.calls[1]?.[1]).toContain('14');
+        } finally {
+            alert.mockRestore();
+        }
+    });
+
     it('keeps the stopped device chosen when switching it off gives it another id', async () => {
         const { useSimulatorPreview } = await import('@/sync/domains/devices/simulator/useSimulatorPreview');
         const base = selectedViewModel().resource!;

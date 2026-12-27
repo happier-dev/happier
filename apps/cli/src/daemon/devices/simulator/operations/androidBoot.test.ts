@@ -1,13 +1,69 @@
 import { Buffer } from 'node:buffer';
-import { writeSync } from 'node:fs';
-import { connect } from 'node:net';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { openSync, writeSync } from 'node:fs';
+import { Server, connect } from 'node:net';
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { SimulatorOperationRunner } from '../process';
+import { createSimulatorOperationRunner, type SimulatorOperationRunner } from '../process';
 import { bootAndroidSimulator } from './androidBoot';
 
+vi.mock('node:fs', async importOriginal => {
+    const fs = await importOriginal<typeof import('node:fs')>();
+    return { ...fs, openSync: vi.fn(fs.openSync) };
+});
+
 describe('Android emulator boot identity', () => {
+    it('releases the console listener if the emulator log cannot be opened', async () => {
+        const listen = vi.spyOn(Server.prototype, 'listen');
+        vi.mocked(openSync).mockImplementationOnce(() => {
+            throw Object.assign(new Error('Cannot open boot log'), { code: 'EACCES' });
+        });
+        const run = vi.fn<SimulatorOperationRunner>();
+        try {
+            await expect(bootAndroidSimulator({ emulator: 'emulator', adb: 'adb', avdName: 'Phone', run }))
+                .rejects.toMatchObject({ code: 'EACCES' });
+            expect(listen.mock.contexts.every(server => server instanceof Server && !server.listening)).toBe(true);
+        } finally {
+            for (const server of listen.mock.contexts) if (server instanceof Server && server.listening) server.close();
+            listen.mockRestore();
+        }
+    });
+
+    it('cancels the running adb process when the emulator exits after reporting its port', async () => {
+        let emulator: ChildProcess | undefined;
+        let adb: ChildProcess | undefined;
+        let adbClosed: Promise<void> | undefined;
+        let adbSignal: AbortSignal | undefined;
+        const runAdb = createSimulatorOperationRunner({ spawn: (_command, _args, options) => {
+            adb = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options);
+            adbClosed = new Promise(resolve => adb?.once('close', () => resolve()));
+            emulator?.stdin?.end();
+            return adb;
+        } });
+        try {
+            await expect(bootAndroidSimulator({
+                emulator: 'emulator', adb: 'adb', avdName: 'Phone',
+                run: input => { adbSignal = input.signal; return runAdb(input); },
+                spawn: (_command, args, options) => {
+                    const port = args[args.indexOf('-report-console') + 1]?.split(':')[1];
+                    emulator = spawn(process.execPath, ['-e', [
+                        "const socket = require('node:net').connect(Number(process.argv[1]), '127.0.0.1', () => socket.end('5682'));",
+                        "process.stdin.resume(); process.stdin.on('end', () => process.exit(14));",
+                    ].join(' '), port!], { ...options, stdio: ['pipe', 'ignore', 'ignore'] });
+                    return emulator;
+                },
+            })).rejects.toMatchObject({ code: 'android_emulator_exited', exitCode: 14 });
+            expect(adbSignal?.aborted).toBe(true);
+            await adbClosed;
+            expect(adb?.signalCode).toBe('SIGTERM');
+        } finally {
+            emulator?.kill();
+            if (adb && !adb.killed) adb.kill();
+            await adbClosed;
+        }
+    });
+
     it('adopts the native reported console port and waits for that exact adb transport without polling', async () => {
         const child = Object.assign(new EventEmitter(), { kill: vi.fn(), unref: vi.fn() });
         const spawn = vi.fn((_command: string, args: readonly string[]) => {

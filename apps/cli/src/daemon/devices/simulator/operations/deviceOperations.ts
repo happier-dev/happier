@@ -39,10 +39,12 @@ export type CreateSimulatorDeviceOperationsOptions = Readonly<{
 }>;
 
 function failed(step: string, result: SimulatorOperationProcessResult): SimulatorDeviceOperationResult {
+    const diagnostic = result.stderr || result.cause;
+    const nativeErrorText = diagnostic ? projectPluginFailureMessage(diagnostic) : undefined;
     return { ok: false, step,
         errorCode: result.aborted ? 'operation_cancelled' : result.errorCode ?? 'simulator_tool_failed',
         ...(result.exitCode !== null ? { exitCode: result.exitCode } : {}),
-        ...(result.stderr || result.cause ? { cause: result.stderr || result.cause } : {}),
+        ...(nativeErrorText ? { nativeErrorText } : {}),
     };
 }
 

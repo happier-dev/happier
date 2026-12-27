@@ -2,6 +2,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { createActionExecutor } from '@happier-dev/protocol';
+import { SIMULATOR_DEVICE_OPERATION_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { createSessionImageMediaWriter } from '@/session/media/createSessionImageMediaWriter';
 import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
@@ -29,6 +31,38 @@ describe('simulator device Action integration', () => {
                 input: { operation: 'boot', platform: 'ios', deviceId: 'owned-device' }, context: {} }))
                 .toMatchObject({ ok: false, errorCode: 'simulator_device_operations_unavailable', step: 'boot' });
         } finally { await runtime.stop(); }
+    });
+
+    it('carries a failed iOS Launch diagnosis through the route and Action completion', async () => {
+        const { createSimulatorDeviceOperations } = await import('../operations/deviceOperations');
+        const { createSimulatorDeviceOperationRoutes } = await import('../operations/routes');
+        const runtime = createSimulatorPreviewDaemonRuntime({ machineId: 'machine' });
+        const operations = createSimulatorDeviceOperations({ platform: 'darwin', run: async () => ({
+            exitCode: 14, stdout: Buffer.alloc(0),
+            stderr: 'The application is not installed at /Users/fixture/Library/Example.app',
+        }) });
+        const routes = createSimulatorDeviceOperationRoutes({
+            previewRoutes: runtime.routes,
+            execute: (operation, context) => operations.execute(operation, context.signal),
+            mediaWriter: createSessionImageMediaWriter({ workingDirectory: tmpdir(), storage: 'daemon',
+                pathAllowanceRegistry: createTransferPathAllowanceRegistry() }),
+        });
+        const operation = { operation: 'app_launch', platform: 'ios', deviceId: 'device', appId: 'example.app' } as const;
+        const failure = { ok: false, errorCode: 'simulator_tool_failed', step: 'app_launch', exitCode: 14,
+            nativeErrorText: expect.stringContaining('The application is not installed') };
+        const action = createActionExecutor({
+            runtimeActionExecute: createSimulatorDaemonRuntimeActionExecutor({ routes, featureGate: gate }),
+        });
+        try {
+            const routeResult = await routes.dispatchDeviceOperation?.(operation, { authority: 'present_user' });
+            const actionResult = await action.execute(SIMULATOR_DEVICE_OPERATION_ACTION_IDS_V1.app_launch, operation,
+                { authority: 'present_user', surface: 'ui', bypassApprovals: true });
+            expect(routeResult).toMatchObject(failure);
+            expect(JSON.stringify(routeResult)).not.toContain('/Users/fixture');
+            expect(actionResult).toMatchObject({ ok: false, errorCode: failure.errorCode, details: failure });
+        } finally {
+            await runtime.stop();
+        }
     });
 
     it('persists actual screenshot bytes through Session media and binds agent captures to their Session', async () => {

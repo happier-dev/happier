@@ -211,9 +211,10 @@ export function createSimulatorDaemonRuntimeActionExecutor(
 
         if (isSimulatorDeviceOperationRuntimeActionIdV1(args.actionId)) {
             const operation = parsed.input as SimulatorDeviceOperationV1;
-            return input.routes.dispatchDeviceOperation
+            const result = input.routes.dispatchDeviceOperation
                 ? await input.routes.dispatchDeviceOperation(operation, args.context)
-                : { ok: false, errorCode: 'simulator_device_operations_unavailable', step: operation.operation };
+                : { ok: false as const, errorCode: 'simulator_device_operations_unavailable', step: operation.operation };
+            return result.ok ? result : { ...result, details: result };
         }
 
         if (isUnbackedSimulatorRuntimeAction(args.actionId)) {
