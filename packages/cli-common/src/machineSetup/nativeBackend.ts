@@ -12,6 +12,7 @@ import { observeNativeUserManagerGroups } from './nativeUserManager.js';
 import { activateNativeFile, removeNativeFile, assertProtectedNativeTarget, inspectNativeAncestors as inspectAncestors,
     inspectNativePath as inspectPath, nativeFileFacts as facts, nativeFileDigest as hash,
     isMissingNativeFile as isMissing, type NativeFileState as FileState } from './nativeFileSafety.js';
+import { caddyInitialConfigStepId, nativeCaddyProfile } from './caddyDeclarations.js';
 import { createNativeFirewallBackend } from './nativeFirewall.js';
 import { probeNativeSshFile, validateNativeSshFile } from './nativeSshFile.js';
 import { createNativeSecurityTargetFactsReader } from './nativeSecurityTargetFacts.js';
@@ -24,6 +25,9 @@ export type MachineSetupSecretGrantMaterial = Readonly<{
     assertCurrent(): Promise<void>;
     dispose(): void;
 }>;
+// Exact first file written by the previous bundled Caddy Software recipe.
+const previousCaddySoftwareSeedDigest = hash('# Apps add their sites here when you deploy them.\n');
+
 type FileStep = Extract<MachineRecipeStepV1, { kind: 'file' }>;
 type DirectoryStep = Extract<MachineRecipeStepV1, { kind: 'directory' }>;
 type RailpackArchiveStep = Extract<MachineRecipeStepV1, { kind: 'railpackArchive' }>;
@@ -273,7 +277,9 @@ export function createMachineSetupNativeBackend(options: Readonly<{
         const bytes = desiredBytes(step, state);
         const equalContent = state.kind === 'file' && (state.digest === hash(bytes) || equivalentContent?.(state.bytes!, Buffer.from(bytes)) === true);
         const known = state.kind === 'absent' || equalContent || step.content?.kind === 'jsonMerge'
-            || step.content?.kind === 'iniKeys' || state.digest === step.expectedContentDigest;
+            || step.content?.kind === 'iniKeys' || state.digest === step.expectedContentDigest
+            || (step.id === caddyInitialConfigStepId && state.digest === previousCaddySoftwareSeedDigest
+                && (bytes === nativeCaddyProfile.initialConfig('private') || bytes === nativeCaddyProfile.initialConfig('public')));
         if (!known) return { stepId: step.id, status: 'unavailable', reason: 'foreign_effect_conflict', facts: facts(state) };
         const matched = state.kind === 'file' && equalContent && state.uid === owner.uid && state.gid === owner.gid && state.mode === step.mode;
         if (matched && step.probe?.kind === 'sshd') {

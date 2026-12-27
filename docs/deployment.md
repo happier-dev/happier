@@ -6256,13 +6256,13 @@ placement custody. A failed or cancelled Remove permits another
 review and retry without rewriting the Domain's desired state. Legacy or mixed
 captures without an unambiguous controller address omit this projection.
 
-In unreleased 0.3 source, the Caddy startup seed can transition between the exact
-Happier public and private configurations through the reviewed Domain Apply.
-Domain approval discloses this possible replacement. The file owner admits only
-the desired bytes or the exact known predecessor digest and checks the captured
-file again before activation. A custom seed remains `foreign_effect_conflict`
-and requires reconciliation; it is not overwritten or deleted. Live routes and
-certificate state remain in Caddy's separate persistent state.
+In unreleased 0.3 source, the Caddy Software recipe starts with the same private
+configuration used by Domain Apply. Domain Apply can transition between the exact
+Happier public and private configurations and can replace the exact comment
+shipped as the earlier Software default. Domain approval discloses the possible
+replacement. The file owner checks the captured file again before activation.
+A custom seed remains on disk and Domain Apply returns `foreign_effect_conflict`.
+Live routes and certificate state remain in Caddy's separate persistent state.
 A never-started owned container with the profile's exact public 80/443 bindings
 can also be recreated for private ingress after a failed public start. Removing
 publications from a running or previously exited public container, or changing

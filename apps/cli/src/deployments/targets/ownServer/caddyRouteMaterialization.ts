@@ -138,54 +138,7 @@ export type CaddyDomainObservedMaterial = CaddyDomainRouteMaterial & {
     observedRoute: Omit<CaddyDomainRouteInput, 'upstreams'>;
 };
 
-export type CaddyInitialConfigInput = Readonly<{
-    adminSocket: string;
-    originListen: readonly [string, ...string[]];
-    privateServer?: string;
-    publicListen?: readonly [string, ...string[]];
-    publicHttpListen?: readonly [string, ...string[]];
-    publicServer?: string;
-}>;
-export type CaddyInitialConfig = {
-    admin: { listen: string; config: { persist: true } };
-    apps: { http: { servers: Record<string, {
-        listen: readonly string[]; automatic_https: { disable: true } | { disable_redirects: true };
-        tls_connection_policies?: readonly Record<string, never>[];
-        routes: { handle: { handler: 'static_response'; status_code: 404 }[]; terminal: true }[];
-        errors: { routes: CaddyRoute[] };
-    }> }; tls?: { automation: { policies: unknown[] }; certificates: { load_pem: unknown[] } } };
-};
-
-/** Initial seed and later exact effects share the public HTTP server identity. */
-export function caddyPublicHttpServerId(publicServer: string): string { return `${publicServer}_http`; }
-
-/** P20's durable seed; public listeners exist only for reviewed public bindings. */
-export function materializeCaddyInitialConfigV1(input: CaddyInitialConfigInput): CaddyInitialConfig {
-    if (Boolean(input.publicListen) !== Boolean(input.publicHttpListen)) throw new Error('public_listener_pair_required');
-    const result: CaddyInitialConfig = {
-        admin: { listen: `unix/${input.adminSocket}|0660`, config: { persist: true } },
-        apps: { http: { servers: {
-            [input.privateServer ?? 'happier_private']: {
-                listen: input.originListen, automatic_https: { disable: true },
-                routes: [{ handle: [{ handler: 'static_response', status_code: 404 }], terminal: true }],
-                errors: { routes: [] },
-            },
-        } } },
-    };
-    if (input.publicListen && input.publicHttpListen) {
-        const publicServer = input.publicServer ?? 'happier_public';
-        result.apps.http.servers[publicServer] = {
-            listen: input.publicListen, automatic_https: { disable_redirects: true }, tls_connection_policies: [{}],
-            routes: [{ handle: [{ handler: 'static_response', status_code: 404 }], terminal: true }], errors: { routes: [] },
-        };
-        result.apps.http.servers[caddyPublicHttpServerId(publicServer)] = {
-            listen: input.publicHttpListen, automatic_https: { disable: true },
-            routes: [{ handle: [{ handler: 'static_response', status_code: 404 }], terminal: true }], errors: { routes: [] },
-        };
-        result.apps.tls = { automation: { policies: [] }, certificates: { load_pem: [] } };
-    }
-    return result;
-}
+export { caddyPublicHttpServerId, materializeCaddyInitialConfigV1 } from '@happier-dev/cli-common/machineSetup/caddyDeclarations';
 
 function exactPath(path: string): CaddyMatcher['path_regexp'] {
     // Caddy's path matcher case-folds and interprets '*'. RE2 anchors preserve

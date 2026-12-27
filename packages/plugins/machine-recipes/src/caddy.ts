@@ -1,4 +1,4 @@
-import { createCaddyContainerSetupDeclarations, type MachineRecipeV1 } from '@happier-dev/plugin-sdk';
+import { createCaddyContainerSetupDeclarations, nativeCaddyProfile, type MachineRecipeV1 } from '@happier-dev/plugin-sdk';
 
 /** P20 prepares owned state only; P41 supplies and runs the reviewed container topology. */
 export const caddy: Omit<MachineRecipeV1, 'id'> = {
@@ -9,7 +9,7 @@ export const caddy: Omit<MachineRecipeV1, 'id'> = {
   }, required: ['initialConfig'], additionalProperties: false },
   // Starts serving nothing: apps add their sites when they deploy, so a fresh host asks for no Caddyfile.
   inputHints: { fields: [{ path: 'initialConfig', title: { key: 'bundledPlugins.machineRecipes.text.reviewedCaddyConfiguration', fallback: 'Reviewed Caddy configuration' }, widget: 'textarea', required: true,
-    defaultValue: '# Apps add their sites here when you deploy them.\n' }] },
+    defaultValue: nativeCaddyProfile.initialConfig('private') }] },
   steps: createCaddyContainerSetupDeclarations({ daemonGroup: { kind: 'targetFact', fact: 'daemon.primaryGroup' },
     initialConfig: { kind: 'input', path: 'initialConfig' } }).map(step => ({ ...step,
       requiredFacts: [{ kind: 'init', system: 'systemd' }],

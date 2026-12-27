@@ -57,7 +57,6 @@ import { resolvePrivateServiceLocalContainerAddress } from './privateServiceLoca
 import type { ServiceExportMachineForward } from '@/daemon/peer/iroh/serviceExportMachineForward';
 import { privateServiceForwardAcquisitionError, projectDeploymentFailure } from '../../deploymentFailure';
 import { openDeploymentBackupDestinationForHost, prepareOwnServerPreMigrationBackupOperandsForHost, prepareOwnServerBackupRunOperandsForHost, prepareOwnServerBackupRepositoryOperandsForHost } from './backupDestination';
-import { materializeCaddyInitialConfigV1 } from './caddyRouteMaterialization';
 import { enrollOwnServerAppServices } from './appEnrollment';
 import { notifyInstalledInfrastructureDeclarationChanged } from '@/daemon/local/services/launch/installedInfrastructureDeclarationChanges';
 export { openDeploymentBackupDestinationForHost, prepareOwnServerPreMigrationBackupOperandsForHost, prepareOwnServerBackupRunOperandsForHost } from './backupDestination';
@@ -813,20 +812,15 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
             const bindings = createNativeCaddyBindings({ originPort: nativeCaddyProfile.portRequirement.containerPort,
                 exposures, privateNetworks: request.privateNetworks });
             if (bindings.status !== 'ready') return bindings;
-            const privateSeedInput = { adminSocket: '/run/happier-caddy/admin.sock',
-                originListen: [`:${nativeCaddyProfile.portRequirement.containerPort}`] as const };
-            const publicSeedInput = { ...privateSeedInput,
-                publicListen: [`:${nativeCaddyProfile.publicPortRequirements[1].containerPort}`] as const,
-                publicHttpListen: [`:${nativeCaddyProfile.publicPortRequirements[0].containerPort}`] as const };
             const input = createNativeCaddySetupInput({ daemonGroup: request.daemonGroup, daemonGroupId: request.daemonGroupId,
                 rootlessDaemonUsername: request.rootlessDaemonUsername,
-                routedNetworks, initialConfig: JSON.stringify(materializeCaddyInitialConfigV1(publicIngress ? publicSeedInput : privateSeedInput)),
+                routedNetworks, initialConfig: nativeCaddyProfile.initialConfig(publicIngress ? 'public' : 'private'),
                 bindings: { privateBinding: bindings.privateBinding, publicBindings: bindings.publicBindings } });
             // Both owned startup seeds are exact known predecessors of each
-            // other. The native file owner still rejects every other digest.
+            // other. The native file owner also accepts the exact old Software seed.
             // Live routes/certificates remain in Caddy's separate autosave state.
             const steps = createCaddyContainerSetupSteps(input, {
-                previousInitialConfig: JSON.stringify(materializeCaddyInitialConfigV1(publicIngress ? privateSeedInput : publicSeedInput)),
+                previousInitialConfig: nativeCaddyProfile.initialConfig(publicIngress ? 'private' : 'public'),
             });
             return { status: 'ready', input, steps,
                 async ensure({ setup, context, actionId, installationId, dockerEngineId, run, signal }) {
