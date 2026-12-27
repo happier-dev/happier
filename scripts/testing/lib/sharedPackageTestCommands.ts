@@ -125,7 +125,6 @@ export const SHARED_PACKAGE_TEST_COMMANDS = [
     id: 'test-tooling:source',
     ciGroup: PUBLIC_SDK_CI_GROUP,
     ciSeconds: 186,
-    // The full UI parity and compiler partition tests need the broader UI validation lane.
     // The library Action parity suite already imports the keyboard reachability suite.
     args: [
       'exec', 'node', '--conditions=happier-source', '--import', './packages/cli-common/registerSourceRuntime.mjs',
@@ -136,6 +135,14 @@ export const SHARED_PACKAGE_TEST_COMMANDS = [
       'scripts/testing/lib/compilerBaseline.test.mjs',
       'scripts/testing/migrations/**/*.test.ts',
       'scripts/testing/process/*.test.mjs',
+    ],
+  },
+  {
+    id: 'ui-action-parity',
+    ciSeconds: 143,
+    args: [
+      'exec', 'node', '--conditions=happier-source', '--import', './packages/cli-common/registerSourceRuntime.mjs',
+      '--test', '--test-concurrency=1', 'scripts/testing/uiActionParity.test.ts',
     ],
   },
   {

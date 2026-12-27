@@ -24,19 +24,112 @@ const UI_AUDIT_AGENT_EXCLUSION_REASONS = {
   'session.export': 'The Plans and Support plan of 2026-11-03 lists UI and CLI only. The connected app saves the file on the person’s device (PROGRAM.md, Canonical Actions).',
 } satisfies Partial<Record<ActionId, string>>;
 
-/** Presence at the actual composition/registration boundary; journeys prove effects. */
-export function readCurrentActionDispatchParity(specs = listActionSpecs()) {
+function runCliDispatchProbe(source: string, args: readonly string[] = []): string {
   const root = fileURLToPath(new URL('../..', import.meta.url));
-  // The CLI owns its @ aliases and native module loading. Use its existing
-  // source runtime instead of substituting its factories or registrars.
   const home = mkdtempSync(resolve(tmpdir(), 'action-dispatch-host-'));
   const environment: NodeJS.ProcessEnv = { ...process.env,
     HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: 'http://127.0.0.1:1' };
   delete environment.HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE;
-  let output: string;
   try {
-  output = execFileSync(process.execPath, ['--conditions=happier-source', '--import',
-    './scripts/testing/process/registerCliSourceRuntime.mjs', '--input-type=module', '-e', `
+    return execFileSync(process.execPath, ['--conditions=happier-source', '--import',
+      './scripts/testing/process/registerCliSourceRuntime.mjs', '--input-type=module', '-e', source, ...args],
+    { cwd: root, encoding: 'utf8', env: environment });
+  } finally { rmSync(home, { recursive: true, force: true }); }
+}
+
+function readProbeEvidence(output: string, marker: string): string {
+  const line = output.split('\n').find(line => line.startsWith(marker));
+  if (!line) throw new Error(`CLI probe did not produce ${marker.trim()} evidence`);
+  return line.slice(marker.length);
+}
+
+export function readCurrentSetupActionRegistrations(ids: ReadonlySet<string>): {
+  missing: string[];
+  railwayCreate: ResolvedActionDefinition['surfaces'] | null;
+} {
+  const output = runCliDispatchProbe(`
+      import { listActionCliCommandDeclarations, listActionSpecs, listVoiceToolActionSpecs } from './packages/protocol/src/actions/actionSpecs.ts';
+      import { loadSignedRootActionSpecAsync } from './packages/protocol/src/actions/actionSpecsAsync.ts';
+      import { listActionSpecsForCatalogSurface } from './packages/protocol/src/actions/actionCatalog.ts';
+      import { isActionDirectToolExposedOn } from './packages/protocol/src/actions/actionToolExposure.ts';
+      import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from './packages/protocol/src/rpc/methods.ts';
+      import { compileActionCliFields, listCompiledActionCliCommands } from './apps/cli/src/cli/actions/compiledCommands.ts';
+      import { createActionToolCatalog, isActionAvailableOnToolSurface } from './apps/cli/src/agent/tools/happierTools/actionToolCatalog.ts';
+      import { createHappierToolInventory } from './apps/cli/src/agent/tools/happierTools/listBuiltInHappierTools.ts';
+      import { registerHappierMcpBuiltInTools } from './apps/cli/src/mcp/server/registerHappierMcpBuiltInTools.ts';
+      import { withSetupRpcRegistrations, SETUP_RPC_REGISTRATION_ACTION_IDS } from './apps/cli/src/testkit/setupRpcRegistrations.ts';
+      import { formatQualifiedPluginActionId } from './packages/protocol/src/plugins/actions/qualifiedActionId.ts';
+      import { resolveBuiltInContributions } from './apps/cli/src/plugins/projection/registry/resolveBuiltInContributions.ts';
+
+      const ids = new Set(JSON.parse(process.argv[1]));
+      const missing = [];
+      const catalog = createActionToolCatalog();
+      const agent = createHappierToolInventory({ surface: 'agent', actionsSettings: null });
+      const voice = createHappierToolInventory({ surface: 'voice', actionsSettings: null });
+      const mcpTools = new Set();
+      const unused = async () => { throw new Error('registration census attempted an effect'); };
+      const mcp = registerHappierMcpBuiltInTools({ registerTool: name => { mcpTools.add(name); } }, {
+        surface: 'mcp', actionsSettings: null, deps: { changeTitle: unused, executeActionByToolName: unused },
+      });
+      for (const [surface, inventory, names] of [
+        ['agent', agent, new Set(agent.tools.map(tool => tool.name))], ['mcp', mcp, mcpTools],
+      ]) {
+        if (!names.has('action_execute')) missing.push(surface + ': action_execute');
+        for (const spec of listActionSpecsForCatalogSurface({ surface })) {
+          if (!ids.has(spec.id)) continue;
+          if (!isActionAvailableOnToolSurface({ actionId: spec.id, surface, actionsSettings: null }, catalog)) {
+            missing.push(surface + ': ' + spec.id);
+          }
+          const directName = spec.bindings?.mcpToolName;
+          if (directName && isActionDirectToolExposedOn(spec, surface)
+            && (!names.has(directName) || inventory.actionToolNameToId.get(directName) !== spec.id)) {
+            missing.push(surface + ' direct: ' + spec.id);
+          }
+        }
+      }
+
+      const commands = listCompiledActionCliCommands();
+      for (const { spec, binding } of listActionCliCommandDeclarations()) {
+        if (ids.has(spec.id) && !commands.some(command => command.actionId === spec.id
+          && command.path.length === binding.path.length && command.path.every((part, i) => part === binding.path[i]))) {
+          missing.push('cli command: ' + binding.path.join(' '));
+        }
+      }
+      for (const { id } of listActionSpecsForCatalogSurface({ surface: 'cli' })) {
+        if (!ids.has(id)) continue;
+        const spec = await loadSignedRootActionSpecAsync(id);
+        if (spec) compileActionCliFields(spec);
+        else missing.push('cli invoke: ' + id);
+      }
+
+      const voiceActionIds = new Set(voice.actionToolNameToId.values());
+      for (const spec of listVoiceToolActionSpecs()) {
+        if (ids.has(spec.id) && !voiceActionIds.has(spec.id)) missing.push('voice: ' + spec.id);
+      }
+
+      const coveredRpcIds = new Set(SETUP_RPC_REGISTRATION_ACTION_IDS);
+      await withSetupRpcRegistrations(manager => {
+        if (!manager.hasHandler(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)) missing.push('rpc: ' + EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1);
+        for (const spec of listActionSpecs()) {
+          if (!ids.has(spec.id) || !spec.surfaces.rpc) continue;
+          const methods = [spec.bindings?.rpcMethod, ...(spec.bindings?.rpcMethodAliases ?? [])].filter(Boolean);
+          if (methods.length === 0) missing.push('rpc binding: ' + spec.id);
+          if (!coveredRpcIds.has(spec.id)) continue;
+          for (const method of methods) if (!manager.hasHandler(method)) missing.push('rpc: ' + spec.id + ' ' + method);
+        }
+      });
+
+      const railwayCreate = (resolveBuiltInContributions().actions ?? []).find(action => action.identity
+        && formatQualifiedPluginActionId(action.identity) === 'happier.deploy.railway/actions/project-create');
+      console.log('SETUP_ACTION_REGISTRATIONS ' + JSON.stringify({ missing, railwayCreate: railwayCreate?.definition.surfaces ?? null }));
+  `, [JSON.stringify([...ids])]);
+  return JSON.parse(readProbeEvidence(output, 'SETUP_ACTION_REGISTRATIONS '));
+}
+
+/** Source graph with sampled runtime evidence for the advisory dispatch report. */
+export function readCurrentActionDispatchParity(specs = listActionSpecs()) {
+  const root = fileURLToPath(new URL('../..', import.meta.url));
+  const output = runCliDispatchProbe(`
       import { withSetupRpcRegistrations, SETUP_RPC_REGISTRATION_ACTION_IDS } from './apps/cli/src/testkit/setupRpcRegistrations.ts';
       import { listActionSpecs, hasDeclaredActionDaemonIngress } from './packages/protocol/src/actions/actionSpecs.ts';
       import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from './packages/protocol/src/rpc/methods.ts';
@@ -89,10 +182,7 @@ export function readCurrentActionDispatchParity(specs = listActionSpecs()) {
           : isUiMachineOwnedAdmissionAction(spec.id, undefined)).map(spec => spec.id),
         hostMachineActionIds: listActionSpecs().filter(spec => hasDeclaredActionDaemonIngress(spec, 'cli')).map(spec => spec.id),
       }));
-    `], { cwd: root, encoding: 'utf8', env: environment });
-  } finally { rmSync(home, { recursive: true, force: true }); }
-  const line = output.split('\n').find(line => line.startsWith('ACTION_DISPATCH_EVIDENCE '));
-  if (!line) throw new Error('CLI dispatch composition did not produce its evidence');
+    `);
   const evidence: {
     registered: string[];
     coveredActionIds: string[];
@@ -100,7 +190,7 @@ export function readCurrentActionDispatchParity(specs = listActionSpecs()) {
     hostMachineActionIds: string[];
     hostPorts: string[];
     bundledPluginActions: { id: string; surfaces: ResolvedActionDefinition['surfaces'] }[];
-  } = JSON.parse(line.slice('ACTION_DISPATCH_EVIDENCE '.length));
+  } = JSON.parse(readProbeEvidence(output, 'ACTION_DISPATCH_EVIDENCE '));
   const graph = { ...readActionDispatchGraph(root), hostPorts: evidence.hostPorts };
   const catalog = (surface: 'ui' | 'cli' | 'agent' | 'mcp') => new Set(listActionSpecsForCatalogSurface({ surface }).map(spec => spec.id));
   const findings = collectActionDispatchParity(graph, specs, {

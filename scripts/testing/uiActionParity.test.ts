@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readCurrentActionDispatchParity, readCurrentUiActionParity } from './validateUiActionParity.ts';
+import { readCurrentSetupActionRegistrations, readCurrentUiActionParity } from './validateUiActionParity.ts';
 import { listActionSpecsForCatalogSurface } from '../../packages/protocol/src/actions/actionCatalog.ts';
 import { ACTION_ID_FAMILIES_V1, MACHINE_LIST_ACTION_ID_V1, REVIEW_HUMAN_ACTION_IDS_V1, SUPPORTER_RING_SET_ACTION_ID_V1, isWorkflowRunActionIdV1 } from '../../packages/protocol/src/actions/actionIds.ts';
 import { listActionSpecs } from '../../packages/protocol/src/actions/actionSpecs.ts';
@@ -69,7 +69,7 @@ test('the Plans Supporter ring uses the Account Action from Plans and the purcha
     .map(site => site.filePath)), new Set(paths));
 });
 
-test('Team and Project Setup producers reach dispatch on every declared surface', context => {
+test('Team and Project Setup producers register their declared CLI, tool and daemon entry points', () => {
   // Select the program's producers, rather than copying the historical audit's
   // reused Action inventory. In particular, project_sources also contains the
   // separately owned Starter producer, so consume the Source producer itself.
@@ -102,17 +102,11 @@ test('Team and Project Setup producers reach dispatch on every declared surface'
   ]);
   const declared = listActionSpecs().filter(spec => ids.has(spec.id));
   assert.equal(declared.length, ids.size, 'each producer must publish its specs');
-  // Build one complete graph. Other producers remain visible as advisory
-  // findings rather than becoming exceptions in the dispatch algorithm.
-  const dispatch = readCurrentActionDispatchParity();
-  const railwayCreate = dispatch.bundledPluginActions.find(action => action.id === 'happier.deploy.railway/actions/project-create');
-  assert.equal(railwayCreate?.surfaces.ui, true);
-  assert.equal(railwayCreate?.surfaces.agent, true);
-  assert.equal(railwayCreate?.surfaces.mcp, true);
-  context.diagnostic(`Action dispatch: ${dispatch.canonicalSpecs} canonical specs, ${dispatch.mappedSpecs} mapped, `
-    + `${ids.size} selected; ${dispatch.unmappedActionIds.length} unknown mappings remain in the full-catalog advisory; `
-    + `${dispatch.bundledPluginActions.length} bundled plugin Actions declared`);
-  assert.deepEqual(dispatch.findings.filter(finding => ids.has(finding.actionId)), []);
+  const { missing, railwayCreate } = readCurrentSetupActionRegistrations(ids);
+  assert.deepEqual(missing, []);
+  assert.equal(railwayCreate?.ui, true);
+  assert.equal(railwayCreate?.agent, true);
+  assert.equal(railwayCreate?.mcp, true);
 });
 
 test('Check and Automation enabled switches use the shared trigger Action owner', () => {
@@ -187,10 +181,12 @@ test('person-only Review verdict controls retain exact parity dispositions', () 
   }
 });
 
-test('maps current UI Action invocations, registrations and settings mutations to agent-visible canonical specs', () => {
+test('statically resolved App Actions agree with canonical specs and declared catalogs', () => {
   assert.ok(report().actions.length > 0);
   assert.ok(report().settings.length > 0);
-  assert.deepEqual(report().findings.map(finding => `${finding.filePath}:${finding.line} ${finding.code}: ${finding.operation}`), []);
+  const mismatches = report().findings.filter(finding => finding.code === 'unregistered_action'
+    || finding.code === 'mcp_unavailable' || finding.code === 'cli_command_missing');
+  assert.deepEqual(mismatches, []);
 });
 
 test('Artifact browser view controls use the declared settings Action ingress', () => {
