@@ -6,7 +6,7 @@ import * as privacyKit from 'privacy-kit';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { deploymentArtifactReadFailureV1,
     hasDeploymentArtifactContentV1, type DeploymentArtifactReadFailureV1, type RetainedDeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import { readArtifactForCallerInTx, readArtifactHeadersForCallerInTx, readArtifactsForCallerInTx, type ArtifactForCaller } from '@/app/artifacts/artifactAccessService';
+import { readArtifactHeadersForCallerInTx, readArtifactsForCallerInTx, type ArtifactForCaller, type ArtifactListItemForCaller as AdmittedArtifact } from '@/app/artifacts/artifactAccessService';
 import { readProjectSourceOwnerInTx, resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
 import { createArtifactTx, updateArtifactTx } from '@/app/artifacts/artifactWriteService';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -25,22 +25,6 @@ import { deploymentFailure, type DeploymentFailure, type DeploymentSourceAdmissi
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 export type DeploymentContentReference = Pick<DeploymentEnvironmentCreateInputV1, 'contentArtifactId' | 'contentHeaderVersion' | 'contentBodyVersion'>;
-type AdmittedArtifact = Extract<Awaited<ReturnType<typeof readArtifactForCallerInTx>>, { ok: true }>['artifact'];
-
-async function contentAuthorityFailure(tx: Tx, artifact: AdmittedArtifact, owner: ProjectSourceOwnerV1, expectedStoredKind: string,
-    access: 'read' | 'write',
-): Promise<DeploymentFailure | null> {
-    // A deployer may author a receipt for an Account-owned Environment. Its
-    // owning Account retains admin, just as an owning Team does; definitions
-    // still require the incumbent owning Account's Artifact.
-    const ownsContent = owner.kind === 'account' ? artifact.ownerAccountId === owner.accountId
-        || expectedStoredKind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1
-            && (await tx.artifactGrant.findFirst({ where: { principalKind: 'account', artifactId: artifact.id,
-                accountId: owner.accountId, accessLevel: 'admin' }, select: { artifactId: true } }) !== null)
-        : await tx.artifactGrant.findFirst({ where: { principalKind: 'team', artifactId: artifact.id, teamId: owner.teamId,
-            accessLevel: 'admin', team: { archivedAt: null } }, select: { artifactId: true } }) !== null;
-    return projectDeploymentStoredContentAuthority(artifact, owner, expectedStoredKind, access, ownsContent);
-}
 
 /** Captured readers use the same custody, visibility, access and kind decision as ordinary reads. */
 function projectDeploymentStoredContentAuthority(artifact: AdmittedArtifact, owner: ProjectSourceOwnerV1,
@@ -53,15 +37,6 @@ function projectDeploymentStoredContentAuthority(artifact: AdmittedArtifact, own
     const expected = decodeArtifactKindV1(expectedStoredKind);
     return artifact.kind !== expected.kind || artifact.kindHint !== expected.kindHint
         ? deploymentFailure('deployment_content_unavailable') : null;
-}
-
-/** Before receipt admission, review reads one exact candidate's current header without opening its body. */
-export async function admitDeploymentCandidateContentInTx(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1,
-    artifactId: string, expectedStoredKind: string,
-): Promise<DeploymentFailure | null> {
-    const read = await readArtifactForCallerInTx(tx, { actorAccountId, artifactId, projection: 'headers' });
-    return read.ok ? contentAuthorityFailure(tx, read.artifact, owner, expectedStoredKind, 'read')
-        : deploymentFailure('deployment_content_unavailable');
 }
 
 /** Bind the existing Artifact head atomically without opening a private body or writing another content store. */
