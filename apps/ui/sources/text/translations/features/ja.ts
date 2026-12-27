@@ -1488,6 +1488,8 @@ const deploymentPlatformLinkTranslations = {
       target: ({ repository, project, account }) => `${repository} · ${project} · ${account}`,
       grantConsent: "このリンクにより、権限のあるユーザーとエージェントが、確認済みのブランチをこの環境からデプロイできます。トークンはプライベートサービスに保存されます。",
       grantPinUnavailable: "このアプリには、この Home 用のプライベートサービスのキーがありません。",
+      grantEnrollmentRefused: ({ project }) => `${project} はリンク済みです。アクセス設定はまだ完了していません。`,
+      branchDiffers: ({ branch, checkedBranch }) => `Vercel は ${checkedBranch} をデプロイしますが、この Environment は ${branch} を使用しています。両方で同じブランチを選んでから、もう一度確認してください。`,
     },
     detachLead: ({ name, platform }) => `Happier は ${name} の管理をやめます。${platform} では引き続き稼働し、費用が発生することがあります。`,
     detachBody: ({ platform }) => `ワークロードはデータと継続的な費用を伴い、${platform} で稼働し続けます。停止または削除するには ${platform} で操作してください。`,

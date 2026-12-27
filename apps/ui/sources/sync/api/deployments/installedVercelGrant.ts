@@ -1,8 +1,9 @@
 import { bindHostedDeploymentBearer, createFetchPluginHttpRuntime, createProviderRedactionLease, mergeAbortSignals,
     redactPluginHttpResponse, redactPluginInvocationResultData, type HttpService } from '@happier-dev/cli-common/plugins/http';
-import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
+import { findExistingDeploymentTargetLinkV1, readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { DEPLOYMENT_BROKER_CREDENTIAL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DeploymentBrokerCredentialResultV1Schema,
@@ -28,11 +29,18 @@ import type { AppConfig } from '@/sync/runtime/appConfig';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
 
-import type { HostedDeploymentTargetOptionsInput } from './deploymentActions';
+import { deploymentTargetAssociationReads, type HostedDeploymentTargetOptionsInput } from './deploymentActions';
 
 type Pin = NonNullable<AppConfig['happierCloudBrokerPin']>;
 type LinkResult = ReturnType<typeof DeploymentTargetLinkResultV1Schema.parse>;
 type LinkedAddress = Extract<LinkResult, { ok: true }>;
+export type InstalledVercelEnrollmentRefusal = Readonly<{
+    kind: 'enrollmentRefused';
+    receipt: LinkedAddress;
+    error: unknown;
+    retry(signal?: AbortSignal): Promise<InstalledVercelLinkResult>;
+}>;
+type InstalledVercelLinkResult = LinkResult | InstalledVercelEnrollmentRefusal;
 
 function refuse(code: string, rawDetails?: unknown): never {
     throw new WorkflowActionError({ rawCode: code, message: code, rawDetails });
@@ -92,8 +100,82 @@ export function prepareInstalledVercelGrant(input: Readonly<{
     }
     const retirement = lifetime.onRetire(dispose);
 
+    async function link(send: (key: string, signal: AbortSignal) => Promise<LinkResult>,
+        provider: DeploymentTargetLinkProviderContentV1, signal?: AbortSignal): Promise<InstalledVercelLinkResult> {
+        const scope = mergeAbortSignals([signal, controller.signal]);
+        const activeSignal = scope.signal ?? controller.signal;
+        try {
+            throwIfAborted(activeSignal);
+            if (checked?.provider !== provider) return refuse('deployment_conflict');
+            const { grantScope } = checked;
+            const account = await captureLazyActionAccountContext(lifetime.scope.serverId, activeSignal, undefined, lifetime.scope);
+            try {
+                const { accountId, serverIdentityId, credentialAuthorityKind } = account;
+                if (serverIdentityId !== pin.homeId || credentialAuthorityKind !== 'account' || !lifetime.isCurrent()) {
+                    return refuse('broker_signer_unavailable');
+                }
+                if (!signed) {
+                    if (!token) return refuse('broker_signer_unavailable');
+                    const linkWithSigner = async (signingSeed: Uint8Array) => {
+                        account.assertCurrent();
+                        const receipt = linked ?? await send(requestKey, activeSignal);
+                        if (!receipt.ok) return { receipt, mutation: null };
+                        linked = receipt;
+                        const grant = { ...grantScope, environmentId: receipt.environmentId, targetLinkId: receipt.targetLinkId };
+                        const mutation = await sealDeploymentBrokerGrantMutationV1({
+                            operation: 'grant.enroll', credential: token, signingSeed, randomBytes: getRandomBytes,
+                            key: { keyId: pin.wrappingKey.keyId, publicKey }, grant,
+                            binding: { homeId: pin.homeId, brokerId: pin.brokerId, accountId,
+                                tenantId: accountId, projectId: projectSourceId, ...credential },
+                        });
+                        return { receipt, mutation };
+                    };
+                    let prepared: Awaited<ReturnType<typeof linkWithSigner>> | null;
+                    if (await account.resolveAccountMode(activeSignal) === 'plain') {
+                        const key = await plainInstalledBrokerSignerKey(pin.homeId, accountId);
+                        const seed = await enrollPlainInstalledBrokerSigningSeed(key, activeSignal);
+                        try {
+                            prepared = await linkWithSigner(seed);
+                        } finally {
+                            seed.fill(0);
+                        }
+                    } else {
+                        prepared = await withInstalledAccountRecoverySigningSeed({
+                            homeId: pin.homeId, accountId, credentials: account.credentials,
+                            isCurrent: () => lifetime.isCurrent() && !activeSignal.aborted,
+                        }, linkWithSigner);
+                    }
+                    if (!prepared) return refuse('broker_signer_unavailable');
+                    if (!prepared.receipt.ok) return prepared.receipt;
+                    signed = prepared.mutation;
+                    clearToken();
+                }
+                if (!signed || !linked) return refuse('broker_signer_unavailable');
+                account.assertCurrent();
+                throwIfAborted(activeSignal);
+                const answer = await requestHomeDomain({ scope: lifetime.scope, requestAuthority: account,
+                    path: DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, method: 'POST', effect: 'write', signal: activeSignal,
+                    schema: DeploymentBrokerCredentialResultV1Schema, errorSchema: ActionExecuteFailureSchema.shape.errorCode, input: signed });
+                if (!answer.ok) {
+                    const failure = homeDomainActionFailureFromDomainFailure(DEPLOYMENT_BROKER_CREDENTIAL_SET_ACTION_ID_V1, answer.failure);
+                    throw new WorkflowActionError({ rawCode: failure.errorCode ?? null, message: failure.error,
+                        rawDetails: failure.details, actionFailure: failure });
+                }
+                return linked;
+            } finally {
+                account.dispose();
+            }
+        } catch (error) {
+            if (!linked) throw error;
+            return { kind: 'enrollmentRefused', receipt: linked, error, retry: nextSignal => link(send, provider, nextSignal) };
+        } finally {
+            scope.dispose();
+        }
+    }
+
     return {
         credential,
+        link,
         dispose() { retirement.dispose(); dispose(); },
         readOptions(options: HostedDeploymentTargetOptionsInput, { signal }: Readonly<{ signal?: AbortSignal }>) {
             return readProvider(signal, async io => {
@@ -102,7 +184,10 @@ export function prepareInstalledVercelGrant(input: Readonly<{
                 return DeploymentTargetHostedOptionsResultV1Schema.parse(await readVercelHostedTargetOptions(request, io));
             });
         },
-        check(draft: unknown) {
+        check(draft: unknown, deployment: Readonly<{
+            owner: ProjectSourceV1['owner']; environmentId?: string; branch?: string;
+            target: { pluginId: string; localId: string }; targetKind: string;
+        }>) {
             if (linked) return Promise.reject(new WorkflowActionError({
                 rawCode: 'deployment_conflict', message: 'deployment_conflict',
             }));
@@ -111,8 +196,21 @@ export function prepareInstalledVercelGrant(input: Readonly<{
                 const { runVercelHostedDeployment } = await import('@happier-dev/plugins-deploy-vercel/hosted');
                 const result = readDeploymentTargetInspectionV1(await runVercelHostedDeployment('inspect', projectNativeJsonValueForTransport(draft), io));
                 if ('errorCode' in result) return refuse(result.errorCode, result.details);
-                if (result.kind === 'ready') {
+                if (result.kind !== 'ready') return result;
+                const account = await captureLazyActionAccountContext(lifetime.scope.serverId, io.signal, undefined, lifetime.scope);
+                try {
                     const { provider } = result;
+                    const reads = deploymentTargetAssociationReads(account, lifetime.scope.serverId, io.signal);
+                    const association = await findExistingDeploymentTargetLinkV1({
+                        serverId: lifetime.scope.serverId, environmentId: deployment.environmentId,
+                        source: { kind: 'plugin', contribution: deployment.target }, targetKind: deployment.targetKind, provider,
+                    }, { ...reads, list: (selection, cursor) => reads.list(deployment.owner, selection, cursor) });
+                    account.assertCurrent();
+                    if (association) return { kind: 'alreadyLinked' as const, association };
+                    const checkedBranch = provider.preparedNative?.gitBranch;
+                    if (deployment.branch !== undefined && checkedBranch !== deployment.branch) {
+                        return refuse('deployment_conflict', { branch: deployment.branch, checkedBranch });
+                    }
                     const scope = DeploymentBrokerGrantPreparedScopeV1Schema.safeParse({
                         projectSourceId, targetKey: VERCEL_DEPLOYMENT_TARGET_KEY_V1,
                         providerIdentity: provider.providerIdentity, providerEnvironment: provider.providerEnvironment,
@@ -121,71 +219,15 @@ export function prepareInstalledVercelGrant(input: Readonly<{
                     });
                     if (!scope.success) return refuse('deployment_content_unavailable');
                     checked = { provider, grantScope: scope.data };
-                }
-                return result;
-            });
-        },
-        async link(send: (key: string, signal: AbortSignal) => Promise<LinkResult>,
-            provider: DeploymentTargetLinkProviderContentV1, signal?: AbortSignal): Promise<LinkResult> {
-            const scope = mergeAbortSignals([signal, controller.signal]);
-            const activeSignal = scope.signal ?? controller.signal;
-            try {
-                throwIfAborted(activeSignal);
-                if (checked?.provider !== provider) return refuse('deployment_conflict');
-                const { grantScope } = checked;
-                const account = await captureLazyActionAccountContext(lifetime.scope.serverId, activeSignal, undefined, lifetime.scope);
-                try {
-                    const { accountId, serverIdentityId, credentialAuthorityKind } = account;
-                    if (serverIdentityId !== pin.homeId || credentialAuthorityKind !== 'account' || !lifetime.isCurrent()) {
-                        return refuse('broker_signer_unavailable');
-                    }
-                    const link = linked ?? await send(requestKey, activeSignal);
-                    if (!link.ok) return link;
-                    linked = link;
-                    if (!signed) {
-                        if (!token) return refuse('broker_signer_unavailable');
-                        const grant = { ...grantScope, environmentId: link.environmentId, targetLinkId: link.targetLinkId };
-                        const seal = (signingSeed: Uint8Array) => sealDeploymentBrokerGrantMutationV1({
-                            operation: 'grant.enroll', credential: token, signingSeed, randomBytes: getRandomBytes,
-                            key: { keyId: pin.wrappingKey.keyId, publicKey }, grant,
-                            binding: { homeId: pin.homeId, brokerId: pin.brokerId, accountId,
-                                tenantId: accountId, projectId: projectSourceId, ...credential },
-                        });
-                        if (await account.resolveAccountMode(activeSignal) === 'plain') {
-                            const key = await plainInstalledBrokerSignerKey(pin.homeId, accountId);
-                            const seed = await enrollPlainInstalledBrokerSigningSeed(key, activeSignal);
-                            try {
-                                account.assertCurrent();
-                                signed = await seal(seed);
-                            } finally {
-                                seed.fill(0);
-                            }
-                        } else {
-                            signed = await withInstalledAccountRecoverySigningSeed({
-                                homeId: pin.homeId, accountId, credentials: account.credentials,
-                                isCurrent: () => lifetime.isCurrent() && !activeSignal.aborted,
-                            }, seal);
-                        }
-                        if (!signed) return refuse('broker_signer_unavailable');
-                        clearToken();
-                    }
-                    account.assertCurrent();
-                    throwIfAborted(activeSignal);
-                    const answer = await requestHomeDomain({ scope: lifetime.scope, requestAuthority: account,
-                        path: DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, method: 'POST', effect: 'write', signal: activeSignal,
-                        schema: DeploymentBrokerCredentialResultV1Schema, errorSchema: ActionExecuteFailureSchema.shape.errorCode, input: signed });
-                    if (!answer.ok) {
-                        const failure = homeDomainActionFailureFromDomainFailure(DEPLOYMENT_BROKER_CREDENTIAL_SET_ACTION_ID_V1, answer.failure);
-                        throw new WorkflowActionError({ rawCode: failure.errorCode ?? null, message: failure.error,
-                            rawDetails: failure.details, actionFailure: failure });
-                    }
-                    return link;
+                    return result;
+                } catch (error) {
+                    const failure = parseActionExecuteFailure(error);
+                    if (failure?.errorCode) return refuse(failure.errorCode, failure.details);
+                    throw error;
                 } finally {
                     account.dispose();
                 }
-            } finally {
-                scope.dispose();
-            }
+            });
         },
     };
 }

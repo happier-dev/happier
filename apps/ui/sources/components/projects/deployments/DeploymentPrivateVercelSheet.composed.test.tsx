@@ -7,9 +7,11 @@ import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
-import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
     DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1,
@@ -25,9 +27,10 @@ import {
 import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { SERVER_MONITOR_ADD_ON_PACK_SIZE, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
+import { deriveRecoveryContentKey } from '@/auth/storage/tokenStorage';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { t } from '@/text';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -98,19 +101,25 @@ async function chooseMutation(screen: Awaited<ReturnType<typeof renderScreen>>, 
     await act(async () => button.props.onPress());
 }
 
-async function openSheet(scenario: string, sourceRevision = 1, mode: 'direct' | 'linked' | 'draft' | 'grant' | 'web' | 'self-hosted-web' = 'direct') {
+async function openSheet(scenario: string, sourceRevision = 1, mode: 'direct' | 'linked' | 'draft' | 'grant' | 'grant-draft' | 'web' | 'self-hosted-web' = 'direct',
+    options?: { paired?: boolean; savedBranch?: string }) {
     const homeId = `srv_${'a'.repeat(32)}`;
     const accountId = 'owner';
     const projectSourceId = 'source-app';
     const recoverySecret = randomBytes(32);
-    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(recoverySecret, 'base64url') };
-    const cloud = mode === 'grant';
+    const token = createAccountTokenForTests(accountId, { currentAccount: true });
+    const credentials = options?.paired ? { token, encryption: { ...deriveRecoveryContentKey(recoverySecret),
+        contentRoot: encodeBase64(deriveAccountContentRootV2(recoverySecret)) } }
+        : { token, secret: encodeBase64(recoverySecret, 'base64url') };
+    const cloud = mode === 'grant' || mode === 'grant-draft';
+    const draft = mode === 'draft' || mode === 'grant-draft';
     const operatorEnrollment = mode === 'linked' || mode === 'draft';
     const serverId = await homes.addHome({ name: 'Broker Home', serverUrl: cloud ? HAPPIER_CLOUD_ORIGIN : `https://broker-${scenario}.test`,
         serverIdentityId: homeId, accountId, currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
-    homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
-        body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
-    });
+    const currentness = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
+    homes.answer(serverId, 'GET /v1/account/encryption/currentness', { body: cloud
+        ? { ...await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: recoverySecret, homeId, accountId }),
+            contentKeyFingerprint: currentness.contentKeyFingerprint } : currentness });
     if (mode === 'self-hosted-web') {
         homes.answer(serverId, 'GET /v1/account/plan', { status: 404,
             body: { error: 'not_found', offers: { deploymentCredentialCustody: 'home' } } });
@@ -130,7 +139,7 @@ async function openSheet(scenario: string, sourceRevision = 1, mode: 'direct' | 
         providerAccountId: 'team_exact', providerProjectId: 'prj_exact', providerEnvironment: { kind: 'native', selection: { kind: 'production' } } },
     accountSigningPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url'),
     wrappingKey: { keyId: 'broker-wrap', publicKey: encodeBase64(wrappingKey.publicKey, 'base64url') }, proofLifetimeMs: 60_000 };
-    if (mode === 'grant') {
+    if (cloud) {
         native.manifest = { extra: { app: { happierCloudBrokerPin: {
             v: 1, homeOrigin: HAPPIER_CLOUD_ORIGIN, homeId, brokerId: enrollment.binding.brokerId,
             wrappingKey: enrollment.wrappingKey,
@@ -154,7 +163,7 @@ async function openSheet(scenario: string, sourceRevision = 1, mode: 'direct' | 
         if (cloud || operatorEnrollment) homes.answer(serverId, '/v1/account/plan', { body: {
             ...plan, offers: { ...plan.offers!, deploymentCredentialCustody: 'broker' },
         } });
-        if (mode === 'draft') {
+        if (draft) {
             homes.answer(serverId, 'GET /v1/deployments/environments', { body: { ok: true, items: [], nextCursor: null } });
             await screen.update(<ModalProvider><DeploymentEnvironmentDraft lifetime={lifetime} sourceId={projectSourceId}
                 phone platformAvailable initialTargetKey={`${pluginId}/${runtimeTargetId}`} actions={actions}
@@ -163,12 +172,13 @@ async function openSheet(scenario: string, sourceRevision = 1, mode: 'direct' | 
             await waitForHomeGovernance(() => expect(frame()?.step).toBe('where'));
         } else {
             await act(async () => showDeploymentPlatformTargetSheet({ name: 'Production', environment: { id: 'environment',
-                revision: 1, definition: { kind: 'repository' }, projectSourceId, controllerMachineId: null },
+                revision: 1, definition: { kind: 'repository', ...(options?.savedBranch ? { ref: options.savedBranch } : {}) },
+                projectSourceId, controllerMachineId: null },
             ownerAccountId: accountId, lifetime, actions, onApproval: () => {}, initialTargetKey: `${pluginId}/${runtimeTargetId}` }));
         }
         if (mode === 'web' || mode === 'self-hosted-web') return { serverId, screen, account, enrollment, installed, frame, wrappingKey };
         await waitForHomeGovernance(() => expect(screen.findByTestId(privateRow), screen.getTextContent()).not.toBeNull());
-        if (mode === 'draft') {
+        if (draft) {
             await waitForHomeGovernance(() => expect(frame()?.primary.disabled, screen.getTextContent()).toBe(true));
         }
         expect(screen.findByTestId('project-deployments.platform.sourceMethod')).toBeNull();
@@ -179,22 +189,45 @@ async function openSheet(scenario: string, sourceRevision = 1, mode: 'direct' | 
         await act(async () => {});
         expect(homes.requests.some(request => request.path.startsWith(`/v1/projects/sources/${projectSourceId}?`))).toBe(true);
     });
-    if (mode === 'grant') return { serverId, screen, account, enrollment, installed, frame, wrappingKey };
+    if (cloud) return { serverId, screen, account, enrollment, installed, frame, wrappingKey };
     await act(async () => screen.changeTextByTestId('project-deployments.broker.package', JSON.stringify(enrollment)));
     await screen.pressByTestIdAsync(submit);
     return { serverId, screen, account, enrollment, installed, frame, wrappingKey };
 }
 
-it('enrolls a Cloud Environment grant for the provider scope reviewed in the installed Link sheet', async () => {
-    const { serverId, screen, account, enrollment, installed, wrappingKey } = await openSheet('fresh-cloud-grant', 1, 'grant');
+it.each(['available', 'already linked', 'different branch', 'saved branch', 'paired device',
+    'enrollment refused in sheet', 'enrollment refused in draft'] as const)('checks a Cloud Environment grant before Link (%s)', async scenario => {
+    const draft = scenario === 'enrollment refused in draft';
+    const rejectEnrollment = draft || scenario === 'enrollment refused in sheet';
+    const { serverId, screen, account, enrollment, installed, frame, wrappingKey } = await openSheet('fresh-cloud-grant', 1,
+        draft ? 'grant-draft' : 'grant', { paired: scenario === 'paired device', savedBranch: scenario === 'saved branch' ? 'release' : undefined });
     const { providerAccountId, providerProjectId, projectSourceId } = enrollment.target;
     const token = 'synthetic-provider-grant-token';
     const linked = { ok: true, environmentId: 'environment', revision: 2, targetLinkId: 'settled-vercel-link', targetLinkRevision: 1 };
     const associations: Array<ReturnType<typeof DeploymentHostedTargetLinkInputV1Schema.parse>> = [];
     const submissions: Array<ReturnType<typeof SignedDeploymentBrokerGrantMutationV1Schema.parse>> = [];
     const reads: string[] = [];
+    const vercelBranch = scenario === 'different branch' || scenario === 'saved branch' ? 'release' : 'main';
     const project = { id: providerProjectId, accountId: providerAccountId, name: 'reviewed-app',
-        link: { type: 'github', org: 'example', repo: 'app', repoId: 123, productionBranch: 'main' } };
+        link: { type: 'github', org: 'example', repo: 'app', repoId: 123,
+            productionBranch: vercelBranch } };
+    if (scenario === 'already linked') {
+        const providerIdentity = { providerAccountId, providerResourceId: providerProjectId, providerEnvironment: 'production' };
+        const artifact = await account.createArtifactDocument({
+            header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Linked Vercel project' },
+            body: JSON.stringify({ providerIdentity }),
+        });
+        const environment = createDeploymentEnvironmentHeaderV1({ id: 'existing', projectSourceId,
+            owner: { kind: 'account', accountId: account.accountId }, serverId: account.serverIdentityId ?? serverId });
+        const targetLink = createDeploymentTargetLinkHeaderV1({ id: 'existing-link', environmentId: environment.id,
+            machines: [], members: [], targetKind: 'vercel',
+            source: { kind: 'plugin', contribution: { pluginId: VERCEL_DEPLOYMENT_PLUGIN_ID_V1, localId: runtimeTargetId } },
+            contentArtifactId: artifact.artifactId, contentHeaderVersion: artifact.revision.headerVersion,
+            contentBodyVersion: artifact.revision.bodyVersion });
+        homes.answer(serverId, 'POST /v1/deployments/targets/list', {
+            body: { ok: true, items: [{ environment, targetLink }], nextCursor: null, coverage: 'complete' },
+        });
+    }
     setRuntimeFetch(async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
         if (url.hostname !== 'api.vercel.com') return homes.request(input, init);
@@ -215,6 +248,11 @@ it('enrolls a Cloud Environment grant for the provider scope reviewed in the ins
         expect(JSON.stringify(input)).not.toContain(token);
         return { body: linked };
     } });
+    const creates: unknown[] = [];
+    if (draft) homes.answer(serverId, 'POST /v1/deployments/environments', { select: input => {
+        creates.push(input);
+        return { body: { ok: true, environmentId: linked.environmentId, projectSourceId, revision: 1 } };
+    } });
     homes.answer(serverId, `POST ${DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1}`, { select: async input => {
         expect(associations).toHaveLength(1);
         const association = associations[0].hostedProvider.v;
@@ -231,7 +269,7 @@ it('enrolls a Cloud Environment grant for the provider scope reviewed in the ins
             grant: {
                 projectSourceId, environmentId: linked.environmentId, targetLinkId: linked.targetLinkId,
                 providerIdentity: { providerAccountId, providerResourceId: providerProjectId, providerEnvironment: 'production' },
-                repository: { kind: 'github', repository: 'example/app' }, branch: 'main', operations: ['deploy'],
+                repository: { kind: 'github', repository: 'example/app' }, branch: vercelBranch, operations: ['deploy'],
             },
         });
         expect(await verifyDeploymentBrokerGrantMutationV1(signed, request.signingPublicKey)).toBe(true);
@@ -239,6 +277,9 @@ it('enrolls a Cloud Environment grant for the provider scope reviewed in the ins
             publicKey: wrappingKey.publicKey, privateKey: wrappingKey.secretKey },
         request, request.grant, request.signingPublicKey, request.envelope)).toBe(token);
         submissions.push(signed);
+        if (rejectEnrollment && submissions.length === 1) {
+            return { status: 403, body: { ok: false, error: 'permission_denied', errorCode: 'permission_denied' } };
+        }
         return { body: { ok: true, resourceRevision: request.resourceRevision } };
     } });
     try {
@@ -248,20 +289,66 @@ it('enrolls a Cloud Environment grant for the provider scope reviewed in the ins
         await act(async () => screen.changeTextByTestId('project-deployments.broker.token', token));
         await screen.pressByTestIdAsync(submit);
         const check = 'project-deployments.platform.check';
-        await waitForHomeGovernance(() => {
+        if (!draft) await waitForHomeGovernance(() => {
             expect(reads).toContain(`/v9/projects/${providerProjectId}/custom-environments`);
             expect(screen.findByTestId(check)?.props.disabled, screen.getTextContent()).toBe(false);
         });
-        await screen.pressByTestIdAsync(check);
+        if (!draft) await screen.pressByTestIdAsync(check);
         const link = 'project-deployments.platform.link';
+        if (scenario === 'already linked' || scenario === 'different branch') {
+            await waitForHomeGovernance(() => {
+                expect(reads).toContain(`/v9/projects/${providerProjectId}`);
+                expect(screen.findByTestId(scenario === 'already linked' ? 'project-deployments.platform.duplicate'
+                    : 'project-deployments.platform.refused') ?? screen.findByTestId(link)).not.toBeNull();
+            });
+            expect(screen.findByTestId(link)).toBeNull();
+            expect(screen.findByTestId(scenario === 'already linked' ? 'project-deployments.platform.duplicate'
+                : 'project-deployments.platform.refused')).not.toBeNull();
+            if (scenario === 'different branch') expect(screen.getTextContent()).toContain(
+                t('projects.deployments.platformLink.brokerPilot.branchDiffers', { branch: 'main', checkedBranch: 'release' }));
+            expect(associations).toHaveLength(0);
+            expect(submissions).toHaveLength(0);
+            return;
+        }
         await waitForHomeGovernance(() => {
             expect(reads).toContain(`/v9/projects/${providerProjectId}`);
-            expect(screen.findByTestId(link), screen.getTextContent()).not.toBeNull();
+            if (draft) expect(frame()?.primary.disabled, screen.getTextContent()).toBe(false);
+            else expect(screen.findByTestId(link), screen.getTextContent()).not.toBeNull();
         });
         expect(associations).toHaveLength(0);
         expect(submissions).toHaveLength(0);
-        await screen.pressByTestIdAsync(link);
+        if (draft) {
+            await act(async () => { void frame()?.press(); });
+            await waitForHomeGovernance(() => expect(frame()?.step).toBe('configure'));
+            await waitForHomeGovernance(() => expect(frame()?.primary.disabled, screen.getTextContent()).toBe(false));
+            await act(async () => { void frame()?.press(); });
+        } else {
+            await screen.pressByTestIdAsync(link);
+        }
+        if (scenario === 'paired device') {
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(SurfaceStateCard)
+                .some(card => card.props.diagnosticCode === 'broker_signer_unavailable')).toBe(true));
+            expect(associations).toHaveLength(0);
+            expect(submissions).toHaveLength(0);
+            return;
+        }
         await waitForHomeGovernance(() => expect(submissions).toHaveLength(1));
+        if (rejectEnrollment) {
+            const noticeId = 'project-deployments.platform.enrollmentRefused';
+            const notice = await waitForHomeGovernance(() => {
+                const card = screen.root.findAllByType(SurfaceStateCard).find(card => card.props.testID === noticeId);
+                expect(card?.props.diagnosticCode, screen.getTextContent()).toBe('permission_denied');
+                expect(card?.props.action?.label).toBe(t('common.retry'));
+                expect(card?.props.title).toContain('reviewed-app');
+                return card!;
+            });
+            expect(associations).toHaveLength(1);
+            await act(async () => { void notice.props.action.onPress(); });
+            await waitForHomeGovernance(() => expect(submissions).toHaveLength(2));
+            expect(submissions[1]).toEqual(submissions[0]);
+            expect(associations).toHaveLength(1);
+            expect(creates).toHaveLength(draft ? 1 : 0);
+        }
     } finally {
         wrappingKey.secretKey.fill(0);
         await screen.unmount();

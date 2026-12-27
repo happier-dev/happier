@@ -98,7 +98,7 @@ import type { createDeploymentActions, DeploymentUiInspectPlatformTargetResult }
 import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { DeploymentPrivateVercelSheet } from './DeploymentPrivateVercelSheet';
-import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
+import { DeploymentPlatformEnrollmentRefusal, DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import {
   buildPlatformTargetDraft,
   platformTargetCredentialRef,
@@ -109,6 +109,7 @@ import {
   readProviderCreate,
   type PreparedPlatformTargetLink,
   readPlatformReviewNotice,
+  readPlatformResourceName,
   readPlatformGitCreateReview,
   type DeploymentHostedCredentialPin,
   readPlatformReviewRuntime,
@@ -121,7 +122,7 @@ import {
 } from './platformTargetLink';
 import { managedDataTargets } from './managedData';
 import { useActionFieldCreation } from '@/components/sessions/actions/useActionFieldCreation';
-import { prepareInstalledVercelGrant, type InstalledVercelGrant } from '@/sync/api/deployments/installedVercelGrant';
+import { prepareInstalledVercelGrant, type InstalledVercelEnrollmentRefusal, type InstalledVercelGrant } from '@/sync/api/deployments/installedVercelGrant';
 import { loadAppConfig } from '@/sync/runtime/appConfig';
 import { DeploymentHostedCredentialField } from './DeploymentHostedCredentialField';
 
@@ -139,7 +140,7 @@ export type DeploymentPlatformLinkActions = Pick<
 
 type PlatformLinkEnvironment = Readonly<{
   projectSourceId: string;
-  definition: PublishTargetRecommendationInput['definition'];
+  definition: (PublishTargetRecommendationInput['definition'] & Readonly<{ ref?: string }>) | null;
   /** `null`: no Machine; the Home deploys with a saved token the person let it read. */
   controllerMachineId?: string | null;
 }>;
@@ -500,6 +501,7 @@ export function DeploymentPlatformTargetEditor(
   }, [props.environment.controllerMachineId, mode, props.onPrepared]);
   const [busy, setBusy] = React.useState<'check' | 'link' | null>(null);
   const [linkRefused, setLinkRefused] = React.useState<Readonly<{ code: string; details?: unknown; failureCause?: ActionExecuteFailure['failureCause'] }> | null>(null);
+  const [enrollmentRefusal, setEnrollmentRefusal] = React.useState<InstalledVercelEnrollmentRefusal | null>(null);
   // Add a token runs the one shared connect flow for this service; its account becomes this link's account,
   // and the platform's own choices and Check (what the token can do) follow in place.
   const firstConnection = useFirstConnection(props.lifetime, hosted ? null : form?.service ?? null, (connected) => {
@@ -536,8 +538,8 @@ export function DeploymentPlatformTargetEditor(
     }
     return name;
   }, [knownResourceNames, repositoryName, resourceNameRule, takesRepositoryBranch]);
-  const draftBranch = usesDraftBranch ? props.environment.repositoryBranch
-    : source?.defaultRef ?? source?.repository?.repository.defaultBranch;
+  const projectBranch = source?.defaultRef ?? source?.repository?.repository.defaultBranch;
+  const draftBranch = usesDraftBranch ? props.environment.repositoryBranch : projectBranch;
   const seededValues = React.useMemo(() => {
     const staged = Object.entries(newParent?.defaults ?? {}).reduce(
       (input, [path, value]) => writeInputPath(input, path, value), enteredValues);
@@ -919,7 +921,11 @@ export function DeploymentPlatformTargetEditor(
       const mutableFields: Record<string, MutableJson> = Object.fromEntries(
         Object.entries(operands).map(([k, v]) => [k, toMutableJson(v)]),
       );
-      const inspected = installedGrant ? await installedGrant.check({ ...draft, sourceMethod: 'gitIntegration' })
+      if (installedGrant && !source) throw Object.assign(new Error('deployment_content_unavailable'), { code: 'deployment_content_unavailable' });
+      const inspected = installedGrant && source ? await installedGrant.check({ ...draft, sourceMethod: 'gitIntegration' }, {
+        owner: source.owner, environmentId, branch: props.environment.repositoryBranch ?? props.environment.definition?.ref ?? projectBranch,
+        target: { pluginId: target.pluginId, localId: target.targetId }, targetKind: target.targetKind,
+      })
         : await actions.checkPlatformTarget({
         ...placement,
         target: { pluginId: target.pluginId, localId: target.targetId },
@@ -937,10 +943,17 @@ export function DeploymentPlatformTargetEditor(
     }
   };
   const link = async () => {
-    if (!target || outcome?.kind !== 'ready' || busy || !props.environment.id || props.environment.revision === undefined) return;
+    if (busy) return;
     setBusy('link');
     setLinkRefused(null);
     try {
+      if (enrollmentRefusal) {
+        const result = await enrollmentRefusal.retry();
+        if ('receipt' in result) setEnrollmentRefusal(result);
+        else if (result.ok) finishAssociation();
+        return;
+      }
+      if (!target || outcome?.kind !== 'ready' || !props.environment.id || props.environment.revision === undefined) return;
       const resourceId = outcome.provider.providerIdentity.providerResourceId;
       const resourceField = fields.find(field => field.widget === 'select' && getValueAtPath(values, field.path) === resourceId);
       const resourceTitle = resourceField ? options.resolveOptions(resourceField)
@@ -955,6 +968,10 @@ export function DeploymentPlatformTargetEditor(
       const result = await (installedGrant
         ? installedGrant.link((requestKey, signal) => actions.link({ ...input, requestKey }, { confirmed: true, signal }), outcome.provider)
         : actions.link(input, { confirmed: true }));
+      if ('receipt' in result) {
+        setEnrollmentRefusal(result);
+        return;
+      }
       if (result.ok) {
         onClose();
         return;
@@ -1177,7 +1194,7 @@ export function DeploymentPlatformTargetEditor(
   }, [onPrepared, create, createRecovery, recoveryReady, recoveryDraft]);
   // Before Connect there is nothing to check or link: no disabled Check anywhere, the connection leads (DESIGN-ACCEPT C1).
   const onPrimaryPress = useEventCallback(() => { void (create || createRecovery ? createOrFinish() : ready && !onPrepared ? link() : check()); });
-  const primaryTestID = createdBranchOutcome || provisioned || outcomeUnknown || duplicate || pendingLink || unresolvedLink
+  const primaryTestID = createdBranchOutcome || provisioned || outcomeUnknown || duplicate || pendingLink || unresolvedLink || enrollmentRefusal
     || !target || ((create || createRecovery) && onPrepared) || connectionNeeded || (privateCustody && (!ready || onPrepared)) ? null
     : create || createRecovery ? 'project-deployments.platform.create'
       : ready && !onPrepared ? 'project-deployments.platform.link' : 'project-deployments.platform.check';
@@ -1574,7 +1591,7 @@ export function DeploymentPlatformTargetEditor(
           : null}
         {!props.onPrepared && outcome?.kind === 'ready' && grantConsent
           ? <Text style={deploymentSheetStyles.lead}>{grantConsent}</Text> : null}
-        {drawn.failure || createRecovery || (autoCheck && outcome?.kind === 'ready') ? null : <DeploymentPlatformInspectState platform={target?.title ?? ''} outcome={outcome}
+        {enrollmentRefusal || drawn.failure || createRecovery || (autoCheck && outcome?.kind === 'ready') ? null : <DeploymentPlatformInspectState platform={target?.title ?? ''} outcome={outcome}
           refusal={createRefusal}
           {...(props.onOpenRecoveryDestination ? { onOpenRecovery: (destination: DeploymentFailureRecoveryDestinationV1) => {
             onClose();
@@ -1612,7 +1629,10 @@ export function DeploymentPlatformTargetEditor(
         {outcomeUnknown ? <SurfaceStateCard testID="project-deployments.platform.outcomeUnknown" size="line" kind="error"
           title={t('projects.deployments.platformLink.outcomeUnknown')}
           reason={t('projects.deployments.platformLink.outcomeUnknownBody')} /> : null}
-        {linkRefused?.code === 'needsGitAccess' ? (
+        {enrollmentRefusal ? (
+          <DeploymentPlatformEnrollmentRefusal project={readPlatformResourceName(outcome?.kind === 'ready' ? outcome.provider : undefined, target?.title) ?? props.name}
+            error={enrollmentRefusal.error} retry={() => { void link(); }} busy={busy !== null} />
+        ) : linkRefused?.code === 'needsGitAccess' ? (
           <DeploymentPlatformInspectState platform={target?.title ?? ''} outcome={null} refusal={linkRefused} />
         ) : linkRefused ? (
           <SurfaceStateCard
@@ -1648,7 +1668,7 @@ export function DeploymentPlatformTargetEditor(
   ) : null;
   // With the place drawn apart, Setup gets this body only when a press left something to say there.
   const pressOutcomeShown = Boolean(createdBranchState) || (showFields && Boolean(createRecovery)) || unresolvedLink || pendingLink
-    || provisioned !== null || Boolean(providerUrl) || outcomeUnknown || linkRefused !== null;
+    || provisioned !== null || Boolean(providerUrl) || outcomeUnknown || linkRefused !== null || enrollmentRefusal !== null;
   // Published after every commit, so the host's outlet shows this render's rows without re-rendering the host.
   const placeSlot = props.placeSlot;
   React.useLayoutEffect(() => { placeSlot?.set(place); });

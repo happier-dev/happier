@@ -6,8 +6,19 @@ import { t } from '@/text';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { type DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { readDeploymentRefusalRecovery } from './deploymentPresentation';
+import { readDeploymentActionError } from './deploymentActionOutcome';
 
 import type { PlatformInspectOutcome } from './platformTargetLink';
+
+export function DeploymentPlatformEnrollmentRefusal({ project, error, retry, busy }: Readonly<{
+  project: string; error: unknown; retry: () => void; busy: boolean;
+}>) {
+  const refusal = readDeploymentActionError(error);
+  return <SurfaceStateCard testID="project-deployments.platform.enrollmentRefused" size="line" kind="error"
+    title={t('projects.deployments.platformLink.brokerPilot.grantEnrollmentRefused', { project })}
+    diagnosticCode={refusal.kind === 'refused' ? refusal.code : undefined}
+    action={{ label: t('common.retry'), onPress: retry, disabled: busy, busy }} />;
+}
 
 /** The sheet presents the plugin's settled inspection; it never decides prerequisites. */
 export function DeploymentPlatformInspectState({ platform, outcome, refusal, onOpenRecovery, saved, checkAgain }: Readonly<{
@@ -46,6 +57,15 @@ export function DeploymentPlatformInspectState({ platform, outcome, refusal, onO
         label: t('projects.deployments.platformLink.grant'),
         onPress: () => { void openExternalUrl(grantUrl); },
       } } : {})} />
+  );
+  const refusedDetails = outcome?.kind === 'refused' ? outcome.failure?.details : undefined;
+  if (outcome?.kind === 'refused' && isRecord(refusedDetails)
+    && typeof refusedDetails.branch === 'string' && typeof refusedDetails.checkedBranch === 'string') return (
+    <SurfaceStateCard testID="project-deployments.platform.refused" size="line" kind="error"
+      title={t('projects.deployments.platformLink.refused')}
+      reason={t('projects.deployments.platformLink.brokerPilot.branchDiffers', {
+        branch: refusedDetails.branch, checkedBranch: refusedDetails.checkedBranch })}
+      diagnosticCode={outcome.code} />
   );
   // A refusal the shared recovery owner knows says its remedy and offers its next step.
   const recovery = outcome?.kind === 'refused' ? readDeploymentRefusalRecovery(outcome.code,

@@ -1499,6 +1499,8 @@ const deploymentPlatformLinkTranslations = {
       target: ({ repository, project, account }) => `${repository} · ${project} · ${account}`,
       grantConsent: "此連結允許有權限的人員和代理程式從此環境部署已審核的分支。權杖由私密服務保存。",
       grantPinUnavailable: "此應用程式缺少用於此 Home 的私密服務金鑰。",
+      grantEnrollmentRefused: ({ project }) => `${project} 已連結。存取權限尚未設定完成。`,
+      branchDiffers: ({ branch, checkedBranch }) => `Vercel 部署的是 ${checkedBranch}，但此 Environment 使用 ${branch}。請在兩處選擇同一分支，然後重新檢查。`,
     },
     detachLead: ({ name, platform }) => `Happier 將不再管理 ${name}；它會繼續在 ${platform} 上執行，並可能繼續產生費用。`,
     detachBody: ({ platform }) => `工作負載會繼續在 ${platform} 上執行，保留資料並持續產生費用。若要停止或刪除它，請在 ${platform} 中操作。`,

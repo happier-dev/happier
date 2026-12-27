@@ -67,6 +67,24 @@ export type HostedDeploymentTargetOptionsInput = Omit<DeploymentTargetHostedOpti
     fields: Readonly<Record<string, unknown>>;
 };
 
+export function deploymentTargetAssociationReads(account: LazyActionAccountContext, serverId: string,
+    signal?: AbortSignal): Pick<Parameters<typeof checkDeploymentTargetV1>[1], 'list' | 'artifact' | 'artifacts'> {
+    return {
+        async list(scope, selection, cursor) {
+            const answer = await requestHomeDomain({ scope: account.accountLifetime.scope, path: '/v1/deployments/targets/list',
+                effect: 'read', requestAuthority: account, schema: DeploymentTargetLinksListResultV1Schema, signal,
+                input: { serverId: account.serverIdentityId ?? serverId, scope, selection, ...(cursor ? { cursor } : {}) } });
+            if (!answer.ok) {
+                const code = homeDomainFailureCode(answer.failure);
+                throw Object.assign(new Error(code), { code });
+            }
+            return answer.value;
+        },
+        artifact: link => account.readArtifactContent(link.contentArtifactId, { signal }),
+        artifacts: links => account.readArtifactContents(links.map(link => link.contentArtifactId), { signal }),
+    };
+}
+
 export async function readHostedDeploymentTargetOptions(input: HostedDeploymentTargetOptionsInput,
     { accountLifetime, signal }: Readonly<{ accountLifetime: ServerAccountScopeLifetime; signal?: AbortSignal }>,
 ) {
@@ -588,15 +606,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
                     );
                     return { target, manifests };
                 },
-                async list(scope, selection, cursor) {
-                    const answer = await requestHomeDomain({ scope: account.accountLifetime.scope, path: '/v1/deployments/targets/list',
-                        effect: 'read', requestAuthority: account, schema: DeploymentTargetLinksListResultV1Schema, signal: context.signal,
-                        input: { serverId: account.serverIdentityId ?? input.serverId, scope, selection, ...(cursor ? { cursor } : {}) } });
-                    if (!answer.ok) throw Object.assign(new Error(homeDomainFailureCode(answer.failure)), { code: homeDomainFailureCode(answer.failure) });
-                    return answer.value;
-                },
-                artifact: link => account.readArtifactContent(link.contentArtifactId, { signal: context.signal }),
-                artifacts: links => account.readArtifactContents(links.map(link => link.contentArtifactId), { signal: context.signal }),
+                ...deploymentTargetAssociationReads(account, input.serverId, context.signal),
             });
         },
         deploymentSuggestionTargets: async () => {

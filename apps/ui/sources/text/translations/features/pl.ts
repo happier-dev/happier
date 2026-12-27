@@ -1491,6 +1491,8 @@ const deploymentPlatformLinkTranslations = {
       target: ({ repository, project, account }) => `${repository} · ${project} · ${account}`,
       grantConsent: "To połączenie pozwala uprawnionym osobom i agentom wdrażać sprawdzoną gałąź z tego środowiska. Token przechowuje prywatna usługa.",
       grantPinUnavailable: "Tej aplikacji brakuje klucza prywatnej usługi dla tego Home.",
+      grantEnrollmentRefused: ({ project }) => `Projekt ${project} jest połączony. Konfiguracja dostępu nie została ukończona.`,
+      branchDiffers: ({ branch, checkedBranch }) => `Vercel wdraża ${checkedBranch}, a to Environment używa ${branch}. Wybierz w obu miejscach tę samą gałąź i sprawdź ponownie.`,
     },
     detachLead: ({ name, platform }) => `Happier przestaje zarządzać ${name}; usługa nadal działa na ${platform} i może tam dalej generować koszty.`,
     detachBody: ({ platform }) => `Usługa nadal działa na ${platform}, zachowując dane i generując koszty. Zatrzymaj ją lub usuń bezpośrednio w ${platform}.`,

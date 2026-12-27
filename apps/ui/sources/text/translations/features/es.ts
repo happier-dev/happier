@@ -1497,6 +1497,8 @@ const deploymentPlatformLinkTranslations = {
       target: ({ repository, project, account }) => `${repository} · ${project} · ${account}`,
       grantConsent: "Este enlace permite que las personas y los agentes autorizados desplieguen la rama revisada desde este entorno. El servicio privado guarda el token.",
       grantPinUnavailable: "A esta app le falta la clave del servicio privado para este Home.",
+      grantEnrollmentRefused: ({ project }) => `${project} está vinculado. Falta configurar el acceso.`,
+      branchDiffers: ({ branch, checkedBranch }) => `Vercel despliega ${checkedBranch}, pero este Environment usa ${branch}. Elige la misma rama en ambos y vuelve a comprobarlo.`,
     },
     detachLead: ({ name, platform }) => `Happier deja de gestionar ${name}; sigue funcionando en ${platform} y allí aún puede generar costes.`,
     detachBody: ({ platform }) => `La carga sigue ejecutándose en ${platform}, con sus datos y costes. Para detenerla o eliminarla, hazlo en ${platform}.`,

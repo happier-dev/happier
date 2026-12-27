@@ -1499,6 +1499,8 @@ const deploymentPlatformLinkTranslations = {
       target: ({ repository, project, account }) => `${repository} · ${project} · ${account}`,
       grantConsent: "Эта связь позволяет людям и агентам с правами развёртывать проверенную ветку из этого окружения. Токен хранится в закрытом сервисе.",
       grantPinUnavailable: "У этого приложения нет ключа закрытого сервиса для этого Home.",
+      grantEnrollmentRefused: ({ project }) => `Проект ${project} связан. Настройка доступа не завершена.`,
+      branchDiffers: ({ branch, checkedBranch }) => `Vercel развёртывает ${checkedBranch}, а это Environment использует ${branch}. Выберите одну и ту же ветку в обоих местах и проверьте снова.`,
     },
     detachLead: ({ name, platform }) => `Happier больше не управляет ${name}; работа в ${platform} продолжается, и там по-прежнему могут возникать расходы.`,
     detachBody: ({ platform }) => `Сервис продолжает работать в ${platform}, сохраняя данные и расходы. Чтобы остановить или удалить его, сделайте это в ${platform}.`,
