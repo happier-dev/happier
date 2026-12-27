@@ -907,8 +907,18 @@ describe('AuthenticatedAppRuntimeMounts', () => {
                 expect(counts.upgrades).toBeGreaterThan(0);
                 expect(readDaemonMergedProjectionSummary({ machineId: 'machine-idle', serverId: homeId }).current).toBe(true);
             });
-            // Finite mount reads may borrow the pool. Let its existing idle
-            // retirement settle before measuring an otherwise unchanged Home.
+            // Exercise a finite scoped read explicitly. The projection above can
+            // already ride the active Account socket by the time it is requested.
+            await act(async () => {
+                await expect(machineRpc.machineRpcWithServerScope({
+                    machineId: 'machine-idle',
+                    serverId: homeId,
+                    method: RPC_METHODS.CAPABILITIES_DETECT,
+                    payload: {},
+                    preferScoped: true,
+                })).resolves.toEqual({ protocolVersion: 1, results: {} });
+            });
+            // Let the pool retire before measuring an otherwise unchanged Home.
             await vi.waitFor(() => expect(counts.disconnects).toBe(counts.connections - 1), { timeout: 10_000 });
             expect(setupPhases.map(event => event.phase)).toEqual(expect.arrayContaining(['acquire', 'connect', 'connected']));
             const settled = { ...counts };
