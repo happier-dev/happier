@@ -240,6 +240,21 @@ export function isDeploymentTargetRoleReadOnlyV1(role: string): boolean {
             || role === DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1;
 }
 
+type RuntimeTargetActions = Extract<DeploymentTargetContributionV1, { role: 'runtime' }>['actions'];
+
+/** Older manifests can declare nested previews. Runtime hosts only admit findPreview. */
+function projectRuntimeTargetActions(actions: RuntimeTargetActions): RuntimeTargetActions {
+    if (actions.previews === undefined) return actions;
+    const { previews: _legacy, ...supportedActions } = actions;
+    return supportedActions;
+}
+
+export function projectDeploymentTargetContributionV1(descriptor: DeploymentTargetContributionV1): DeploymentTargetContributionV1 {
+    if (descriptor.role !== 'runtime') return descriptor;
+    const actions = projectRuntimeTargetActions(descriptor.actions);
+    return actions === descriptor.actions ? descriptor : { ...descriptor, actions };
+}
+
 /** One traversal supplies kind-aware reference admission and normalized catalog projection. */
 export function readDeploymentTargetReferenceRolesV1(descriptor: DeploymentTargetContributionV1): readonly DeploymentTargetReferenceRoleV1[] {
     if (descriptor.role === 'data') return Object.entries(descriptor.dataV1 ?? {}).flatMap(([group, value]) => {
@@ -254,7 +269,7 @@ export function readDeploymentTargetReferenceRolesV1(descriptor: DeploymentTarge
             path: ['dataV1', group, leaf], readOnly: isDeploymentTargetRoleReadOnlyV1(`${group}.${operation}`),
         }]; });
     });
-    return Object.entries(descriptor.actions).flatMap(([group, value]) => {
+    return Object.entries(projectRuntimeTargetActions(descriptor.actions)).flatMap(([group, value]) => {
         if (value === undefined) return [];
         if (typeof value === 'string') return [{ role: group, reference: value, targetFamily: 'actions' as const, path: ['actions', group],
             readOnly: isDeploymentTargetRoleReadOnlyV1(group) }];
