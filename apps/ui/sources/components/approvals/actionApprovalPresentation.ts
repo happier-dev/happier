@@ -30,11 +30,12 @@ import { readTeamCredentialApprovalSources } from '@happier-dev/protocol/actions
 import { formatGovernanceChange, formatGovernanceSummary, readGovernanceApprovalPhase, type GovernanceApprovalPhase } from './governanceApprovalSummary';
 import { appendTeamCredentialSourceSummary } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
 import { readNonEmptyString, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { describeManagedAcquireApprovalLine } from '@/components/settings/machines/managed/managedProvisionerKind';
-import { describeApprovalActionFields, readPackageScriptApprovalName, readScmApprovalRepository, readPluginInstallApprovalPendingReview, readSettledSessionTeamApproval, readTeamMemberApprovalPresentation, readTeamMemberSeatApproval,
+import { describeApprovalActionFields, getApprovalFieldValues, readPackageScriptApprovalName, readScmApprovalRepository, readPluginInstallApprovalPendingReview, readSettledSessionTeamApproval, readTeamMemberApprovalPresentation, readTeamMemberSeatApproval,
     type ApprovalActionReference, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { resolveActionConfirmVerb, resolveActionSummary, resolveActionTitle, resolveApprovalPhrase, resolveBotDraftActionTitle } from '@/text/actionTitles';
 import { formatFieldChoice } from './approvalFieldValues';
@@ -166,10 +167,44 @@ export function readCarriedApprovalSummary(preview: unknown): string | null {
 }
 
 /** The start of the shell command a request would run, or of a Workflow code step's code; null for every other request. */
-export function readApprovalCommandStart(request: Readonly<{ actionId: string; actionArgs?: unknown }>): string | null {
+function readApprovalCommandStart(request: Readonly<{ actionId: string; actionArgs?: unknown }>): string | null {
     if (!isWorkflowActionLiteralFieldV1(request.actionId, 'command')) return null;
     const { command, code } = readRecord(getActionSpec(ActionIdSchema.parse(request.actionId)).approvalPresentation?.projectInput?.(request.actionArgs) ?? request.actionArgs);
     return readNonEmptyString(readNonEmptyString(command ?? code)?.split('\n')[0]) ?? null;
+}
+
+/**
+ * What tells a request from the next one of the same Action, on one line: the command it would run, or the start of the
+ * first operand its Action declares to lead (a new Session's title, else its first message). It reads only operands the
+ * review shows this person outside Technical details; null when there are none, and the row reads as it does without.
+ */
+export function readApprovalLead(request: Pick<ApprovalRequest, 'actionId' | 'actionArgs' | 'preview' | 'status'>): string | null {
+    const command = readApprovalCommandStart(request);
+    if (command) return command;
+    const actionId = ActionIdSchema.safeParse(request.actionId);
+    const paths = actionId.success ? getActionSpec(actionId.data).approvalPresentation?.leadInputPaths : undefined;
+    if (!paths) return null;
+    const { rows } = describeApprovalActionFields(request);
+    for (const path of paths) {
+        const row = rows.find(candidate => candidate.path === path || path.startsWith(`${candidate.path}.`));
+        if (row?.kind !== 'value' || row.technical || row.reference) continue;
+        // A group (a Workflow's inputs) leads with its values; a member of a shown group is read from the request itself.
+        const text = row.path !== path ? getApprovalFieldValues(request.actionArgs, path)[0]
+            : row.entries ? joinHappierFacts(...row.entries.map(entry => entry.technical || entry.reference ? null : entry.value))
+            : row.value;
+        const line = readFirstPlainLine(text);
+        if (line) return line;
+    }
+    return null;
+}
+
+function readFirstPlainLine(text: unknown): string | null {
+    if (typeof text !== 'string') return null;
+    for (const line of text.split('\n')) {
+        const plain = stripMarkdown(line);
+        if (plain) return plain;
+    }
+    return null;
 }
 
 /** Typed governance can originate a summary. Other families still need the captured preview. */

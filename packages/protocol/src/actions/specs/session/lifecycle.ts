@@ -759,6 +759,7 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
     projectObservationInput: projectSessionSpawnNewObservationInput,
     approvalPresentation: { summary: () => null, teamCredentialSources: selectTeamCredentialSourcesForApproval,
       projectInput: projectSessionSpawnNewObservationInput, inputSchema: SessionSpawnNewInputSchema,
+      leadInputPaths: ['title', 'initialInput.text'],
       // A Machine placement already names its exact destination in the Machine row.
       technicalInputPaths: [{ path: 'sessionPlacement', when: { path: 'sessionPlacement.kind', equals: 'machine' } },
         // A Preset makes the machine the Session runs on; the Machine that asks for it, and its folder, are routing.

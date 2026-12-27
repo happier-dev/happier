@@ -315,7 +315,7 @@ function createSessionMessageActionSpecs(): readonly [
     },
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     // How the asking Agent or Voice hears the answer. The person decides on the message and where it goes.
-    approvalPresentation: { technicalInputPaths: ['reply', 'timeoutSeconds'] },
+    approvalPresentation: { leadInputPaths: ['message'], technicalInputPaths: ['reply', 'timeoutSeconds'] },
     title: 'Send a message to a Session',
     sideEffectClass: 'external', changesAccount: false,
     description: 'Send or ask a Session. "Show me" is never a message: open the Session at that Run or message instead. When the person names a Session, include their name as sessionTitle, even alongside sessionId. For an unnamed follow-up, omit both. Voice sends only what the person wants a Session to hear or do. reply: none sends, wait observes the answer or outcome, return delivers the answer later to the admitted source Session. Check status and outcome after acceptance. Timeouts stop waiting. Selectors grant no access.',
@@ -360,6 +360,7 @@ function createSessionMessageActionSpecs(): readonly [
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.message.reply', approval: { result: 'optional', flow: 'deferred' },
+    approvalPresentation: { leadInputPaths: ['reply'] },
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     executionPlacement: 'session',

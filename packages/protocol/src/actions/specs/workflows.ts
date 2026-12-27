@@ -308,7 +308,8 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       referenceForField: workflowApprovalReferenceForField(actionId),
       // A start preallocates its new Run's id: nothing exists to name yet, so it waits in Technical details.
       // Its saved revision only pins what was reviewed; the Workflow's name is the reading.
-      ...(actionId === 'workflow.run.start' ? { technicalInputPaths: ['runId', 'source.revision'] } : {}),
+      ...(actionId === 'workflow.run.start' ? { leadInputPaths: ['metadata.title', 'inputs'],
+        technicalInputPaths: ['runId', 'source.revision'] } : {}),
       ...(actionId === 'workflow.run.read_state.set' ? { technicalInputPaths: ['revision'] } : {}),
       ...(isTriggerWrite ? {
         summary: (input: unknown, context) => {

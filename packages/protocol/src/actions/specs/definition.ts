@@ -417,6 +417,11 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
      * row can't show them, so it never approves the request; the person decides on the full review.
      */
     fullReviewInputPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
+    /**
+     * Input paths that say what this request is about, first one with words first. A compact row reads the start of
+     * it, so several requests of one Session for the same Action and target can be told apart.
+     */
+    leadInputPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
     /** Private approval review can disclose operands that must stay out of shared Action observations. */
     projectInput: z.optional(z.custom<(input: unknown, context?: ApprovalPresentationContext) => unknown>((value) => typeof value === 'function')),
     /** Admits private review/history operands when they intentionally differ from executable input. */

@@ -28,7 +28,7 @@ import { useSessionContentDemand } from '@/sync/domains/session/useSessionConten
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useApprovalRequesterWorkflowRun } from '@/components/approvals/useApprovalWorkflowRunRow';
 import { readDiscussionDraftApproval, type DiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
-import { readApprovalCommandStart, readWorkspaceSyncConflictReview } from '@/components/approvals/actionApprovalPresentation';
+import { readApprovalLead, readWorkspaceSyncConflictReview } from '@/components/approvals/actionApprovalPresentation';
 import { readApprovalOriginMachineId } from '@/components/approvals/approvalEndpointLabels';
 import { InboxWorkRow } from '../InboxWorkRow';
 import { InboxRelativeTime } from '../InboxRelativeTime';
@@ -246,14 +246,17 @@ export const ApprovalInboxCard = React.memo(
           : null;
       return model ? describeResourceProposalInboxFacts(model) : null;
     }, [parsedApproval]);
-    // Where it comes from leads the line under the title: the Workflow or session that asked, or its Machine, unless
+    // Where it comes from follows what it is about on the line under the title: the Workflow or session that asked, or its Machine, unless
     // the title already names it as the request's own subject.
     const requester = workflowRun?.name ?? askingSession ?? originMachineLabel;
     const draft = React.useMemo(
       () => parsedApproval?.family === 'built_in' ? readDiscussionDraftApproval(parsedApproval.request) : null,
       [parsedApproval],
     );
-    const commandStart = parsedApproval?.family === 'built_in' ? readApprovalCommandStart(parsedApproval.request) : null;
+    const lead = React.useMemo(
+      () => parsedApproval?.family === 'built_in' ? readApprovalLead(parsedApproval.request) : null,
+      [parsedApproval],
+    );
     const syncConflict = parsedApproval?.family === 'built_in' ? readWorkspaceSyncConflictReview(parsedApproval.request) : null;
     const source = requester && !title.includes(requester) ? requester : null;
     // An agent's request to remember a Project's setup says so on its row; the page spells out the consequence.
@@ -270,8 +273,9 @@ export const ApprovalInboxCard = React.memo(
       // What would be posted tells replies apart; the Session that wrote them is often the same one.
       draft?.firstLine,
       syncConflict?.consequence,
+      // One Session can wait on several requests with the same title and source: what each is about comes first.
+      lead !== title ? lead : null,
       source,
-      commandStart,
       proposalFacts,
       asksToRemember,
       actionTitle && actionTitle !== title && !proposalFacts && !draft?.firstLine

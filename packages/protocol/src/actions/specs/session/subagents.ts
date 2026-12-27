@@ -119,7 +119,7 @@ function createSubagentActionSpecs() {
   {
     id: 'subagents.plan.start', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
     approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
-    approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
+    approvalPresentation: { leadInputPaths: ['instructions'], teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: (input, context) => resolveExecutionRunMachineRuntimeDemand(
       readRecord(readRecord(input).target).kind === 'detached' ? { sessionId: null } : input, context),
     titleKey: "commandPalette.commands.startPlanRunTitle",
@@ -211,7 +211,7 @@ function createSubagentActionSpecs() {
   {
     id: 'subagents.delegate.start', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
     approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
-    approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
+    approvalPresentation: { leadInputPaths: ['instructions'], teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     originalExecution: { machineAdmission: 'requester_own_work' },
     requesterAccountContentDemandForInput: (input, context) =>

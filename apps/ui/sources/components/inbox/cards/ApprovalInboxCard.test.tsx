@@ -5,6 +5,7 @@ import { act } from 'react-test-renderer';
 import type { ArtifactHeader, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { installApprovalCommonModuleMocks } from '../../approvals/approvalsTestHelpers';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
@@ -769,6 +770,59 @@ describe('ApprovalInboxCard', () => {
       expect(label).not.toContain('echo done');
       expect(label).not.toContain('cloud.local');
     } finally { await active.dispose(); }
+  });
+
+  describe('several requests of one Session', () => {
+    const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } };
+    const readRow = async (actionId: string, actionArgs: unknown) => {
+      const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
+      const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+        createdBy: { surface: 'agent', sessionId: 'session-1' }, actionId, actionArgs, summary: getActionSpec(actionId as ActionId).title,
+        executionOriginV1: { v: 1, authority: 'account_automation', caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 }, requestId: 'ask',
+          surface: 'agent', serverId: serverIdB, actionId, sessionId: 'session-1' } });
+      const screen = await renderScreen(<ApprovalInboxCard onPress={() => {}} artifact={{ ...createApprovalArtifact(),
+        header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) }} />);
+      return { text: screen.getTextContent(), label: String(screen.findByTestId('inbox.approval.artifact-1')?.props.accessibilityLabel) };
+    };
+
+    it('tells new Sessions apart by their title, else the start of their first message', async () => {
+      const start = (extra: object) => readRow('session.spawn_new', { executionTarget: { serverId: serverIdB, machineId: 'machine-1' },
+        directory: { kind: 'path', path: '/work/app' }, agentTarget, ...extra });
+      const titled = await start({ title: 'Repair sign-in', initialInput: { text: 'Read the log first' } });
+      const untitled = await start({ initialInput: { text: '\n## Write the *release* notes\nThen stop.' } });
+      const bare = await start({});
+
+      expect(titled.text).toContain('Repair sign-in');
+      expect(titled.label).toContain('Repair sign-in');
+      expect(titled.text).not.toContain('Read the log first');
+      expect(untitled.text).toContain('Write the release notes');
+      expect(untitled.text).not.toContain('Then stop.');
+      // Nothing of its own to say: the row reads as it does without either.
+      expect(bare.text).toContain('Secondary Home session');
+      expect(new Set([titled.text, untitled.text, bare.text]).size).toBe(3);
+    });
+
+    it.each([
+      ['session.message.send', { sessionId: 'session-1', message: 'Stop the build\nplease' }, 'Stop the build'],
+      ['execution.run.start', { sessionId: 'session-1', intent: 'delegate', backendTarget: agentTarget, instructions: 'Find the slow query',
+        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' }, 'Find the slow query'],
+      ['execution.run.start', { sessionId: 'session-1', intent: 'delegate', backendTarget: agentTarget, instructions: 'Find the slow query',
+        display: { title: 'Query hunt' }, permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
+        ioMode: 'request_response' }, 'Query hunt'],
+      ['execution.run.send', { sessionId: 'session-1', runId: 'run-1', message: 'Look at the index too' }, 'Look at the index too'],
+      ['subagents.delegate.start', { sessionId: 'session-1', backendTargetKeys: ['agent:opencode'], instructions: 'Sort the imports' }, 'Sort the imports'],
+      ['review.start', { sessionId: 'session-1', reviewers: [], instructions: 'Read the sign-in change', changeType: 'uncommitted',
+        base: { kind: 'none' } }, 'Read the sign-in change'],
+      ['workflow.run.start', { runId: '00000000-0000-4000-8000-000000000001', source: { kind: 'saved', definitionId: 'fix-issue', revision: 1 },
+        inputs: { repository: 'acme/app', issue: 123 } }, 'acme/app · 123'],
+      ['workflow.run.start', { runId: '00000000-0000-4000-8000-000000000001', metadata: { title: 'Nightly check' },
+        source: { kind: 'inline', definition: { blocks: [{ id: 'a', kind: 'prompt', prompt: 'Hello' }] } } }, 'Nightly check'],
+    ])('says what a %s request is about', async (actionId, actionArgs, lead) => {
+      const row = await readRow(actionId, actionArgs);
+      expect(row.text).toContain(lead);
+      expect(row.label).toContain(lead);
+      expect(row.text).not.toContain('please');
+    });
   });
 
   it('says the asking Session once when the title already names it', async () => {

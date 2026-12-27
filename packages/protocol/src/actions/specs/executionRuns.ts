@@ -426,7 +426,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
         && (readCrewRunRowSelectorV1('execution.run.start', request) !== undefined
           || request.intent === 'side_question' && readRecord(request.replay).kind === 'side_question.v1');
     },
-    approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
+    approvalPresentation: { leadInputPaths: ['display.title', 'instructions'], teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Start execution run',
     description: `Start a new execution run. Resolve dependent model, config, and connected-service options with draftInput.backendTargetKey set to the selected backend option.value; then supply the schema-defined backendTarget object to start. Set waitForCompletion=true to wait for a terminal run result. waitTimeoutSeconds only bounds this observation; it never stops, retries, or starts the run. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
@@ -603,6 +603,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.send', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    approvalPresentation: { leadInputPaths: ['message'] },
     // Resuming or driving a Run demands its Session's Machine (else the detached Run's Machine).
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Send to execution run',
@@ -669,7 +670,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       const { runId, start } = readRecord(input);
       return readNonEmptyString(runId) ? false : executionRunStartAgentAsk(start);
     } },
-    approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
+    approvalPresentation: { leadInputPaths: ['start.display.title', 'start.instructions'], teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Ensure or start execution run',
     description: `Ensure an existing execution run, or start a new one when no run id is supplied. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
@@ -703,6 +704,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.stream.start', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    approvalPresentation: { leadInputPaths: ['message'] },
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Start execution run stream',
     description: `Start a bounded streaming turn for an execution run. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
