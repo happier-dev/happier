@@ -196,6 +196,55 @@ it('keeps them as long at a provider that deletes a stopped computer earlier, at
     expect(web.sandboxes.size).toBe(0);
 }, 90_000);
 
+it('paces Boat authentication refusals during stopped storage renewal and keeps the original deletion day', async () => {
+    const boat = { pluginId: 'happier.machine.boat', localId: 'boat' };
+    try {
+        const { web, press, lease, signedIn, look, power, row, onError } = await openHomeWith([entry('first', { provider: boat })],
+            now => createBoatWeb(homeId, now));
+        const { body: { machine: { id } } } = await press();
+        await signedIn(id);
+        expect(await power(id, 'stop')).toMatchObject({ status: 200 });
+        await vi.waitFor(async () => { expect(await lease(id)).toMatchObject({ status: 'hibernated' }); }, { timeout: 20_000 });
+        await worker.settled();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], shouldAdvanceTime: true });
+        const held = await lease(id);
+        expect(held.status).toBe('hibernated');
+        const { deleteAt, stoppedAt } = readManagedAdmissionState((await row(id)).admittedInput).hostedLifecycle!;
+        const resumes = () => web.calls.filter(call => call.endsWith('/resume')).length;
+        const renewAt = stoppedAt! + 10.5 * day;
+        const hour = 60 * 60_000;
+        const at = async (after: number) => {
+            vi.setSystemTime(renewAt + after);
+            await look(id);
+        };
+
+        onError.mockClear();
+        web.state.refusesResume = { status: 401, code: 'unauthorized' };
+        await at(0);
+        await at(5_000);
+        await at(10_000);
+        expect(onError.mock.calls.map(([error]) => error.code)).toContain('credential_unavailable');
+        const earlyAttempts = resumes();
+        await at(15_000);
+        expect(resumes()).toBe(earlyAttempts);
+        await at(2 * hour);
+        const lateAttempts = resumes();
+        expect(lateAttempts).toBe(earlyAttempts + 1);
+        await at(3 * hour - 1_000);
+        expect(resumes()).toBe(lateAttempts);
+
+        const hourly = hour + 60_000;
+        for (let attempt = 1; attempt <= 22; attempt++) await at(2 * hour + attempt * hourly);
+        expect(resumes()).toBe(lateAttempts + 22);
+        web.state.refusesResume = undefined;
+        await at(2 * hour + 23 * hourly);
+        expect(resumes()).toBe(lateAttempts + 23);
+        expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['archived']);
+        expect(await lease(id)).toEqual(held);
+        expect(readManagedAdmissionState((await row(id)).admittedInput).hostedLifecycle).toMatchObject({ deleteAt });
+    } finally { vi.useRealTimers(); }
+}, 60_000);
+
 it('keeps the files of a computer that went quiet by itself, with no wake but its own', async () => {
     const boat = { pluginId: 'happier.machine.boat', localId: 'boat' };
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], shouldAdvanceTime: true });

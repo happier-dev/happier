@@ -354,13 +354,13 @@ function nextProviderRefusalTryAt(since: number, now: number, retryDelayMs: numb
     return now + Math.max(retryDelayMs, Math.min(now - since, LONGEST_REFUSAL_WAIT_MS));
 }
 
-function noteProviderRefusal(refusals: ProviderRefusals, row: Pick<StoredManagedMachine, 'id' | 'intentRevision'>, error: unknown, retryDelayMs: number): void {
+function noteProviderRefusal(refusals: ProviderRefusals, row: Pick<StoredManagedMachine, 'id' | 'intentRevision'>, error: unknown, retryDelayMs: number, latestAt = Number.POSITIVE_INFINITY): void {
     // Without a key nobody was asked, so a new one is found at the next look.
     if (!(error instanceof ManagedMachineNativeRefusal) || error instanceof HostedKeyMissingError || !LASTING_HOSTED_STOP_REFUSAL_CODES.has(error.code)) return;
     const now = Date.now();
     const before = refusals.get(row.id);
     const since = before?.intentRevision === row.intentRevision ? before.since : now;
-    refusals.set(row.id, { intentRevision: row.intentRevision, since, askAgainAt: nextProviderRefusalTryAt(since, now, retryDelayMs) });
+    refusals.set(row.id, { intentRevision: row.intentRevision, since, askAgainAt: Math.min(nextProviderRefusalTryAt(since, now, retryDelayMs), latestAt) });
 }
 
 /** The Home tried long enough to delete it. Only another Delete by its person makes it ask again. */
@@ -1206,8 +1206,12 @@ async function runHostedLifecycleSweep(input: Readonly<{
         };
         await Promise.all(plans.map(async ({ row, isFunded, decision, leaseWakeAt, privateExpiresAt, renewsHold }) => {
             if (input.signal.aborted) return;
+            const renewalWait = (retryAt: number) => decision.kind === 'renew-storage'
+                ? Math.min(retryAt, now + decision.deleteAt - leaseNow) : retryAt;
             const considerRetry = () => consider(decision.kind === 'delete'
-                ? nextDeleteTryAt(row, leaseByManagedId?.get(row.id)?.expiresAt, leaseNow, input.retryDelayMs) : Date.now() + input.retryDelayMs);
+                ? nextDeleteTryAt(row, leaseByManagedId?.get(row.id)?.expiresAt, leaseNow, input.retryDelayMs)
+                : renewalWait((decision.kind === 'renew-storage' ? readRefusalWait(input.providerRefusals, row) : undefined)
+                    ?? Date.now() + input.retryDelayMs));
             try {
                 // A Start or Delete asked for while it is being stopped doesn't wait for a system that ignores its shutdown.
                 // The Stop is still watched: when the computer does go off, the Start comes next.
@@ -1215,15 +1219,15 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 if (row.desired !== 'stop' && stopping?.intent === 'stop' && stopping.expectedIntentRevision !== row.intentRevision) {
                     await inTx(tx => withdrawHomeManagedStopInTx(tx, row.id));
                 }
-                // Nothing wants to turn it off any more.
-                if (decision.kind !== 'stop' && decision.kind !== 'delete') input.providerRefusals.delete(row.id);
+                const changesProviderPower = decision.kind === 'stop' || decision.kind === 'delete' || decision.kind === 'renew-storage';
+                if (!changesProviderPower) input.providerRefusals.delete(row.id);
                 if (row.desired === 'start' && decision.kind !== 'stop' && decision.kind !== 'delete'
                     && readManagedAdmissionState(row.admittedInput).refusedStart?.intentRevision === row.intentRevision) {
                     await inTx(tx => noteRefusedStopInTx(tx, row, null));
                 }
-                const waitsUntil = decision.kind === 'stop' || decision.kind === 'delete' ? readRefusalWait(input.providerRefusals, row) : undefined;
+                const waitsUntil = changesProviderPower ? readRefusalWait(input.providerRefusals, row) : undefined;
                 if (waitsUntil !== undefined) {
-                    consider(waitsUntil);
+                    consider(renewalWait(waitsUntil));
                     return;
                 }
                 if (decision.kind === 'delete') {
@@ -1272,7 +1276,9 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     return;
                 }
                 if (decision.kind === 'renew-storage') {
-                    await considerStoppedStorage(row, await renewStoppedStorage(row), decision.deleteAt);
+                    const stoppedAt = await renewStoppedStorage(row);
+                    input.providerRefusals.delete(row.id);
+                    await considerStoppedStorage(row, stoppedAt, decision.deleteAt);
                     return;
                 }
                 if (decision.kind === 'start-happier') {
@@ -1379,7 +1385,9 @@ async function runHostedLifecycleSweep(input: Readonly<{
             } catch (error) {
                 input.onError(error);
                 if (await input.settleIfGone(error)) return;
-                if (decision.kind === 'delete') noteProviderRefusal(input.providerRefusals, row, error, input.retryDelayMs);
+                if (decision.kind === 'delete' || decision.kind === 'renew-storage') {
+                    noteProviderRefusal(input.providerRefusals, row, error, input.retryDelayMs, renewalWait(Number.POSITIVE_INFINITY));
+                }
                 considerRetry();
             }
         }));
