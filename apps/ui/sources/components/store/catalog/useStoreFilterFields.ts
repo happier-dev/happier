@@ -14,12 +14,20 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 export function useStoreFilterFields(curation: RegistryCuration['curation'], presented: boolean, scope?: ServerAccountScope): Readonly<Record<StoreColumnField, SettingsColumnFilterField>> {
     const sources = useRegistrySources(undefined, presented, scope).sources;
     const pluginSources = usePluginThemeSources(presented && scope === undefined);
+    return useStoreFilterFieldsForSources(curation, sources, pluginSources);
+}
+
+export function useStoreFilterFieldsForSources(
+    curation: RegistryCuration['curation'],
+    sources: readonly Readonly<{ id: string; title: string }>[],
+    pluginSources?: ReadonlyMap<string, string>,
+): Readonly<Record<StoreColumnField, SettingsColumnFilterField>> {
     const contributedKinds = useAppShellPluginUiProjection(value => value.pluginUiProjection?.storeKindsById);
     const localize = useProjectedPluginLocalizedTextResolver();
     const sourceLabel = t('capabilities.store.catalogLabel');
     const source = React.useMemo<SettingsColumnFilterField>(() => ({
         label: sourceLabel, icon: 'list', valueLabel: value => sources.find(candidate => candidate.id === value)?.title
-            ?? pluginSources.get(value) ?? value,
+            ?? pluginSources?.get(value) ?? value,
     }), [sourceLabel, sources, pluginSources]);
     return React.useMemo(() => {
         const categories = new Map<string, string>();

@@ -496,6 +496,18 @@ it('renders current registry listings and a single polite status region through 
     expect(status).not.toBeNull();
     expect(status?.findAll(node => typeof node.type === 'string' && node.props.accessibilityLiveRegion === 'polite')).toHaveLength(1);
     expect(screen.getTextContent()).toContain('Sample Plugin');
+    expect(screen.findByTestId('settings.plugins.marketplace.discover-filter-open')).not.toBeNull();
+    const { invokeScopeAction } = await import('@/sync/ops/actions/scopeActionFamily');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const scope = storage.getState().profileScope!;
+    const target = { column: 'store', ...scope };
+    await act(async () => {
+        expect(await invokeScopeAction('settings.column.filter.set', { ...target,
+            filters: { source: { include: [], exclude: [sourceId] } } })).toEqual({ ok: true });
+    });
+    expect(screen.findByTestId(`settings.plugins.marketplace.entry.${sourceId}.sample.plugin`)).toBeNull();
+    await act(async () => { expect(await invokeScopeAction('settings.column.filter.clear', target)).toEqual({ ok: true }); });
+    expect(screen.findByTestId(`settings.plugins.marketplace.entry.${sourceId}.sample.plugin`)).not.toBeNull();
     const search = screen.findAll(node => node.props.testID === 'settings.plugins.marketplace.search'
         && typeof node.props.onChangeText === 'function')[0];
     expect(search).toBeDefined();

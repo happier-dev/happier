@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { storeColumnAdapter, storeRowFacts } from '@/components/store/catalog/storeColumnAdapter';
+import { storeKinds } from '@/components/store/catalog/storeKinds';
+import { useStoreFilterFieldsForSources } from '@/components/store/catalog/useStoreFilterFields';
 import { StoreProjectScopeChip } from '@/components/store/StoreProjectScopeChip';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { View } from 'react-native';
@@ -85,6 +88,8 @@ import { PluginReadOnlySnapshotNotice } from './PluginReadOnlySnapshotNotice';
 import { NativeAppPluginPanelsSettingsEntry } from './NativeAppPluginPanelsSettingsEntry';
 import { PluginUpdateReviewSettingsEntry } from './PluginUpdateReviewSettingsEntry';
 import { PLUGINS_SETTINGS } from './pluginsSettings';
+
+const NO_DISCOVER_CURATION = [] as const;
 
 /**
  * The aggregate "All sources" choice. It is a presentation id for "no source filter", which the
@@ -305,6 +310,31 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     const styles = stylesheet;
 
     const storePluginsKind = host === 'app' && activeView === 'discover';
+    const discoverRows = React.useMemo(() => storePluginsKind ? state.discoverEntries.map(entry => {
+        const summary = storeKinds.plugin.summary(entry);
+        return { kind: 'plugin' as const, key: summary.key, summary };
+    }) : [], [storePluginsKind, state.discoverEntries]);
+    // The Plugins catalog holds native listing facts. Editorial membership is unknown here.
+    const discoverFacts = React.useMemo(() => storeRowFacts(discoverRows, NO_DISCOVER_CURATION, false), [discoverRows]);
+    const discoverFields = useStoreFilterFieldsForSources(NO_DISCOVER_CURATION, state.discoverSources);
+    const discoverFilter = useSettingsColumnFilter({
+        column: 'store', presented: isFocused && storePluginsKind,
+        testIDPrefix: 'settings.plugins.marketplace.discover', adapter: storeColumnAdapter,
+        fields: discoverFields, facts: discoverFacts,
+        search: { value: state.discoverSearchText, set: state.setDiscoverSearchText },
+        corpusCoverage: state.discoverError && !state.discoverEntries.length ? 'unavailable'
+            : state.loadingDiscover || state.discoverStale || state.discoverNextCursor !== null
+                || state.discoverSourceStatuses.some(source => source.freshness !== 'fresh') ? 'partial' : 'complete',
+    });
+    const visibleDiscoverEntries = React.useMemo(() => !storePluginsKind || !discoverFilter.active ? state.discoverEntries
+        : discoverRows.filter(row => discoverFilter.matches(row.key)).map(row => row.summary.ref),
+    [storePluginsKind, discoverFilter.active, discoverFilter.matches, discoverRows, state.discoverEntries]);
+    const discoverResultQuery = state.discoverResultsSearchText === null ? null
+        : [state.discoverResultsSearchText, discoverFilter.conditionWords].filter(Boolean).join(', ');
+    const clearDiscoverFilters = React.useCallback(() => {
+        discoverFilter.clearFilters();
+        state.clearDiscoverSearch();
+    }, [discoverFilter.clearFilters, state.clearDiscoverSearch]);
     const pageHeader = (
         <>
         <SettingsPageHeader
@@ -388,6 +418,8 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                 sources: state.discoverSources,
                 selectedSourceId: state.selectedDiscoverSourceId,
                 onSelectSource: state.setSelectedDiscoverSourceId,
+                filterButton: storePluginsKind ? discoverFilter.filterButton : null,
+                tokenRow: storePluginsKind ? discoverFilter.tokenRow : null,
             } : null}
         />
         </>
@@ -518,14 +550,14 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                                     failureStatus={state.discoverFailureStatus}
                                     sources={state.discoverSources}
                                     stale={state.discoverStale}
-                                    entryCount={state.discoverEntries.length}
+                                    entryCount={visibleDiscoverEntries.length}
                                     sourceStatuses={state.discoverSourceStatuses}
                                     diagnostics={state.discoverDiagnostics}
                                     nonInstallable={state.discoverNonInstallable}
                                     selectedSourceTitle={selectedDiscoverSourceTitle}
-                                    // The query the shown results answer, not the draft typed since.
-                                    searchText={state.discoverResultsSearchText}
-                                    onClearSearch={state.clearDiscoverSearch}
+                                    // Use the settled query plus the conditions currently applied to its results.
+                                    searchText={storePluginsKind ? discoverResultQuery : state.discoverResultsSearchText}
+                                    onClearSearch={storePluginsKind ? clearDiscoverFilters : state.clearDiscoverSearch}
                                     onRetry={state.canRefreshDiscover ? state.refreshDiscover : undefined}
                                     onOpenSources={openPluginSources}
                                 />
@@ -538,7 +570,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                             </>
                         )}
                         footer={pageFooter}
-                        entries={state.discoverEntries}
+                        entries={visibleDiscoverEntries}
                         presentation={presentation}
                         selectedListing={openItem?.kind === 'listing' && paneOpen ? openItem : null}
                         loading={state.loadingDiscover}
@@ -585,6 +617,8 @@ type DiscoverToolbarState = Readonly<{
     sources: ReadonlyArray<Readonly<{ id: string; title: string }>>;
     selectedSourceId: string | null;
     onSelectSource: (sourceId: string | null) => void;
+    filterButton: React.ReactNode;
+    tokenRow: React.ReactNode;
 }>;
 
 const INSTALLED_STATUS_FILTERS = ['all', 'enabled', 'disabled', 'attention'] as const satisfies readonly InstalledPluginStatusFilter[];
@@ -668,6 +702,7 @@ function PluginsToolbar(props: Readonly<{
                             onChangeText={props.discover.onChangeSearchText}
                             onSubmitEditing={props.discover.onSubmitSearch}
                             placeholder={t('settingsPlugins.discoverSearchPlaceholder')}
+                            trailing={props.discover.filterButton}
                             style={styles.search}
                         />
                     </>
@@ -721,6 +756,7 @@ function PluginsToolbar(props: Readonly<{
                 ) : null}
                 </View>
             </View>
+            {props.discover?.tokenRow}
         </View>
     );
 }
