@@ -1514,6 +1514,9 @@ export type ActionDtoShape_054f97eca65ec55e = [
         triggerId?: (string) | undefined;
     }
 ][0];
+export type ActionDtoShape_055bbcc46785ae5e = [
+    undefined | ActionDtoShape_87a947a7d7250570[]
+][0];
 export type ActionDtoShape_0570eb4678b47de7 = [
     {
         state: 'pendingRestart';
@@ -33446,6 +33449,13 @@ export type ActionDtoShape_877e0471ec27b1fa = [
 export type ActionDtoShape_8793b56b2c0ba886 = [
     undefined | ActionDtoShape_4f5d51217d245f6a
 ][0];
+export type ActionDtoShape_87a947a7d7250570 = [
+    {
+        siteId: string;
+        environmentId: string;
+        goalEvent?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_87ae2b4d3dbe018d = [
     {
         profileId: string;
@@ -41378,6 +41388,17 @@ export type ActionDtoShape_a8ded98d97f8671b = [
         clientId?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_a8e01227855bc30c = [
+    {
+        jobKind: 'workflow_template';
+        workflow: string;
+        siteId: null | string;
+        campaign?: string | undefined;
+        gscProperty?: string | undefined;
+        siteAnalytics?: ActionDtoShape_055bbcc46785ae5e;
+        conversionGoal?: ActionDtoShape_11dfa2c5ef3d6df8;
+    }
+][0];
 export type ActionDtoShape_a8e490dcde7d7c11 = [
     {
         t: number;
@@ -47608,16 +47629,6 @@ export type ActionDtoShape_c187d3c0a3d4306d = [
         nativeChoices?: ActionDtoShape_45d3df05eadce894;
     }
 ][0];
-export type ActionDtoShape_c188539fdaafcf99 = [
-    {
-        jobKind: 'workflow_template';
-        workflow: string;
-        siteId: null | string;
-        campaign?: string | undefined;
-        gscProperty?: string | undefined;
-        conversionGoal?: ActionDtoShape_11dfa2c5ef3d6df8;
-    }
-][0];
 export type ActionDtoShape_c1a4ff1cb99edf9b = [
     {
         targetId: string;
@@ -50468,9 +50479,6 @@ export type ActionDtoShape_cd0704c310f4820c = [
 ][0];
 export type ActionDtoShape_cd0c8c0591c3d9ae = [
     undefined | ActionDtoShape_0ae590b8e36ac85e
-][0];
-export type ActionDtoShape_cd10266318e841c0 = [
-    undefined | ActionDtoShape_c188539fdaafcf99 | ActionDtoShape_dce4f76801caf6c4 | ActionDtoShape_d38752b64c5199ce | ActionDtoShape_9f7527a1036c69ac
 ][0];
 export type ActionDtoShape_cd11ddbe99daf7fd = [
     undefined | ActionDtoShape_a43c17c5f35bf4b2
@@ -57255,6 +57263,9 @@ export type ActionDtoShape_ea6f96525a672474 = [
         status?: 'active' | 'blocked' | 'cancelled' | 'complete' | 'paused' | 'pending' | 'unknown' | undefined;
         activeWorkflowRunCount?: number | undefined;
     }
+][0];
+export type ActionDtoShape_ea8d34a2a31b2005 = [
+    undefined | ActionDtoShape_a8e01227855bc30c | ActionDtoShape_dce4f76801caf6c4 | ActionDtoShape_d38752b64c5199ce | ActionDtoShape_9f7527a1036c69ac
 ][0];
 export type ActionDtoShape_ea8d8f024497f652 = [
     {
