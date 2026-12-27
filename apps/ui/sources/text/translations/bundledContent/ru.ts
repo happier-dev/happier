@@ -790,7 +790,7 @@ export const bundledContentRu = {
             runThisQueryQuestion: "Выполнить этот запрос?",
             explainThisQueryQuestion: "Объяснить этот запрос?",
             runTheseDatabaseChangesQuestion: "Выполнить эти изменения в базе данных?",
-            runsTheSqlInAWriteTransaction: "Выполняет SQL в транзакции записи.",
+            runsTheSqlInAWriteTransaction: "Выполняет SQL в транзакции записи. MySQL сохраняет изменения схемы, даже если следующая инструкция завершится ошибкой.",
             parameters: "Параметры",
             explainSql: "Объяснить SQL",
             analyzeTheseDatabaseChangesQuestion: "Проанализировать эти изменения в базе данных?",

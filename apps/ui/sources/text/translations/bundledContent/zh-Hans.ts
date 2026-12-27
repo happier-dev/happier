@@ -790,7 +790,7 @@ export const bundledContentZhHans = {
             runThisQueryQuestion: "运行此查询？",
             explainThisQueryQuestion: "解释此查询？",
             runTheseDatabaseChangesQuestion: "运行这些数据库更改？",
-            runsTheSqlInAWriteTransaction: "在写入事务中运行该 SQL。",
+            runsTheSqlInAWriteTransaction: "在写入事务中运行该 SQL。即使后续语句失败，MySQL 也会保留架构更改。",
             parameters: "参数",
             explainSql: "解释 SQL",
             analyzeTheseDatabaseChangesQuestion: "分析这些数据库更改？",

@@ -790,7 +790,7 @@ export const bundledContentJa = {
             runThisQueryQuestion: "このクエリを実行しますか？",
             explainThisQueryQuestion: "このクエリを説明しますか？",
             runTheseDatabaseChangesQuestion: "これらのデータベースの変更を実行しますか？",
-            runsTheSqlInAWriteTransaction: "SQLを書き込みトランザクションで実行します。",
+            runsTheSqlInAWriteTransaction: "SQLを書き込みトランザクションで実行します。MySQLでは、後のステートメントが失敗してもスキーマの変更は残ります。",
             parameters: "パラメーター",
             explainSql: "SQLを説明",
             analyzeTheseDatabaseChangesQuestion: "これらのデータベースの変更を分析しますか？",

@@ -790,7 +790,7 @@ export const bundledContentFr = {
             runThisQueryQuestion: "Exécuter cette requête ?",
             explainThisQueryQuestion: "Expliquer cette requête ?",
             runTheseDatabaseChangesQuestion: "Exécuter ces modifications de la base de données ?",
-            runsTheSqlInAWriteTransaction: "Exécute le SQL dans une transaction d’écriture.",
+            runsTheSqlInAWriteTransaction: "Exécute le SQL dans une transaction d’écriture. MySQL conserve les modifications de schéma même si une instruction suivante échoue.",
             parameters: "Paramètres",
             explainSql: "Expliquer le SQL",
             analyzeTheseDatabaseChangesQuestion: "Analyser ces modifications de la base de données ?",

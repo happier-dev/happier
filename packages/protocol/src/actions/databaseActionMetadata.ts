@@ -132,7 +132,7 @@ const databaseActionDeclarations = {
         readOnly: { op: 'eq', path: 'mode', value: 'read' },
         // Choosing Write and pressing Run is the person's yes; an Agent or a script still gets the question.
         confirmationWhen: { presentUserUi: false, default: { op: 'eq', path: 'mode', value: 'write' } },
-        confirmation: { title: { key: 'bundledPlugins.shared.runTheseDatabaseChangesQuestion', fallback: 'Run these database changes?' }, body: { key: 'bundledPlugins.shared.runsTheSqlInAWriteTransaction', fallback: 'Runs the SQL in a write transaction.' }, inputFields: [
+        confirmation: { title: { key: 'bundledPlugins.shared.runTheseDatabaseChangesQuestion', fallback: 'Run these database changes?' }, body: { key: 'bundledPlugins.shared.runsTheSqlInAWriteTransaction', fallback: 'Runs the SQL in a write transaction. MySQL keeps schema changes even if a later statement fails.' }, inputFields: [
             { path: 'statements.[].sql', title: 'SQL' }, { path: 'statements.[].parameters.[].value', title: { key: 'bundledPlugins.shared.parameters', fallback: 'Parameters' } },
         ],
         // A read asks only for a saved connection or by the person's own setting. It then says that it reads.

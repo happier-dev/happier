@@ -790,7 +790,7 @@ export const bundledContentZhHant = {
             runThisQueryQuestion: "執行此查詢？",
             explainThisQueryQuestion: "解釋此查詢？",
             runTheseDatabaseChangesQuestion: "執行這些資料庫變更？",
-            runsTheSqlInAWriteTransaction: "在寫入交易中執行該 SQL。",
+            runsTheSqlInAWriteTransaction: "在寫入交易中執行該 SQL。即使後續陳述式失敗，MySQL 也會保留結構描述變更。",
             parameters: "參數",
             explainSql: "解釋 SQL",
             analyzeTheseDatabaseChangesQuestion: "分析這些資料庫變更？",

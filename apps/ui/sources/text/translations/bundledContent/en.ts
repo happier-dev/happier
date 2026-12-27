@@ -794,7 +794,7 @@ export const bundledContentEn = {
             runThisQueryQuestion: "Run this query?",
             explainThisQueryQuestion: "Explain this query?",
             runTheseDatabaseChangesQuestion: "Run these database changes?",
-            runsTheSqlInAWriteTransaction: "Runs the SQL in a write transaction.",
+            runsTheSqlInAWriteTransaction: "Runs the SQL in a write transaction. MySQL keeps schema changes even if a later statement fails.",
             parameters: "Parameters",
             explainSql: "Explain SQL",
             analyzeTheseDatabaseChangesQuestion: "Analyze these database changes?",
