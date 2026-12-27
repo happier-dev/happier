@@ -218,6 +218,8 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
             if (!result?.ok) return;
             const { session } = result.snapshot;
             const ownerAccountId = session.ownerAccountId;
+            const readState = session.viewer?.readState;
+            const viewedThrough = readState?.state === 'tracking' ? readState.lastViewedSessionSeq : 0;
             // The source daemon owns this case. A missing publisher is not proof of recovery.
             if (!ownerAccountId || ownerAccountId === input.lifetime.scope.accountId || session.access?.capabilities.readTranscript !== true) return;
             const encryption = authority.context.encryption?.getSessionEncryption(sourceSessionId) ?? null;
@@ -421,7 +423,8 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
                             if (!row.localId) { sourceAvailable = false; break; }
                             terminal.set(read.occurrence.sourceTurn.id, { original: read.occurrence,
                                 evidence: read.occurrence.evidence, terminalSourceMessage: { localId: row.localId, seq: row.seq } });
-                        } else if (row.createdAt >= earliestInception && !await queue({ original: read.occurrence, evidence: read.occurrence.evidence })) {
+                        } else if (row.seq > viewedThrough && row.createdAt >= earliestInception
+                            && !await queue({ original: read.occurrence, evidence: read.occurrence.evidence })) {
                             sourceAvailable = false;
                             break;
                         }
