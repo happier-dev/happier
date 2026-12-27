@@ -21,7 +21,7 @@ import type { ServerMachineInventorySnapshotV1 } from '@/sync/domains/machines/m
 import { readMachineInventoryRowReadiness, resolvePortableMachineAdministrationTarget, type PortableMachineAdministrationTargetResolution } from '@/sync/domains/machines/resolveServerScopedMachines';
 import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopedResourceKey, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useMachineAgentsByMachine } from '@/agents/machineAgents/useMachineAgents';
 import { readInstalledMachineAgentInventory } from '@/sync/domains/capabilities/reach/installedMachineAgents';
 import { projectReachOnMachines, type ReachMachine, type ReachMachineProjection } from '@/sync/domains/capabilities/reach/useReachProjection';
@@ -327,7 +327,9 @@ const NO_NAMES: ReadonlyMap<string, string> = new Map();
  */
 function useGitPluginNames(native: PluginAccountInstalledPluginsAdmission | null, scope: ServerAccountScope | null,
     presented: boolean, reachability: unknown): ReadonlyMap<string, string> {
-    const [names, setNames] = React.useState(NO_NAMES);
+    const scopeKey = scope ? serverAccountScopeKeySuffix(scope) : null;
+    const [held, setHeld] = React.useState(() => ({ scopeKey, names: NO_NAMES }));
+    if (held.scopeKey !== scopeKey) setHeld({ scopeKey, names: NO_NAMES });
     const targets = React.useMemo(() => [...new Map((native?.kind === 'available' ? native.plugins : [])
         .filter(plugin => plugin.installations.every(installation => !installation.declaration
             && installation.materialization.sourceClass === 'gitRepository'))
@@ -345,12 +347,14 @@ function useGitPluginNames(native: PluginAccountInstalledPluginsAdmission | null
                 const state = getMachineCapabilitiesCacheState(target.machineId, execution.serverId, cacheKeySalt);
                 if (stop.signal.aborted || !state) return;
                 const answered = readInstalledPlugins(state);
-                if (answered.length) setNames(held => new Map([...held, ...answered.map(plugin => [plugin.pluginId, plugin.title] as const)]));
+                if (answered.length) setHeld(held => held.scopeKey === scopeKey
+                    ? { scopeKey, names: new Map([...held.names, ...answered.map(plugin => [plugin.pluginId, plugin.title] as const)]) }
+                    : held);
             });
         }
         return () => stop.abort();
-    }, [presented, scope, targets, reachability]);
-    return names;
+    }, [presented, scope, scopeKey, targets, reachability]);
+    return held.scopeKey === scopeKey ? held.names : NO_NAMES;
 }
 
 export function useInstalledPlugins(input: StoreInstalledInput, demand: StoreDemand, admitted: InstalledScopeAdmission): InstalledPluginsResult {
@@ -363,8 +367,7 @@ export function useInstalledPlugins(input: StoreInstalledInput, demand: StoreDem
     [selectedTarget, demand.presented, admitted.scope, held.snapshot]);
     const details = usePluginMachineDetails({ selectedTarget, executionTarget, enabled: demand.presented });
     const needsFleetNames = input.machine === null && input.projectKey === null;
-    const fleetNames = useGitPluginNames(needsFleetNames ? native : null, admitted.scope, demand.presented, held.snapshot);
-    const gitPluginNames = needsFleetNames ? fleetNames : NO_NAMES;
+    const gitPluginNames = useGitPluginNames(needsFleetNames ? native : null, needsFleetNames ? admitted.scope : null, demand.presented, held.snapshot);
     const detailById = React.useMemo(() => new Map(details.installedPlugins.map(detail => [detail.pluginId, detail])), [details.installedPlugins]);
     return React.useMemo<InstalledPluginsResult>(() => {
         if (!admitted.scope) return { rows: EMPTY_ROWS, coverage: admitted.coverage };

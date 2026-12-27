@@ -288,26 +288,40 @@ it.each(['account', 'machine', 'project'] as const)('reads Git plugin titles onl
     const serverIdentityId = `srv_store_git_plugin_${view}`;
     const machines = ['git-computer', 'other'].map(id => createMachineFixture({ id, activeAt: Date.now() }));
     await account.restore({ serverIdentityId, machines });
-    rpc.intercept('capabilities.detect', () => ({ protocolVersion: 1, results: { 'tool.plugins': { ok: true, checkedAt: 1,
-        data: { installedPlugins: [createInstalledPluginCapabilityFixture({ pluginId, title: 'context7' })] } } } }));
+    const plugin = createInstalledPluginCapabilityFixture({ pluginId, title: 'Git plugin title' });
+    rpc.intercept('capabilities.detect', request => ({ protocolVersion: 1, results: { 'tool.plugins': { ok: true, checkedAt: 1,
+        data: { installedPlugins: request.machineId === 'git-computer' ? [plugin] : [] } } } }));
     const scope = storage.getState().settingsScope!;
-    const input: StoreInstalledInput = { scope,
+    let input: StoreInstalledInput = { scope,
         machine: view === 'machine' ? { serverIdentityId, machineId: 'git-computer' } : null,
         projectKey: view === 'project' ? 'project-git' : null,
     };
     const hook = await renderHook(() => storeKinds.plugin.useInstalled(input, { presented: true }, useInstalledScope(input)));
     await vi.waitFor(() => expect(hook.getCurrent().coverage).toBe('available'));
-    const holders = view === 'account' ? machines.slice(0, 1) : machines;
-    await act(async () => { replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 2, intentReads: [],
-        materializations: holders.map(({ id: machineId }) => ({
-            serverIdentityId, machineId, materializationId: machineId, pluginId, version: '1.0.0',
-            sourceClass: 'gitRepository', portableRelease: false, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1,
-        })), snapshots: [], inventoryComplete: true } }); });
+    const publish = (availabilityCursor: number, holders: readonly string[]) =>
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor, intentReads: [],
+            materializations: holders.map(machineId => ({
+                serverIdentityId, machineId, materializationId: machineId, pluginId, version: '1.0.0',
+                sourceClass: 'gitRepository', portableRelease: false, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1,
+            })), snapshots: [], inventoryComplete: true } });
+    await act(async () => publish(2, view === 'account' ? ['git-computer'] : ['git-computer', 'other']));
     const { presentInventoryRow } = await import('../inventory/inventoryRows');
+    const title = () => presentInventoryRow(hook.getCurrent().rows[0]!, input).facts.title;
     if (view === 'project') expect(hook.getCurrent().rows).toEqual([]);
-    else await vi.waitFor(() => expect(presentInventoryRow(hook.getCurrent().rows[0]!, input).facts.title).toBe('context7'));
+    else await vi.waitFor(() => expect(title()).toBe('Git plugin title'));
     await flushHookEffects();
     expect(rpc.state.requests.map(request => request.machineId)).toEqual(view === 'project' ? [] : ['git-computer']);
+    if (view === 'account') {
+        input = { ...input, projectKey: 'project-git' };
+        await hook.rerender();
+        expect(hook.getCurrent().rows).toEqual([]);
+        await act(async () => publish(3, ['other']));
+        input = { ...input, projectKey: null };
+        await hook.rerender();
+        await vi.waitFor(() => expect(rpc.state.requests.map(request => request.machineId)).toEqual(['git-computer', 'other']));
+        await flushHookEffects();
+        expect(title()).toBe(pluginId);
+    }
     await hook.unmount();
 });
 
