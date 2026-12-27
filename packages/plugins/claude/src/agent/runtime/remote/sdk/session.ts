@@ -480,10 +480,10 @@ function readStructuredProviderRefusal(
     const record = message as Readonly<Record<string, unknown>>;
     const nativeCode = record.api_error_type ?? record.apiErrorType;
     const httpStatus = record.api_error_status ?? record.apiErrorStatus;
-    if (typeof nativeCode !== 'string' || typeof httpStatus !== 'number' || !Number.isInteger(httpStatus)
+    if (typeof httpStatus !== 'number' || !Number.isInteger(httpStatus)
         || httpStatus < 400 || httpStatus > 599 || httpStatus === 401 || httpStatus === 403) return null;
     const { code: providerErrorCode } = readProviderErrorDiagnosticFacts({ code: nativeCode });
-    if (!providerErrorCode) return null;
+    if (!providerErrorCode && httpStatus !== 402) return null;
     // Classify the actual type without Claude's generic wrapper or an ambiguous HTTP 403.
     const decoded = projectProviderSessionFailureCause(undefined, 'turn', { code: providerErrorCode });
     if (decoded?.phase === 'authentication') return null;
@@ -508,11 +508,12 @@ function readStructuredProviderRefusal(
     const billing = record.error === 'billing_error';
     const said = billing ? null : readProviderErrorFirstLine(isSdkAssistantMessage(message) ? readAssistantText(message) : record.result);
     return {
-        code: normalizeClaudeProviderErrorCode(billing ? 'billing_error' : providerErrorCode),
+        code: normalizeClaudeProviderErrorCode(billing ? 'billing_error' : providerErrorCode ?? 'provider_error'),
         occurredAtMs,
         source: 'agent_session_error',
         preview: billing ? 'The provider refused this for billing. Add credit there, or choose another model.' : null,
-        failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus, providerErrorCode,
+        failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus,
+            ...(providerErrorCode ? { providerErrorCode } : {}),
             ...(said ? { providerErrorMessage: said } : {}) },
         usageLimit,
     };

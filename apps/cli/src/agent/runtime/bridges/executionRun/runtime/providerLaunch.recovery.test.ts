@@ -56,7 +56,42 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 
 import { buildOpenCodeProviderErrorIssue, projectOpenCodeRuntimeIssueDiagnostic } from '../../../../../../../../packages/plugins/opencode/src/agent/runtime/server/openCodeRuntimeEvents';
 
+import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import {
+    createEventsFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture,
+} from '../../../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
+import { createClaudeNativeSessionRuntimeFromOperations } from '../../../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
+import { createClaudeAgentSdkTurnOperations } from '../../../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
+
 const runtimeAccountId = 'account';
+
+async function readRecordedClaudeCreditRefusal(cwd: string, sessionId: string, typed: boolean) {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const native = createClaudeNativeSessionRuntimeFromOperations(createClaudeAgentSdkTurnOperations({
+        ctx, directory: cwd, launchEnv: {}, happierSessionId: sessionId, permissionMode: 'default',
+    }), { kind: 'create', sessionId, cwd }, {
+        services: { exec: exec.service, logger: ctx.logger },
+        session: { services: { activeInput: { bind: () => ({ dispose() {} }), publishStatus: vi.fn() },
+            models: { bind: () => ({ dispose() {} }) } } },
+    } as unknown as AgentSessionRuntimeContext);
+    const failures: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>[] = [];
+    native.watch(event => { if (event.kind === 'turn-failed') failures.push(event); });
+    try {
+        await native.send({ inputIds: ['credit-refusal'], input: { text: 'Send with the original key' },
+            delivery: { kind: 'newTurn', turnId: 'credit-refusal' } });
+        const text = 'API Error: 402 Insufficient credits';
+        const refusal = { api_error_status: 402, ...(typed ? { api_error_type: 'billing_error' } : {}),
+            session_id: 'custom-provider-thread' };
+        await exec.emit({ ...refusal, type: 'assistant', error: 'unknown', is_api_error_message: true,
+            parent_tool_use_id: null, api_error_params: { server_message: 'Insufficient credits' },
+            message: { id: 'refusal', role: 'assistant', type: 'message', model: '<synthetic>',
+                content: [{ type: 'text', text }] } });
+        await exec.emit({ ...refusal, type: 'result', subtype: 'success', is_error: true, terminal_reason: 'api_error', result: text });
+        await vi.waitFor(() => expect(failures).toHaveLength(1));
+        return failures[0]!.diagnostic;
+    } finally { await native.dispose(); }
+}
 
 async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     externalBaseUrl?: string;
@@ -66,6 +101,7 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     nativeText?: string;
     appCredential?: boolean;
     providerRefusalStatus?: number | null;
+    claudeCreditRefusal?: 'typed' | 'untyped';
     detachedRun?: boolean;
     cwd?: string;
     useGit?: boolean;
@@ -106,9 +142,11 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
                         ? { name: 'ProviderAuthError', data: { message: 'Incorrect API key provided.' } }
                         : { name: 'APIError', data: { statusCode: status, isRetryable: false, message:
                             status === 402 ? 'Insufficient credits' : status === 403 ? 'Key limit reached' : 'Incorrect API key provided.' } };
-                    const diagnostic = projectOpenCodeRuntimeIssueDiagnostic(buildOpenCodeProviderErrorIssue({
-                        code: 'opencode_provider_session_error', error, occurredAt: sequence,
-                    }));
+                    const diagnostic = options.claudeCreditRefusal
+                        ? await readRecordedClaudeCreditRefusal(request.cwd, sessionId, options.claudeCreditRefusal === 'typed')
+                        : projectOpenCodeRuntimeIssueDiagnostic(buildOpenCodeProviderErrorIssue({
+                            code: 'opencode_provider_session_error', error, occurredAt: sequence,
+                        }));
                     emit?.({ kind: 'turn-failed', turnId, diagnostic,
                         sessionId, sequence: ++sequence, emittedAtMs: sequence });
                 } else if (!options.appCredential && request.kind === 'create' && !publishCatalog) {
@@ -857,8 +895,14 @@ describe('real custom Provider Run recovery', () => {
         } finally { await test.cleanup(); }
     });
 
-    it.each([401, 402, 403, null])('continues an idle Session Run with the saved replacement key after a %s refusal', async status => {
-        const test = await createRecoveryFixture(false, { appCredential: true, providerRefusalStatus: status });
+    it.each([
+        { status: 401 }, { status: 403 }, { status: null },
+        { status: 402, claudeCreditRefusal: 'typed' },
+        { status: 402, claudeCreditRefusal: 'untyped' },
+    ] as const)('continues an idle Session Run with the saved replacement key after a $status refusal ($claudeCreditRefusal)', async row => {
+        const { status } = row;
+        const claudeCreditRefusal = 'claudeCreditRefusal' in row ? row.claudeCreditRefusal : undefined;
+        const test = await createRecoveryFixture(false, { appCredential: true, providerRefusalStatus: status, claudeCreditRefusal });
         try {
             const started = await test.bridge.start({ sessionId: 'parent', intent: 'agent', backendTarget: test.input.backendTarget,
                 modelSelection: test.input.selection, instructions: 'Try the initial key.', localInputId: 'initial-key-input',
@@ -870,6 +914,8 @@ describe('real custom Provider Run recovery', () => {
                         failureCause: status === null ? { failureReason: 'authentication_required' } : { httpStatus: status },
                     } },
                 });
+                if (claudeCreditRefusal) expect(run?.inputTurns?.last?.error?.runtimeIssueV1?.sanitizedPreview)
+                    .toMatch(/credit/i);
             });
             expect(test.nativeTurnCredentials).toEqual([false]);
             expect(test.nativeRequests).toHaveLength(1);
