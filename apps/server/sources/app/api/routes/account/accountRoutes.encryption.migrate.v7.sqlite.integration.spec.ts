@@ -78,6 +78,8 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { openArtifactStoredContentBytes, storePlainArtifactDbBytes } from "@/app/artifacts/artifactStoredContent";
 import { prepareArtifactBlobWrite, completeArtifactBlobCandidateCustodyInTx, openArtifactBlobBytes } from '@/app/artifacts/artifactBlobService';
 import { stageArtifactBlobAccountEncryptionConversion } from '@/app/artifacts/artifactEncryptionConversionBlobService';
+import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
+import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
 import { registerSessionReadBatchRoute } from '@/app/api/routes/session/registerSessionReadBatchRoute';
 import { registerAccountEncryptionMigrateRoutes } from "./registerAccountEncryptionMigrateRoutes";
 import { buildSessionFollowRulePhysicalKeyV1, SessionFollowRuleDefinitionV1Schema, SessionFollowRuleStoredRowV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
@@ -99,7 +101,7 @@ import { publicShareRoutes } from '@/app/api/routes/share/publicShareRoutes';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { commitDiscussionRecipientKeyEnvelopes, readDiscussionRecipientCensus } from '@/app/discussions/accessService';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 import { AccountEncryptionMigrateAutomationsInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -3000,12 +3002,22 @@ describe("account encryption migration .7 SQLite matrix", () => {
             where: { id: step!.id },
             data: { encryptionMode: 'e2ee', originKind: 'run_step', originRunId: 'legacy-hosted-run' },
         });
+        const stepKeyEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
+            recipientPublicKey: new Uint8Array(fixture.account.contentPublicKey!),
+            randomBytes: length => tweetnacl.randomBytes(length),
+        });
+        await db.sessionDataKeyEnvelope.create({ data: {
+            sessionId: storedStep.id, recipientAccountId: fixture.account.id, encryptedDataKey: stepKeyEnvelope,
+        } });
         const retain = (item: typeof fixture.request.sessions.items[number]) => ({
             ...item, ownerMetadata: item.expectedOwnerMetadata,
         });
         const [readableItem, stepItem] = fixture.request.sessions.items;
         const app = createTestApp();
         registerSessionReadBatchRoute(app);
+        registerSessionListingRoutes(app);
+        registerSessionCreateOrLoadRoute(app);
         await app.ready();
         try {
             type Item = NonNullable<typeof readableItem> | ReturnType<typeof retain>;
@@ -3035,6 +3047,48 @@ describe("account encryption migration .7 SQLite matrix", () => {
             await expect(db.session.findUniqueOrThrow({ where: { id: readable!.id } })).resolves.toMatchObject({
                 ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(fixture.targetOwnerMetadata),
             });
+
+            const headers = { 'x-test-user-id': fixture.account.id, ...currentCompatibilityHeaders() };
+            const detail = await app.inject({ method: 'GET', url: `/v2/sessions/${storedStep.id}`, headers });
+            expect(detail.statusCode, detail.body).toBe(200);
+            const { session } = detail.json();
+            expect(session.dataEncryptionKey).toBe(encodeBase64(stepKeyEnvelope));
+            const rejoinBody = {
+                metadataLayoutVersion: 1, encryptionMode: 'e2ee',
+                sharedMetadata: { ciphertext: storedStep.metadata },
+                ownerMetadata: fixture.targetOwnerMetadata,
+            } as const;
+            const rejoin = (tag: string) => app.inject({
+                method: 'POST', url: '/v1/sessions', headers, payload: { ...rejoinBody, tag },
+            });
+            const rejoined = await rejoin(storedStep.tag);
+            expect(rejoined.statusCode, rejoined.body).toBe(200);
+            expect(rejoined.json()).toMatchObject({
+                created: false, session: {
+                    id: session.id, encryptionMode: 'e2ee', ownerMetadata: session.ownerMetadata,
+                    dataEncryptionKey: session.dataEncryptionKey,
+                },
+            });
+
+            const ordinary = await db.session.create({ data: {
+                accountId: fixture.account.id, tag: 'ordinary-session', encryptionMode: 'e2ee',
+                metadataLayoutVersion: 1, metadata: storedStep.metadata, ownerMetadata: storedStep.ownerMetadata,
+            } });
+            const ordinaryRejoin = await rejoin(ordinary.tag);
+            expect(ordinaryRejoin.statusCode, ordinaryRejoin.body).toBe(409);
+            expect(ordinaryRejoin.json()).toMatchObject({ code: 'metadata_privacy_upgrade_required' });
+
+            const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const otherCreate = await app.inject({
+                method: 'POST', url: '/v1/sessions', headers: { ...headers, 'x-test-user-id': other.id },
+                payload: {
+                    ...rejoinBody, tag: storedStep.tag, encryptionMode: 'plain',
+                    sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) },
+                },
+            });
+            expect(otherCreate.statusCode, otherCreate.body).toBe(200);
+            expect(otherCreate.json()).toMatchObject({ created: true, session: { dataEncryptionKey: null } });
+            expect(otherCreate.json().session.id).not.toBe(session.id);
         } finally {
             await app.close();
         }
