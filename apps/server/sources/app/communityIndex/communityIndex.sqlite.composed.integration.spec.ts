@@ -492,6 +492,48 @@ describe('Community Index through the server API', () => {
         }, { authentication: 'real' });
     });
 
+    it('never answers changed release notes as published while the older ones stay', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const creator = await db.account.create({ data: { publicKey: 'release-notes-creator' } });
+        const token = await auth.createToken(creator.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const slug = 'release-notes-repeat';
+        const listing = `/v1/community-index/listings/${slug}`;
+        const metadata = { slug, kind: 'workflow', title: 'Release notes', summary: '', markdownDescription: '',
+            galleryKeys: [], tags: [], cover: null, category: null, license: 'CC0-1.0', publisherByline: 'Release author' };
+        const revision = (version: string) => ({ version, payload: freezeRegistryWorkflowV1({ version, members: [],
+            definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'release',
+                document: { text: 'Prepare notes', references: [], attachments: [] } }] } }) });
+        await withAuthenticatedTestApp(registerCommunityIndexRoutes, async app => {
+            const publish = async (url: string, payload: object) => {
+                const response = await app.inject({ method: 'POST', url, headers: bearer(token), payload });
+                return [response.statusCode, response.json().version ?? response.json().error];
+            };
+            const first = { ...metadata, ...revision('1'), changelog: 'First release' };
+            expect(await publish('/v1/community-index/listings', first)).toEqual([201, '1']);
+            expect(await publish('/v1/community-index/listings', first)).toEqual([201, '1']);
+            expect(await publish('/v1/community-index/listings', { ...first, changelog: 'Corrected' })).toEqual([409, 'slug_taken']);
+
+            const next = { ...revision('1'), expectedWorkflowVersion: '1' };
+            // Publishing the same content without a word about its notes stays the version it already is.
+            expect(await publish(`${listing}/versions`, next)).toEqual([201, '1']);
+            expect(await publish(`${listing}/versions`, { ...next, changelog: 'First release' })).toEqual([201, '1']);
+            expect(await publish(`${listing}/versions`, { ...next, changelog: 'Second release' })).toEqual([201, '2']);
+            expect(await publish(`${listing}/versions`, { ...next, changelog: 'Second release' })).toEqual([201, '2']);
+            expect(await publish(`${listing}/versions`, { ...next, changelog: 'Other notes' })).toEqual([409, 'version_exists']);
+
+            const named = { ...revision('spring'), changelog: 'Spring release' };
+            expect(await publish(`${listing}/versions`, named)).toEqual([201, 'spring']);
+            expect(await publish(`${listing}/versions`, named)).toEqual([201, 'spring']);
+            expect(await publish(`${listing}/versions`, { ...named, changelog: 'Summer release' })).toEqual([409, 'version_exists']);
+
+            const notes = [{ version: 'spring', changelog: 'Spring release' }, { version: '2', changelog: 'Second release' },
+                { version: '1', changelog: 'First release' }].map(version => expect.objectContaining(version));
+            expect((await app.inject(listing)).json().versions).toEqual(notes);
+            const owned = bindHomeDomainActionHttpRequestV1(COMMUNITY_INDEX_ACTION_IDS_V1.mine, { slug });
+            expect((await app.inject({ method: 'GET', url: owned.path, headers: bearer(token) })).json().listings[0].versions).toEqual(notes);
+        }, { authentication: 'real' });
+    });
+
     it('keeps only the purged Workflow address and moderation evidence after the publisher erases their Account', async () => {
         harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
         const [creator, operator, successor] = await Promise.all([

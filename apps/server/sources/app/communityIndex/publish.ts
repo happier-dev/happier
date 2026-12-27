@@ -159,16 +159,18 @@ function projectListingGallery(
         byteDelta: Number(addedBytes - removedBytes) };
 }
 
-async function publishedVersionAlreadyMatches(tx: Tx, listingId: string, version: string, payloadBytes: Buffer): Promise<boolean> {
-    const existing = await tx.communityIndexVersion.findUnique({
-        where: { listingId_version: { listingId, version } },
-        select: { version: true, payloadBytes: true },
-    });
-    return existing?.version === version && payloadBytes.equals(existing.payloadBytes);
+const publishedVersionFields = { version: true, changelog: true, payloadBytes: true } as const;
+
+/** A published version never changes, so a repeat is the same version only with the same content and release notes. */
+function isPublishedVersion(
+    published: Readonly<{ version: string; changelog: string | null; payloadBytes: Uint8Array }> | null,
+    version: string, changelog: string | null | undefined, payloadBytes: Buffer,
+): boolean {
+    return published?.version === version && published.changelog === (changelog ?? null) && payloadBytes.equals(published.payloadBytes);
 }
 
 export async function publishCommunityIndexListing(accountId: string, input: CommunityIndexPublishInputV1, env: NodeJS.ProcessEnv) {
-    const { version, changelog: _changelog, payload, galleryMedia, galleryKeys, cover, ...metadata } = input;
+    const { version, changelog, payload, galleryMedia, galleryKeys, cover, ...metadata } = input;
     const prepared = prepareVersion(input);
     const uploads = prepareGalleryUploads(galleryMedia);
     if (!prepared || !uploads || payload.kind !== metadata.kind) return invalidPayload;
@@ -188,7 +190,9 @@ export async function publishCommunityIndexListing(accountId: string, input: Com
                 ...publishedMetadata } = existing;
             // A repeat after a lost answer succeeds only when everything it says is what the listing shows.
             return sameStrictJsonValue(publishedMetadata, metadata) && publishedGallery.cover === gallery.cover && sameStrictJsonValue(publishedGallery.galleryKeys, gallery.galleryKeys)
-                && await publishedVersionAlreadyMatches(tx, existing.id, version, prepared.payloadBytes)
+                && isPublishedVersion(await tx.communityIndexVersion.findUnique({
+                    where: { listingId_version: { listingId: existing.id, version } }, select: publishedVersionFields,
+                }), version, changelog, prepared.payloadBytes)
                 ? created(metadata.slug, version) : occupiedSlug;
         }
         if (!await bylineMatches(tx, accountId, metadata.publisherByline, env)) return bylineChanged;
@@ -224,18 +228,19 @@ export async function addCommunityIndexVersion(accountId: string, slug: string, 
         if (status !== 'live' && status !== 'restricted') return listingUnavailable;
         const saved = (savedVersion: string) => ({ status: 201, body: { slug, version: savedVersion, status } }) as const;
         const current = expectedWorkflowVersion === undefined ? null : await tx.communityIndexVersion.findFirst({
-            where: { listingId: listing.id }, orderBy: versionOrder, select: { version: true, payloadBytes: true },
+            where: { listingId: listing.id }, orderBy: versionOrder, select: publishedVersionFields,
         });
+        // The same content without notes of its own is still the current version, whatever that one says.
         if (current && current.version === expectedWorkflowVersion
-            && versionPayloadBytes(input.payload, current.version).equals(current.payloadBytes)) {
+            && isPublishedVersion(current, current.version, input.changelog ?? current.changelog, versionPayloadBytes(input.payload, current.version))) {
             return saved(current.version);
         }
         const existing = await tx.communityIndexVersion.findUnique({
             where: { listingId_version: { listingId: listing.id, version } },
-            select: { version: true, payloadBytes: true },
+            select: publishedVersionFields,
         });
         if (existing) {
-            return existing.version === version && prepared.payloadBytes.equals(existing.payloadBytes)
+            return isPublishedVersion(existing, version, input.changelog, prepared.payloadBytes)
                 ? saved(version) : occupiedVersion;
         }
         if (expectedWorkflowVersion !== undefined && current?.version !== expectedWorkflowVersion) return occupiedVersion;
