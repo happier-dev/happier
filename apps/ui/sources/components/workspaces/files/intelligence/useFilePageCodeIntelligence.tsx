@@ -960,6 +960,13 @@ export function useFilePageCodeIntelligence(
       return 'handled' as const;
     };
     return {
+      'code.showInfo': () => {
+        if (!controller) return 'pass' as const;
+        const anchor = runCursor(controller, latest.current.editorHandleRef, 'hover');
+        if (anchor === undefined) return 'pass' as const;
+        interaction.open({ anchor, via: 'command', references: false });
+        return 'handled' as const;
+      },
       'code.goToTypeDefinition': () => navigate('typeDefinition'), 'code.goToImplementation': () => navigate('implementation'),
       'code.format': () => run('format'), 'code.formatSelection': () => run('formatSelection'), 'code.organizeImports': () => run('organizeImports'),
       ...(input.editing ? {
@@ -987,21 +994,12 @@ export function useFilePageCodeIntelligence(
             'code.goToDefinition': () => {
               runCursor(controller, input.editorHandleRef, 'definition');
             },
-            'code.showInfo': () => {
-              const anchor = runCursor(
-                controller,
-                input.editorHandleRef,
-                'hover',
-              );
-              if (anchor !== undefined)
-                interaction.open({ anchor, via: 'command', references: false });
-            },
             'code.restart': restart,
             'code.showProblems': checkProblems,
             'code.checkProjectProblems': checkProjectProblems,
           }
         : undefined,
-    [checkProblems, checkProjectProblems, controller, editorCommands, input.editorHandleRef, interaction, openEditSet, restart],
+    [checkProblems, checkProjectProblems, controller, editorCommands, input.editorHandleRef, openEditSet, restart],
   );
 
   const saveThisFile = React.useCallback(async () => {

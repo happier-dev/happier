@@ -94,7 +94,7 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         settingsTitleKey: 'actionPresentation.titles.code_references_list',
         defaultBinding: { binding: 'Shift+F12', allowInEditable: true, nativeConsumable: true },
     },
-    { id: 'code.showInfo', settingsTitleKey: 'actionPresentation.titles.code_hover_get' },
+    { id: 'code.showInfo', settingsTitleKey: 'actionPresentation.titles.code_hover_get', allowInEditable: true },
     ...([
         ['code.goToTypeDefinition', 'goToTypeDefinition', 'Mod+F12'],
         ['code.goToImplementation', 'goToImplementation', 'Mod+Shift+F12'],

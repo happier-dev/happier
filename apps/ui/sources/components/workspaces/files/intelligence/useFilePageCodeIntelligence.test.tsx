@@ -1479,7 +1479,16 @@ describe('File-page intelligence composition', () => {
     expect(machine.query).not.toHaveBeenCalled();
   });
 
-  it('shows schema documentation from Info at cursor inside a JSON property string', async () => {
+  it.each(['menu', 'keyboard'] as const)('shows schema documentation from Info at cursor via %s', async (entryPoint) => {
+    const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
+    const settings = storage.getState().settings;
+    function Wrapper({ children }: React.PropsWithChildren) {
+      return (
+        <KeyboardShortcutProvider handlers={{}}>
+          <PageWrapper>{children}</PageWrapper>
+        </KeyboardShortcutProvider>
+      );
+    }
     const text = '{"$schema":"./schema.json","flavour":12}\n';
     let cursorCharacter = 30;
     const liveValue = { get: () => text };
@@ -1531,15 +1540,42 @@ describe('File-page intelligence composition', () => {
             editorHandleRef,
           }),
         ),
-      { wrapper: PageWrapper },
+      { wrapper: Wrapper },
     );
     const layer = hook.getCurrent().layer;
-    if (!layer)
-      throw new Error('Expected the existing intelligence card layer');
+    if (!layer) throw new Error('Expected the existing intelligence card layer');
     const screen = await renderScreen(layer);
-    await act(async () => {
-      hook.getCurrent().menuCommands?.['code.showInfo']();
-    });
+    const editor = document.createElement('textarea');
+    if (entryPoint === 'keyboard') {
+      document.body.append(editor);
+      editor.focus();
+    }
+    try {
+      expect(screen.findAllByType(CodeIntelligenceCard)[0]?.props.open).toBe(false);
+      if (entryPoint === 'keyboard') await act(async () => storage.getState().applySettingsLocal({
+        keyboardShortcutOverridesV1: { 'code.showInfo': [{ binding: 'Mod+Alt+i' }] },
+      }));
+      await act(async () => {
+        if (entryPoint === 'menu') {
+          hook.getCurrent().menuCommands?.['code.showInfo']();
+          return;
+        }
+        expect(document.activeElement).toBe(editor);
+        const typing = new window.KeyboardEvent('keydown', { key: 'i', code: 'KeyI', bubbles: true, cancelable: true });
+        expect(editor.dispatchEvent(typing)).toBe(true);
+        expect(machine.query).not.toHaveBeenCalled();
+        const info = new window.KeyboardEvent('keydown', {
+          key: 'i', code: 'KeyI', ctrlKey: true, altKey: true, bubbles: true, cancelable: true,
+        });
+        expect(editor.dispatchEvent(info)).toBe(false);
+      });
+      expect(screen.findAllByType(CodeIntelligenceCard)[0]?.props.open).toBe(true);
+    } finally {
+      editor.remove();
+      if (entryPoint === 'keyboard') await act(async () => storage.getState().applySettingsLocal({
+        keyboardShortcutOverridesV1: settings.keyboardShortcutOverridesV1,
+      }));
+    }
     await vi.waitFor(() =>
       expect(
         screen.findAllByType(CodeIntelligenceCard)[0]?.props.model.hover,
@@ -1560,6 +1596,7 @@ describe('File-page intelligence composition', () => {
     expect(screen.findAllByType(CodeIntelligenceCard)[0]?.props.open).toBe(
       true,
     );
+    expect(machine.query).toHaveBeenCalledTimes(1);
     expect(machine.fallback).not.toHaveBeenCalled();
 
     let finishHover!: (result: LanguageIntelligenceQueryResult) => void;
