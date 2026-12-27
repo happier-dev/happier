@@ -1,4 +1,4 @@
-import { SessionModelTransitionRequestV1Schema, SessionModelTransitionResultV1Schema, projectSessionModelTransitionRequestedSelectionV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1, SESSION_MODEL_CHOICE_BY_OWNER_V1, SessionModelTransitionRequestV1Schema, SessionModelTransitionResultV1Schema, projectSessionModelTransitionRequestedSelectionV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 
 import type { RpcHandler } from '@/api/rpc/types';
 import type { StartupSessionPublisherAuthorityClaimResult } from '@/api/session/sessionClient';
@@ -47,6 +47,12 @@ export function createSessionModelTransitionRpc(params: Readonly<{
           new Error('Session model transition refused because this server does not support exact publisher-authority checks'),
           { code: authority.reason, retryable: false },
         );
+      }
+      if (rpcContext?.sharedSessionModelRequester) {
+        const activeTarget = coordinator.readActiveTarget();
+        if (activeTarget.connectedAccountSelection || activeTarget.sessionBindingMetadata) {
+          return { error: SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1, errorCode: SESSION_MODEL_CHOICE_BY_OWNER_V1 };
+        }
       }
       return SessionModelTransitionResultV1Schema.parse(
         'unarm' in request ? await coordinator.unarm(rpcContext?.callerInputConstraints)

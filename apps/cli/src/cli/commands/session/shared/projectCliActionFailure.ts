@@ -12,6 +12,7 @@ import {
 import { HomeMtlsMappingReviewV1Schema } from '@happier-dev/protocol/home/governance/settings';
 import { isDeploymentTelemetryNotSetUpV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { readDeploymentInstallationReplacementRefusalV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1, SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { ActionInputIssueSchema } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -105,6 +106,7 @@ export function resolveActionFailureMessage(
   if (errorCode === 'project_setup_step_failed' && (!message || message === errorCode)) return 'A project Setup step failed.';
   if (errorCode === 'home_mtls_mapping_review') return describeCertificateMappingReview(details) ?? message;
   if (errorCode === 'session_crew_unavailable') return 'Could not change this Session’s Crew.';
+  if (errorCode === SESSION_MODEL_CHOICE_BY_OWNER_V1) return SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1;
   if (errorCode === 'session_model_not_saved') return 'The Session uses this model until it ends, but the choice isn’t saved. Only the owner of the Session can save it.';
   if (errorCode === 'session_role_not_saved') return 'Could not save the Role of this Session. Only its owner can, from the app or their own terminal.';
   if (errorCode === 'role_target_unavailable' && (!message || message === errorCode)) {

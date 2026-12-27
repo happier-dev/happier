@@ -9796,6 +9796,7 @@ export const zhHans: TranslationStructure = {
     modelTransitionFailure: {
       title: "无法切换模型",
       notSaved: "会话在结束前会使用此模型，但该选择未保存。只有会话所有者可以保存。",
+      choiceByOwner: "这里由会话所有者选择模型。",
       cause: {
         restart_required: "此模型更改需要重启会话。请重启会话以使用新模型。",
         unsupported: "此代理无法在会话中更换模型。请用该模型开始新会话。",

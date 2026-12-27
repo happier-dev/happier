@@ -231,7 +231,7 @@ import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/acti
 import { resolveExecutorActionsSettingsV1, resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actionsSettings';
 import { PluginWebhookActionHttpPathsV1, type PluginWebhookPresentUserActionIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { projectPluginFailureText } from '@happier-dev/protocol/plugins/failureProjection';
-import { SESSION_MODEL_NOT_SAVED_V1, SessionModelTransitionRequestV1Schema, SessionModelTransitionResultV1Schema, projectSessionModelTransitionRequestedSelectionV1, type SessionModelTransitionRequestV1, type SessionModelTransitionResultV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { SESSION_MODEL_CHOICE_BY_OWNER_V1, SESSION_MODEL_NOT_SAVED_V1, SessionModelTransitionRequestV1Schema, SessionModelTransitionResultV1Schema, projectSessionModelTransitionRequestedSelectionV1, type SessionModelTransitionRequestV1, type SessionModelTransitionResultV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { HandoffWorkspaceActionV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
@@ -696,6 +696,13 @@ function canChangeAccountEncryptionModeOnHome(
     accountOptOut: resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'encryption.accountOptOut', settings, snapshot })?.state === 'enabled',
     mode,
   });
+}
+
+function projectSessionModelChoiceByOwnerRefusal(result: unknown) {
+  if (result && typeof result === 'object' && 'errorCode' in result && result.errorCode === SESSION_MODEL_CHOICE_BY_OWNER_V1) {
+    return { ok: false as const, errorCode: SESSION_MODEL_CHOICE_BY_OWNER_V1, error: SESSION_MODEL_CHOICE_BY_OWNER_V1 };
+  }
+  return null;
 }
 
 function projectSessionModelTransitionFailure(transition: Extract<SessionModelTransitionResultV1, { ok: false }>) {
@@ -5951,10 +5958,13 @@ function deferActionPort<T>(create: () => T): () => T {
     sessionConnectedServicesAuthOptions: readSessionConnectedServiceAuthOptions,
     sessionModelUnarm: async ({ sessionId, serverId, context }) => {
       accountContext?.assertCurrent();
-      const { unsavedIntent, ...transition } = SessionModelTransitionResultV1Schema.parse(await actionSessionRpc({
+      const result = await actionSessionRpc({
         sessionId, serverId, method: SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION,
         payload: { v: 1, unarm: true }, signal: context.signal,
-      }));
+      });
+      const refusal = projectSessionModelChoiceByOwnerRefusal(result);
+      if (refusal) return refusal;
+      const { unsavedIntent, ...transition } = SessionModelTransitionResultV1Schema.parse(result);
       if (!transition.ok) return projectSessionModelTransitionFailure(transition);
       if (unsavedIntent) {
         if (!ownsSession(sessionId)) return modelNotSaved;
@@ -6120,7 +6130,7 @@ function deferActionPort<T>(create: () => T): () => T {
         let transition: SessionModelTransitionResultV1;
         try {
           const result = await actionSessionRpc<
-            SessionModelTransitionResultV1,
+            unknown,
             SessionModelTransitionRequestV1
           >({
             sessionId: normalizedSessionId,
@@ -6128,6 +6138,8 @@ function deferActionPort<T>(create: () => T): () => T {
             method: SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION,
             payload: request,
           });
+          const refusal = projectSessionModelChoiceByOwnerRefusal(result);
+          if (refusal) return refusal;
           transition = SessionModelTransitionResultV1Schema.parse(result);
         } catch (error) {
           transition = SessionModelTransitionResultV1Schema.parse({

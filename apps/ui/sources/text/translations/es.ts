@@ -10106,6 +10106,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     modelTransitionFailure: {
       title: "No se pudo cambiar de modelo",
       notSaved: "La sesión usa este modelo hasta que termine, pero la elección no se ha guardado. Solo el propietario de la sesión puede guardarla.",
+      choiceByOwner: "Aquí, el propietario de la sesión elige el modelo.",
       cause: {
         restart_required: "Este cambio de modelo necesita reiniciar la sesión. Reiníciala para usar el nuevo modelo.",
         unsupported: "Este agente no puede cambiar de modelo durante una sesión. Inicia una sesión nueva con ese modelo.",

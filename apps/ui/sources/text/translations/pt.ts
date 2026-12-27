@@ -10205,6 +10205,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     modelTransitionFailure: {
       title: "Não foi possível trocar de modelo",
       notSaved: "A sessão usa este modelo até terminar, mas a escolha não foi salva. Só o proprietário da sessão pode salvá-la.",
+      choiceByOwner: "Aqui, o proprietário da sessão escolhe o modelo.",
       cause: {
         restart_required: "Esta mudança de modelo precisa reiniciar a sessão. Reinicie-a para usar o novo modelo.",
         unsupported: "Este agente não pode trocar de modelo durante uma sessão. Inicie uma nova sessão com esse modelo.",

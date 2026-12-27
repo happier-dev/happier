@@ -3936,6 +3936,20 @@ describe('runHostSessionRuntime', () => {
           loadedAtMs: 3, settingsSecretsReadKeys: [],
           scopeKey: previousAccountSnapshot?.scopeKey ?? resolveAccountSettingsScopeKey(harness.opts.credentials) });
         const nextSelection = { ...harness.opts.modelSelection!.ref, modelId: 'next-model' };
+        const sharedMetadata = projectSessionSharedMetadataV1({ metadata: harness.session.getMetadataSnapshot() });
+        expect(sharedMetadata.modelChoiceByOwner).toBe(viaGateway ? true : undefined);
+        if (viaGateway) {
+          const sessionId = harness.session.sessionId;
+          const rpc = new RpcHandlerManager({ scopeKind: 'session', scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} });
+          rpc.registerHandler(SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION,
+            harness.handlers.get(SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION)!);
+          const refusal = await rpc.handleRequest({
+            method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION}`,
+            params: { v: 1, selection: { ...nextSelection, providerConnectionId: null } },
+            authorization: { kind: 'session.write', sessionId },
+          }, undefined, 'authenticated_home_socket');
+          expect(refusal).toEqual({ error: "The Session's owner chooses the model here.", errorCode: 'session_model_choice_by_owner' });
+        }
         harness.runtime.updateSessionRuntimeConfig = async () => ({ status: 'applied', timing: 'before_next_prompt' });
         const transition = await harness.handlers.get(SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION)?.({ v: 1, selection: nextSelection,
           ...(viaGateway ? { applyTiming: 'next_prompt' } : {}) });

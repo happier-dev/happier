@@ -10784,6 +10784,7 @@ const enSession = {
   modelTransitionFailure: {
     title: "Couldn’t switch models",
     notSaved: "The session uses this model until it ends, but the choice isn’t saved. Only the session’s owner can save it.",
+    choiceByOwner: "The Session's owner chooses the model here.",
     cause: {
       restart_required: "This model change needs the session to restart. Restart it to use the new model.",
       unsupported: "This agent can’t change models during a session. Start a new session with that model.",

@@ -67,6 +67,7 @@ import {
 } from '../../providers/selection/v1.js';
 import { SessionModelSelectionV2Schema } from '../../providers/selection/v2.js';
 import { SessionProviderBindingMetadataV1Schema } from '../../providers/sessions/bindingMetadataV1.js';
+import { SessionActiveModelSelectionV2Schema } from '../../providers/selection/activeSelectionSchema.js';
 import {
   EXTERNAL_SESSION_OPERATION_METADATA_KEY,
   EXTERNAL_SESSION_OPERATION_PRESENTATION_METADATA_KEY,
@@ -634,6 +635,7 @@ export const SessionSharedMetadataV1Schema: z.ZodMiniObject<{
     botFace: z.ZodMiniOptional<typeof SessionBotFaceV1Schema>;
     summary: z.ZodMiniOptional<typeof SessionSharedSummaryV1Schema>;
     agentPresentation: z.ZodMiniOptional<typeof SessionSharedAgentPresentationV1Schema>;
+    modelChoiceByOwner: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     externalSessionOperationPresentationV1: z.ZodMiniOptional<typeof ExternalSessionOperationSharedPresentationV1Schema>;
     publicAgentState: z.ZodMiniOptional<typeof SessionPublicAgentStateV1Schema>;
     actionConfirmationsV1: z.ZodMiniOptional<typeof SessionActionConfirmationsV1Schema>;
@@ -650,6 +652,7 @@ export const SessionSharedMetadataV1Schema: z.ZodMiniObject<{
   botFace: z.optional(SessionBotFaceV1Schema),
   summary: z.optional(SessionSharedSummaryV1Schema),
   agentPresentation: z.optional(SessionSharedAgentPresentationV1Schema),
+  modelChoiceByOwner: z.optional(z.literal(true)),
   externalSessionOperationPresentationV1:
     z.optional(ExternalSessionOperationSharedPresentationV1Schema),
   publicAgentState: z.optional(SessionPublicAgentStateV1Schema),
@@ -1843,6 +1846,9 @@ export function projectSessionSharedMetadataV1(params: Readonly<{
     params.sourceMetadataLayoutVersion === 0 ? metadata.name : undefined,
   );
   const agentPresentation = projectAgentPresentation(metadata);
+  const appliedModel = SessionActiveModelSelectionV2Schema.safeParse(readRecord(metadata.sessionModelsV1)?.activeSelectionV1);
+  const modelChoiceByOwner = (appliedModel.success && 'connectedAccountSelection' in appliedModel.data)
+    || SessionProviderBindingMetadataV1Schema.safeParse(metadata.providerBindingV1).success;
   const externalSessionOperationPresentationV1 =
     projectOperationPresentation(metadata);
   const publicAgentState = projectPublicAgentState(params.agentState);
@@ -1866,6 +1872,7 @@ export function projectSessionSharedMetadataV1(params: Readonly<{
     ...(botFace ? { botFace } : {}),
     ...(summary ? { summary } : {}),
     ...(agentPresentation ? { agentPresentation } : {}),
+    ...(modelChoiceByOwner ? { modelChoiceByOwner: true } : {}),
     ...(externalSessionOperationPresentationV1
       ? { externalSessionOperationPresentationV1 }
       : {}),

@@ -9424,6 +9424,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         modelTransitionFailure: {
           title: "No s’ha pogut canviar de model",
           notSaved: "La sessió fa servir aquest model fins que acabi, però la tria no s’ha desat. Només el propietari de la sessió la pot desar.",
+          choiceByOwner: "El propietari de la sessió tria el model aquí.",
           cause: {
             restart_required: "Aquest canvi de model necessita reiniciar la sessió. Reinicia-la per fer servir el model nou.",
             unsupported: "Aquest agent no pot canviar de model durant una sessió. Inicia una sessió nova amb aquest model.",

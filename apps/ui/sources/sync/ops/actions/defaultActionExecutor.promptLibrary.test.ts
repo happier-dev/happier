@@ -61,7 +61,7 @@ import {
     SessionMetadataInactiveModelIntentOwnerPatchV1Schema, SessionMetadataOwnerPatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { MetadataSchema } from '@happier-dev/session-core/state';
-import { t } from '@/text';
+import { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } from '@/text';
 import { resolveActionExecutionFailureMessage } from './resolveActionExecutionFailureMessage';
 import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -1492,6 +1492,27 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             details: { status: 'owner_unavailable', activeSelection: null, requestedSelection: selection('provider-model', 'pc_work') } });
         for (const sentinel of sentinels) expect(JSON.stringify(result)).not.toContain(sentinel);
         expect(homes.requests.some(({ path, input }) => path.startsWith('/v2/sessions') && input !== null)).toBe(false);
+    });
+
+    it('explains a denied model press from a stale Session picker', async () => {
+        seedSession(true);
+        const sentence = "The Session's owner chooses the model here.";
+        const code = 'session_model_choice_by_owner';
+        rpc.session.mockResolvedValueOnce({ error: sentence, errorCode: code });
+
+        const result = await executeModel(modelInput('native-model', null));
+        expect(result).toMatchObject({ ok: false, errorCode: code });
+        expect(resolveActionExecutionFailureMessage(result, 'Request failed', { closedCodesOnly: true })).toBe(sentence);
+
+        const previousLanguage = getPreferredLanguage();
+        await preloadTranslationsForSettings('fr');
+        setPreferredLanguageFromSettings('fr');
+        try {
+            expect(resolveActionExecutionFailureMessage(result, 'Request failed', { closedCodesOnly: true }))
+                .toBe('Ici, le propriétaire de la session choisit le modèle.');
+        } finally {
+            setPreferredLanguageFromSettings(previousLanguage);
+        }
     });
 
     it('preserves a model unarm refusal as a typed outer Action failure', async () => {

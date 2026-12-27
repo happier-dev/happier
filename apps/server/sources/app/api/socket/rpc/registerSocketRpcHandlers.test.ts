@@ -5665,7 +5665,9 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         );
 
         expect(staleEmitWithAck).not.toHaveBeenCalled();
-        expect(currentEmitWithAck).toHaveBeenCalledTimes(1);
+        expect(currentEmitWithAck).toHaveBeenCalledExactlyOnceWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
+            authorization: { kind: "session.write", sessionId: "sess_1", authority: "sessionOwner" },
+        }));
         expect(fetchSockets).not.toHaveBeenCalledWith("z-current");
         expect(callback).toHaveBeenCalledWith({ ok: true, result: exactResult });
     });

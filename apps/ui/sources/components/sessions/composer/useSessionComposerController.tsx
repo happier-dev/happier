@@ -1673,8 +1673,12 @@ export function useSessionComposerController({
     const hasWriteAccess = hasSessionAgentInputAccess(session);
     // Changing the model is its own capability: text submission, or an embed credential that grants
     // `session.model.set` on its own (Change model without Send). The server rechecks the exact Action.
-    const canSelectModel = hasWriteAccess
-        || (!session.historicalContentReadOnly && embedded?.modelSelectionGranted === true && embedded.modelPicker === true);
+    const modelChoiceByOwner = session.metadataLayoutVersion === 1
+        && session.metadata !== null && session.metadata !== undefined
+        && 'modelChoiceByOwner' in session.metadata && session.metadata.modelChoiceByOwner === true
+        && !isSessionAccessOwner(session.access, session.accessLevel);
+    const canSelectModel = !modelChoiceByOwner && (hasWriteAccess
+        || (!session.historicalContentReadOnly && embedded?.modelSelectionGranted === true && embedded.modelPicker === true));
     // Send keeps its composer, but Resume is offered only to a person who may start this Session; an embed
     // window spends its own grant.
     const canOpenSession = isEmbedWindowContext()
@@ -4709,6 +4713,7 @@ export function useSessionComposerController({
         return effort === undefined || await publishAcpConfigOptionOverride(PROVIDER_REASONING_EFFORT_OPTION_ID, effort);
     }, [publishAcpConfigOptionOverride, publishModelSelection]);
     const existingSessionModelPicker = React.useMemo(() => {
+        if (modelChoiceByOwner) return undefined;
         if (!agentId || !modelPickerAgentTargetKey) return embedded?.allowedModels ? null : undefined;
         const includeProviderConnectedAccounts = providersFeatureEnabled && !embedded?.allowedModels && boundConnectedServices !== null;
         return <SessionModelDiscoveryDetail
@@ -4885,6 +4890,7 @@ export function useSessionComposerController({
         composerOptionsInput,
         hasWriteAccess,
         existingSessionModelOptionOverrides,
+        modelChoiceByOwner,
         canSelectModel,
         publishFavoriteModelSelection,
         publishModelSelection,
@@ -7770,6 +7776,10 @@ export function useSessionComposerController({
                     engineControls: 'none' as const,
                     ...(walkthroughEngine ? { engineLabel: walkthroughEngine.label, engineAgentId: walkthroughEngine.agentId } : {}),
                 } : {})}
+                {...(modelChoiceByOwner && !walkthroughRecipient ? {
+                    engineControls: 'none' as const,
+                    engineLabel: t('session.modelTransitionFailure.choiceByOwner'),
+                } : {})}
                 onAgentPickerVisibilityChange={onAgentPickerVisibilityChange}
                 agentPickerSelectedOptionId={inSessionAgentPicker.agentPickerSelectedOptionId}
                 onAttachmentsAdded={attachmentsUploadsAvailable && !pendingComposerDocument ? addAttachments : undefined}
@@ -7798,7 +7808,7 @@ export function useSessionComposerController({
                 sessionActive={isSessionActive}
                 agentTargetKey={providerAgentTargetKey}
                 currentRunnerProcessIdentity={currentRunnerProcessIdentity}
-                onModelModeChange={updateModelMode}
+                onModelModeChange={modelChoiceByOwner ? undefined : updateModelMode}
                 modelContentOverride={existingSessionModelPickerWithNativeSource}
                 openModelPickerRequestKey={sessionModelPickerRequestKey}
                 openActionChipRequest={composerActionChipOpenRequest}

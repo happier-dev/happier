@@ -116,6 +116,8 @@ export type SessionModelTransitionResultV1 = z.infer<
 
 /** The Session follows the model until it ends, and the person who chose it can't save it: only the Session's owner can. */
 export const SESSION_MODEL_NOT_SAVED_V1 = 'session_model_not_saved';
+export const SESSION_MODEL_CHOICE_BY_OWNER_V1 = 'session_model_choice_by_owner';
+export const SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1 = "The Session's owner chooses the model here.";
 
 /** Every way a structured model transition can refuse, in one closed list. */
 export const SESSION_MODEL_TRANSITION_FAILURE_STATUSES = [

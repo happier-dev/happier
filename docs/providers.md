@@ -2168,6 +2168,12 @@ account. In a terminal Session using the person's own launch environment, the
 next prompt can reopen the Agent on its own sign-in. Launches that require the
 daemon to stage sign-in again return `restart_required`.
 
+When a shared Session uses the owner's gateway, the guest's model control reads
+“The Session's owner chooses the model here.” The guest can send a message with
+the current model if their Session access allows sending. The shared Session
+keeps the gateway's model name, catalog, connection and credentials private.
+`session send --model` gives the same explanation when a guest requests a model.
+
 Other native purposes consume producer-exported service identities and service
 materializations. Kimi Code key delivery preserves the selected region, and
 Vertex delivery preserves opaque service-account JSON in a private file with its

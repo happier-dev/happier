@@ -30,6 +30,7 @@ import {
   SessionMetadataInactiveModelIntentOwnerPatchV1Schema,
   SessionMetadataTuplePatchV1Schema,
   SessionMetadataTuplePatchSuccessV1Schema,
+  projectSessionSharedMetadataV1,
   SessionMetadataVersionConflictV1Schema} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import {
   SessionMessageV1Schema} from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -413,6 +414,7 @@ installSessionShellCommonModuleMocks({
     const defaults = createTextModuleMock();
     return createTextModuleMock({
       translate: (key: string, params) => key === 'agentInput.agent.codex' ? 'Codex'
+        : key === 'session.modelTransitionFailure.choiceByOwner' ? tLoose(key)
         : key.startsWith('session.usageLimitRecovery.operationErrors.') ? tLoose(key)
         : key.startsWith('session.pendingMessages.') ? defaults.t(key, params) : key,
     });
@@ -6206,6 +6208,47 @@ describe('SessionView (direct sessions)', () => {
   });
 
   describe('model card options in an existing Session', () => {
+    it.each(['gateway', 'ordinary'] as const)('presents model choice to an editor of a %s Session', async (route) => {
+      const agentTargetKey = 'agent:happier.agent.claude/claude';
+      const modelId = 'private-gateway-model';
+      const shared = projectSessionSharedMetadataV1({
+        metadata: {
+          flavor: 'claude',
+          ...(route === 'gateway' ? { sessionModelsV1: {
+            v: 1, agentId: 'claude', updatedAt: 12, currentModelId: modelId,
+            activeSelectionV1: {
+              v: 2, source: 'runtime_readback', runner: { pid: 123, processStartTimeMs: 1 },
+              selection: { agentTargetKey, providerConnectionId: null, modelId },
+              connectedAccountSelection: { source: 'connected_account', agentTargetKey, modelId,
+                purpose: { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' },
+                endpointTemplateId: 'messages' },
+            },
+          } } : {}),
+        },
+      });
+      storageState.sessions.s1 = {
+        ...storageState.sessions.s1,
+        accessLevel: 'edit',
+        access: createSessionAccessFixture('edit'),
+        metadataLayoutVersion: 1,
+        ownerMetadataView: null,
+        metadata: shared,
+      };
+      const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+      const input = findAgentInput(screen);
+      if (route === 'ordinary') {
+        expect((await mountSessionModelPicker(screen)).props.nativeModels)
+          .toEqual(expect.arrayContaining([expect.objectContaining({ value: 'default' })]));
+        expect(typeof input.props.onModelModeChange).toBe('function');
+      } else {
+        expect(input.props.engineLabel).toBe("The Session's owner chooses the model here.");
+        expect(input.props.engineControls).toBe('none');
+        expect(input.props.onModelModeChange).toBeUndefined();
+        expect(input.props.modelContentOverride).toBeUndefined();
+        expect(shared).toEqual({ v: 1, agentPresentation: { agentId: 'claude' }, modelChoiceByOwner: true });
+      }
+    });
+
     const providerRef = {
       agentTargetKey: 'agent:happier.agent.codex/codex',
       providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'),

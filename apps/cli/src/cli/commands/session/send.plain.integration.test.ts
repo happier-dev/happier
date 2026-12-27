@@ -10,6 +10,7 @@ import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 
+import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { buildSessionStopHoldV1, type SessionExplicitStopV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
 const { mockIo, openSessionDataEncryptionKeySpy } = vi.hoisted(() => ({
@@ -56,6 +57,7 @@ describe('happier session send plaintext sessions (integration)', () => {
   let transcriptMessages: Array<Record<string, unknown>> = [];
   let currentnessFailure: '503' | 'reset' | '401' | 'invalid' | 'migration' | null = null;
   let replySignInRefused = false;
+  let guestGateway = false;
   const mutationPaths: string[] = [];
   const machineReadPaths: string[] = [];
 
@@ -71,6 +73,7 @@ describe('happier session send plaintext sessions (integration)', () => {
     transcriptMessages = [];
     currentnessFailure = null;
     replySignInRefused = false;
+    guestGateway = false;
     mutationPaths.length = 0;
     machineReadPaths.length = 0;
     mockIo.mockClear();
@@ -111,9 +114,25 @@ describe('happier session send plaintext sessions (integration)', () => {
               updatedAt: 2,
               active: sessionActive,
               activeAt: sessionActiveAt,
-              metadata: metadataPlain(),
+              metadata: guestGateway ? JSON.stringify(projectSessionSharedMetadataV1({ metadata: {
+                flavor: 'claude',
+                sessionModelsV1: {
+                  v: 1, agentId: 'claude', updatedAt: 12, currentModelId: 'private-model',
+                  activeSelectionV1: {
+                    v: 2, source: 'runtime_readback', runner: { pid: 123, processStartTimeMs: 1 },
+                    selection: {
+                      agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'private-model',
+                    },
+                    connectedAccountSelection: { source: 'connected_account', modelId: 'private-model',
+                      agentTargetKey: 'agent:happier.agent.claude/claude',
+                      purpose: { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' },
+                      endpointTemplateId: 'messages' },
+                  },
+                },
+              } })) : metadataPlain(),
+              ...(guestGateway ? { metadataLayoutVersion: 1 } : {}),
               metadataVersion: 0,
-              agentState: JSON.stringify({ controlledByUser: false, requests: {} }),
+              agentState: guestGateway ? null : JSON.stringify({ controlledByUser: false, requests: {} }),
               agentStateVersion: 0,
               pendingCount: 0,
               pendingVersion: 0,
@@ -123,7 +142,7 @@ describe('happier session send plaintext sessions (integration)', () => {
               pendingUserActionRequestCount: 0,
               dataEncryptionKey: null,
               encryptionMode: 'plain',
-              share: null,
+              share: guestGateway ? { accessLevel: 'edit', canApprovePermissions: false } : null,
             },
           }),
         );
@@ -437,6 +456,24 @@ describe('happier session send plaintext sessions (integration)', () => {
       expect(openSessionDataEncryptionKeySpy).not.toHaveBeenCalled();
     } finally {
       output.restore();
+    }
+  });
+
+  it('explains why a guest cannot send with a different model in a gateway Session', async () => {
+    const { handleSessionCommand } = await import('./index');
+    const previousExitCode = process.exitCode;
+    const output = captureConsoleJsonOutput();
+    guestGateway = true;
+    try {
+      await handleSessionCommand(['send', 'sess_integration_send_plain_123', 'Hello', '--model', 'claude-haiku-4-5', '--json'], {
+        readCredentialsFn: async () => ({ token: 'token_test', encryption: null }),
+      });
+      expect(output.json()).toMatchObject({ ok: false, kind: 'session_send',
+        error: { message: "The Session's owner chooses the model here." } });
+      expect(mutationPaths).toEqual([]);
+    } finally {
+      output.restore();
+      process.exitCode = previousExitCode;
     }
   });
 

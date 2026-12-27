@@ -8495,6 +8495,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
           modelTransitionFailure: {
             title: "無法切換模型",
             notSaved: "工作階段在結束前會使用此模型，但該選擇未儲存。只有工作階段擁有者可以儲存。",
+            choiceByOwner: "這裡由工作階段擁有者選擇模型。",
             cause: {
               restart_required: "此模型變更需要重新啟動工作階段。請重新啟動以使用新模型。",
               unsupported: "此代理無法在工作階段中更換模型。請用該模型開始新的工作階段。",

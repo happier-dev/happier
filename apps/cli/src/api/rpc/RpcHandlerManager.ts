@@ -1536,7 +1536,14 @@ export class RpcHandlerManager {
             const projectOpenCopyTarget = projectWriterTarget && writerTargetInputAuthorizationMatchesRequest && callerInputAuthorization
                 && !admittedTargetRouting && (admittedWriterTarget?.target.phase === 'preflight' || admittedWriterTarget?.target.phase === 'prepare')
                 ? this.resolveProjectOpenCopyTarget?.(callerInputAuthorization) : undefined;
+            const sharedSessionModelRequester = source === 'authenticated_home_socket'
+                && this.scopeKind === 'session'
+                && targetMethod === SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION
+                && sessionAuthorization?.kind === 'session.write'
+                && sessionAuthorization.sessionId === this.scopePrefix
+                && sessionAuthorization.authority !== 'sessionOwner';
             const handlerContext: RpcHandlerContext = Object.freeze({
+                ...(sharedSessionModelRequester ? { sharedSessionModelRequester: true as const } : {}),
                 ...(projectOpenCopyTarget ? { projectOpenCopyTarget } : {}),
                 ...(actingAccountId ? { actingAccountId } : {}),
                 ...(source === 'local_session_channel' ? { verifiedLocalPeer: true as const } : {}),

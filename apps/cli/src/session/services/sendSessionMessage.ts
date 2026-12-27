@@ -49,6 +49,7 @@ import { readWorkflowSessionInputPermissionRefusalV2, rejectMachineReachDeniedSe
 import { MachineReachDenialDetailsV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { readAuthenticationStatus } from '@/api/client/httpStatusError';
+import { SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1, SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionMessageRefV1Schema, type SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
 import { EXECUTION_RUN_REPLY_REFUSALS_META_KEY, readExecutionRunReplyRefusal } from '@/agent/runtime/bridges/executionRun/messages/sessionMessageReply';
@@ -108,6 +109,8 @@ import { openSessionEventSource, waitForIdleViaSocket, type SessionEventSource, 
 import {
   decryptSessionPayload,
   deriveSessionInputEqualityTagV1,
+  readEncryptedSessionSharedMetadata,
+  readSessionPresentationContentFromMaterial,
   sealSessionStoredContent,
   resolveSessionTransportContextFromMaterial,
   type SessionStoredContentCryptoContext,
@@ -173,7 +176,7 @@ export type SendSessionMessageResult =
        * from `unsupported`, which claims this Session or daemon cannot do it at
        * all — see `InactiveSessionResumeResult`.
        */
-      code: Extract<InactiveSessionResumeResult, { ok: false }>['code'];
+      code: Extract<InactiveSessionResumeResult, { ok: false }>['code'] | typeof SESSION_MODEL_CHOICE_BY_OWNER_V1;
       candidates?: string[];
       message?: string;
       providerError?: ProviderErrorV1;
@@ -2067,6 +2070,15 @@ export async function sendSessionMessage(
     && params.permissionModeOverride.trim().length > 0;
   const hasExplicitModelSelection = params.modelSelectionInput !== undefined
     || params.modelOverride !== undefined;
+  if (hasExplicitModelSelection && sessionRole !== 'owner' && sessionTarget.rawSession.metadataLayoutVersion === 1) {
+    const { rawSession } = sessionTarget;
+    const presentation = sessionTarget.presentation ?? (sessionTarget.mode === 'plain'
+      ? readSessionPresentationContentFromMaterial({ rawSession, material: { mode: 'plain' } })
+      : readEncryptedSessionSharedMetadata({ rawSession, ctx: sessionTarget.ctx }));
+    if (presentation.metadata?.modelChoiceByOwner === true) {
+      return { ok: false, code: SESSION_MODEL_CHOICE_BY_OWNER_V1, message: SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1 };
+    }
+  }
   const permissionIntent = shouldProjectTargetDefaults || hasExplicitPermissionMode
     ? resolvePermissionIntent({
         permissionModeOverride: params.permissionModeOverride,
