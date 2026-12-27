@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createTransferRecipientKeyPair } from '@/machines/transfer/transferChunkEncryption';
@@ -54,6 +54,51 @@ describe('registerSessionTransferRpcHandlers lifecycle ownership', () => {
         success: true, contentBase64: Buffer.from('first line\n').toString('base64'), isLast: true,
       });
     } finally {
+      await store.dispose();
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it('reclaims an idle download without another RPC and preserves a caller-owned file', async () => {
+    const workspace = await mkdtemp(join(tmpdir(), 'happier-idle-download-'));
+    const store = new TransferSessionStore({ ttlMs: 1000 });
+    const ownedPath = join(workspace, 'prepared.zip');
+    const originalPath = join(workspace, 'original.txt');
+    try {
+      await writeFile(ownedPath, 'archive');
+      await writeFile(originalPath, 'original');
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      const prepared = await store.createDownloadSession({
+        filePath: ownedPath, deleteFileOnClose: true, sizeBytes: 7, chunkSizeBytes: 7,
+      });
+      const original = await store.createDownloadSession({
+        filePath: originalPath, deleteFileOnClose: false, sizeBytes: 8, chunkSizeBytes: 8,
+      });
+
+      let finishRead!: () => void;
+      const readInProgress = store.withSessionOperation(original, async () => (
+        await new Promise<void>((resolve) => { finishRead = resolve; })
+      ));
+      try {
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(store.getDownloadSession(prepared.downloadId)).toBeNull();
+        expect(store.getDownloadSession(original.downloadId)).toBe(original);
+        expect(original.file.fd).toBeGreaterThanOrEqual(0);
+      } finally {
+        finishRead();
+        await readInProgress;
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.getDownloadSession(original.downloadId)).toBeNull();
+      vi.useRealTimers();
+      await vi.waitFor(async () => {
+        expect(prepared.file.fd).toBe(-1);
+        expect(original.file.fd).toBe(-1);
+        await expectPathMissing(ownedPath);
+      });
+      await expect(access(originalPath)).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
       await store.dispose();
       await rm(workspace, { recursive: true, force: true });
     }

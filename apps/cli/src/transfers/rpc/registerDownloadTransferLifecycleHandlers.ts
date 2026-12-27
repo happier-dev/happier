@@ -113,7 +113,9 @@ export function registerDownloadTransferLifecycleHandlers<TInitResponse>(params:
     }
 
     const buffer = Buffer.alloc(readSize);
-    const readResult = await session.file.read(buffer, 0, readSize, session.offset);
+    const readResult = await params.store.withSessionOperation(session, () => (
+      session.file.read(buffer, 0, readSize, session.offset)
+    ));
     const bytesRead = readResult.bytesRead ?? 0;
     if (bytesRead === 0) {
       await params.store.closeDownloadSession(downloadId);

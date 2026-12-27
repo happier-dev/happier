@@ -189,7 +189,7 @@ export function registerUploadTransferLifecycleHandlers<TInitResponse, TFinalize
     }
 
     try {
-      await session.file.write(buffer);
+      await params.store.withSessionOperation(session, () => session.file.write(buffer));
       session.hash.update(buffer);
       session.receivedBytes += buffer.length;
       session.nextIndex += 1;
@@ -223,26 +223,28 @@ export function registerUploadTransferLifecycleHandlers<TInitResponse, TFinalize
       return params.buildFinalizeHashMismatchResponse();
     }
 
-    try {
-      await session.file.close().catch(() => undefined);
-      const finalized = await session.finalizeUpload({
-        tempPath: session.tempPath,
-        sizeBytes: session.expectedSizeBytes,
-        sha256,
-      });
-      if (!finalized.success) {
-        return params.buildFinalizeFailureResponse(finalized.error);
-      }
+    return await params.store.withSessionOperation(session, async () => {
+      try {
+        await session.file.close().catch(() => undefined);
+        const finalized = await session.finalizeUpload({
+          tempPath: session.tempPath,
+          sizeBytes: session.expectedSizeBytes,
+          sha256,
+        });
+        if (!finalized.success) {
+          return params.buildFinalizeFailureResponse(finalized.error);
+        }
 
-      await params.store.finalizeUploadSession(uploadId);
-      return params.buildFinalizeSuccessResponse({
-        finalized,
-        sha256,
-      });
-    } catch (error) {
-      await params.store.abortUploadSession(uploadId);
-      return params.buildFinalizeErrorResponse(error);
-    }
+        await params.store.finalizeUploadSession(uploadId);
+        return params.buildFinalizeSuccessResponse({
+          finalized,
+          sha256,
+        });
+      } catch (error) {
+        await params.store.abortUploadSession(uploadId);
+        return params.buildFinalizeErrorResponse(error);
+      }
+    });
   });
 
   params.rpcHandlerManager.registerHandler<UploadAbortRequest, UploadAbortResponse>(params.methods.abort, async (data) => {
