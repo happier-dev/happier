@@ -1096,8 +1096,24 @@ export function createCodexAppServerRuntime(
       && modelId === params.initialProviderModel?.id && evidence === 'provider_observed'
       ? previousEffort?.value === value ? previousEffort : { modelId, providerConnectionId: connectionId, value }
       : undefined;
-    if (sameModel && modelsSnapshot.currentModelEvidence === evidence && previousEffort === currentReasoningEffort) return;
-    modelsSnapshot = { ...snapshot, currentModelId: modelId, currentModelEvidence: evidence,
+    let models = snapshot.models;
+    if (!params.initialProviderBinding && appliedEffort && models) {
+      // The acknowledged turn can change the native catalog's current effort without reopening the thread.
+      const modelIndex = models.findIndex(model => model.id === modelId);
+      const model = models[modelIndex];
+      const options = model?.modelOptions;
+      const optionIndex = options?.findIndex(option => option.id === CODEX_APP_SERVER_REASONING_EFFORT_CONFIG_OPTION_ID) ?? -1;
+      const option = options?.[optionIndex];
+      if (model && options && option && option.currentValue !== appliedEffort) {
+        const modelOptions = options.slice();
+        modelOptions[optionIndex] = { ...option, currentValue: appliedEffort };
+        const updatedModels = models.slice();
+        updatedModels[modelIndex] = { ...model, modelOptions };
+        models = updatedModels;
+      }
+    }
+    if (sameModel && modelsSnapshot.currentModelEvidence === evidence && previousEffort === currentReasoningEffort && models === snapshot.models) return;
+    modelsSnapshot = { ...snapshot, models, currentModelId: modelId, currentModelEvidence: evidence,
       ...(currentReasoningEffort ? { currentReasoningEffort } : {}) };
     for (const listener of modelListeners) listener(modelsSnapshot);
   };

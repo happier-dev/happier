@@ -1,16 +1,29 @@
 import { appendFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import type {
+  AgentExecutionRunConversationRuntimeV1, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1,
+  AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext,
+} from '@happier-dev/plugin-sdk/agents/runtime';
 import type { WebSocket } from 'ws';
 import { vi } from 'vitest';
 
 import { withCodexNativeAttachFixture } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
 import { createCodexAgentRuntime } from '../../../../../packages/plugins/codex/src/agent/runtime/engine';
+import { buildCodexCloudAuthFile } from '../../../../../packages/plugins/codex/src/agent/auth/services/openai/cloud/authFile';
 import { fillRecording } from './recordings/fill';
 import { createUnreadEventReport } from './recordings/unreadEvents';
 import type { SimulatedEngine, VendorPrompt, WithSimulatedEngine } from './types';
 
 const MODEL = 'gpt-6.2-sol';
 const DEFAULT_EFFORT = 'medium';
+const CONNECTED_ACCOUNT_ID = 'fixture-codex-account';
+const connectedAccountEnvironment = {
+  // The flat child selection from serializeConnectedServiceChildSelections.
+  HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
+    kind: 'profile', serviceId: 'happier.agent.codex/openai-codex', profileId: 'fixture-profile',
+    credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+  }]),
+};
 const readText = (input: unknown) => (Array.isArray(input) ? input : [])
   .flatMap((item: { type?: string; text?: string }) => item.type === 'text' ? [item.text ?? ''] : []).join('');
 
@@ -25,7 +38,7 @@ type CodexEngine = SimulatedEngine & {
 
 /** Codex's app server, its default route, over its own JSON-RPC socket. */
 export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<void>, observeThreadStart?: (params: Record<string, unknown>) => void,
-  stdioMaxFrameBytes?: number) => {
+  stdioMaxFrameBytes?: number, connectedAccount = false) => {
   let native: { socket: WebSocket; threadId: string; turnId: string } | null = null;
   let calls = 0;
   let refusal: string | null = null;
@@ -40,8 +53,31 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
   let completedBeforeInterrupt = false;
   const recordedThreads = new Set<string>();
   await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests, emitNotification }) => {
-    const runtime = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
+    const codex = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
       agent: { id: 'codex' }, signal: new AbortController().signal });
+    const authBytes = Buffer.from(JSON.stringify(buildCodexCloudAuthFile({
+      accessToken: 'synthetic-engine-account', idToken: null, accountId: CONNECTED_ACCOUNT_ID,
+      lastRefreshIso: '2026-10-22T00:00:00.000Z',
+    })));
+    const nativeHome = { root: directory, readFiles: async () => ({ 'auth.json': authBytes }) };
+    const auth = { services: { refreshRuntimeAuth: async () => { throw new Error('Unexpected refresh'); } } };
+    // The test Home supplies materialized credentials at the host's native auth ports.
+    function open(request: AgentExecutionRunOpenRequest, host: AgentExecutionRunRuntimeContextV1): Promise<AgentExecutionRunConversationRuntimeV1>;
+    function open(request: AgentSessionOpenRequest, host: AgentSessionRuntimeContext): Promise<AgentSessionRuntime>;
+    function open(request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest, host: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1) {
+      if (request.providerBinding) throw new Error('Expected native sign-in without a Provider binding');
+      if ('runId' in request && 'executionRun' in host) {
+        return codex.sessions.open({ ...request, launchEnvironment: {
+          values: { ...request.launchEnvironment?.values, ...launchEnvironment.values },
+          unset: request.launchEnvironment?.unset?.filter(key => !Object.hasOwn(launchEnvironment.values, key)) ?? [],
+        } }, { ...host, executionRun: { ...host.executionRun, services: { ...host.executionRun.services, nativeHome, auth } } });
+      }
+      if ('sessionId' in request && 'session' in host) {
+        return codex.sessions.open(request, { ...host, session: { ...host.session, services: { ...host.session.services, nativeHome, auth } } });
+      }
+      throw new Error('Unexpected Codex conversation scope');
+    }
+    const runtime = connectedAccount ? { ...codex, sessions: { ...codex.sessions, open } } : codex;
     const sent = (method: string) => requests.filter(request => request.method === method).map(request => request.params);
     readTurnStarts = () => sent('turn/start');
     publishBeforeRefusal = () => emitNotification('turn/completed', {
@@ -86,11 +122,15 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
       } }, vendor: {
         emitStdout(line) { readNative().socket.send(line); },
         get prompts() {
+          if (connectedAccount && readTurnStarts().length > 0 && !sent('account/login/start').some(params =>
+            params.type === 'chatgptAuthTokens' && params.chatgptAccountId === CONNECTED_ACCOUNT_ID)) {
+            throw new Error('Expected native Codex sign-in with the fixture Connected Account');
+          }
           let resumed: string | null = null;
           return requests.flatMap(({ method, params }): VendorPrompt[] => {
             if (method === 'thread/resume') resumed = String(params.threadId);
             return method !== 'turn/start' ? [] : [{ text: readText(params.input), model: params.model as string ?? null,
-              effort: params.effort as string ?? DEFAULT_EFFORT, conversation: String(params.threadId), resumed }];
+              effort: params.effort as string ?? (connectedAccount ? null : DEFAULT_EFFORT), conversation: String(params.threadId), resumed }];
           });
         },
         get steers() { return sent('turn/steer').map(params => readText(params.input)); },
@@ -193,6 +233,8 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
       } });
   }, {
     ...(stdioMaxFrameBytes === undefined ? {} : { stdioMaxFrameBytes }),
+    ...(connectedAccount ? { processEnv: connectedAccountEnvironment,
+      accountRead: () => ({ account: { type: 'chatgpt', planType: 'plus' } }) } : {}),
     threadStartModel: MODEL, threadResumeModel: MODEL,
     modelListResponse: { data: [{ id: MODEL, model: MODEL, displayName: 'GPT-6.2 Sol', isDefault: true, defaultReasoningEffort: DEFAULT_EFFORT,
       supportedReasoningEfforts: ['low', 'medium', 'high'].map(reasoningEffort => ({ reasoningEffort, description: '' })) }], nextCursor: null },
@@ -226,3 +268,5 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
     },
   });
 }) satisfies (run: Parameters<WithSimulatedEngine>[0], observeThreadStart?: (params: Record<string, unknown>) => void) => Promise<void>;
+
+export const withConnectedCodexEngine: WithSimulatedEngine = run => withCodexEngine(run, undefined, undefined, true);

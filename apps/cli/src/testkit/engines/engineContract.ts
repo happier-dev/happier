@@ -49,6 +49,45 @@ afterEach(async ({ task }) => {
 
 const COMPLETED = { status: 'completed', reason: '' };
 
+/** Exercise two distinct choices at the vendor and at the person's read surface. */
+export function describeEngineEffort(agent: string, withEngine: WithSimulatedEngine) {
+  it.each(['Session', 'Run'] as const)(`${agent} keeps the chosen effort in a %s`, surface => withEngine(async engine => {
+    const first = engine.effort;
+    if (!first) throw new Error('The fixture must offer an effort choice');
+    const next = first === 'high' ? 'low' : 'high';
+    const readEffort = async (conversation: EngineConversation, promptCount: number) => {
+      await waitFor(() => expect(engine.vendor.prompts).toHaveLength(promptCount));
+      await engine.vendor.say('Done.');
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual(COMPLETED);
+      return { vendor: engine.vendor.prompts[promptCount - 1]!.effort, shown: conversation.shownChoice().effort };
+    };
+    const readings = [];
+    if (surface === 'Session') {
+      const session = await openSession(engine, 'First message');
+      try {
+        readings.push(await readEffort(session, 1));
+        await session.chooseEffort(next);
+        await session.send('Next message');
+        readings.push(await readEffort(session, 2));
+      } finally {
+        await session.dispose();
+      }
+    } else {
+      // Run configuration is chosen at launch, so a new choice starts a new Run.
+      for (const [index, effort] of [first, next].entries()) {
+        const run = await startRun({ ...engine, effort }, `Message ${index + 1}`);
+        try {
+          readings.push(await readEffort(run, index + 1));
+        } finally {
+          await run.dispose();
+        }
+      }
+    }
+    expect(readings).toEqual([{ vendor: first, shown: first }, { vendor: next, shown: next }]);
+  }));
+}
+
 type AppRow =
   | { kind: 'assistant' | 'thought' | 'failure'; text: string }
   | { kind: 'tool'; name: string; failed: boolean; text: string }
