@@ -38,7 +38,7 @@ import { admitManagedAcquire, workflowRunSandboxClaimWhere } from "./managedAcqu
 import { readPluginInstallationPublisherHeaderValue } from '@/app/plugins/installations/publisherProof';
 import { DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES, resolveWorkflowAutomationWorkerPublisher } from '@/app/api/routes/automations/automationWorkerPublisher';
 import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentRowInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, prepareManagedPolicy, reportManagedStoppedObservationInTx } from "./managedMutations";
-import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedCurrentRequestId, readManagedSettledRebuildRequestId, isAcceptedManagedDelete, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding, type StoredManagedMachine } from "./managedRows";
+import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, requireManagedControllerFromFacts, requireManagedHomeInTx, sameManagedInput, readManagedCurrentRequestId, readManagedSettledRebuildRequestId, isAcceptedManagedDelete, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding, type StoredManagedMachine } from "./managedRows";
 import { isHomeProvidedMachine, isHomeRunManagedMachine } from "./managedMachineProjection";
 import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, cancelManagedWaitingRun, admitsManagedTargetInTx, hasManagedRequesterRepositoryCacheInTx, readManagedPairingBinding, revokePendingManagedPairingInTx } from "./managedRead";
 import { bindPresetAcquiredMachineToAutomationRunInTx, readAdmittedManagedWakeTargetsInTx, readManagedWakeTargets } from './managedWake';
@@ -293,7 +293,8 @@ export async function requireManagedPolicyRequest(request: FastifyRequest, path:
             && acceptedSource.homeId === row.homeId && acceptedSource.managedId === row.id && acceptedSource.enrolledMachineId === row.enrolledMachineId
             && carrier.payload.machineId === acceptedSource.controller?.machineId && carrier.payload.installationId === acceptedSource.controller?.installationId
             && binding.expectedIntentRevision === acceptedSource.expectedIntentRevision && sameManagedInput(binding.controller, acceptedSource.controller);
-        const controller = await tx.machine.findUnique({ where: { id: carrier.payload.machineId }, include: { managedResource: { select: { id: true } } } }).then(decodeMachineStoredContent);
+        const controller = await tx.machine.findUnique({ where: { id: carrier.payload.machineId },
+            include: { account: { select: { status: true } }, managedResource: { select: { id: true } } } }).then(decodeMachineStoredContent);
         const accountExecutor = row.controllerMachineId === null
             && await resolveSignedManagedAccountExecutorInTx(tx, controller, { custodianAccountId: row.custodianAccountId,
                 managedId: row.id, enrolledMachineId: row.enrolledMachineId }) !== null
@@ -311,8 +312,9 @@ export async function requireManagedPolicyRequest(request: FastifyRequest, path:
         // the admitted request (its steps and native facts, or an accepted
         // activation failure) finishes on the proof above.
         if (!(phase !== 'admit' && phase !== 'read' && (admittedPolicyRequest || submittedSigner || activationFailureSigner))) {
-            await requireManagedControllerInTx(tx, { homeId: row.homeId, custodianAccountId: row.custodianAccountId,
-                controller: { machineId: carrier.payload.machineId, installationId: carrier.payload.installationId } });
+            await requireManagedHomeInTx(tx, row.homeId);
+            requireManagedControllerFromFacts({ custodianAccountId: row.custodianAccountId,
+                controller: { machineId: carrier.payload.machineId, installationId: carrier.payload.installationId } }, controller);
         }
         if (phase === 'current' || phase === 'submit' || cleanupReconciliation) {
             if (!admittedPolicyRequest || (cleanupReconciliation && binding.requestId !== input.requestId)) throw new ManagedMachineError('request_conflict');
@@ -551,7 +553,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 && targetMachine && isManagedOpaquePresetMachineV1(targetMachine)
                 ? readManagedOpaquePresetContent(targetRow) : undefined;
             // Exact scheduling reads discover origins only for rows selected by the signed census.
-            const wakeTargets = selectedIds && !target && machines.length > 0
+            const wakeTargets = selectedIds && !target && !nativeCredentials && machines.length > 0
                 ? (await readAdmittedManagedWakeTargetsInTx(tx, { ...wakeRequest, managedIds: machines.map(machine => machine.id) })).targets
                 : targets;
             return { machines, retentionContinuations, targets: wakeTargets,

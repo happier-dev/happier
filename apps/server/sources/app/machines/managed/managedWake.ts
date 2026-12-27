@@ -882,24 +882,30 @@ async function readManagedContextWakeInputsInTx(tx: Tx, scope: ContextWakePlacem
 
 export { readManagedWakePublicationAccountIdsInTx } from './managedWakePublicationAudience';
 
-/** Committed delivery uses Session placement, never an initial Run assignment guess. */
-export async function publishManagedContextWakeInTx(tx: Tx, input: Readonly<{ runId: string; originSessionId: string }>): Promise<void> {
+async function readManagedContextDeliveryWakeInTx(tx: Tx, input: Readonly<{ runId: string; originSessionId: string }>) {
     const [run] = await readWorkflowRunOriginWakeCandidatesInTx(tx, input);
-    if (!run) return;
+    if (!run) return undefined;
     const target = await resolveSessionContextWakeTargetInTx(tx, { accountId: run.accountId,
         sessionId: input.originSessionId, runId: run.id, revision: run.revision });
-    if (!target) return;
+    return target ? { run, target } : undefined;
+}
+
+/** Committed delivery uses Session placement, never an initial Run assignment guess. */
+export async function publishManagedContextWakeInTx(tx: Tx, input: Readonly<{ runId: string; originSessionId: string }>): Promise<void> {
+    const contextDelivery = await readManagedContextDeliveryWakeInTx(tx, input);
+    if (!contextDelivery) return;
+    const { run, target } = contextDelivery;
     if (!target.controller) {
         await publishManagedWakeChangeInTx(tx, target, run.accountId);
         return;
     }
     const controllerBinding = target.controller;
     const row = await tx.managedMachine.findUniqueOrThrow({ where: { id: target.managedId } });
-    try { await assertManagedWakeOriginCurrentInTx(tx, { row, target }); }
+    try { await assertManagedWakeOriginCurrentInternalInTx(tx, { row, target, contextDelivery }); }
     catch (error) { if (error instanceof ManagedMachineError) return; throw error; }
-    const controller = await tx.machine.findUniqueOrThrow({ where: { id: controllerBinding.machineId }, select: { accountId: true } });
-    const cursor = await publishManagedWakeChangeInTx(tx, target, controller.accountId);
-    afterTx(tx, () => emitAutomationRunUpdatedToMachineOnly({ accountId: controller.accountId,
+    const controllerAccountId = row.custodianAccountId;
+    const cursor = await publishManagedWakeChangeInTx(tx, target, controllerAccountId);
+    afterTx(tx, () => emitAutomationRunUpdatedToMachineOnly({ accountId: controllerAccountId,
         machineId: controllerBinding.machineId, run, cursor: cursor.resolveCursor(), managedWakeTargetV1: target }));
 }
 
@@ -933,6 +939,7 @@ async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonl
     row: StoredManagedMachine; target: ManagedWakeTargetV1;
     actionOrigin?: ExternalActionExecutionAuthorizationV1;
     allowUnavailableObservation?: true;
+    contextDelivery?: NonNullable<Awaited<ReturnType<typeof readManagedContextDeliveryWakeInTx>>>;
 }>, verifiedBinding?: VerifiedExternalActionBinding): Promise<AdmittedManagedWakeOrigin> {
     const target = ManagedWakeTargetV1Schema.parse(input.target);
     const row = input.row;
@@ -982,12 +989,13 @@ async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonl
     } else if (target.origin.kind === 'context-delivery') {
         const origin = target.origin;
         if (origin.session.homeId !== row.homeId) throw new ManagedMachineError('admission_unavailable');
-        const [run] = await readWorkflowRunOriginWakeCandidatesInTx(tx, { originSessionId: origin.session.sessionId, runId: origin.delivery.runId });
-        const current = run ? await resolveSessionContextWakeTargetInTx(tx, { accountId: run.accountId,
-            sessionId: origin.session.sessionId, runId: run.id, revision: run.revision }) : undefined;
-        if (!current || current.managedId !== target.managedId || current.enrolledMachineId !== target.enrolledMachineId
-            || !run || run.revision !== origin.delivery.revision) throw new ManagedMachineError('admission_unavailable');
-        actorAccountId = run.accountId;
+        const contextDelivery = input.contextDelivery ?? await readManagedContextDeliveryWakeInTx(tx, {
+            originSessionId: origin.session.sessionId, runId: origin.delivery.runId,
+        });
+        if (!contextDelivery || contextDelivery.target.managedId !== target.managedId
+            || contextDelivery.target.enrolledMachineId !== target.enrolledMachineId
+            || contextDelivery.run.revision !== origin.delivery.revision) throw new ManagedMachineError('admission_unavailable');
+        actorAccountId = contextDelivery.run.accountId;
     } else if (target.origin.kind === 'webhook-delivery') {
         const origin = target.origin;
         const delivery = await tx.pluginWebhookDelivery.findUnique({
