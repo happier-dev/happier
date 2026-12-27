@@ -171,6 +171,48 @@ function installPluginSource(displayLabel: string | null) {
   return sourceReads;
 }
 
+it('names each saved folder before opening settings, including after reopening the workflow', async () => {
+  const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
+  const { FOLDER_FILE_ARRIVED_EVENT_REF_V1: eventRef } = await import('@happier-dev/protocol/plugins/events/machineServiceObservationV1');
+  const { WorkflowTriggerSetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
+  const { AutomationTriggerIdSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
+  const { AutomationSourceSelectorIdV1Schema } = await import('@happier-dev/protocol/automations/automationEventDeclarationV1');
+  const automationId = 'folder-automation';
+  const labels = ['Incoming invoices', 'Signed agreements'];
+  const triggers = labels.map((displayLabel, index) => {
+    const triggerId = AutomationTriggerIdSchema.parse(`folder-${index}`);
+    const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(`00000000-0000-4000-8000-00000000000${index + 1}`);
+    return {
+      id: triggerId, revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'pluginEvent' as const,
+      eventRef, sourceSelectorId, sourceContractVersion: 1, sourceStatus: null, sourceCatalogStatus: null,
+      observation: { kind: 'checkpointedPull', watcher: { machineId: source.machineId, machineInstallationId: 'event-installation',
+        pluginId: eventRef.pluginId, materializationId: 'folder-watcher' } },
+      triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, automationId, triggerId, triggerRevision: 1, triggerKind: 'pluginEvent', eventRef, sourceSelectorId },
+        definition: { v: 1, sourceInstanceId: triggerId, sourceConfig: { directoryPath: `/files/${displayLabel}` },
+          displayLabel, filter: null, maximumObservationAgeMs: null } })),
+    };
+  });
+  const definition = AutomationDefinitionDetailSchema.parse({ id: automationId, name: 'Folder watchers', description: null,
+    enabled: true, targetType: 'existingSession', existingSessionId: 'review-session', templateVersion: 1,
+    templateCiphertext: '{}', lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [], triggers });
+  sessionRequest = async url => new URL(String(url)).pathname === `/v3/automations/${automationId}`
+    ? Response.json(definition) : undefined;
+  const set = WorkflowTriggerSetV1Schema.parse({ automationId, revision: 1, enabled: true, health: 'available',
+    target: { kind: 'workflow', ref: '00000000-0000-4000-8000-000000000003' }, triggers });
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  for (const presentation of ['sentence', undefined] as const) {
+    const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="saved-folders" set={set} presentation={presentation}
+      draft={{ adds: [], updates: {}, removes: [] }} onChangeDraft={vi.fn()} status="ready" onRetry={vi.fn()}
+      accountLifetime={lifetime} whereTarget={null} whereSummary={null} inputs={[]} />);
+    try {
+      await vi.waitFor(() => {
+        for (const label of labels) expect(screen.getTextContent()).toContain(label);
+      });
+    } finally { await screen.unmount(); }
+  }
+});
+
 it('names the selected Event from its authorized MCP source while list rows do no private reads', async () => {
   const sourceReads = installPluginSource('Acme · Customer portal');
   const lifetime = captureActiveServerAccountScopeLifetime()!;

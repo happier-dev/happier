@@ -47,6 +47,8 @@ export type WorkflowTriggerSentenceLine = Readonly<{
   sentence?: string;
   /** The trigger's own sentence (`formatTriggerSummary`), when it says more than its start. */
   detail: string | null;
+  /** A selected source name keeps its original capitalization. */
+  detailIsSourceName?: boolean;
   /** The settled schedule sentence is read as supplied by its presenter. */
   outcome?: string;
   /** The word before the detail chip when it names a scope ("in" any session, "on" this Machine). */
@@ -214,7 +216,8 @@ export function WorkflowTriggerSentenceLines(
                 label={
                   line.incomplete
                     ? t('workflows.triggers.card.setUp')
-                    : line.outcome ?? lowerTriggerSentenceStart(line.detail ?? t('workflows.page.inspector.options'))
+                    : line.outcome ?? (line.detailIsSourceName && line.detail !== null ? line.detail
+                      : lowerTriggerSentenceStart(line.detail ?? t('workflows.page.inspector.options')))
                 }
                 placeholder={line.incomplete}
                 struck={!line.enabled}

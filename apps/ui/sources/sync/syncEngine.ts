@@ -11017,7 +11017,7 @@ class Sync {
 
     /** Opens the candidates for one active editor disclosure with one fresh Account witness. */
     public async getAutomationPluginEventEditSeeds(
-        candidates: readonly Readonly<{ automationId: string; triggerId: string }>[],
+        candidates: readonly Readonly<{ automationId: string; triggerId: string; triggerRevision?: number }>[],
         signal?: AbortSignal,
         options: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null }> = {},
     ): Promise<readonly PluginEventAutomationEditSeed[] | null> {
@@ -11026,7 +11026,7 @@ class Sync {
     }
 
     private async readAutomationPluginEventSeeds<T>(
-        candidates: readonly Readonly<{ automationId: string; triggerId: string }>[],
+        candidates: readonly Readonly<{ automationId: string; triggerId: string; triggerRevision?: number }>[],
         readSeed: (definition: AutomationDefinition, triggerId: string, access: PluginEventAutomationStoredContentAccess,
             reader: ReturnType<typeof createPluginEventAutomationPrivateDetailReader>) => T | null | Promise<T | null>,
         signal?: AbortSignal,
@@ -11050,7 +11050,7 @@ class Sync {
         try {
             const reads: Array<{ definition: AutomationDefinition; triggerId: string }> = [];
             const addressedDefinitions = new Map<string, AutomationDefinition>();
-            for (const { automationId, triggerId } of candidates) {
+            for (const { automationId, triggerId, triggerRevision } of candidates) {
                 assertCanDisclose();
                 if (addressedAccount) {
                     let definition = addressedDefinitions.get(automationId);
@@ -11062,8 +11062,9 @@ class Sync {
                     reads.push({ definition, triggerId });
                 } else {
                     const current = storage.getState().automations[automationId];
-                    const definition = current?.detail.kind === 'available' ? current
-                        : await this.readAndUpsertAutomationDefinition(automationId, requestContext, shouldContinue);
+                    const definition = current?.detail.kind === 'available'
+                        && (triggerRevision === undefined || current.triggers.some(trigger => trigger.id === triggerId && trigger.revision === triggerRevision))
+                        ? current : await this.readAndUpsertAutomationDefinition(automationId, requestContext, shouldContinue);
                     reads.push({ definition, triggerId });
                 }
             }
