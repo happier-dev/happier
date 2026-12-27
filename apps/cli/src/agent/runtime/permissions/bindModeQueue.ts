@@ -801,19 +801,13 @@ export function registerPermissionModeMessageQueueBinding(opts: {
               resolvedContext,
             });
             if (stopForUnavailableSteer()) return;
-            let preparedSessionFollowContext = localId
+            const preparedSessionFollowContext = localId
               ? await opts.inFlightSteer?.prepareHostContext?.({
                   signal: messageBindingAbortSignal,
                   requiredPrompt: preparedDispatch.requiredProviderContextForBudget,
                 }) ?? null
               : null;
-            // Follow reads may outlive the current turn or Session binding. Reuse the same
-            // admission decision before associating acceptance effects or touching the provider.
-            if (stopForUnavailableSteer()) return;
-            if (preparedSessionFollowContext?.recheckAdmission
-              && !await preparedSessionFollowContext.recheckAdmission(messageBindingAbortSignal)) {
-              preparedSessionFollowContext = null;
-            }
+            // Follow preparation may outlive the current turn or Session binding.
             if (stopForUnavailableSteer()) return;
             const dispatchText = preparedDispatch.renderPrompt({
               ...(preparedSessionFollowContext

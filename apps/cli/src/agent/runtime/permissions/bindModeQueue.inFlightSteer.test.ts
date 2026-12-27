@@ -1248,7 +1248,7 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     }
   });
 
-  it('composes Follow into an in-flight steer and acknowledges only on exact provider acceptance', async () => {
+  it('composes Follow into an in-flight steer and settles its prepared Follow context on exact provider acceptance', async () => {
     const { session, emitUserMessage } = createSessionHarness();
     const { queue, spyPush } = createQueue();
     const acknowledgeAccepted = vi.fn();
@@ -1275,6 +1275,7 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
           recentMessages: [{ messageId: 'source-2', seq: 2, text: 'follow context', provenance: null }],
           truncated: false,
         }],
+        recheckAdmission: async () => false,
         acknowledgeAccepted,
       };
     });
