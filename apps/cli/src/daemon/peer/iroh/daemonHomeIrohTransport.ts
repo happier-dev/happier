@@ -21,7 +21,7 @@ import {
   createLoopbackReadinessProbe,
   HOME_IDENTITY_MISMATCH_FAILURE_CODE,
 } from '@/api/connection/createLoopbackReadinessProbe';
-import { readProtectedHomeReadinessFailure } from '@/api/connection/classifyTransportErrorToProbeResult';
+import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { logger } from '@/ui/logger';
@@ -128,8 +128,8 @@ type ActiveDaemonHomeTransport = Omit<DaemonHomeTransport, 'reacquire'> & Readon
 
 function homeTransportFailureReadiness(error: unknown): ReadinessProbeResult {
   if (error instanceof DaemonHomeReadinessError) return error.probe;
-  const protectedHomeFailure = readProtectedHomeReadinessFailure(error);
-  if (protectedHomeFailure) return protectedHomeFailure;
+  const probe = classifyTransportErrorToProbeResult(error);
+  if (probe) return probe;
   const classification = classifyIrohHomeCarrierFailure(error);
   return {
     status: classification.failureClass === 'identity-auth' || classification.failureClass === 'descriptor-integrity'
@@ -369,6 +369,10 @@ async function prepareDaemonHomeIrohTransportOnce(
       if (observed.descriptorOutcome !== 'unavailable') needsHomeBinding = false;
     }
   };
+  // Startup renews a sign-in that is due over this route, so its first selection only identifies the Home then;
+  // `verifyAuthenticated` answers for the renewed one. Read per try: a sign-in can become due while the Home is away.
+  const isStartup = options.initialSelection || options.superviseReadiness;
+  const readToken = () => isStartup && input.token && tokenExpiresSoon(input.token) ? undefined : input.token;
   if (!descriptor) {
     if (input.token) {
       const serverUrl = resolveServerProfileApiUrl(profile);
@@ -380,7 +384,10 @@ async function prepareDaemonHomeIrohTransportOnce(
           if (error instanceof SavedHttpHomeUnavailableError) return error.readiness;
           throw error;
         });
-      if (!away) await observeHomeBinding(serverUrl, input.token);
+      if (!away) {
+        const token = readToken();
+        if (token) await observeHomeBinding(serverUrl, token);
+      }
       // Local control stays available while this Home is away. A connection to it still needs the right answer.
       else if (options.superviseReadiness) input.observeUnavailable?.(away);
       else throw new DaemonHomeReadinessError(away);
@@ -426,10 +433,6 @@ async function prepareDaemonHomeIrohTransportOnce(
     }
     return readiness;
   };
-  // Startup renews a sign-in that is due over this route, so its first selection only identifies the Home then;
-  // `verifyAuthenticated` answers for the renewed one. Read per try: a sign-in can become due while the Home is away.
-  const isStartup = options.initialSelection || options.superviseReadiness;
-  const readToken = () => isStartup && input.token && tokenExpiresSoon(input.token) ? undefined : input.token;
   const activateTrustedFallback = async (serverUrl: string): Promise<ActiveDaemonHomeTransport> => {
     if (input.signal?.aborted || input.isCancelled?.()) {
       throw new DaemonHomeReadinessError({ status: 'server_unreachable', errorMessage: 'Home transport is released' });

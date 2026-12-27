@@ -1,3 +1,5 @@
+import { createHttpStatusError, isAuthenticationStatus } from '@/api/client/httpStatusError';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readConfiguredHomeGatewayRefusal } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { readSavedHttpHomeIdentityId, saveHttpHomeIdentityId } from '@/persistence';
 import { adoptServerProfileHomeConnectionDescriptor, getServerProfile, type ServerProfile } from './serverProfiles';
@@ -32,9 +34,15 @@ export async function observeAuthenticatedHomeConnection(params: HomeObservation
     ...(params.fetchImpl ? { fetchImpl: params.fetchImpl } : {}),
     ...(params.readGatewayRefusal ? { readHomeRefusal: true } : {}),
   });
-  if (params.readGatewayRefusal && snapshot.status === 'error' && !snapshot.homeRefused && snapshot.httpStatus !== undefined) {
-    const refusal = readConfiguredHomeGatewayRefusal(params.serverUrl, snapshot.httpStatus);
-    if (refusal) throw refusal;
+  if (params.readGatewayRefusal && snapshot.status === 'error' && snapshot.httpStatus !== undefined) {
+    if (snapshot.homeRefusalCode && isAuthenticationStatus(snapshot.httpStatus)
+      && readRestrictedMachineCredentialScope(params.token) === undefined) {
+      throw createHttpStatusError(snapshot.httpStatus, `Happier Home refused this request: ${snapshot.homeRefusalCode}`, snapshot.homeRefusalCode);
+    }
+    if (!snapshot.homeRefused) {
+      const refusal = readConfiguredHomeGatewayRefusal(params.serverUrl, snapshot.httpStatus);
+      if (refusal) throw refusal;
+    }
   }
   const serverIdentityId = snapshot.status === 'ready' && snapshot.provenance === 'authenticated'
     ? featuresClient.readServerIdentityIdFromFeaturesSnapshot(snapshot) ?? undefined : undefined;

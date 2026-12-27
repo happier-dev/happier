@@ -158,6 +158,21 @@ describe('daemon Home startup verification', () => {
     expect(transport.authenticatedHomeServerIdentityId).toBeNull();
   });
 
+  it('preserves the authenticated refusal of a URL-only Home', async () => {
+    const { homeConnectionDescriptor: _descriptor, ...baseProfile } = profile;
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () =>
+      Response.json({ error: 'not-eligible' }, { status: 403 })));
+    const transport = await prepareSavedHomeTransport({ runtime: null, profile: { ...baseProfile, id: 'url-only-home' } });
+    try {
+      await expect(transport.verifyAuthenticated('fixture-home-token')).resolves.toMatchObject({
+        status: 'auth_failed', statusCode: 403, reasonCode: 'not-eligible',
+      });
+      expect(transport.authenticatedHomeServerIdentityId ?? null).toBeNull();
+    } finally {
+      await transport.release();
+    }
+  });
+
   it.each([
     [200, 'HOME_FEATURES_UNREADABLE', '{"features":"unreadable"}'],
     [404, 'HOME_FEATURES_ENDPOINT_MISSING', '{"error":"Not found"}'],

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { tokenExpiresSoon } from '@/cloud/decodeJwtPayload';
 import { reloadConfiguration } from '@/configuration';
 import { prepareDaemonHomeIrohTransport, resolveCurrentDaemonHomeProfile } from '@/daemon/peer/iroh/daemonHomeIrohTransport';
-import { acquireDaemonLock, readStoredCredentials, releaseDaemonLock, writeCredentialsTokenOnly } from '@/persistence';
+import { acquireDaemonLock, readStoredCredentials, releaseDaemonLock, saveHttpHomeIdentityId, writeCredentialsTokenOnly } from '@/persistence';
 import { adoptServerProfileHomeConnectionDescriptor, setServerProfileEndpointsById } from '@/server/serverProfiles';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -25,6 +25,12 @@ let server: Server;
 /** What the Home was asked, in order, and with which sign-in. */
 let asked: string[] = [];
 let renewable = true;
+let featureRefusal: Readonly<{ status: number; code: string }> | undefined;
+const restricted = `e30.${Buffer.from(JSON.stringify({
+  sub: 'account', sid: 'restricted-sign-in',
+  restrictedMachine: { v: 1, homeId, machineId: 'installed-machine', installationId: 'installation' },
+  provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+})).toString('base64url')}.signature`;
 /** Whether the Home is away, as one that restarts is. */
 let isAway = () => false;
 
@@ -35,6 +41,7 @@ beforeEach(async () => {
   reloadConfiguration();
   asked = [];
   renewable = true;
+  featureRefusal = undefined;
   isAway = () => false;
   server = createServer((request, response) => {
     const answer = (status: number, body: unknown) => {
@@ -50,7 +57,11 @@ beforeEach(async () => {
       return renewable ? answer(200, { token: renewed, refreshCredential: 'hpr1.sign-in.next' })
         : answer(401, { error: 'invalid_refresh_credential' });
     }
-    const current = request.headers.authorization === `Bearer ${renewed}`;
+    const current = [renewed, restricted].some(token => request.headers.authorization === `Bearer ${token}`);
+    if (request.url === '/v1/features/authenticated') {
+      asked.push(current ? 'features with the current sign-in' : 'features with the earlier sign-in');
+      if (current && featureRefusal) return answer(featureRefusal.status, { error: featureRefusal.code });
+    }
     if (request.url === '/v1/auth/ping') asked.push(current ? 'ping with the renewed sign-in' : 'ping with the earlier sign-in');
     return current ? answer(request.url === '/v1/auth/ping' ? 200 : 404, {}) : answer(401, { error: 'invalid_token' });
   });
@@ -66,10 +77,12 @@ afterEach(async () => {
 });
 
 /** The daemon's own order at startup; only the native Iroh dial and the Home behind HTTP are fixtures. */
-async function startOver(carrier: 'address' | 'iroh', saved = expired) {
+async function startOver(carrier: 'address' | 'address-only' | 'iroh', saved = expired) {
   const origin = `http://localhost:${(server.address() as AddressInfo).port}`;
   await setServerProfileEndpointsById({ id: 'home', name: 'Home', serverUrl: origin, webappUrl: origin, use: true });
-  await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: 'home', observation: 'exact', descriptor: {
+  if (carrier === 'address-only') {
+    await saveHttpHomeIdentityId({ serverId: 'home', serverUrl: origin, homeServerIdentityId: homeId });
+  } else await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: 'home', observation: 'exact', descriptor: {
     v: 1, homeServerIdentityId: homeId, canonicalServerUrl: origin, revision: 1,
     endpoints: carrier === 'iroh' ? [{ kind: 'iroh', endpointId: 'a'.repeat(64) }] : [{ kind: 'https', url: origin }],
   } });
@@ -112,13 +125,14 @@ async function startOver(carrier: 'address' | 'iroh', saved = expired) {
   }
 }
 
-it.each([['address', 'standard'], ['iroh', 'iroh']] as const)(
+it.each([['address', 'standard'], ['address-only', 'standard'], ['iroh', 'iroh']] as const)(
   'identifies the Home, renews the expired sign-in and only then verifies it (%s)', async (endpoint, carrier) => {
     await expect(startOver(endpoint)).resolves.toEqual({ carrier, readiness: 'ready', token: renewed });
 
     expect(asked.slice(0, 2)).toEqual(['identity', 'renewal']);
-    expect(asked).toContain('ping with the renewed sign-in');
+    expect(asked).toContain(endpoint === 'address-only' ? 'features with the current sign-in' : 'ping with the renewed sign-in');
     expect(asked).not.toContain('ping with the earlier sign-in');
+    expect(asked).not.toContain('features with the earlier sign-in');
     expect(await readStoredCredentials()).toMatchObject({ token: renewed, refreshCredential: 'hpr1.sign-in.next' });
   }, 60_000);
 
@@ -144,3 +158,23 @@ it.each(['address', 'iroh'] as const)('renews a sign-in that became due while th
   expect(refusals).toBeGreaterThan(0);
   expect(asked).not.toContain('ping with the earlier sign-in');
 }, 60_000);
+
+it('starts an address-only Restricted daemon after the optional feature read requires a present user', async () => {
+  featureRefusal = { status: 403, code: 'present_user_required' };
+  await expect(startOver('address-only', restricted)).resolves.toEqual({
+    carrier: 'standard', readiness: 'ready', token: restricted,
+  });
+  expect(asked).toContain('features with the current sign-in');
+  expect(asked).not.toContain('renewal');
+});
+
+it.each([[429, 'rate_limited'], [404, 'not-found'], [400, 'invalid_request']] as const)(
+  'starts an address-only daemon after the optional feature read returns %s with a code',
+  async (status, code) => {
+    featureRefusal = { status, code };
+    await expect(startOver('address-only', renewed)).resolves.toEqual({
+      carrier: 'standard', readiness: 'ready', token: renewed,
+    });
+    expect(asked).toContain('features with the current sign-in');
+  },
+);

@@ -10,7 +10,7 @@ import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/featu
 
 import { normalizeBaseUrl, withAbortTimeout } from '../diagnostics/httpClient';
 import { decodeBoundedJsonResponseBody, parseServerFeatures } from './serverFeaturesParse';
-import { isHomeRefusalBody } from '@/api/client/httpStatusError';
+import { isHomeRefusalBody, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { sessionSignInToken } from '@/api/client/sessionSignInToken';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
@@ -34,6 +34,7 @@ export type CliServerFeaturesSnapshot =
       presentUserApprovalRequired?: true;
       /** The Home itself answered so, and not something in front of it. Only with `readHomeRefusal`. */
       homeRefused?: true;
+      homeRefusalCode?: string;
       transportCategory?: 'tls_error';
       /** When the server said how long it will be unavailable (Retry-After on a non-OK response). */
       retryLater?: RetryLaterHints;
@@ -207,6 +208,7 @@ async function requestServerFeaturesSnapshot(
           : null;
         signal.throwIfAborted();
         const homeRefused = params.readHomeRefusal && isHomeRefusalBody(refusal) ? { homeRefused: true as const } : {};
+        const homeRefusalCode = params.readHomeRefusal ? readServerRefusalCode(refusal) : null;
         return isEndpointMissing(response.status)
           ? { status: 'unsupported', reason: 'endpoint_missing', ...homeRefused }
           : {
@@ -214,6 +216,7 @@ async function requestServerFeaturesSnapshot(
             reason: 'response_status',
             httpStatus: response.status,
             ...homeRefused,
+            ...(homeRefusalCode ? { homeRefusalCode } : {}),
             ...(isPresentUserApprovalRefusal(response.status, refusal) ? { presentUserApprovalRequired: true as const } : {}),
             ...withRetryLater(readRetryLaterHints(response.headers)),
           };

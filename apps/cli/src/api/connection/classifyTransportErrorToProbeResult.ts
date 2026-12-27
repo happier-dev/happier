@@ -1,6 +1,6 @@
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 
-import { readAuthenticationStatus } from '@/api/client/httpStatusError';
+import { readAuthenticationStatus, readHomeRefusalCode } from '@/api/client/httpStatusError';
 import { ConfiguredHomeGatewayRefusal, HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
 
@@ -46,9 +46,11 @@ export function classifyTransportErrorToProbeResult(
   if (protectedHomeFailure) return protectedHomeFailure;
   const statusCode = readAuthenticationStatus(error);
   if (!statusCode) return null;
+  const reasonCode = readHomeRefusalCode(error);
   return {
     status: 'auth_failed',
     statusCode,
+    ...(reasonCode ? { reasonCode } : {}),
     errorMessage: error instanceof Error ? error.message : 'Authentication failed',
   };
 }
