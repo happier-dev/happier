@@ -530,7 +530,37 @@ describe('a Session watched by speaking', () => {
             expect(getVoiceSessionSnapshot().status).toBe('connected');
             await call.playForcedWords();
             await vi.waitFor(() => expect(getVoiceSessionSnapshot().status).toBe('disconnected'));
+            // The Home merges the wish itself, so nothing is read for it first.
+            expect(voiceRequest.mock.calls.filter(([path]) => path === followPath)).toHaveLength(1);
         });
+    });
+
+    it('stays in the call when the person speaks over the confirmation', async () => {
+        await setUpNotificationBoundary('enabled', async () =>
+            Response.json({ changed: true, follow, voiceInitialSnapshotPending: false }));
+        await withCall(async call => {
+            const id = call.personSays('Notify me when Blue notes finishes and hang up');
+            call.beginReply(id);
+            call.endReply(id, [{ type: 'function_call', call_id: id + '_follow', name: 'startVoiceWatch',
+                arguments: JSON.stringify(afterCall('finished')) }]);
+            await vi.waitFor(() => expect(call.forcedWords()).toEqual([t('voiceSurface.followAfterCallFinished')]));
+            call.personSays('Wait, one more thing');
+            await settled();
+            expect(followWrites()).toHaveLength(1);
+            expect(getVoiceSessionSnapshot().status).toBe('connected');
+        });
+    });
+
+    it('stays in the call when the service cannot say exact words, and lets Voice tell it', async () => {
+        await setUpNotificationBoundary('enabled', async () =>
+            Response.json({ changed: true, follow, voiceInitialSnapshotPending: false }));
+        const call = await openHostedVoiceCall(environment, false);
+        try {
+            const result = await call.askFor('Notify me when Blue notes finishes and hang up', 'startVoiceWatch', afterCall('finished'));
+            expect(result).toMatchObject({ ok: true, notification: 'armed' });
+            expect(result).not.toHaveProperty('notificationTold');
+            expect(getVoiceSessionSnapshot().status).toBe('connected');
+        } finally { await call.close(); }
     });
 
     it('leaves the call open when the one-shot write is refused', async () => {
