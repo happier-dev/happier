@@ -37,6 +37,7 @@ import { LocalServiceActionFailureNotice } from './LocalServiceActionFailureNoti
 import { ServiceOutputDisclosure } from './ServiceOutputDisclosure';
 import { describeLocalServiceStartFailure, describeRetainedLocalServiceStartFailure, useLocalServiceActionRunner, type LocalServiceActionFailure } from './localServiceActionOutcome';
 import type { LocalServiceActionInvocationOptions } from './localServiceActionAdmission';
+import { serviceTerminalCloseConfirmation } from './terminalCloseConfirmation';
 import {
     copyLocalServiceAddress,
     formatLocalServiceRowAddress,
@@ -597,13 +598,17 @@ export function ServiceRowView(props: Readonly<{
     const handleTerminate = React.useCallback(() => {
         void (async () => {
             if (!props.onTerminateDetectedService) return;
+            const terminal = row.closingTerminalId && row.port !== undefined
+                ? { id: row.closingTerminalId, name: `${row.title} (:${row.port})`, port: row.port } : undefined;
             await runner.run({
                 id: menuPendingId,
                 failureTitle: t('localServices.actions.failureTitle.terminate', { service: row.title }),
-                action: async () => props.onTerminateDetectedService?.(row.target),
+                action: async () => terminal
+                    ? props.onTerminateDetectedService?.(row.target, serviceTerminalCloseConfirmation(terminal))
+                    : props.onTerminateDetectedService?.(row.target),
             });
         })();
-    }, [menuPendingId, props, row.target, row.title, runner]);
+    }, [menuPendingId, props, row, runner]);
 
     const handleStop = React.useCallback(() => {
         void (async () => {

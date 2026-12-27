@@ -20,6 +20,7 @@ import { useLocalServiceEntryActions } from './useLocalServiceEntryActions';
 import { useLocalServiceLiveFeeds } from './useLocalServiceLiveFeeds';
 import { matchBackgroundProgramsToInventoryRows, toBackgroundProgramItem } from './sessionBackgroundProgramPresentation';
 import { useServicesOpenInBrowser } from './useServicesOpenInBrowser';
+import { serviceTerminalCloseConfirmation } from './terminalCloseConfirmation';
 
 export type SessionHeaderRunningProgramsPillProps = Readonly<{
     sessionId: string;
@@ -249,10 +250,11 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
 
     const { programs, stopActions } = React.useMemo(() => {
         const { onStopManagedService, onTerminateDetectedService } = entryActions.handlers;
-        const stopActions = new Map<string, () => void | Promise<unknown>>();
+        const stopActions = new Map<string, (alreadyWarned: boolean) => void | Promise<unknown>>();
         const programs = visiblePrograms.map((program) => {
             const row = rowsById.get(program.id);
             const offered = row ? resolveLocalServiceEntryActions(row, entryActions.handlers) : null;
+            let closingTerminal: SessionRunningProgramItem['closingTerminal'];
             if (row?.target.source === 'managed_service') {
                 const target = row.target;
                 if (offered?.stopManaged && onStopManagedService) {
@@ -263,16 +265,25 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
                 const inventoryId = background?.id ?? (row && offered?.terminateDetected
                     ? inventoryIdFromTarget(row.target) : null);
                 if (inventoryId && onTerminateDetectedService) {
-                    stopActions.set(program.id, () => onTerminateDetectedService({ kind: 'background_program', id: inventoryId, sessionId }));
+                    const listener = background?.ports.map(port => feeds.inventoryState.rowsById.get(port.inventoryId))
+                        .find(entry => entry?.state === 'listening' && entry.closingTerminalId);
+                    const terminalId = listener?.closingTerminalId ?? row?.closingTerminalId;
+                    const port = listener?.port ?? row?.port;
+                    const terminal = terminalId && port !== undefined ? { id: terminalId, name: `${program.name} (:${port})`, port } : undefined;
+                    closingTerminal = terminal;
+                    const target = { kind: 'background_program' as const, id: inventoryId, sessionId };
+                    stopActions.set(program.id, alreadyWarned => terminal && !alreadyWarned
+                        ? onTerminateDetectedService(target, serviceTerminalCloseConfirmation(terminal))
+                        : onTerminateDetectedService(target));
                 }
             }
-            return { ...program, canStop: stopActions.has(program.id) };
+            return { ...program, canStop: stopActions.has(program.id), ...(closingTerminal ? { closingTerminal } : {}) };
         });
         return { programs, stopActions };
-    }, [backgroundProgramsById, backgroundProgramsByRowId, entryActions.handlers, rowsById, sessionId, visiblePrograms]);
+    }, [backgroundProgramsById, backgroundProgramsByRowId, entryActions.handlers, feeds.inventoryState.rowsById, rowsById, sessionId, visiblePrograms]);
 
-    const handleStop = React.useCallback((program: SessionRunningProgramItem) =>
-        stopActions.get(program.id)?.(), [stopActions]);
+    const handleStop = React.useCallback((program: SessionRunningProgramItem, alreadyWarned = false) =>
+        stopActions.get(program.id)?.(alreadyWarned), [stopActions]);
 
     const handleRestart = React.useCallback((program: SessionRunningProgramItem) => {
         const failure = recordedFailuresById.get(program.id);

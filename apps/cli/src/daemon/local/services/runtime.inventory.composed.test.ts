@@ -17,6 +17,46 @@ import { createTerminalProcessRegistry } from './inventory/terminalRegistry';
 import type { LocalServiceProcessFact } from './inventory/provenance';
 
 describe('Services inventory admission', () => {
+    it('marks a listening Session PTY root as closing its terminal and leaves its listening child unmarked', async () => {
+        const machineId = 'machine-a';
+        const sessionId = 'session-a';
+        const cwd = '/tmp/session-listeners';
+        const terminalRegistry = createTerminalProcessRegistry();
+        terminalRegistry.registerTerminalProcesses({ terminalKey: 'shell-a', terminalId: 'shell-run-a',
+            pids: [15472], workspacePath: cwd, sessionId });
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId, accountId: 'owner', inventoryEnabled: () => true, startLoop: false, now: () => 2_000,
+            terminalRegistry, runTargets: () => ({ targets: [], worktreePortDefinitions: [] }),
+            scan: async () => ({
+                listeners: [{ address: '127.0.0.1', port: 39537, pid: 15472, protocol: 'tcp' },
+                    { address: '127.0.0.1', port: 39538, pid: 16276, protocol: 'tcp' }],
+                processes: new Map<number, LocalServiceProcessFact>([
+                    [process.pid, { pid: process.pid, command: 'daemon', processOwnership: 'self' }],
+                    [15472, { pid: 15472, command: 'python3 -m http.server 39537', cwd, processOwnership: 'self',
+                        censusRow: { pid: 15472, ppid: 1, start: { startTimeMs: 100 },
+                            principal: { kind: 'uid', value: 'daemon' }, name: 'python3', memory: null, cpuTimeUs: null,
+                            ownerTag: formatProcessOwnerTag({ happierHomeDir: configuration.happyHomeDir,
+                                owner: { kind: 'terminal', terminalId: 'shell-run-a' } }) } }],
+                    [16276, { pid: 16276, ppid: 15472, processStartTimeMs: 120,
+                        command: 'python3 -m http.server 39538', cwd, processOwnership: 'self' }],
+                ]),
+                workspaces: [{ id: 'workspace-a', path: cwd }], diagnostics: [],
+            }),
+        });
+        try {
+            const inventory = await runtime.refreshInventoryNow();
+            const client = applyLocalServiceInventorySnapshot(createLocalServiceInventoryState(),
+                projectLocalServiceInventorySnapshotV1(inventory));
+            expect(client.backgroundPrograms).toEqual([
+                expect.objectContaining({ sessionId, pid: 15472, terminalId: 'shell-run-a', ports: [expect.objectContaining({ port: 39537 })] }),
+                expect.objectContaining({ sessionId, pid: 16276, terminalId: 'shell-run-a', ports: [expect.objectContaining({ port: 39538 })] }),
+            ]);
+            const entryFor = (index: number) => client.rowsById.get(client.backgroundPrograms![index]!.ports[0]!.inventoryId);
+            expect(entryFor(1)).not.toHaveProperty('closingTerminalId');
+            expect(entryFor(0)).toHaveProperty('closingTerminalId', 'shell-run-a');
+        } finally { await runtime.stop(); }
+    });
+
     it.each([
         { scope: 'Session', sessionId: 'session-a' },
         { scope: 'Project', sessionId: undefined },

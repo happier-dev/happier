@@ -123,6 +123,7 @@ export const LocalServiceInventoryEntryV1Schema = lazyZodSchema(() => z.strictOb
   lastSeenAt: z.number().check(z.int(), z.nonnegative()),
   state: LocalServiceInventoryStateV1Schema,
   source: LocalServiceInventorySourceV1Schema,
+  closingTerminalId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   provenance: z.optional(LocalServiceInventoryProvenanceV1Schema),
   classification: z.optional(LocalServiceInventoryClassificationV1Schema),
   presentation: z.optional(LocalServiceInventoryPresentationV1Schema),

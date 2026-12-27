@@ -22,11 +22,8 @@ import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 
 import { useMachinePortEntry } from '@/components/machines/localServices/MachinePortActions';
 
-import { showProcessConfirmDialog } from './ProcessConfirmDialog';
-import {
-  processPortClosesTerminal,
-  type ProcessesItem,
-} from './processesPresentation';
+import { serviceTerminalCloseConfirmation } from '@/components/sessions/localServices/terminalCloseConfirmation';
+import type { ProcessesItem } from './processesPresentation';
 import { ProcessesControllerContext } from './useProcessesController';
 
 type PortEntry = DropdownMenuItem & Readonly<{ run?: () => void }>;
@@ -161,7 +158,6 @@ export const ProcessPortChip = React.memo(function ProcessPortChip(
           })
         : undefined;
       const subtitle = blocked ?? frees;
-      const closesTerminal = processPortClosesTerminal(props.item, props.port);
       list.push({
         id: 'stop',
         category: 'stop',
@@ -173,27 +169,8 @@ export const ProcessPortChip = React.memo(function ProcessPortChip(
         run: () =>
           fireAndForget(
             (async () => {
-              // Policy owns whether to ask; this invocation supplies its terminal-loss facts.
-              const confirmation = closesTerminal ? async () => {
-                const decision = await showProcessConfirmDialog({
-                  testID: 'machine-processes-port-close-terminal',
-                  title: t('machineProcesses.portMenu.closeTerminalTitle', {
-                    port: props.port,
-                  }),
-                  paragraphs: [
-                    t('machineProcesses.portMenu.closesTerminal', {
-                      name: props.ownerTitle,
-                    }),
-                    t('machineProcesses.portMenu.closeTerminalBody'),
-                  ],
-                  facts: [],
-                  confirmLabel: t(
-                    'machineProcesses.portMenu.confirmCloseTerminal',
-                  ),
-                });
-                return decision === 'confirm';
-              } : undefined;
-              const presentation = { confirmation, defaultUiConfirmation: closesTerminal };
+              const presentation = serviceTerminalCloseConfirmation(row.closingTerminalId
+                ? { id: row.closingTerminalId, name: props.ownerTitle, port: props.port } : undefined);
               await run({
                 id: `port:${props.inventoryEntryId}`,
                 failureTitle: managed

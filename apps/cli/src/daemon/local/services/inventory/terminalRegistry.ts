@@ -66,6 +66,7 @@ export type TerminalProcessRegistry = Readonly<{
     unregister(input: UnregisterTerminalInput): void;
     lookupByPid(pid: number): TerminalProcessRegistration | null;
     listProcesses(): readonly Readonly<TerminalProcessRegistration & { pid: number }>[];
+    listTerminalRoots(): ReadonlyMap<number, string>;
     /** Active Session-attributed terminal registrations (optionally filtered by sessionId). */
     listSessionTerminals(sessionId?: string): readonly TerminalSessionRecord[];
 }>;
@@ -93,6 +94,14 @@ export function createTerminalProcessRegistry(): TerminalProcessRegistry {
     };
 
     const registry: TerminalProcessRegistry = {
+        listTerminalRoots() {
+            const roots = new Map<number, string>();
+            for (const record of recordsByKey.values()) {
+                for (const pid of record.pids) roots.set(pid, record.terminalId);
+                if (record.foregroundPid) roots.set(record.foregroundPid, record.terminalId);
+            }
+            return roots;
+        },
         listProcesses() {
             return [...recordsByKey.values()].flatMap(record => [...record.pids].map(pid => ({
                 pid, terminalId: record.terminalId, workspacePath: record.workspacePath,

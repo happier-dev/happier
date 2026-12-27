@@ -1,5 +1,12 @@
 # Compatibility and version skew
 
+## Stopping listeners that close a terminal (unreleased 0.3)
+
+Local service inventory can name the closing terminal on a live listener. Use
+matching 0.3 App and daemon builds for the warning. Earlier strict development
+readers reject the added optional field. Older daemons omit it. No data migration
+is needed.
+
 ## Whose content a Board item holds (unreleased 0.3)
 
 A stored Board item carries an optional `fromAnotherPerson`. In a Session without

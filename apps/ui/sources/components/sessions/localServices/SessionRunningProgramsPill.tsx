@@ -25,6 +25,7 @@ import {
     useLocalServiceActionRunner,
 } from './localServiceActionOutcome';
 import { ServiceStatusDot } from './ServiceStatusDot';
+import { confirmServiceTerminalClosures, type ServiceTerminalClosure } from './terminalCloseConfirmation';
 
 export type SessionRunningProgramStatus = 'running' | 'stopping' | 'exited_error' | 'stale';
 
@@ -38,6 +39,7 @@ export type SessionRunningProgramItem = Readonly<{
     status: SessionRunningProgramStatus;
     canRestart?: boolean;
     canStop?: boolean;
+    closingTerminal?: ServiceTerminalClosure;
     exitCode?: number | null;
     /** Listening TCP ports bound to this occurrence. */
     ports?: readonly number[];
@@ -66,8 +68,7 @@ export type SessionRunningProgramsPillProps = Readonly<{
     onOpenChange?: (open: boolean) => void;
     /** Opens HTTP preview via the canonical useServicesOpenInBrowser owner. */
     onOpenPreview?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
-    /** Direct one-click Stop with NO confirmation modal (approved r2 default). */
-    onStop?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
+    onStop?: (program: SessionRunningProgramItem, terminalAlreadyWarned?: boolean) => void | Promise<unknown>;
     /** Restart is available for failed launches and running rows with a recorded command. */
     onRestart?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
     /** Show output action for exited-error rows. */
@@ -305,7 +306,7 @@ type PopoverBodyProps = Readonly<{
     disconnected: boolean;
     lastSeenAt?: number | null;
     onOpenPreview?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
-    onStop?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
+    onStop?: SessionRunningProgramsPillProps['onStop'];
     onRestart?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
     onShowOutput?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
 }>;
@@ -483,11 +484,12 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
         else next.delete(id);
         return next;
     });
-    const stop = async (program: SessionRunningProgramItem) => {
+    const stop = async (program: SessionRunningProgramItem, terminalAlreadyWarned?: boolean) => {
         const onStop = props.onStop;
         if (!onStop || stops.get(program.id) === 'pending') return;
         updateStop(program.id, 'pending');
-        const outcome = await Promise.resolve().then(() => onStop(program)).then(readLocalServiceActionOutcome, readLocalServiceFailureOutcome);
+        const outcome = await Promise.resolve().then(() => terminalAlreadyWarned ? onStop(program, true) : onStop(program))
+            .then(readLocalServiceActionOutcome, readLocalServiceFailureOutcome);
         if (outcome.kind === 'failed' || outcome.kind === 'outcome_unknown') {
             const unknown = outcome.kind === 'outcome_unknown';
             const title = unknown ? t('localServices.rowStatus.unknown') : t('localServices.actions.failureTitle.stop', { service: program.name });
@@ -499,6 +501,11 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
     };
     const stoppablePrograms = props.programs.filter(program => program.status === 'running' && program.canStop !== false);
     const stopAllDisabled = props.disconnected || stoppablePrograms.some(program => stops.get(program.id) === 'pending');
+    const stopAll = async () => {
+        const terminals = stoppablePrograms.flatMap(program => program.closingTerminal ? [program.closingTerminal] : []);
+        if (terminals.length && !await confirmServiceTerminalClosures(terminals, true)) return;
+        for (const program of stoppablePrograms) void stop(program, !!program.closingTerminal);
+    };
 
     const subtitle = props.machineName
         ? t('localServices.runningPrograms.subtitleOnMachine', { machine: props.machineName })
@@ -550,9 +557,7 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
                     accessibilityRole="button"
                     disabled={stopAllDisabled}
                     testID="session-running-programs-stop-all"
-                    onPress={() => {
-                        for (const program of stoppablePrograms) void stop(program);
-                    }}
+                    onPress={() => { void stopAll(); }}
                     style={({ pressed }) => [
                         styles.stopAllButton,
                         stopAllDisabled ? styles.actionDisabled : null,

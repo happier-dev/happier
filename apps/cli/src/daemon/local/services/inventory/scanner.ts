@@ -12,7 +12,7 @@ import {
 } from './provenance';
 import type { TerminalProcessRegistry } from './terminalRegistry';
 import type { LocalServiceEndpointFact } from './endpoint';
-import type { SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
+import type { LocalServiceInventoryEntryV1, SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import type { DaemonTerminalListEntryV1 } from '@happier-dev/protocol';
 import { isLiteralLoopbackHostname, normalizeHostnameForLoopbackCheck } from '@happier-dev/protocol/server/urls/loopbackHostname';
 
@@ -49,6 +49,7 @@ export type NormalizedLocalServiceInventoryEntry = Readonly<{
     lastSeenAt: number;
     state: 'listening' | 'stale' | 'gone' | 'unknown';
     source: 'detected';
+    closingTerminalId?: LocalServiceInventoryEntryV1['closingTerminalId'];
     provenance?: Readonly<{
         process?: Readonly<{
             pid: number;
@@ -166,6 +167,7 @@ export function normalizeLocalServiceScan(input: Readonly<{
     const entries = new Map<string, NormalizedLocalServiceInventoryEntry>();
     const previousById = new Map(input.previous?.entries.map(entry => [entry.id, entry]));
     const ownershipByPid = new Map((input.ownership ?? resolveLocalServiceOwnership(input)).map(item => [item.pid, item]));
+    const terminalRoots = input.terminalRegistry?.listTerminalRoots();
     const incompleteSocketOwners = new Set((input.socketOwnerReadFailures ?? []).flatMap(pid => {
         const owner = ownershipByPid.get(pid)?.owner;
         return owner ? [processOwnerKey(owner)] : [];
@@ -223,6 +225,8 @@ export function normalizeLocalServiceScan(input: Readonly<{
         const ownerSessionId = owned?.owner && 'sessionId' in owned.owner && isProvenProcessOwnership(owned)
             ? owned.owner.sessionId : undefined;
         const sessionAttribution = ownerSessionId ? { id: ownerSessionId } : undefined;
+        const closingTerminalId = owned?.owner?.kind === 'terminal' && isProvenProcessOwnership(owned)
+            && terminalRoots?.get(owned.pid) === owned.owner.terminalId ? owned.owner.terminalId : undefined;
         const listenerProcess = listener.pid ? input.processes.get(listener.pid) : undefined;
         const listenerClassification = listenerProcess?.command
             ? classifyLocalServiceProcess({ command: listenerProcess.command, cwd: listenerProcess.cwd, ...input.processRoleCatalog })
@@ -260,6 +264,7 @@ export function normalizeLocalServiceScan(input: Readonly<{
             lastSeenAt: now,
             state: 'listening',
             source: 'detected',
+            ...(closingTerminalId ? { closingTerminalId } : {}),
             ...(recovered || workspaceMatch.workspace || sessionAttribution
                 ? {
                     provenance: {

@@ -107,6 +107,9 @@ preview, or **Stop** on a program row to stop that process. **Stop all** tries e
 running program in this Session. The panel shows which individual program needs
 attention if any stop fails.
 
+If the terminal's own process is listening on a port, stopping it can close
+the terminal. **Stop all** shows the affected terminals in one confirmation.
+
 **Restart** is available when the terminal has a recorded launch command. It runs that command
 again in the same session terminal with the original working directory and environment. To restart
 a command you typed into a shell, run it again from the shell.

@@ -291,7 +291,7 @@ export function useDetectedLocalServiceTerminateAction(
                     ...(defaultSessionId ? { defaultSessionId } : {}),
                     ...(serverId ? { serverId } : {}),
                     // The program row's Stop press confirms this exact program. Explicit Account Ask still applies.
-                    ...(background ? { presentUserConfirmation: { actionId } } : {}),
+                    ...(background && !options?.confirmation ? { presentUserConfirmation: { actionId } } : {}),
                     surface: 'ui',
                 },
             }, options);

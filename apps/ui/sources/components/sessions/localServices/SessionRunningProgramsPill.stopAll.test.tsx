@@ -18,11 +18,37 @@ vi.mock('@/components/ui/popover', async (importOriginal) =>
         placement: 'bottom',
     }),
 );
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({ renderCustomModals: true }).module;
+});
 
 const { SessionRunningProgramsPill } = await import('./SessionRunningProgramsPill');
+const { ModalProvider } = await import('@/modal');
 
 afterEach(standardCleanup);
 
+it('names both closing terminals in one Stop all confirmation and defers every stop until accepted', async () => {
+    const programs = [
+        { id: 'one', name: 'Shell one', status: 'running' as const, closingTerminal: { id: 'term-a', name: 'Shell one (:8080)', port: 8080 } },
+        { id: 'two', name: 'Shell two', status: 'running' as const, closingTerminal: { id: 'term-b', name: 'Shell two (:9090)', port: 9090 } },
+        { id: 'child', name: 'Child server', status: 'running' as const },
+    ];
+    const onStop = vi.fn(async (_program: SessionRunningProgramItem, _terminalAlreadyWarned?: boolean) => ({ status: 'succeeded' }));
+    const screen = await renderScreen(<ModalProvider><SessionRunningProgramsPill programs={programs} open onStop={onStop} /></ModalProvider>);
+    const dialog = 'session-running-programs-close-terminals';
+    await screen.pressByTestIdAsync('session-running-programs-stop-all');
+    expect(screen.getTextContent()).toContain(t('machineProcesses.portMenu.closesTerminal', { name: 'Shell one (:8080)' }));
+    expect(screen.getTextContent()).toContain(t('machineProcesses.portMenu.closesTerminal', { name: 'Shell two (:9090)' }));
+    expect(onStop).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync(`${dialog}-cancel`);
+    expect(onStop).not.toHaveBeenCalled();
+
+    await screen.pressByTestIdAsync('session-running-programs-stop-all');
+    await screen.pressByTestIdAsync(`${dialog}-confirm`);
+    expect(onStop.mock.calls).toEqual([[programs[0], true], [programs[1], true], [programs[2]]]);
+    expect(screen.findByTestId(dialog)).toBeNull();
+});
 
 it('marks the active Stop all targets busy and presents only the exact row refusal after a partial stop', async () => {
     const programs = [

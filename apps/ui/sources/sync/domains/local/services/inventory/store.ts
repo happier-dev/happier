@@ -35,6 +35,7 @@ export type LocalServiceInventoryRow = Readonly<{
     lastSeenAt: number;
     state: 'listening' | 'stale' | 'gone' | 'unknown';
     source: 'detected';
+    closingTerminalId?: LocalServiceInventorySnapshotV1['entries'][number]['closingTerminalId'];
     labels: readonly unknown[];
     confidence: 'high' | 'medium' | 'low';
     processOwnershipConfidence: 'high' | 'medium' | 'low';

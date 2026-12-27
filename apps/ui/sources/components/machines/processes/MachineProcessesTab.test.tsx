@@ -1646,9 +1646,10 @@ function localServicesReply(executed: Record<string, unknown>[], shellSessionId?
           machineId: 'machine',
           generatedAt: 2_000,
           refreshState: 'idle',
-          entries: [8080, 4000].map((port) =>
-            buildLocalServiceInventoryRow({ id: `entry-${port}`, machineId: 'machine', port }),
-          ),
+          entries: [8080, 4000].map((port) => ({
+            ...buildLocalServiceInventoryRow({ id: `entry-${port}`, machineId: 'machine', port }),
+            ...(port === 8080 ? { closingTerminalId: 'dev' } : {}),
+          })),
           diagnostics: [],
         },
       };

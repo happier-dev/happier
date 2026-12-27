@@ -241,23 +241,6 @@ function resolveOwnerRootFromTopLevel(top: readonly ProcessRowV1[]): ProcessRowV
   return best;
 }
 
-function resolveOwnerRoot(owner: OwnerRowV1, memberIds?: ReadonlySet<string>): ProcessRowV1 | null {
-  const ids = memberIds ?? new Set(owner.members.map((row) => row.rowId));
-  return resolveOwnerRootFromTopLevel(selectOwnerTopLevel(owner, ids));
-}
-
-/**
- * Freeing this row's port ends a terminal (R42.5): the listener is the terminal's own shell, which is
- * its owner's root (drawn as the owner row when it is the only top-level process). A dev server the
- * shell started is a child and leaves the terminal open, also where one owner row lists every port.
- */
-export function processPortClosesTerminal(item: ProcessesItem, port: number): boolean {
-  if ((item.kind !== 'owner' && item.kind !== 'process') || item.owner.owner.kind !== 'terminal') return false;
-  const shell = resolveOwnerRoot(item.owner);
-  if (item.kind === 'process') return shell?.rowId === item.row.rowId;
-  return shell?.ports?.some((entry) => entry.port === port) === true;
-}
-
 /** A Session that runs only inside the shared process: it has no figures of its own to add, rank or fold. */
 const hasNoProcess = (item: ProcessesItem): boolean => item.kind === 'owner' && item.processCount === 0;
 

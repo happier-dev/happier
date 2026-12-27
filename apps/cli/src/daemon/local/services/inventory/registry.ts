@@ -391,6 +391,7 @@ export function projectSessionBackgroundPrograms(
     const terminals = new Map<string, TerminalSessionRecord>(
         input.terminalRegistry.listSessionTerminals().map(record => [record.terminalId, record]),
     );
+    const terminalRoots = input.terminalRegistry.listTerminalRoots();
 
     const listenersByPid = new Map<number, NormalizedLocalServiceInventoryEntry[]>();
     for (const entry of input.snapshot.entries) {
@@ -436,7 +437,7 @@ export function projectSessionBackgroundPrograms(
         const terminal = terminalId ? terminals.get(terminalId) : undefined;
         const listenerEntries = listenersByPid.get(proc.pid) ?? [];
         // The PTY root is the terminal itself unless it directly owns a listener.
-        if (terminal && (terminal.foregroundPid === proc.pid || terminal.pids.includes(proc.pid)) && listenerEntries.length === 0) {
+        if (terminal && terminalRoots.get(proc.pid) === terminal.terminalId && listenerEntries.length === 0) {
             continue;
         }
         const ports: SessionBackgroundProgramPortV1[] = listenerEntries

@@ -53,6 +53,7 @@ export type ServiceRow = Readonly<{
         | Readonly<{ kind: 'start'; target: LocalServiceLaunchTarget }>
         | null; // null ⇒ inert row (quiet caption, no headline action)
     terminateIdentityConfidence?: 'full' | 'pid_only' | null;
+    closingTerminalId?: string;
     /** The underlying launch target, carried for per-row secondary affordances (e.g. public preview). */
     target: LocalServiceLaunchTarget;
     /** One of Happier's own listeners (its daemon, dev UI, tunnels, agent runners): shown apart, never counted. */
@@ -400,6 +401,8 @@ export function buildLocalServiceRows(input: Readonly<{
                 : target.unavailableReason ?? null,
             primaryAction,
             terminateIdentityConfidence: readTerminateIdentityConfidence(inventoryRow, target),
+            ...(inventoryRow?.state === 'listening' && inventoryRow.closingTerminalId
+                ? { closingTerminalId: inventoryRow.closingTerminalId } : {}),
             target,
             internal: (target.source === 'inventory_entry' && target.kind === 'happier')
                 || (isRecord(inventoryRow?.classification) && inventoryRow.classification.kind === 'happier'),
