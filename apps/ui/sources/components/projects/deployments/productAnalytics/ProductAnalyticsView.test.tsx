@@ -163,6 +163,26 @@ it('shows a localized time on the trend axis when one hourly bucket has data', a
   expect(textIn(screen.findByTestId(`${TEST_ID}.trend.chart-axis-0`))).toBe(bucketTime);
 });
 
+it('labels only the running interval Now on a sparse hourly trend', async () => {
+  const hour = 3_600_000;
+  const now = Date.UTC(2026, 11, 27, 15, 30);
+  const data = createProductAnalyticsFixture();
+  const bucket = data.trend[0]!;
+  const closed = [8, 9].map(hour => ({ ...bucket, at: Date.UTC(2026, 11, 27, hour) }));
+  const screen = await renderScreen(view({ data: { ...data, trend: closed, trendBucketMs: hour }, now }));
+  await layOutTrend(screen);
+
+  const axis = (index: number) => textIn(screen.findByTestId(`${TEST_ID}.trend.chart-axis-${index}`));
+  const closedTime = new Intl.DateTimeFormat(getPreferredLanguage(), {
+    hour: 'numeric', minute: '2-digit',
+  }).format(closed[1]!.at);
+  expect(axis(1)).toBe(closedTime);
+
+  const current = { ...bucket, at: Date.UTC(2026, 11, 27, 15) };
+  await screen.update(view({ data: { ...data, trend: [...closed, current], trendBucketMs: hour }, now }));
+  expect(axis(2)).toBe(t('deploymentTelemetry.product.impact.now'));
+});
+
 it('labels sparse hourly observations by their query grain', async () => {
   const data = createProductAnalyticsFixture();
   const base = data.trend[0]!;
