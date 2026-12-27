@@ -332,7 +332,8 @@ it.each(['may share', 'may not share'])('says who runs a colleague\'s Session an
       return;
     }
     const namedReader = `${person}, ${t('accountDisplay.shortId', { id: 'owner' })}`;
-    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t(`${text}.disclosure.choosePeople`, { people: namedReader })));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t(`${text}.addPeople`)));
+    expect(screen.getTextContent()).toContain(namedReader);
     expect(screen.findByTestId('second-opinion.add-people')).toBeNull();
     await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
     expect(screen.getTextContent()).toContain(t(`${text}.shareAndAsk`));

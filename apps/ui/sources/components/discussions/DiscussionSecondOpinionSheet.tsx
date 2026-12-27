@@ -570,8 +570,8 @@ function ReadsSheet(
         <ReadRow row={discussionRow} divider={reviewers.length > 0} />
         {addedPeople.length > 0 ? <ReadRow divider row={{
           icon: 'users',
-          title: t('session.collaboration.discussion.secondOpinion.addPeople'),
-          body: t('session.collaboration.discussion.secondOpinion.disclosure.choosePeople', { people: joinList(addedPeople) }),
+          title: joinList(addedPeople),
+          body: t('session.collaboration.discussion.secondOpinion.addPeople'),
         }} /> : null}
       </View>
     </View>
