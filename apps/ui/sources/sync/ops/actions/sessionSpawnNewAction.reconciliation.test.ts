@@ -196,7 +196,7 @@ describe('manual Start acknowledgement reconciliation', () => {
             actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ version: 1,
                 operationId: 'settled-start', revision: 3, actionId: 'session.spawn_new', state: 'failed',
                 requestId: userAttemptId, scope: { accountId: 'original-account', machineId: 'selected-machine' },
-                title: 'Create session', createdAt: 1, startedAt: 2, finishedAt: 3, cancellation: 'unsupported',
+                title: 'Create session', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'unsupported',
                 error: { errorCode: 'spawn_failed', error: 'spawn_failed' }, result: refusal,
             }] });
             return { ok: true as const, result: { type: 'pending' as const, outcome: 'unknown' as const, retryWithSameCreationKey: true as const } };
@@ -222,7 +222,7 @@ describe('manual Start acknowledgement reconciliation', () => {
                 actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ version: 1,
                     operationId: 'refused-start', revision: 3, actionId: 'session.spawn_new', state: 'failed',
                     requestId: userAttemptId, scope: { accountId: 'original-account', machineId: 'selected-machine' },
-                    title: 'Create session', createdAt: 1, startedAt: 2, finishedAt: 3, cancellation: 'unsupported',
+                    title: 'Create session', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'unsupported',
                     error: { errorCode: 'spawn_failed', error: 'Session scope exit helper unavailable' }, result: refusal,
                 }] });
                 return { ok: false, errorCode: 'spawn_failed', error: 'Session scope exit helper unavailable', details: refusal };
