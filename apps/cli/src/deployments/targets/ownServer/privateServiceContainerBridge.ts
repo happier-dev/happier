@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { BlockList, connect, createServer, isIP, isIPv4, type Socket } from 'node:net';
 import { platform } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -53,6 +53,8 @@ const directoryLabel = 'dev.happier.private-relay.directory';
 // Linux bounds Unix socket paths. The inherited TMPDIR can exceed that bound.
 const relaySocketRoot = '/tmp';
 const socketFile = 'forward.sock';
+const relayConfigFile = 'haproxy.cfg';
+const httpOriginDirective = '    http-request set-header Host ';
 const mountTarget = '/happier-relay';
 const networkInspection = z.array(z.object({
     Id: z.string().min(1), Name: z.string().min(1), Driver: z.string(), Scope: z.string(),
@@ -123,11 +125,12 @@ export async function acquirePrivateServiceContainerBridge(input: Readonly<{
     docker: ProjectNativeDockerPort;
     engine: NativeDockerEngineFacts;
     networkId: string;
-    forward: Readonly<{ host: string; port: number }>;
-    preserveHttpOrigin?: true;
     route: Readonly<{ key: string }> | Readonly<{ restoredHost: string }>;
     signal?: AbortSignal;
-}>): Promise<PrivateServiceContainerBridge> {
+}> & (
+    | Readonly<{ forward: Readonly<{ host: string; port: number }>; preserveHttpOrigin?: true; isRetained?: () => boolean }>
+    | Readonly<{ restoreHttpOrigin: true }>
+)): Promise<PrivateServiceContainerBridge> {
     input.signal?.throwIfAborted();
     if (input.engine.kind === 'dockerDesktop') throw new PrivateServiceContainerBridgeUnavailableError('docker_desktop_unsupported', 'platform');
     if (platform() !== 'linux') throw new PrivateServiceContainerBridgeUnavailableError('host_platform_unsupported', 'platform');
@@ -183,31 +186,60 @@ export async function acquirePrivateServiceContainerBridge(input: Readonly<{
     const host = 'restoredHost' in input.route ? input.route.restoredHost
         : resolvePrivateServiceContainerRelayHost({ uid, engineId: input.engine.id, networkId: network.Id, key: input.route.key });
     if (!relayName.test(host)) throw new PrivateServiceContainerBridgeUnavailableError('relay_container_failed', 'relay');
+    // List by both name and ownership label. Docker refuses a conflicting name
+    // held by a foreign container. Cleanup always targets the observed immutable ID.
+    const orphan = await run(['container', 'ls', '--all', '--no-trunc', '--filter', `name=^/${host}$`,
+        '--filter', `label=${directoryLabel}`, '--format', `{{.ID}} {{.Label "${directoryLabel}"}}`], 'relay_container_failed', 'relay');
+    const [orphanId = '', ...paths] = orphan.split(' ');
+    const oldDirectory = paths.join(' ');
+    const oldName = basename(oldDirectory);
+    const ownedDirectory = dirname(oldDirectory) === relaySocketRoot && oldName.startsWith(`${host}-`)
+        && /^[a-zA-Z0-9]{6}$/u.test(oldName.slice(host.length + 1));
+    if (orphan && !/^[a-f0-9]{64}$/u.test(orphanId))
+        throw new PrivateServiceContainerBridgeUnavailableError('relay_container_failed', 'relay');
+
+    let forward: Readonly<{ host: string; port: number }>;
+    let preserveHttpOrigin: true | undefined;
+    const restoreHttpOrigin = 'restoreHttpOrigin' in input;
+    const isRetained = restoreHttpOrigin ? () => true : input.isRetained;
+    if (restoreHttpOrigin) {
+        // This alias already belongs to a retained exporter. Carry the exact origin
+        // its bridge used, even if the Environment now selects another collector.
+        try {
+            if (!orphanId || !ownedDirectory) throw new Error('Retained relay directory is unavailable');
+            const directory = await lstat(oldDirectory);
+            if (!directory.isDirectory() || directory.uid !== uid || (directory.mode & 0o077) !== 0)
+                throw new Error('Retained relay directory is unavailable');
+            const config = await readFile(join(oldDirectory, relayConfigFile), 'utf8');
+            const authority = config.split('\n').find(line => line.startsWith(httpOriginDirective))?.slice(httpOriginDirective.length);
+            const match = /^(\[[^\]\s]+\]|[^\s:]+):([0-9]+)$/u.exec(authority ?? '');
+            if (!match) throw new Error('Retained relay HTTP origin is unavailable');
+            forward = { host: match[1]!.replace(/^\[(.*)\]$/u, '$1'), port: Number(match[2]) };
+            preserveHttpOrigin = true;
+        } catch (cause) {
+            input.signal?.throwIfAborted();
+            throw new PrivateServiceContainerBridgeUnavailableError('relay_container_failed', 'relay', { cause });
+        }
+    } else {
+        forward = input.forward;
+        preserveHttpOrigin = input.preserveHttpOrigin;
+    }
     let httpAuthority: string | undefined;
-    if (input.preserveHttpOrigin) {
-        const { host: originHost, port } = input.forward;
+    if (preserveHttpOrigin) {
+        const { host: originHost, port } = forward;
         const family = isIP(originHost);
         if (!family || !Number.isInteger(port) || port < 1 || port > 65535)
             throw new PrivateServiceContainerBridgeUnavailableError('relay_container_failed', 'relay');
         httpAuthority = `${family === 6 ? `[${originHost}]` : originHost}:${port}`;
     }
-
-    // List by both name and ownership label. Docker refuses a conflicting name
-    // held by a foreign container. Cleanup always targets the observed immutable ID.
-    const orphan = await run(['container', 'ls', '--all', '--no-trunc', '--filter', `name=^/${host}$`,
-        '--filter', `label=${directoryLabel}`, '--format', `{{.ID}} {{.Label "${directoryLabel}"}}`], 'relay_container_failed', 'relay');
-    if (orphan) {
-        const [id, ...paths] = orphan.split(' ');
-        const oldDirectory = paths.join(' ');
-        if (!id || !/^[a-f0-9]{64}$/u.test(id)) throw new PrivateServiceContainerBridgeUnavailableError('relay_container_failed', 'relay');
-        await run(['container', 'rm', '--force', id], 'relay_container_failed', 'relay');
-        const oldName = basename(oldDirectory);
-        if (dirname(oldDirectory) === relaySocketRoot && oldName.startsWith(`${host}-`) && /^[a-zA-Z0-9]{6}$/u.test(oldName.slice(host.length + 1))) {
-            await rm(oldDirectory, { recursive: true, force: true });
+    if (!restoreHttpOrigin) {
+        if (orphanId) {
+            await run(['container', 'rm', '--force', orphanId], 'relay_container_failed', 'relay');
+            if (ownedDirectory) await rm(oldDirectory, { recursive: true, force: true });
         }
+        const present = await input.docker.run(['image', 'inspect', '--format', '{{.Id}}', relayImage], input.signal).catch(() => null);
+        if (present?.exitCode !== 0) await run(['image', 'pull', relayImage], 'relay_image_pull_failed', 'relay');
     }
-    const present = await input.docker.run(['image', 'inspect', '--format', '{{.Id}}', relayImage], input.signal).catch(() => null);
-    if (present?.exitCode !== 0) await run(['image', 'pull', relayImage], 'relay_image_pull_failed', 'relay');
     input.signal?.throwIfAborted();
 
     let directory: string | undefined;
@@ -222,6 +254,8 @@ export async function acquirePrivateServiceContainerBridge(input: Readonly<{
             if (error && 'code' in error && error.code !== 'ERR_SERVER_NOT_RUNNING') reject(error);
             else resolve();
         }));
+        // A retained exporter survives daemon shutdown with this exact bridge configuration.
+        if (input.signal?.aborted && containerId && preserveHttpOrigin && isRetained?.()) return;
         // The caller's signal has often already ended when custody retires.
         // A failed removal leaves an owned orphan for the next acquisition.
         if (containerId) {
@@ -239,7 +273,7 @@ export async function acquirePrivateServiceContainerBridge(input: Readonly<{
     const onAbort = () => { void close().catch(() => undefined); };
     server.on('connection', client => {
         if (closing) { client.destroy(); return; }
-        const target = connect({ host: input.forward.host, port: input.forward.port, allowHalfOpen: true });
+        const target = connect({ host: forward.host, port: forward.port, allowHalfOpen: true });
         sockets.add(client); sockets.add(target);
         const release = () => { client.destroy(); target.destroy(); };
         client.once('error', release); target.once('error', release);
@@ -260,34 +294,47 @@ export async function acquirePrivateServiceContainerBridge(input: Readonly<{
     });
     let phase: 'listener' | 'relay' = 'listener';
     try {
-        directory = await mkdtemp(join(relaySocketRoot, `${host}-`));
-        const config = [
-            'defaults', httpAuthority ? '    mode http' : '    mode tcp', '    retries 0',
-            'listen forward', `    bind 0.0.0.0:${relayPort}`,
-            `    acl consumer_subnet src ${subnet}`,
-            // Docker can masquerade traffic from another bridge as this gateway.
-            `    acl bridge_gateway src ${gateway}`,
-            '    tcp-request connection reject unless consumer_subnet !bridge_gateway',
-            ...(httpAuthority ? [`    http-request set-header Host ${httpAuthority}`] : []),
-            `    server forward unix@${mountTarget}/${socketFile}`, '',
-        ].join('\n');
-        await writeFile(join(directory, 'haproxy.cfg'), config, { mode: 0o600 });
+        const relayDirectory = restoreHttpOrigin ? oldDirectory : await mkdtemp(join(relaySocketRoot, `${host}-`));
+        const socketPath = join(relayDirectory, socketFile);
+        if (restoreHttpOrigin) {
+            // Keep the installed transport and its origin through a failed recovery.
+            await rm(socketPath, { force: true });
+        } else {
+            directory = relayDirectory;
+            const config = [
+                'defaults', httpAuthority ? '    mode http' : '    mode tcp', '    retries 0',
+                'listen forward', `    bind 0.0.0.0:${relayPort}`,
+                `    acl consumer_subnet src ${subnet}`,
+                // Docker can masquerade traffic from another bridge as this gateway.
+                `    acl bridge_gateway src ${gateway}`,
+                '    tcp-request connection reject unless consumer_subnet !bridge_gateway',
+                ...(httpAuthority ? [`${httpOriginDirective}${httpAuthority}`] : []),
+                `    server forward unix@${mountTarget}/${socketFile}`, '',
+            ].join('\n');
+            await writeFile(join(relayDirectory, relayConfigFile), config, { mode: 0o600 });
+        }
         const listening = once(server, 'listening', { signal: input.signal });
-        server.listen(join(directory, socketFile));
+        server.listen(socketPath);
         await listening;
         phase = 'relay';
-        const source = `src=${directory}`;
-        const mount = /[,"]/u.test(source) ? `"${source.replaceAll('"', '""')}"` : source;
-        containerId = await run(['container', 'create', '--pull', 'never', '--name', host,
-            '--label', `${directoryLabel}=${directory}`, '--restart', 'unless-stopped',
-            '--user', `${uid}:${gid}`, '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-            '--network', network.Id, '--network-alias', host, '--mount', `type=bind,${mount},dst=${mountTarget},readonly`,
-            relayImage, 'haproxy', '-f', `${mountTarget}/haproxy.cfg`], 'relay_container_failed', 'relay');
-        if (!/^[a-f0-9]{64}$/u.test(containerId)) {
-            containerId = undefined;
-            throw new PrivateServiceContainerBridgeUnavailableError('relay_container_failed', 'relay');
+        if (restoreHttpOrigin) {
+            await run(['container', 'start', orphanId], 'relay_container_failed', 'relay');
+            containerId = orphanId;
+            directory = relayDirectory;
+        } else {
+            const source = `src=${directory}`;
+            const mount = /[,"]/u.test(source) ? `"${source.replaceAll('"', '""')}"` : source;
+            containerId = await run(['container', 'create', '--pull', 'never', '--name', host,
+                '--label', `${directoryLabel}=${directory}`, '--restart', 'unless-stopped',
+                '--user', `${uid}:${gid}`, '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+                '--network', network.Id, '--network-alias', host, '--mount', `type=bind,${mount},dst=${mountTarget},readonly`,
+                relayImage, 'haproxy', '-f', `${mountTarget}/${relayConfigFile}`], 'relay_container_failed', 'relay');
+            if (!/^[a-f0-9]{64}$/u.test(containerId)) {
+                containerId = undefined;
+                throw new PrivateServiceContainerBridgeUnavailableError('relay_container_failed', 'relay');
+            }
+            await run(['container', 'start', containerId], 'relay_container_failed', 'relay');
         }
-        await run(['container', 'start', containerId], 'relay_container_failed', 'relay');
         input.signal?.throwIfAborted();
         server.on('error', onAbort);
         input.signal?.addEventListener('abort', onAbort, { once: true });
@@ -302,7 +349,8 @@ export async function acquirePrivateServiceContainerBridge(input: Readonly<{
                     containerId = undefined;
                     await close();
                     signal?.throwIfAborted();
-                    return acquirePrivateServiceContainerBridge({ ...input, docker, networkId: network.Id });
+                    return acquirePrivateServiceContainerBridge({ docker, engine: input.engine, networkId: network.Id, route: input.route,
+                        signal: input.signal, forward, preserveHttpOrigin, isRetained });
                 }
                 if (state !== 'running') await run(['container', 'start', id], 'relay_container_failed', 'relay', signal, docker);
                 return bridge;

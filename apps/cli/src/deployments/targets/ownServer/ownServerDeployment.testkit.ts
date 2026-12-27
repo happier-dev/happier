@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { watch } from 'node:fs';
@@ -1576,7 +1576,10 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
                     const read = async () => {
                         try {
                             const relay = await readPrivateRelay(hostname);
-                            if (relay?.running) resolve(join(relay.directory, 'forward.sock'));
+                            if (relay?.running) {
+                                const path = join(relay.directory, 'forward.sock');
+                                if ((await stat(path).catch(() => undefined))?.isSocket()) resolve(path);
+                            }
                         } catch (error) {
                             reject(error);
                         }

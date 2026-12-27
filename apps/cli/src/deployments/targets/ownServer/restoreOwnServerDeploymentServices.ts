@@ -148,16 +148,28 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
                 return { ...result, exitCode: result.exitCode ?? -1 };
             },
         };
-        const restoreTelemetryRelays = async (candidates: Awaited<ReturnType<typeof readNativeComposeTelemetryRelayCandidates>>, key: string) => {
-            if (!forward || uid === undefined || closingReferences) return;
+        const restoreTelemetryRelays = async (
+            candidates: Awaited<ReturnType<typeof readNativeComposeTelemetryRelayCandidates>>, deploymentId: string,
+        ) => {
+            if (uid === undefined || closingReferences) return;
+            const standaloneKey = ownServerTelemetryRelayKey(identity.environmentInstanceId, deploymentId);
+            const domainKey = ownServerTelemetryRelayKey(identity.environmentInstanceId, deploymentId, 'domain');
             for (const { host, networkIds } of candidates) {
-                const networkId = networkIds.find(networkId => host === resolvePrivateServiceContainerRelayHost({
-                    uid, engineId: engine.id, networkId, key,
-                }));
-                if (!networkId) continue;
                 let pending = telemetryRelays.get(host);
                 if (!pending) {
-                    pending = acquirePrivateServiceContainerBridge({ docker, engine, networkId, forward, route: { key }, signal: input.signal })
+                    const domainNetwork = networkIds.find(networkId => host === resolvePrivateServiceContainerRelayHost({
+                        uid, engineId: engine.id, networkId, key: domainKey,
+                    }));
+                    const standaloneNetwork = forward && !domainNetwork ? networkIds.find(networkId => host === resolvePrivateServiceContainerRelayHost({
+                        uid, engineId: engine.id, networkId, key: standaloneKey,
+                    })) : undefined;
+                    const bridge = { docker, engine, signal: input.signal };
+                    const acquisition = domainNetwork ? acquirePrivateServiceContainerBridge({ ...bridge, networkId: domainNetwork,
+                        route: { key: domainKey }, restoreHttpOrigin: true })
+                        : forward && standaloneNetwork ? acquirePrivateServiceContainerBridge({ ...bridge, networkId: standaloneNetwork,
+                            route: { key: standaloneKey }, forward }) : undefined;
+                    if (!acquisition) continue;
+                    pending = acquisition
                         .catch(error => {
                             telemetryRelays.delete(host);
                             throw error;
@@ -169,7 +181,7 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
         };
         const targets = await readColdNativeComposeTargetsForHost({ ...identity, projectName: projection.physicalProjectName,
             candidateForDeploymentId: receipt.deployment.id, composeServices: projection.services, run,
-            observeTelemetryRelay: forward !== undefined });
+            observeTelemetryRelay: uid !== undefined });
         if (!targets) throw createActionExecuteFailureError({ ok: false, errorCode: 'service_unavailable', error: 'Native service inventory is unavailable' });
         const projectName = targets.find(Boolean)?.project;
         // A removed generation has no native resources to observe. Retained
@@ -194,12 +206,9 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
             try {
                 const source = await custody(sourcePath);
                 if (!source) throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_source_unavailable', error: 'Retained source is unavailable' });
-                if (forward && uid !== undefined) {
-                    for (const service of services) {
-                        const target = targets[projection.services.indexOf(service)]!;
-                        const key = ownServerTelemetryRelayKey(identity.environmentInstanceId, target.deploymentId);
-                        await restoreTelemetryRelays(target.telemetryRelayCandidates ?? [], key);
-                    }
+                for (const service of services) {
+                    const target = targets[projection.services.indexOf(service)]!;
+                    await restoreTelemetryRelays(target.telemetryRelayCandidates ?? [], target.deploymentId);
                 }
                 const releaseSource = observeRetainedDeploymentSourceForHost({ environmentId: identity.environmentId,
                     environmentInstanceId: identity.environmentInstanceId, deploymentId: receipt.deployment.id,
@@ -238,7 +247,6 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
                     const target = targets[projection.services.indexOf(handle.composeService)];
                     const candidates = target?.telemetryRelayCandidates;
                     if (!target || !candidates?.some(candidate => !telemetryRelays.has(candidate.host))) continue;
-                    const key = ownServerTelemetryRelayKey(identity.environmentInstanceId, target.deploymentId);
                     let startedAtMs: number | null | undefined;
                     // Stopped exporters retain their relay origin, but may have no network attachment until Docker starts them.
                     const observation = handle.observe(snapshot => {
@@ -250,7 +258,7 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
                             || closingReferences || candidates.every(candidate => telemetryRelays.has(candidate.host))) return;
                         startedAtMs = snapshot.startedAtMs;
                         void readNativeComposeTelemetryRelayCandidates(target.containerIds, run).then(async current => {
-                            if (!handle.retirementSignal.aborted) await restoreTelemetryRelays(current, key);
+                            if (!handle.retirementSignal.aborted) await restoreTelemetryRelays(current, target.deploymentId);
                         }).catch(error => {
                             if (!handle.retirementSignal.aborted && !closingReferences) {
                                 logger.warnLocalFile('[Deployment] Telemetry relay restoration failed',

@@ -3,7 +3,7 @@ import { createDeferred } from '@/testkit/async/deferred';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, get } from 'node:http';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -40,6 +40,8 @@ import { resolveOwnServerDeploymentIdentityForHost } from './paths';
 import { restoreOwnServerDeploymentServices, type RestoreOwnServerDeploymentServicesInput } from './restoreOwnServerDeploymentServices';
 import { restoreOwnServerServicesForHost } from './restoreOwnServerServicesForHost';
 import { readRelayHttpBody } from './privateServiceContainerBridge.testkit';
+import { acquirePrivateServiceContainerBridge } from './privateServiceContainerBridge';
+import { ownServerTelemetryRelayKey } from './localTelemetryRelay';
 import { createDeploymentTelemetryHost } from '../../telemetry/collectorHost';
 import { releaseRemovedServiceReferenceForwards } from './serviceReferenceForwardCustody';
 import { captureOwnServerDeploymentSource } from './sourceProvenance';
@@ -79,7 +81,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     homeInventoryMode?: 'plain' | 'e2ee' | 'plainInterruptedBuild', sourceCase?: 'reused-container' | 'foreign-environment' | 'mixed-service-sources', publishedPorts = true, noHealthcheck = false,
     primaryService = 'app', appliedServiceExports: DeploymentServiceExportV1[] = [], restoration = false, prepareReadRole = false,
     referencePublication?: Readonly<{ host: string; port: string }>, includeUnreadableEnvironment = false, readTelemetryCollectorEndpoint?: () => string | null,
-    nestedCompose = false) {
+    nestedCompose = false, collectorDomain = false) {
     const root = await mkdtemp(join(tmpdir(), 'happier-retained-service-recovery-'));
     const home = createHash('sha256').update(root).digest('hex').slice(0, 12);
     const docker = await createOwnServerDockerBoundary(join(root, 'tools'), { engineId: `recovery-${home}`, accounting: { memoryBytes: 2097152 } });
@@ -113,9 +115,10 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     const sourceIdentity = sourceCase === 'foreign-environment'
         ? await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: configuration.happyHomeDir,
             serverId: target.serverId, environmentId: 'environment-foreign' }) : identity;
-    const exporterHost = readTelemetryCollectorEndpoint ? 'happier-relay-' + createHash('sha256').update(JSON.stringify([
-        process.getuid!(), `recovery-${home}`, createHash('sha256').update(`${identity.projectName}_default`).digest('hex'),
-        JSON.stringify([identity.environmentInstanceId, sourceDeploymentId, 'telemetry']),
+    const networkId = createHash('sha256').update(`${identity.projectName}_default`).digest('hex');
+    const relayKey = ownServerTelemetryRelayKey(identity.environmentInstanceId, sourceDeploymentId, collectorDomain ? 'domain' : undefined);
+    const exporterHost = readTelemetryCollectorEndpoint || collectorDomain ? 'happier-relay-' + createHash('sha256').update(JSON.stringify([
+        process.getuid!(), `recovery-${home}`, networkId, relayKey,
     ])).digest('hex').slice(0, 32) : undefined;
     const document = JSON.stringify({ services: Object.fromEntries(images.map(image => [image.service,
         { image: image.registryReference, pull_policy: 'never', restart: 'unless-stopped',
@@ -395,7 +398,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     const context = { surface: 'cli' as const, authority: 'present_user' as const };
     const readInput = { ...target, environmentId: environment.id, deploymentId: receipt.deployment.id,
         targetLinkId: link.id, installationId: 'installation-a', service };
-    return { docker, runtime, reads, context, readInput, service, serviceFor, get interruptedBuildState() { return interruptedBuildState; },
+    return { docker, runtime, reads, context, readInput, service, serviceFor, networkId, relayKey, engineId: `recovery-${home}`, get interruptedBuildState() { return interruptedBuildState; },
         async startExporter() {
             await promisify(execFile)(docker.executablePath, ['compose', '--project-name', identity.projectName, 'start', primaryService]);
         },
@@ -785,6 +788,56 @@ describe('retained Environment service recovery on first use', () => {
             finally { await new Promise<void>(resolve => receiver.close(() => resolve())); }
         }
     });
+
+    it.skipIf(process.platform !== 'linux').for(['running', 'stopped'] as const)(
+        'restores the retained private collector Domain exporter when %s without a standalone endpoint', async (state, { signal }) => {
+            const receiver = createServer((_request, response) => response.end('deployed collector'));
+            receiver.listen(0, '127.0.0.1');
+            await once(receiver, 'listening');
+            const address = receiver.address();
+            if (!address || typeof address === 'string') throw new Error('Expected a TCP receiver');
+            const fixture = await createRestartedEnvironmentFixture(state, 'e2ee', undefined, true, false,
+                'app', [], false, false, undefined, false, undefined, false, true);
+            const execDocker = promisify(execFile);
+            const engine = { id: fixture.engineId, kind: 'native' as const };
+            let original: Awaited<ReturnType<typeof acquirePrivateServiceContainerBridge>> | undefined;
+            let lostListener = false;
+            try {
+                original = await acquirePrivateServiceContainerBridge({ docker: { engineId: engine.id,
+                    async run(args) {
+                        const result = await execDocker(fixture.docker.executablePath, args);
+                        return { ...result, exitCode: 0 };
+                    },
+                    async removeOwnedContainer(id) {
+                        if (lostListener) return { stdout: '', exitCode: 0 };
+                        return { ...await execDocker(fixture.docker.executablePath, ['container', 'rm', '--force', id]), exitCode: 0 };
+                    },
+                }, engine, networkId: fixture.networkId, route: { key: fixture.relayKey },
+                forward: { host: address.address, port: address.port }, preserveHttpOrigin: true });
+                const exporter = new URL((await fixture.docker.readRuntimeEnvironment('app')).OTEL_EXPORTER_OTLP_ENDPOINT!);
+                expect(original.host).toBe(exporter.hostname);
+                const previousSocket = await fixture.docker.readPrivateRelaySocketPath(exporter.hostname);
+                expect(await readRelayHttpBody(previousSocket)).toBe('deployed collector');
+                // A daemon process exit removes the listener while Docker keeps the alias and its private config.
+                await unlink(previousSocket);
+                lostListener = true;
+                await fixture.runtime.ensureEnvironmentServices();
+                if (state === 'stopped') {
+                    await expect(readRelayHttpBody(previousSocket)).rejects.toMatchObject({ code: 'ENOENT' });
+                    await fixture.startExporter();
+                } else {
+                    expect(await readRelayHttpBody(previousSocket)).toBe('deployed collector');
+                }
+                const socketPath = await fixture.docker.waitForRunningPrivateRelaySocketPath(exporter.hostname, signal);
+                expect(await readRelayHttpBody(socketPath)).toBe('deployed collector');
+                expect(await readFile(join(socketPath, '..', 'haproxy.cfg'), 'utf8'))
+                    .toContain(`http-request set-header Host ${address.address}:${address.port}`);
+            } finally {
+                await fixture.dispose();
+                await original?.close();
+                await new Promise<void>(resolve => receiver.close(() => resolve()));
+            }
+        });
 
     it('awaits the restored reference cleanup and leaves observation retirement to the teardown proof', async () => {
         const fixture = await createRestartedEnvironmentFixture();

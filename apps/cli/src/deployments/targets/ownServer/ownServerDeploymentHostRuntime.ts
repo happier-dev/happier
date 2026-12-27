@@ -319,7 +319,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     const existing = retained.bridge;
                     retained.bridge ??= acquirePrivateServiceContainerBridge({ ...network,
                         networkId: network.networkId, forward, route: { key: retained.routeKey },
-                        preserveHttpOrigin: retained.preserveHttpOrigin, signal: hostSignal });
+                        preserveHttpOrigin: retained.preserveHttpOrigin, isRetained: referenceForwards.isRetained, signal: hostSignal });
                     try {
                         const bridge = await retained.bridge;
                         if (!existing || !ensureTelemetryRunning || forward !== telemetryForward) return bridge;
