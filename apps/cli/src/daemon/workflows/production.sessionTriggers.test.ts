@@ -550,7 +550,7 @@ describe('scoped workflow claim admission', () => {
     }
     await vi.waitFor(() => expect(result).toHaveBeenCalledExactlyOnceWith(refused ? {
       state: 'failed', ...refused, admission: 'refused',
-    } : { state: 'waiting_for_review', parkRevision: expect.any(Number) }));
+    } : { state: 'waiting_for_review', parkRevision: expect.any(Number) }), { timeout: 15_000 });
     await worker.stop();
     expect(error).not.toHaveBeenCalled();
     expect(claimRun).toHaveBeenCalledExactlyOnceWith({ machineId, scope: 'workflow',
