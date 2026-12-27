@@ -107,6 +107,31 @@ async function reviewBoundary() {
 }
 
 describe('Devcontainer public passive effect review', () => {
+  it('names the unreadable configuration and its parser location during review', async () => {
+    const boundary = await reviewBoundary();
+    await writeFile(boundary.configPath, '{\n  image: @secret-value\n}');
+    const query = { workspaceFolder: boundary.workspaceFolder, configPath: boundary.configPath };
+    const options = MachineProvisionerOptionsResultV1Schema.parse(await boundary.handlers.get('options')!(query, boundary.context));
+    expect(options.base?.unavailableReason).toMatchObject({
+      code: 'devcontainer_config_unreadable', status: expect.stringMatching(/devcontainer\.json.*2:10/u),
+    });
+    expect(JSON.stringify(options)).not.toContain('secret-value');
+  });
+
+  it('refuses Start with the unreadable configuration and its location if it changes after review', async () => {
+    const boundary = await reviewBoundary();
+    const query = { workspaceFolder: boundary.workspaceFolder, configPath: boundary.configPath };
+    const options = MachineProvisionerOptionsResultV1Schema.parse(await boundary.handlers.get('options')!(query, boundary.context));
+    expect(options.base?.available).toBe(true);
+    await writeFile(boundary.configPath, '{\n  image: @secret-value\n}');
+    const result = await boundary.handlers.get('acquire')!({
+      launch: options.base?.launch, reviewedEffectDigest: options.base?.effectReview?.reviewedEffectDigest, managedId: 'managed-review',
+    }, boundary.context);
+    expect(result).toEqual({ kind: 'rejected', code: 'devcontainer_config_unreadable',
+      nativeCause: { localCause: 'devcontainer_config_unreadable', location: { line: 2, column: 10 } } });
+    expect(boundary.requests.some(request => request.args?.[0] === 'up')).toBe(false);
+  });
+
   it.each(['configuration', 'mergedConfiguration', 'compose', 'runArgs'] as const)('refuses host data binds from native %s before acquiring a placed container', async origin => {
     const boundary = await reviewBoundary();
     boundary.nativeConfiguration.configuration.mounts = [];

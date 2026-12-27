@@ -100,7 +100,7 @@ export function describeManagedInstallationFailure(
     // The raw installer message stays behind Details.
     const code = observedCode ?? operationCode;
     return resolveActionExecutionFailureMessage({ ok: false, errorCode, details, failureCause: receipt?.failureCause },
-        (code && describeManagedAcquisitionRefusal(code)) ?? describeManagedCreationFailureCode({ code, details }) ?? '') || null;
+        (code && describeManagedAcquisitionRefusal(code, details)) ?? describeManagedCreationFailureCode({ code, details }) ?? '') || null;
 }
 
 /** Setup is observed on the admitted row; Join alone cannot complete this stage. */

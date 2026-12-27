@@ -933,6 +933,8 @@ The Docker host controls Start, Stop and Rebuild. When it is offline, these
 operations are unavailable; a running child that is still reachable can continue
 using its ordinary Happier connection. There is no offline restart or automatic
 controller replacement.
+When you start the container directly with Docker, the machine stays offline
+until you choose **Start** in Happier.
 
 Bind-mounted source has one synchronization writer on the host, while execution
 stays on the child. Independent child storage is a separate workspace. Changed

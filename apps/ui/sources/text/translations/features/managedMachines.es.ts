@@ -441,6 +441,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             stopping: "Si el equipo ya existe, después decides si conservarlo.",
             intentUnsupported: "Happier no puede hacer esto en este equipo. Hazlo en su proveedor.",
             signInEnded: "La sesión de la cuenta del proveedor ha caducado, así que Happier no puede crear, encender, apagar ni eliminar este equipo. Vuelve a iniciar sesión en esa cuenta en «Credenciales».",
+            devcontainerConfigUnreadable: ({ location }: { location?: string }) => `No se pudo leer devcontainer.json${location ? ` (${location})` : ''}.`,
             computerUnreadable: "Happier no pudo abrir lo que guardó sobre este equipo y no puede encenderlo ni apagarlo. Hazlo en su proveedor.",
             computerKeyUnavailable: "Happier ya no tiene la clave con la que se creó este equipo y no puede encenderlo, apagarlo ni eliminarlo. Elimínalo en su proveedor.",
             connectionRemoved: ({ provider }: { provider?: string }) => `Se eliminó la conexión con la que se creó este equipo, así que Happier no puede eliminarlo. Elimínalo en ${provider ?? 'la web del proveedor'} y después archívalo aquí.`,

@@ -8,7 +8,7 @@ import type { DevcontainerEffectReviewV1 } from '@happier-dev/plugin-sdk/machine
 import { MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { DevcontainerImageIdSchema, DevcontainerLaunchSchema, DevcontainerReviewQuerySchema } from './schemas.js';
 import type { DevcontainerLaunch } from './schemas.js';
-import { containedDevcontainerPath as contained, devcontainerNativeFlags, materializeDevcontainerConfiguration } from './configuration.js';
+import { containedDevcontainerPath as contained, devcontainerNativeFlags, materializeDevcontainerConfiguration, readDevcontainerConfiguration } from './configuration.js';
 
 type NativeReviewInput = Readonly<{ exec: Pick<ExecService, 'run'>; docker: ManagedExecutableRef;
   devcontainer?: ManagedExecutableRef; signal: AbortSignal; environment?: Readonly<Record<string, string>> }>;
@@ -179,18 +179,12 @@ export async function readDevcontainerEffectReview(input: NativeReviewInput, raw
   if (!workspaceFolder || !configPath || !input.devcontainer) fail('invalid_request');
   const lockPath = join(dirname(configPath), basename(configPath).startsWith('.') ? '.devcontainer-lock.json' : 'devcontainer-lock.json');
   const [configSettled, lockSettled] = await Promise.allSettled([
-    optionalSource(workspaceFolder, configPath),
+    contained(workspaceFolder, configPath).then(readDevcontainerConfiguration),
     optionalSource(workspaceFolder, lockPath),
   ]);
   if (configSettled.status === 'rejected') throw configSettled.reason;
-  const configSource = configSettled.value;
-  if (configSource === undefined) fail('native_observation_unavailable');
-  // Reuse the repository's Devcontainer JSONC display parser, without making
-  // raw configuration an evaluator or acquisition authority. The native CLI
-  // owns resolved effects; its public read output omits its internal raw peer.
-  let authoredConfiguration: Record<string, unknown>;
-  try { authoredConfiguration = record((await import('json5')).default.parse<unknown>(configSource)); }
-  catch { return fail('native_observation_unavailable'); }
+  // The native CLI owns resolved effects. Its public read output omits the authored configuration.
+  const { source: configSource, configuration: authoredConfiguration } = configSettled.value;
   if (lockSettled.status === 'rejected') throw lockSettled.reason;
   const lockSource = lockSettled.value;
   let lockedFeatures: Record<string, unknown> = {};

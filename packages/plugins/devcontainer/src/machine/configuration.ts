@@ -2,7 +2,43 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { canonicalizePath, isCanonicalAbsolutePathInsideRoot, writeAtomicTextFile } from '@happier-dev/plugin-sdk/fs';
+import type { MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import type { DevcontainerLaunch, DevcontainerReviewQuery } from './schemas.js';
+
+type ConfigUnreadableCause = Extract<MachineProvisionerNativeCauseV1, { localCause: 'devcontainer_config_unreadable' }>;
+
+export class DevcontainerConfigUnreadable extends Error {
+  readonly code: ConfigUnreadableCause['localCause'] = 'devcontainer_config_unreadable';
+  readonly nativeCause: ConfigUnreadableCause;
+
+  constructor(location?: ConfigUnreadableCause['location']) {
+    super(location ? `Couldn’t read devcontainer.json (${location.line}:${location.column}).` : 'Couldn’t read devcontainer.json.');
+    this.nativeCause = { localCause: this.code, ...(location ? { location } : {}) };
+  }
+}
+
+async function parseDevcontainerConfiguration(source: string): Promise<Record<string, unknown>> {
+  const { default: json5 } = await import('json5');
+  let value: unknown;
+  try { value = json5.parse<unknown>(source); }
+  catch (error) {
+    // JSON5's message can quote contents of the configuration. Send only coordinates.
+    const line = error && typeof error === 'object' && 'lineNumber' in error ? error.lineNumber : undefined;
+    const column = error && typeof error === 'object' && 'columnNumber' in error ? error.columnNumber : undefined;
+    const location = typeof line === 'number' && Number.isSafeInteger(line) && line > 0
+      && typeof column === 'number' && Number.isSafeInteger(column) && column > 0 ? { line, column } : undefined;
+    throw new DevcontainerConfigUnreadable(location);
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new DevcontainerConfigUnreadable();
+  return value as Record<string, unknown>;
+}
+
+export async function readDevcontainerConfiguration(path: string) {
+  let source: string;
+  try { source = await readFile(path, 'utf8'); }
+  catch { throw new DevcontainerConfigUnreadable(); }
+  return { source, configuration: await parseDevcontainerConfiguration(source) };
+}
 
 /** Native override reads the generated content while keeping relative file
  * references at their authored .devcontainer origin (CLI 0.90.0 configContainer). */
@@ -22,9 +58,7 @@ function managedWorkspaceConfigurationPath(configPath: string): string {
  * Project files on this Machine's own volume. Compose owns its service volumes. */
 async function materializeManagedWorkspaceConfiguration(launch: Omit<DevcontainerLaunch, 'reviewedEffectDigest'>) {
   if (!launch.workspaceFolder || !launch.configPath) throw Object.assign(new Error('invalid_request'), { code: 'invalid_request' });
-  const value = (await import('json5')).default.parse<unknown>(await readFile(launch.configPath, 'utf8'));
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw Object.assign(new Error('invalid_request'), { code: 'invalid_request' });
-  const configuration = value as Record<string, unknown>;
+  const { configuration } = await readDevcontainerConfiguration(launch.configPath);
   const workspaceFolder = typeof configuration.workspaceFolder === 'string' ? configuration.workspaceFolder
     : '/workspaces/${localWorkspaceFolderBasename}';
   const effective = 'dockerComposeFile' in configuration ? configuration : { ...configuration, workspaceFolder,
@@ -57,11 +91,7 @@ export async function materializeDevcontainerConfiguration(query: DevcontainerRe
     return materializeManagedWorkspaceConfiguration({ ...(query.runtime ? { runtime: query.runtime } : {}), workspaceFolder,
       configPath: await containedDevcontainerPath(workspaceFolder, query.configPath) });
   }
-  let value: unknown;
-  try { value = (await import('json5')).default.parse<unknown>(source.config); }
-  catch { throw Object.assign(new Error('invalid_request'), { code: 'invalid_request' }); }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw Object.assign(new Error('invalid_request'), { code: 'invalid_request' });
-  const content = JSON.stringify(value);
+  const content = JSON.stringify(await parseDevcontainerConfiguration(source.config));
   const digest = createHash('sha256').update(content).digest('hex');
   const directory = await containedDevcontainerPath(workspaceFolder, join(workspaceFolder, '.devcontainer'));
   await mkdir(directory, { recursive: true });

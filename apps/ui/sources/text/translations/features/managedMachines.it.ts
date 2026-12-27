@@ -441,6 +441,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             stopping: "Se il computer esiste già, poi decidi se tenerlo.",
             intentUnsupported: "Happier non può farlo su questo computer. Fallo presso il suo provider.",
             signInEnded: "L’accesso all’account del provider è scaduto, quindi Happier non può creare, accendere, spegnere o eliminare questo computer. Accedi di nuovo a quell’account in «Credenziali».",
+            devcontainerConfigUnreadable: ({ location }: { location?: string }) => `Impossibile leggere devcontainer.json${location ? ` (${location})` : ''}.`,
             computerUnreadable: "Happier non è riuscito ad aprire ciò che aveva salvato su questo computer e non può accenderlo né spegnerlo. Fallo presso il suo provider.",
             computerKeyUnavailable: "Happier non ha più la chiave con cui è stato creato questo computer e non può accenderlo, spegnerlo né eliminarlo. Eliminalo presso il suo provider.",
             connectionRemoved: ({ provider }: { provider?: string }) => `La connessione con cui è stato creato questo computer è stata rimossa, quindi Happier non può eliminarlo. Eliminalo presso ${provider ?? 'il suo provider'}, poi archivialo qui.`,

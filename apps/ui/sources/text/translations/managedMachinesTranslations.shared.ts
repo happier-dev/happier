@@ -456,6 +456,7 @@ export const managedMachinesEn = {
             stopping: "If the computer already exists, you decide next whether to keep it.",
             intentUnsupported: "Happier can’t do this on this computer. Do it at its provider.",
             signInEnded: "The sign-in of the provider account has ended, so Happier can’t create, start, stop or delete this computer. Sign in to that account again under Credentials.",
+            devcontainerConfigUnreadable: ({ location }: { location?: string }) => `Couldn’t read devcontainer.json${location ? ` (${location})` : ''}.`,
             computerUnreadable: "Happier couldn’t open what it saved about this computer, so it can’t turn it on or off. Do it at its provider.",
             computerKeyUnavailable: "Happier no longer has the key this computer was made with, so it can’t turn it on or off, or delete it. Delete it at its provider.",
             connectionRemoved: ({ provider }: { provider?: string }) => `The connection this computer was made with was removed, so Happier can’t delete it. Delete it at ${provider ?? 'its provider'}, then archive it here.`,

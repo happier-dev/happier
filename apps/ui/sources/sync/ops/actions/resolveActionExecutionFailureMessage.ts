@@ -642,7 +642,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'codex_reset_credit_window_unavailable') return t('session.usageLimitRecovery.resetCreditWindowUnavailable');
     if (code === 'feature_policy_disabled') return t('settingsVoice.pages.conversations.agentFeatureRequired', { feature: t('settingsFeatures.expVoiceAgent') });
     if (code === 'account_mode_mismatch' || code === 'recipient_mode_unsupported') return t('secrets.catalog.status.recipient_mode_unsupported');
-    const managedRefusal = typeof code === 'string' ? describeManagedAcquisitionRefusal(code) : null;
+    const managedRefusal = typeof code === 'string' ? describeManagedAcquisitionRefusal(code, record.details) : null;
     if (managedRefusal) return managedRefusal;
     if (code === 'database_editing_off') return t('plugins.database.access.editingOff');
     if (code === 'database_not_an_editor') return t('plugins.database.access.viewOnly');

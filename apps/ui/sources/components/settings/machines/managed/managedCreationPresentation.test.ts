@@ -34,6 +34,17 @@ import {
   type RetentionCapabilitiesV1,
 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 
+it('names the unreadable configuration and its location in the Start failure', () => {
+  const operation = { errorCode: 'devcontainer_config_unreadable', error: 'devcontainer_config_unreadable' };
+  const error = {
+    ...operation,
+    details: { kind: 'managedNative' as const,
+      nativeCause: { localCause: 'devcontainer_config_unreadable' as const, location: { line: 2, column: 10 } } },
+  };
+  expect(describeManagedInstallationFailure(error, undefined)).toMatch(/devcontainer\.json.*2:10/i);
+  expect(describeManagedInstallationFailure(operation, undefined)).toContain('devcontainer.json');
+});
+
 it('leads a stopped Setup with the one step that can help', () => {
   const setup = { recoveryActions: ['retrySetup', 'continueWithoutSetup'] } as unknown as ReturnType<typeof managedCreationSetup>;
   expect(resolveManagedSetupMainStep(setup, { canRetry: true, guestOnline: true })).toBe('setup');

@@ -12,7 +12,7 @@ import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-servi
 import { DevcontainerLaunchSchema, DevcontainerResourceSchema, DevcontainerNativeOperationSchema, DEVCONTAINER_EFFECT_REVIEW_REQUIREMENT } from './schemas.js';
 import type { DevcontainerLaunch, DevcontainerResource, DevcontainerNativeOperation, DevcontainerReviewQuery } from './schemas.js';
 import { assertDevcontainerEffectReview, devcontainerComposeProjectName, readDevcontainerEffectReview, readDevcontainerNativeEnvironment } from './effectReview.js';
-import { devcontainerNativeFlags } from './configuration.js';
+import { DevcontainerConfigUnreadable, devcontainerNativeFlags } from './configuration.js';
 
 export const DEVCONTAINER_PLUGIN_ID = 'happier.devcontainer';
 export const DEVCONTAINER_PROVISIONER_ID = 'devcontainer';
@@ -467,6 +467,9 @@ export function createDevcontainerProvider(input: Readonly<{
         launch = (await readDevcontainerEffectReview(nativeInput, query)).launch;
         if (reviewedEffectDigest && launch.reviewedEffectDigest !== reviewedEffectDigest) fail('request_conflict');
       } catch (error) {
+        if (error instanceof DevcontainerConfigUnreadable) {
+          return { kind: 'rejected' as const, code: error.code, nativeCause: error.nativeCause };
+        }
         const refusal = code(error);
         return { kind: 'rejected' as const, code: refusal === 'request_conflict' || refusal === 'invalid_request'
           || refusal === MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 ? refusal : 'provider_unavailable' as const };
@@ -535,7 +538,8 @@ export function createDevcontainerProvider(input: Readonly<{
         }
         return (await realize(replacementLaunch, resource.managedMachineId, resource.containerId, guestHome)).outcome;
       } catch (error) {
-        if (!issued) return { kind: 'refused' as const, code: code(error) };
+        if (!issued) return { kind: 'refused' as const, code: code(error),
+          ...(error instanceof DevcontainerConfigUnreadable ? { nativeCause: error.nativeCause } : {}) };
         return { kind: 'unknown' as const, recovery: { reference: raw.containerId, reason: code(error) } };
       }
     },
@@ -600,7 +604,10 @@ export function createDevcontainerProvider(input: Readonly<{
         const observed = intent === 'start' ? await exactRunning(resource) : await exact(resource);
         if (intent === 'start') await assertNamespaceCurrent(observed.resource);
         return { kind: observed.running === (intent === 'start') ? 'confirmed' as const : 'unknown' as const };
-      } catch (error) { return { kind: !issued ? 'refused' as const : 'unknown' as const, code: code(error) }; }
+      } catch (error) {
+        return { kind: !issued ? 'refused' as const : 'unknown' as const, code: code(error),
+          ...(error instanceof DevcontainerConfigUnreadable ? { nativeCause: error.nativeCause } : {}) };
+      }
     },
     async destroy(raw: DevcontainerNativeOperation) {
       try {

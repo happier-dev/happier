@@ -441,6 +441,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             stopping: "Falls der Computer schon existiert, entscheidest du gleich, ob er bleibt.",
             intentUnsupported: "Happier kann das auf diesem Computer nicht tun. Erledige es bei seinem Anbieter.",
             signInEnded: "Die Anmeldung beim Anbieterkonto ist abgelaufen, darum kann Happier diesen Computer nicht erstellen, ein- oder ausschalten oder löschen. Melde dich unter „Zugangsdaten“ wieder bei dem Konto an.",
+            devcontainerConfigUnreadable: ({ location }: { location?: string }) => `devcontainer.json konnte nicht gelesen werden${location ? ` (${location})` : ''}.`,
             computerUnreadable: "Happier konnte nicht öffnen, was es zu diesem Computer gespeichert hat, und kann ihn darum nicht ein- oder ausschalten. Erledige es bei seinem Anbieter.",
             computerKeyUnavailable: "Happier hat den Schlüssel nicht mehr, mit dem dieser Computer erstellt wurde, und kann ihn darum nicht ein- oder ausschalten und nicht löschen. Lösche ihn bei seinem Anbieter.",
             connectionRemoved: ({ provider }: { provider?: string }) => `Die Verbindung, mit der dieser Computer erstellt wurde, wurde entfernt. Happier kann ihn darum nicht löschen. Lösche ihn bei ${provider ?? 'seinem Anbieter'} und archiviere ihn dann hier.`,

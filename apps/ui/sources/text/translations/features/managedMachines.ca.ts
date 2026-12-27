@@ -441,6 +441,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             stopping: "Si l’ordinador ja existeix, després decideixes si el conserves.",
             intentUnsupported: "Happier no pot fer això en aquest ordinador. Fes-ho al seu proveïdor.",
             signInEnded: "La sessió del compte del proveïdor ha caducat i Happier no pot crear, engegar, aturar ni eliminar aquest ordinador. Torna a iniciar la sessió en aquest compte a «Credencials».",
+            devcontainerConfigUnreadable: ({ location }: { location?: string }) => `No s’ha pogut llegir devcontainer.json${location ? ` (${location})` : ''}.`,
             computerUnreadable: "Happier no ha pogut obrir el que havia desat sobre aquest ordinador i no el pot engegar ni aturar. Fes-ho al seu proveïdor.",
             computerKeyUnavailable: "Happier ja no té la clau amb què es va crear aquest ordinador i no el pot engegar, aturar ni eliminar. Elimina’l al seu proveïdor.",
             connectionRemoved: ({ provider }: { provider?: string }) => `S’ha eliminat la connexió amb què es va crear aquest ordinador i Happier no el pot eliminar. Elimina’l a ${provider ?? 'la web del proveïdor'} i després arxiva’l aquí.`,
