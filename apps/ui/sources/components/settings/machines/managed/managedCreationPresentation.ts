@@ -323,7 +323,7 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
     if (machine.workspaceAttachment && machine.observation?.availability === 'present' && machine.observation.power !== 'stopped') {
         return { kind: 'resourceReady', observedPower: machine.observation.power ?? 'unknown' };
     }
-    if (machine.observation?.power === 'stopped') {
+    if (machine.observation?.power === 'stopped' || machine.observation?.power === 'suspended') {
         // The Home keeps the files of a machine it will delete until that date, whatever its last read said about storage,
         // and starts it before a provider would delete them earlier.
         const deleteAt = machine.hostedLifecycle?.deleteAt ?? undefined;

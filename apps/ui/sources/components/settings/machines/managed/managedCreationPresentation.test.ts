@@ -1644,6 +1644,21 @@ describe('managed creation presentation', () => {
     expect(managedMachineEnrolledDetailId(enrolled, false)).toBeUndefined();
     expect(managedMachineEnrolledDetailId(enrolled, true)).toBe('joined machine');
   });
+  it('keeps the stopped-files row and Start for a suspended computer with retained files', () => {
+    const suspended = {
+      ...machine,
+      enrolledMachineId: 'joined machine',
+      desired: 'stop' as const,
+      observation: ProviderObservationV1Schema.parse({
+        availability: 'present', observedAt: 10, power: 'suspended', storage: 'retained',
+      }),
+    };
+    const intents = managedReceiptPowerIntents(suspended, ['resume', 'suspend']);
+    expect(intents).toContain('resume');
+    const state = managedCreationState(suspended);
+    expect(state.kind).toBe('stoppedStorage');
+    expect(isManagedCreationStateRowVisible(suspended, state, { offersStart: true })).toBe(true);
+  });
   it('keeps submitted Stop pending until observed stopped, and never treats lost storage as offline', () => {
     const pending = {
       ...machine,
