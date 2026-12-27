@@ -21,6 +21,8 @@ export type ProviderAmountV1 = z.infer<typeof ProviderAmountV1Schema>;
 // Supplemental codes require ISO casing so ordinary text such as "try 3 options" stays valid.
 const commonCurrency = /^(?:USD|EUR|GBP|CAD|CHF|JPY)$/iu;
 const isoCurrencies = new Set(Intl.supportedValuesOf?.('currency'));
+// PHP is a language and the Philippine peso: "PHP 8" and "PHP 8.3" are versions, "PHP 8.50" and "PHP 500" are prices.
+const phpVersion = /^[5-9](?:\.\d(?:\.\d{1,2})?)?$/u;
 const word = /\w/iu;
 const space = /\s/u;
 
@@ -50,7 +52,8 @@ function containsCurrencyAmount(text: string): boolean {
       let prefix = start;
       if (text[prefix - 1] === '-' || text[prefix - 1] === '+') prefix--;
       while (space.test(text[prefix - 1] ?? '')) prefix--;
-      if (prefix >= 3 && !word.test(text[prefix - 4] ?? '') && isCurrencyCode(text, prefix - 3)) return true;
+      if (prefix >= 3 && !word.test(text[prefix - 4] ?? '') && isCurrencyCode(text, prefix - 3)
+        && !(text.slice(prefix - 3, prefix) === 'PHP' && phpVersion.test(text.slice(start, end)))) return true;
     }
 
     if (!word.test(text[start - 1] ?? '')) {
