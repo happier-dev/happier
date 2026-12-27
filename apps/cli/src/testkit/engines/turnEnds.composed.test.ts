@@ -89,8 +89,8 @@ const engines: ReadonlyArray<{
     await engine.vendor.say(partial);
     await finishOpenCode(engine, 'length');
   }, empty: { replay: engine => finishOpenCode(engine, 'stop'), reason: /without publishing assistant text|completion grace expired/i } },
-  // Pi 1.8.0 RPC from a local Anthropic SSE response with stop_reason max_tokens.
-  { name: 'Pi', withEngine: withPiEngine, limit: engine => engine.vendor.replay!(piOutputLimit),
+  // Pi RPC from a local Anthropic SSE response with stop_reason max_tokens.
+  { name: 'Pi', withEngine: withPiEngine, limit: engine => engine.vendor.replay!(piOutputLimit.frames),
     empty: { replay: engine => engine.vendor.finishTurn(), reason: /Pi completed the turn without returning an assistant message/ } },
   // ACP v1 PromptResponse.stopReason. Each row exercises the Agent's actual host runtime.
   ...([
@@ -157,7 +157,7 @@ it.each([true, false])('Pi does not hand the Workflow partial output (bounded=%s
   const run = await startRun(engine, 'First prompt', { bounded, workflowRunId: 'workflow-output-limit' });
   try {
     await waitForPrompt(engine);
-    await engine.vendor.replay!(piOutputLimit);
+    await engine.vendor.replay!(piOutputLimit.frames);
     await run.outcome();
     if (bounded) await run.waitForRunTerminal();
     const publicRun = run.readRun()!;

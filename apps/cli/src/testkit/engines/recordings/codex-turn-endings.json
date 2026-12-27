@@ -1,0 +1,22 @@
+{
+  "cli": "0.177.3",
+  "madeWith": "App server notifications against a scripted local model.",
+  "cases": {
+    "an unavailable model": {
+      "status": "failed",
+      "personReads": "model (was not found|does not exist)",
+      "frames": [
+        {"method": "error", "params": {"threadId": "$conversation", "turnId": "$turn", "error": {"message": "The 'fixture-model' model does not exist or you do not have access to it.", "codexErrorInfo": "modelNotFound", "misalignment": null}, "willRetry": false}},
+        {"method": "turn/completed", "params": {"threadId": "$conversation", "turn": {"id": "$turn", "items": [], "itemsView": "notLoaded", "status": "failed", "error": {"message": "The 'fixture-model' model does not exist or you do not have access to it.", "codexErrorInfo": "modelNotFound", "misalignment": null}}}}
+      ]
+    },
+    "a full context window": {
+      "status": "failed",
+      "personReads": "ran out of room|context (window|limit)",
+      "frames": [
+        {"method": "error", "params": {"threadId": "$conversation", "turnId": "$turn", "error": {"message": "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.", "codexErrorInfo": "contextWindowExceeded", "misalignment": null}, "willRetry": false}},
+        {"method": "turn/completed", "params": {"threadId": "$conversation", "turn": {"id": "$turn", "items": [], "itemsView": "notLoaded", "status": "failed", "error": {"message": "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.", "codexErrorInfo": "contextWindowExceeded", "misalignment": null}}}}
+      ]
+    }
+  }
+}

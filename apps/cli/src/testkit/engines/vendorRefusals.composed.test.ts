@@ -1,9 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { withClaudeEngine } from './claude';
+import { withCodexEngine } from './codex';
 import { openSession, startRun } from './host';
 import { withOpenCodeEngine } from './opencode';
-import type { SimulatedEngine } from './types';
+import { withPiEngine } from './pi';
+import claudeTurnEndings from './recordings/claude-turn-endings.json';
+import codexTurnEndings from './recordings/codex-turn-endings.json';
+import piTurnEndings from './recordings/pi-turn-endings.json';
+import type { SimulatedEngine, WithSimulatedEngine } from './types';
 
 // SDKAssistantMessageError and OpenCode v1.2.20 MessageV2.Assistant.error.
 // Codex's AppServerErrorInfo rows already run in codex.composed.test.ts.
@@ -95,3 +100,37 @@ describe.each([['Session', openSession], ['kept Run', startRun]] as const)('name
     } finally { await conversation.dispose(); }
   }), 30_000);
 });
+
+const recordedEndings: ReadonlyArray<{
+  name: string;
+  withEngine: WithSimulatedEngine;
+  recording: {
+    cli: string;
+    cases: Readonly<Record<string, { frames: readonly unknown[]; personReads: string; status: string }>>;
+  };
+}> = [
+  { name: 'Claude', withEngine: withClaudeEngine, recording: claudeTurnEndings },
+  { name: 'Codex', withEngine: withCodexEngine, recording: codexTurnEndings },
+  { name: 'Pi', withEngine: withPiEngine, recording: piTurnEndings },
+];
+
+it.each(recordedEndings)('shows the recorded $name turn endings', ({ withEngine, recording }) => withEngine(async engine => {
+  const cases = Object.entries(recording.cases);
+  const prompt = (index: number) => `Request ${index + 1}`;
+  const conversation = await openSession(engine, prompt(0));
+  try {
+    for (const [index, [name, row]] of cases.entries()) {
+      if (index > 0) await conversation.send(prompt(index));
+      const label = `${recording.cli}: ${name}`;
+      await vi.waitFor(() => expect(engine.vendor.prompts, label).toHaveLength(index + 1), { timeout: 15_000 });
+      await engine.vendor.replay!(row.frames);
+      const outcome = await conversation.outcome();
+      expect.soft(outcome.status, label).toBe(row.status);
+      const visible = row.status === 'completed' ? conversation.shown() : outcome.reason;
+      expect.soft(visible, label).toMatch(new RegExp(row.personReads, 'i'));
+      if (row.status === 'completed') {
+        expect.soft(visible.match(new RegExp(row.personReads, 'gi')), label).toHaveLength(1);
+      }
+    }
+  } finally { await conversation.dispose(); }
+}), 30_000);
