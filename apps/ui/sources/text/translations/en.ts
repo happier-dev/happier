@@ -11719,6 +11719,8 @@ const enSession = {
       count > 0 ? `Queued (+${count})` : 'Queued',
     updatesWaiting: ({ count }: { count: number }) => count === 1 ? '1 update waiting for the next turn' : `${count} updates waiting for the next turn`,
     answerWaitsForComputer: 'The agent gets this once its computer is on',
+    answerWakesComputer: 'The agent’s computer is asleep. Your answer wakes it.',
+    answerWaitsForSleepingComputer: 'The agent’s computer is asleep. Your answer waits until it’s on.',
     deliveryStatus: {
       blocked: 'Blocked',
       held: 'Held',

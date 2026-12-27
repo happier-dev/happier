@@ -11173,6 +11173,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
             count > 0 ? `In sospeso (+${count})` : "In sospeso",
           updatesWaiting: ({ count }: { count: number }) => count === 1 ? '1 aggiornamento in attesa del prossimo turno' : `${count} aggiornamenti in attesa del prossimo turno`,
           answerWaitsForComputer: 'L’agente la riceverà quando il suo computer sarà acceso',
+          answerWakesComputer: 'Il computer dell’agente è in sospensione. La tua risposta lo riattiva.',
+          answerWaitsForSleepingComputer: 'Il computer dell’agente è in sospensione. La tua risposta aspetta finché non sarà acceso.',
           deliveryStatus: {
             blocked: 'Bloccato',
             held: 'Trattenuto',

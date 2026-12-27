@@ -30,6 +30,7 @@ import {
     type MessageStoreRef,
 } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { readSessionRestart } from '@/components/sessions/work/readSessionWorkflowStepRunId';
 import { useSessionSelector } from '@/sync/store/hooks';
 import type { StorageState } from '@/sync/store/types';
@@ -455,6 +456,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
             return useStorage((state) => readWaitingSessionAnswer(state.sessionPending[normalizedSessionId]?.messages, request),
             { sessionPending: request ? [normalizedSessionId] : EMPTY_IDS });
         },
+        useSleepingComputer: (enabled) => useSessionMachineReachability(enabled ? sessionId : '', serverId).sleepingComputer,
         useSessionRestart: () => useSessionField(readSessionRestart),
         useAwareness: () => useSessionAwareness(sessionId, serverId).awareness,
         useRuntimeLastObservedAt: (enabled = true) => useSessionField((session) => (
@@ -464,7 +466,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useReviewFollowUps' | 'useHasWorkflowPrompt' | 'useEventEmphasis' | 'useInitialUserMessage' | 'useMessage' | 'useMessagesByIds'
         | 'useReducerState' | 'useMetadata' | 'useAgentState' | 'useAgentStateSelection' | 'useWorkspacePath'
         | 'useArchivedAt' | 'useSessionTurns'
-        | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'usePendingPermissionRequest' | 'usePendingUserActionRequest' | 'useWaitingAnswer' | 'useAwareness' | 'useRuntimeLastObservedAt' | 'useSessionRestart'>;
+        | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'usePendingPermissionRequest' | 'usePendingUserActionRequest' | 'useWaitingAnswer' | 'useSleepingComputer' | 'useAwareness' | 'useRuntimeLastObservedAt' | 'useSessionRestart'>;
 }
 
 type AppSourceProviderProps = Readonly<{

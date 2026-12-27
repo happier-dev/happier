@@ -45,6 +45,7 @@ import { usePendingPromptPrimaryFocus, markTranscriptPromptAnswered, moveOnFromT
 import { PermissionDecisionButton } from '@/components/tools/shell/permissions/PermissionDecisionButton';
 import { PermissionAnswerUnconfirmedNotice } from '@/components/tools/shell/permissions/PermissionAnswerUnconfirmedNotice';
 import { PermissionAnswerWaitingNotice } from '@/components/tools/shell/permissions/PermissionAnswerWaitingNotice';
+import { SleepingComputerNotice } from '@/components/tools/shell/permissions/SleepingComputerNotice';
 import type { PendingNativeAnswerContent } from '@/sync/domains/state/storageTypes';
 import {
     clearPermissionAnswerUnconfirmed,
@@ -884,6 +885,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     // Kept by the Home until the computer is back; the row says so on every device and after a reload.
     const waitingAnswer = source.useWaitingAnswer?.(isRunning && executionRun === undefined && toolCallId
         ? { id: toolCallId, turnId: request?.turnId ?? transcriptTurnId } : null) ?? null;
+    const sleepingComputer = source.useSleepingComputer?.(eligible && executionRun === undefined && !waitingAnswer) ?? null;
     const canInteract = eligible && !waitingAnswer && canEdit && !submissionOutcome && !isSubmitting && !answerUnconfirmed;
     const primaryAnswerRef = usePendingPromptPrimaryFocus(toolCallId, executionRun === undefined && canInteract, messageId);
     const questionV1 = activeMatchingRequest?.questionV1 ?? completedRequest?.questionV1;
@@ -1386,6 +1388,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         return freeform.value.length > 0 || Boolean(selections.get(qIndex)?.size);
     }).length;
     const footerHint = resolveAskUserQuestionFooterHint({ total: questions.length, answered: answeredCount });
+    // A grouped question goes out with the set's one Send, so its own line would describe a button it lacks; a sleeping
+    // computer has no next step.
+    const showsFooterHint = footerHint.kind === 'progress' || !sleepingComputer && (!grouped || sendFooter?.single === true);
     const recommendation = resolveAskUserQuestionRecommendation({ recommendation: questionV1?.recommendation, questions });
     // Enter on a chosen answer or in a one-line typed answer sends a complete form; in a group the group's one Send does.
     const submitFromKeyboard = () => {
@@ -1435,6 +1440,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         {attachedTerminalUnavailableMessage}
                     </Text>
                 ) : null}
+                {sleepingComputer ? <SleepingComputerNotice computer={sleepingComputer} testIDPrefix="ask-user-question" /> : null}
                 {lead ? <AskUserQuestionLeadLine lead={lead} /> : null}
                 {recommendation?.kind === 'note' ? (
                     <Text testID="ask-user-question.recommendation" style={styles.leadText}>
@@ -1560,10 +1566,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         testIDPrefix="ask-user-question"
                     />
                 ) : null}
-                {showActions && (
+                {showActions && (showsFooterHint || !dismissInBar) && (
                     <View style={[styles.footer, inTray && styles.footerInTray]}>
-                        {/* A grouped question goes out with the set's one Send, so its own line would describe a button it lacks. */}
-                        {!grouped || sendFooter?.single || footerHint.kind === 'progress' ? (
+                        {showsFooterHint ? (
                             <Text testID="ask-user-question.hint" style={styles.footerHint}>{formatFooterHint(footerHint)}</Text>
                         ) : null}
                         {!dismissInBar ? <View style={styles.footerActions}>

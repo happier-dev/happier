@@ -18,7 +18,7 @@ const noSuggestions = async () => [];
 const answerNowhere = async () => {};
 const NO_KINDS = Object.freeze([]);
 
-export const QUESTION_TRAY_SCENES = ['recommended', 'note', 'set', 'waiting'] as const;
+export const QUESTION_TRAY_SCENES = ['recommended', 'note', 'set', 'waiting', 'asleep', 'asleepStays'] as const;
 export type QuestionTrayScene = (typeof QUESTION_TRAY_SCENES)[number];
 
 const question = (
@@ -93,6 +93,12 @@ const SCENES: Record<
   waiting: {
     'dev-question-install': question('dev-turn-1', {}, INSTALL),
   },
+  asleep: {
+    'dev-question-install': question('dev-turn-1', {}, INSTALL),
+  },
+  asleepStays: {
+    'dev-question-install': question('dev-turn-1', {}, INSTALL),
+  },
   set: {
     'dev-question-install': question(
       'dev-turn-1',
@@ -103,6 +109,8 @@ const SCENES: Record<
   },
 };
 
+const ASLEEP = Object.freeze({ wakesOnAnswer: true });
+const ASLEEP_STAYS = Object.freeze({ wakesOnAnswer: false });
 const WAITING_ANSWER = {
   id: 'dev-question-install',
   turnId: 'dev-turn-1',
@@ -114,7 +122,8 @@ const WAITING_ANSWER = {
 /**
  * Dev-only: the composer's question tray drawn by the real tray, prompt card and question form. `recommended` marks the
  * choice the agent recommends, `note` shows a recommendation that names no choice, `set` is two waiting questions sent
- * with one Send, `waiting` an answer the Home keeps until the computer is on. It docks on the real composer, or stands alone in a fixed room. Narrow windows page the tray as a phone
+ * with one Send, `waiting` an answer the Home keeps until the computer is on, `asleep` and `asleepStays` an open question whose
+ * computer sleeps and is or isn't woken by the answer. It docks on the real composer, or stands alone in a fixed room. Narrow windows page the tray as a phone
  * does. Answers go nowhere.
  */
 export function QuestionTraySpecimen(
@@ -145,6 +154,8 @@ export function QuestionTraySpecimen(
         },
       }),
       useWaitingAnswer: () => props.scene === 'waiting' ? WAITING_ANSWER : null,
+      useSleepingComputer: (enabled: boolean) => !enabled ? null : props.scene === 'asleep' ? ASLEEP
+        : props.scene === 'asleepStays' ? ASLEEP_STAYS : null,
     }),
     [requests, answerUserAction, props.scene],
   );

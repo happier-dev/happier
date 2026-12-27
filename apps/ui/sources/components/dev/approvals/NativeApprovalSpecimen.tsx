@@ -28,6 +28,8 @@ export type NativeApprovalSpecimenState =
   | 'child'
   | 'push'
   | 'waiting'
+  | 'asleep'
+  | 'asleepStays'
   | 'answered';
 
 /** `card`: the card alone, as the Inbox and transcript draw it. `composer`: the real composer with the request in its tray. */
@@ -178,6 +180,15 @@ const OFFERS: Readonly<
       reject('reject', 'Reject'),
     ],
   },
+  // Open while the Session's computer sleeps: the answer wakes it, or waits until it is on.
+  asleep: {
+    request: EDIT,
+    choices: [once('once', 'Allow once'), reject('reject', 'Reject')],
+  },
+  asleepStays: {
+    request: EDIT,
+    choices: [once('once', 'Allow once'), reject('reject', 'Reject')],
+  },
   child: {
     request: EDIT,
     origin: { sessionId: 'dev-child-session', subagentId: 'schema-reviewer' },
@@ -212,6 +223,8 @@ function buildRequest(
   };
 }
 
+const ASLEEP = Object.freeze({ wakesOnAnswer: true });
+const ASLEEP_STAYS = Object.freeze({ wakesOnAnswer: false });
 const WAITING_ANSWER = {
   id: 'dev-waiting',
   turnId: 'dev-turn',
@@ -298,6 +311,8 @@ export function NativeApprovalSpecimen(
         },
       }),
       useWaitingAnswer: () => props.state === 'waiting' ? WAITING_ANSWER : null,
+      useSleepingComputer: (enabled: boolean) => !enabled ? null : props.state === 'asleep' ? ASLEEP
+        : props.state === 'asleepStays' ? ASLEEP_STAYS : null,
     }),
     [serverId, props.state],
   );

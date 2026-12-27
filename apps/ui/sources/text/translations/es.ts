@@ -10941,6 +10941,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
           badgeLabel: ({ count }: { count: number }) => (count > 0 ? `Pendiente (+${count})` : "Pendiente"),
           updatesWaiting: ({ count }: { count: number }) => count === 1 ? '1 actualización esperando el próximo turno' : `${count} actualizaciones esperando el próximo turno`,
           answerWaitsForComputer: 'El agente la recibirá cuando su ordenador esté encendido',
+          answerWakesComputer: 'El ordenador del agente está en reposo. Tu respuesta lo despierta.',
+          answerWaitsForSleepingComputer: 'El ordenador del agente está en reposo. Tu respuesta espera hasta que esté encendido.',
           deliveryStatus: {
             blocked: 'Bloqueado',
             held: 'Retenido',

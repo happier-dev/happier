@@ -11483,6 +11483,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
             count > 0 ? `Ожидает (+${count})` : "Ожидает",
           updatesWaiting: ({ count }: { count: number }) => count % 10 === 1 && count % 100 !== 11 ? `${count} обновление ждёт следующего хода` : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `${count} обновления ждут следующего хода` : `${count} обновлений ждут следующего хода`,
           answerWaitsForComputer: 'Агент получит ответ, когда его компьютер включится',
+          answerWakesComputer: 'Компьютер агента спит. Ваш ответ разбудит его.',
+          answerWaitsForSleepingComputer: 'Компьютер агента спит. Ваш ответ подождёт, пока он включится.',
           deliveryStatus: {
             blocked: 'Заблокировано',
             held: 'Задержано',

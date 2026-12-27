@@ -112,23 +112,23 @@ describe('useSessionMachineReachability', () => {
         const hook = await renderHook(() => useSessionMachineReachability('  s1  ', serverId));
         const lastHeartbeat = getStorage().getState().machines.m1!.activeAt;
         expect(hook.getCurrent()).toEqual({ machineReachable: true, machineOnline: true,
-            machineRpcTargetAvailable: true, machineReachability: 'reachable', machineLastSeenAt: null, machinePower: null });
+            machineRpcTargetAvailable: true, machineReachability: 'reachable', machineLastSeenAt: null, machinePower: null, sleepingComputer: null });
         await act(async () => { vi.advanceTimersByTime(60_001); });
         // The server owns the deadline. A client's clock does not contradict
         // its pushed fact; expiry arrives with the last admitted heartbeat.
         expect(hook.getCurrent()).toEqual({ machineReachable: true, machineOnline: true,
-            machineRpcTargetAvailable: true, machineReachability: 'reachable', machineLastSeenAt: null, machinePower: null });
+            machineRpcTargetAvailable: true, machineReachability: 'reachable', machineLastSeenAt: null, machinePower: null, sleepingComputer: null });
         const source = { sourceServerId: serverId, sourceAccountId: 'account' };
         await act(async () => getStorage().getState().applyMachineActivityUpdates([
             { id: 'm1', active: false, activeAt: lastHeartbeat },
         ], source));
         expect(hook.getCurrent()).toEqual({ machineReachable: false, machineOnline: false,
-            machineRpcTargetAvailable: false, machineReachability: 'unreachable', machineLastSeenAt: lastHeartbeat, machinePower: null });
+            machineRpcTargetAvailable: false, machineReachability: 'unreachable', machineLastSeenAt: lastHeartbeat, machinePower: null, sleepingComputer: null });
         await act(async () => getStorage().getState().applyMachineActivityUpdates([
             { id: 'm1', active: true, activeAt: Date.now() },
         ], source));
         expect(hook.getCurrent()).toEqual({ machineReachable: true, machineOnline: true,
-            machineRpcTargetAvailable: true, machineReachability: 'reachable', machineLastSeenAt: null, machinePower: null });
+            machineRpcTargetAvailable: true, machineReachability: 'reachable', machineLastSeenAt: null, machinePower: null, sleepingComputer: null });
     });
 
     it('does not update visible reachability when an unrelated background session changes', async () => {

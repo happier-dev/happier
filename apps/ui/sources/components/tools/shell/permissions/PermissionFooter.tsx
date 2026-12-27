@@ -3,6 +3,7 @@ import { Typography } from '@/constants/Typography';
 import { McpAlwaysAllowDecision } from './McpAlwaysAllowDecision';
 import { buildSessionPermissionChoiceActionAnswer, presentGivenPermissionAnswer, resolveSessionPermissionChoices, isBroadShellGrantEligible, getSessionPermissionChoiceKind, isRefusingPermissionChoice, selectPrimaryPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
 import { PermissionAnswerUnconfirmedNotice } from './PermissionAnswerUnconfirmedNotice';
+import { SleepingComputerNotice } from './SleepingComputerNotice';
 import { PermissionAnswerWaitingNotice } from './PermissionAnswerWaitingNotice';
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
 import type { SessionPermissionDecisionActorV1 } from '@happier-dev/protocol/sessions/permissions/v1';
@@ -345,6 +346,8 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
         : undefined;
     const waitingAnswer = source.useWaitingAnswer?.(requestPending && executionRun === undefined
         ? { id: permission.id, turnId: projectedTurnId } : null) ?? null;
+    const sleepingComputer = source.useSleepingComputer?.(requestPending && executionRun === undefined
+        && canApprovePermissions && !waitingAnswer) ?? null;
     const { mountedComposer, redirectTarget, hasRedirectDraft, redirectsDraft } = useMountedPermissionDecision(
         executionRun === undefined && source.kind === 'app' ? sessionId : null,
         canApprovePermissions && !waitingAnswer && permission.status === 'pending' && projectedTurnId
@@ -816,6 +819,8 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
     const isCodexApprovedForSession = isCodexDecision && isApproved && permission.decision === 'approved_for_session';
     const isCodexApprovedExecPolicy = isCodexDecision && isApproved && permission.decision === 'approved_execpolicy_amendment';
     const isCodexAborted = isCodexDecision && isDenied && permission.decision === 'abort';
+    const sleepingComputerNode = sleepingComputer && isPending
+        ? <SleepingComputerNotice computer={sleepingComputer} testIDPrefix="permission-footer" /> : null;
     const actionStatusNode = answerUnconfirmed ? (
         <PermissionAnswerUnconfirmedNotice
             requestKey={requestKey}
@@ -943,6 +948,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
 
         return (
             <View onLayout={onDecisionsLayout} style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
+                {sleepingComputerNode}
                 <View style={answerUnconfirmed ? styles.buttonContainerWithheld : null}>
                     {catalogConsent ?? <PermissionFooterOfferedChoices {...choicesProps} />}
                 </View>
@@ -958,6 +964,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
         const actionsDisabled = !isPending || answerUnconfirmed || loadingButton !== null;
         return (
             <View onLayout={onDecisionsLayout} style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
+                {sleepingComputerNode}
                 <View style={[styles.buttonContainer, stacked && styles.buttonContainerStacked, answerUnconfirmed && styles.buttonContainerWithheld]}>
                     <PermissionDecisionButton
                         testID="permission-footer.deny"
@@ -1010,6 +1017,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
         const actionsDisabled = !isPending || answerUnconfirmed || loadingButton !== null || loadingForSession || loadingExecPolicy;
         return (
             <View onLayout={onDecisionsLayout} style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
+                {sleepingComputerNode}
                 <View style={[styles.buttonContainer, stacked && styles.buttonContainerStacked, answerUnconfirmed && styles.buttonContainerWithheld]}>
                     {/* Decision protocol: Yes button */}
                     <PermissionDecisionButton
@@ -1216,6 +1224,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
     const ruleActionsDisabled = primaryActionsDisabled || loadingForSessionPrefix || loadingForSessionCommandName;
     return (
         <View onLayout={onDecisionsLayout} style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
+            {sleepingComputerNode}
             <View style={[styles.buttonContainer, stacked && styles.buttonContainerStacked, answerUnconfirmed && styles.buttonContainerWithheld]}>
                 <PermissionDecisionButton
                     testID="permission-footer.allow"

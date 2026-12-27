@@ -10323,6 +10323,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                     badgeLabel: ({ count }: { count: number }) => (count > 0 ? `Pendent (+${count})` : 'Pendent'),
                 updatesWaiting: ({ count }: { count: number }) => count === 1 ? '1 actualització esperant el pròxim torn' : `${count} actualitzacions esperant el pròxim torn`,
                 answerWaitsForComputer: 'L’agent la rebrà quan el seu ordinador estigui engegat',
+                answerWakesComputer: 'L’ordinador de l’agent està en repòs. La teva resposta el desperta.',
+                answerWaitsForSleepingComputer: 'L’ordinador de l’agent està en repòs. La teva resposta espera fins que estigui engegat.',
                 deliveryStatus: {
                     blocked: 'Bloquejat',
                     held: 'Retingut',

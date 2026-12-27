@@ -10986,6 +10986,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
 	            badgeLabel: ({ count }: { count: number }) => (count > 0 ? `In Warteschlange (+${count})` : 'In Warteschlange'),
 	            updatesWaiting: ({ count }: { count: number }) => count === 1 ? '1 Update wartet auf den nächsten Zug' : `${count} Updates warten auf den nächsten Zug`,
 	            answerWaitsForComputer: 'Der Agent bekommt sie, sobald sein Computer an ist',
+	            answerWakesComputer: 'Der Computer des Agents schläft. Deine Antwort weckt ihn.',
+	            answerWaitsForSleepingComputer: 'Der Computer des Agents schläft. Deine Antwort wartet, bis er an ist.',
 	            deliveryStatus: {
 	                blocked: 'Blockiert',
 	                held: 'Zurückgehalten',

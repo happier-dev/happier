@@ -1,3 +1,4 @@
+import type { SleepingComputer } from '@/components/sessions/model/useSessionMachineReachability';
 import type { PendingNativeAnswerContent } from '@/sync/domains/state/storageTypes';
 import type { TranscriptEventEmphasisByMessageId } from '@/sync/domains/session/input/transcriptEventEmphasis';
 import type { SessionToolOutputRead, SessionToolOutputReadTarget } from '@/sync/api/session/sessionToolOutput';
@@ -90,6 +91,8 @@ export type SessionTranscriptSource = Readonly<{
     usePendingUserActionRequest?(requestId: string | null): SessionPendingRequestLists['userActionRequests'][number] | null;
     /** The answer the Home keeps for one waiting request until the Session's computer is back; null when there is none. */
     useWaitingAnswer?(request: Readonly<{ id: string; turnId?: string }> | null): PendingNativeAnswerContent | null;
+    /** The Session's computer while it sleeps, for a request that waits for an answer; null when it doesn't or `enabled` is false. */
+    useSleepingComputer?(enabled: boolean): SleepingComputer | null;
     useConnectionState(): 'live' | 'connecting' | 'offline' | 'static';
     history: Readonly<{
         useState(): TranscriptHistoryState;

@@ -11040,6 +11040,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
           count > 0 ? `Pendentes (+${count})` : "Pendentes",
         updatesWaiting: ({ count }: { count: number }) => count === 1 ? '1 atualização aguardando o próximo turno' : `${count} atualizações aguardando o próximo turno`,
         answerWaitsForComputer: 'O agente recebe-a quando o computador dele estiver ligado',
+        answerWakesComputer: 'O computador do agente está em repouso. Sua resposta o desperta.',
+        answerWaitsForSleepingComputer: 'O computador do agente está em repouso. Sua resposta espera até ele estar ligado.',
         deliveryStatus: {
           blocked: 'Bloqueado',
           held: 'Retido',

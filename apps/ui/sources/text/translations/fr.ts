@@ -10784,6 +10784,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
           badgeLabel: ({ count }: { count: number }) => (count > 0 ? `En attente (+${count})` : "En attente"),
           updatesWaiting: ({ count }: { count: number }) => count === 1 ? '1 mise à jour attend le prochain tour' : `${count} mises à jour attendent le prochain tour`,
           answerWaitsForComputer: 'L’agent la recevra dès que son ordinateur sera allumé',
+          answerWakesComputer: 'L’ordinateur de l’agent est en veille. Ta réponse le réveille.',
+          answerWaitsForSleepingComputer: 'L’ordinateur de l’agent est en veille. Ta réponse attend qu’il soit allumé.',
           deliveryStatus: {
             blocked: 'Bloqué',
             held: 'Retenu',

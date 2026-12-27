@@ -8,6 +8,10 @@ import {
 import { useSessionMachineDisplayIdentity, useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { describeMachinePresenceSummary } from '@/utils/sessions/machinePresenceLine';
 
+export type SleepingComputer = Readonly<{ wakesOnAnswer: boolean }>;
+const WAKES_ON_ANSWER: SleepingComputer = Object.freeze({ wakesOnAnswer: true });
+const STAYS_ASLEEP: SleepingComputer = Object.freeze({ wakesOnAnswer: false });
+
 export function useSessionReachableMachineTarget(sessionId: string, serverId?: string | null): { machineId: string; basePath: string } | null {
     const resolvedSessionId = normalizeSessionId(sessionId);
     return useSessionMachineTarget(resolvedSessionId, serverId);
@@ -22,6 +26,8 @@ export function useSessionMachineReachability(sessionId: string, serverId?: stri
     machineLastSeenAt: number | null;
     /** A created machine's native power word ("Asleep", "Starting") with its name; null when there is none to say. */
     machinePower: Readonly<{ machineName: string | null; word: string }> | null;
+    /** The created computer sleeps, and whether an accepted answer wakes it, as its Home says; null while it doesn't sleep. */
+    sleepingComputer: SleepingComputer | null;
 }> {
     const machineTarget = useSessionReachableMachineTarget(sessionId, serverId);
     const displayIdentity = useSessionMachineDisplayIdentity(sessionId, serverId);
@@ -46,6 +52,9 @@ export function useSessionMachineReachability(sessionId: string, serverId?: stri
     const machinePower = React.useMemo(() => machinePowerWord ? { machineName, word: machinePowerWord } : null,
         [machineName, machinePowerWord]);
 
+    const sleepingComputer = presence.nativeState !== 'asleep' || machineOnline ? null
+        : presence.asleepWake === 'onSend' ? WAKES_ON_ANSWER : STAYS_ASLEEP;
+
     return React.useMemo(() => ({
         machineReachable,
         machineOnline,
@@ -53,5 +62,6 @@ export function useSessionMachineReachability(sessionId: string, serverId?: stri
         machineReachability,
         machineLastSeenAt,
         machinePower,
-    }), [machineReachability, machineReachable, machineRpcTargetAvailable, machineOnline, machineLastSeenAt, machinePower]);
+        sleepingComputer,
+    }), [machineReachability, machineReachable, machineRpcTargetAvailable, machineOnline, machineLastSeenAt, machinePower, sleepingComputer]);
 }
