@@ -397,7 +397,7 @@ export function HappierDataTable(props: HappierDataRowsProps & Readonly<{ column
         ))}
       </View>
       {props.columnsOverflow === 'scroll' ? (
-        <HappierScrollArea horizontal showsHorizontalScrollIndicator style={{ flexGrow: 0, minWidth: 0 }}
+        <HappierScrollArea horizontal style={{ flexGrow: 0, minWidth: 0 }}
           contentContainerStyle={{ flexGrow: 1 }}>
           <View style={{ minWidth: contentWidth, flexGrow: 1 }}>{rows}</View>
         </HappierScrollArea>
