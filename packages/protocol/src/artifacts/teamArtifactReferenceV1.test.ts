@@ -75,6 +75,52 @@ describe('Team artifact reference review', () => {
         expect(role.instructions[0]).toMatchObject({ ref: { serverId: 'other-home' } });
     });
 
+    it.each([
+        'agent:happier.agent.custom-acp/custom-acp:definition:private-agent',
+        'backend:private-agent:configured:local',
+    ])('starts a copied Role with the recipient defaults after leaving out %s', async (agentTargetKey) => {
+        const { RoleArtifactV1Schema } = await import('../prompts/roles/roleArtifactV1.js');
+        const { buildBackendTargetKeyV2 } = await import('../backends/targets/backendTargetRefV2.js');
+        const { resolveSessionStartV1 } = await import('../sessions/creation/resolveSessionStartV1.js');
+        const role = RoleArtifactV1Schema.parse({
+            name: 'Release reviewer', runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true,
+            instructions: [], engine: { agentTargetKey, modelId: 'private-model', providerConnectionId: 'private-connection' },
+        });
+        const references = await reviewTeamArtifactReferencesV1({
+            teamId: 'team-release', references: collectRoleTeamReferencesV1(role, 'team-release'),
+            list: async () => ({ items: [] }),
+        });
+        expect(references.map(({ what }) => what)).toEqual(['agent', 'model']);
+        const copy = RoleArtifactV1Schema.parse(applyTeamArtifactReferenceChoicesV1(role, references, [null, null], rowTitles));
+        expect(copy.engine).toBeUndefined();
+        expect(role.engine?.agentTargetKey).toBe(agentTargetKey);
+
+        const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const routing = { target, key: buildBackendTargetKeyV2(target) };
+        const started = resolveSessionStartV1({
+            composer: {}, managed: {}, account: { target: routing },
+            role: { ok: true, selection: { ...copy, roleId: 'team-reviewer' } },
+            routingFor: key => key === routing.key ? routing : undefined,
+        });
+        expect(started).toMatchObject({ ok: true, provenance: { target: 'account' }, fields: { agentTarget: target } });
+    });
+
+    it('keeps the Role Agent and native model when only a private connection is left out', async () => {
+        const { RoleArtifactV1Schema } = await import('../prompts/roles/roleArtifactV1.js');
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const role = RoleArtifactV1Schema.parse({
+            name: 'Release reviewer', runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true,
+            instructions: [], engine: { agentTargetKey, modelId: 'review-model', providerConnectionId: 'private-connection' },
+        });
+        const references = await reviewTeamArtifactReferencesV1({
+            teamId: 'team-release', references: collectRoleTeamReferencesV1(role, 'team-release'),
+            list: async () => ({ items: [] }),
+        });
+        expect(references.map(({ what }) => what)).toEqual(['model']);
+        const copy = RoleArtifactV1Schema.parse(applyTeamArtifactReferenceChoicesV1(role, references, [null], rowTitles));
+        expect(copy.engine).toEqual({ agentTargetKey, modelId: 'review-model' });
+    });
+
     it('keeps no name of a Role left out of a Crew', async () => {
         const { CrewArtifactV1Schema } = await import('../sessions/crews/crewArtifactV1.js');
         const crew = CrewArtifactV1Schema.parse({ name: 'Release crew', members: [

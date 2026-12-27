@@ -49,7 +49,9 @@ function addModel(add: Add, path: Path, ref: NonNullable<WorkflowStepSelectionV1
     : ref.providerConnectionId !== null)) add(path, 'model');
 }
 function addEngine(add: Add, path: Path, engine: RoleEngineV1 | undefined) {
-  addAgentTargetKey(add, [...path, 'agentTargetKey'], engine?.agentTargetKey);
+  if (engine && isPersonalTarget(engine.agentTargetKey)) {
+    add([...path, 'agentTargetKey'], 'agent', { repair: { omit: path } });
+  }
   if (engine?.providerConnectionId) add([...path, 'providerConnectionId'], 'model');
 }
 function addInstructions(add: Add, path: Path, instructions: RoleInstructionsV1) {
