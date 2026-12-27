@@ -3,10 +3,10 @@ import { afterAll } from 'vitest';
 import { localVoiceHomeId, warmLocalVoiceEngineHarnessGraph } from './localVoiceEngine.testHarness';
 import React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { DEFAULT_TEXTUAL_ECHO_GUARD } from '@/voice/runtime/echo/textualEchoGuard';
-import { createDeferred, createSessionFixture, renderScreen } from '@/dev/testkit';
+import { createDeferred, createSessionFixture, renderScreen, waitForTestEvent } from '@/dev/testkit';
 import { createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -21,6 +21,8 @@ import {
     flushMicrotasks,
     getStorage,
     loadLocalVoiceEngineWithCompatState,
+    installLocalVoiceAccountHarness,
+    setLocalVoiceHttpResponder,
     registerLocalVoiceEngineHarnessHooks,
     sessionRpcWithServerScope,
     speechRecStart,
@@ -105,8 +107,8 @@ function holdNextAgentStartAtDaemon() {
     return { reached: reached.promise, reply };
 }
 
-function createTurnReadReply(reply: { assistantText: string; actions?: readonly VoiceAssistantAction[] }) {
-  return ExecutionRunTurnStreamReadResponseSchema.parse({ streamId: 'stream-1',
+function createTurnReadReply(reply: { assistantText: string; actions?: readonly VoiceAssistantAction[]; streamId?: string }) {
+  return ExecutionRunTurnStreamReadResponseSchema.parse({ streamId: reply.streamId ?? 'stream-1',
     events: [{ t: 'done', assistantText: reply.assistantText,
       actions: reply.actions?.map(action => VoiceAssistantActionSchema.parse(action)) ?? [] }], nextCursor: 1, done: true });
 }
@@ -1821,6 +1823,206 @@ describe('local voice engine agent behavior', () => {
             await ui.unmount();
             setFocusedSessionId(null);
             vi.doUnmock('../../../../../packages/voice-visual/src/index.ts');
+        }
+    });
+
+    it.each(['direct actions', 'spoken decisions'] as const)('uses a second signed-in Home from a bound Local Voice Run for %s', async mode => {
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const { executeOwnMachineApprovalDecisionBoundary } = await import('@/dev/testkit/harness/approvalInbox');
+        const { createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { getActionSpec, SessionSendMessageInputSchema } = await import('@happier-dev/protocol/actions/actionSpecs');
+        const { actionSpecToActionDefinitionV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
+        const { SESSION_MESSAGE_SEND_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { ApprovalRequestSchema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+        const { SessionMessageSendResultV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
+        const { createSessionListSourceFixture } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+        const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+        const { isSessionListQueryHomeOnline } = await import('@/sync/domains/session/listing/sessionListQueryRuntime');
+        const { loadEffectiveHomeViewState, updateEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+        const serverUrl = 'https://local-voice-second-home.test';
+        const serverIdentityId = 'srv_local_voice_second_home';
+        const accountId = 'account-b';
+        const machineId = 'machine-b';
+        const destinationId = 'voice-cross-home-destination';
+        const destinationTitle = 'Copper Finch Laboratory';
+        const otherArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+        const deliveries: Array<{ sessionId: string; message: string }> = [];
+        const boundary = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId, machineId,
+            tokenEpoch: 0, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+            execute(input, { requestId }) {
+                const send = SessionSendMessageInputSchema.parse(input);
+                if (!('message' in send) || typeof send.sessionId !== 'string') throw new Error('Expected addressed Voice message');
+                deliveries.push({ sessionId: send.sessionId, message: send.message });
+                return SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId: send.localId ?? requestId });
+            },
+        });
+        const describe = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId, machineId,
+            tokenEpoch: 0, actionId: 'action.spec.get',
+            execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1), {
+                surface: 'voice', includeOutputSchema: false,
+            }) }),
+        });
+        const destination = createSessionFixture({ id: destinationId, serverId: serverIdentityId, active: true,
+            metadata: { ...createSessionFixture().metadata!, machineId, name: destinationTitle,
+                summary: { text: destinationTitle, updatedAt: 1 } },
+        });
+        setLocalVoiceHttpResponder(async request => {
+            if (request.home !== 'second-voice') return undefined;
+            if (request.accountId !== accountId) return Response.json({ error: 'Unauthenticated' }, { status: 401 });
+            const init = { method: request.method, headers: request.headers, signal: request.signal,
+                ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) };
+            if (request.path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init.body,
+                id => id === machineId ? boundary.projectMachineRow(init) : null);
+            if (request.path === `/v2/sessions/${destinationId}`) return Response.json(createPlainSessionByIdResponseFixture(destination));
+            if (request.path === '/v2/sessions' || request.path === '/v2/sessions/active') return Response.json(createSessionListSourceFixture({
+                sessions: [createPlainSessionByIdResponseFixture(destination).session], hasNext: false, nextCursor: null,
+            }));
+            if (request.path === '/v1/actions/approval.request.decide') return Response.json(await executeOwnMachineApprovalDecisionBoundary({
+                serverId: serverIdentityId, machineId, body: request.body, signal: request.signal,
+                async sessionSendMessage({ sessionId, message, localId }) {
+                    deliveries.push({ sessionId, message });
+                    return SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId });
+                },
+            }));
+            return await boundary.handle(request.url, init) ?? await describe.handle(request.url, init)
+                ?? otherArtifacts.handle(`${request.path}${request.url.search}`, init) ?? undefined;
+        });
+        const storage = await getStorage();
+        const { machines, machineListByServerId, sessions, settings } = storage.getState();
+        const { ['second-voice']: second } = await (await installLocalVoiceAccountHarness()).setup(undefined, [
+            { key: 'second-voice', serverUrl, serverIdentityId, accountId, currentAccount: true,
+                ...(mode === 'spoken decisions' ? { settings: {
+                    voice: { ...settings.voice, canApproveRequests: true },
+                    actionsSettingsV1: { v: 1, actions: { [SESSION_MESSAGE_SEND_ACTION_ID_V1]: { approvalRequiredSurfaces: ['voice'] } } },
+                } } : {}) },
+        ]);
+        if (!second) throw new Error('Expected the second signed-in Home');
+        const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+        const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
+        const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+        const { getRegisteredVoiceVisualFeature, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+        const { setFocusedSessionId } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+        const { voiceConversationBindingResolver } = await import('@/voice/binding/VoiceConversationBindingResolver');
+        const { areServerProfileIdentifiersEquivalent } = await import('@/sync/domains/server/serverProfiles');
+        const sessionId = 's1';
+        storage.__setState({ machines, machineListByServerId, sessions, settings });
+        const voice = settings.voice;
+        const config = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: {
+            ...voice, providerId: 'local_conversation', canApproveRequests: mode === 'spoken decisions',
+            welcome: { ...voice.welcome, enabled: false },
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...config, conversationMode: 'agent', stt: { ...config.stt, provider: 'device' },
+                handsFree: { ...config.handsFree, enabled: true },
+                tts: { ...config.tts, provider: 'device', autoSpeakReplies: true },
+                streaming: { ...config.streaming, enabled: true, ttsEnabled: true },
+            } } },
+        } } });
+        const control = VOICE_AGENT_GLOBAL_SESSION_ID;
+        const scope = storage.getState().profileScope;
+        if (!scope) throw new Error('Expected the signed-in Voice Account');
+        setFocusedSessionId(sessionId, localVoiceHomeId);
+        const ui = await mountCurrentUi({ commands: [] }, sessionId);
+        const adapter = createLocalConversationVoiceAdapter({ currentUiContext: ui.port });
+        registerVoiceAdapters([adapter]);
+        const lifecycle = createVoiceSessionLifecycleController();
+        lifecycle.setConfiguredProviderId(adapter.id);
+        lifecycle.setCurrentUiContextToolSetEnabled(true);
+        const unsubscribe = lifecycle.subscribe(() => setVoiceSessionSnapshot(
+            lifecycle.getSnapshot(), voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId: control }), {
+                accountScope: scope, conversationScope: null, targetSessionAddress: lifecycle.getAttemptTargetSessionAddress(),
+            }));
+        speechRecStart.mockImplementation(() => { emitSpeechRecEvent('start'); emitSpeechRecEvent('audiostart'); });
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+        expoSpeechSpeak.mockImplementation((_, options) => { options.onStart?.(); options.onDone?.(); });
+        onTestFinished(async () => {
+            await lifecycle.dispose();
+            unsubscribe();
+            resetVoiceAdapterRegistryForTests();
+            await ui.unmount();
+            setFocusedSessionId(null);
+        });
+        const { readMachineTargetForSession } = await import('@/sync/ops/sessionMachineTarget');
+        expect(readMachineTargetForSession(sessionId)).toMatchObject({ machineId: 'machine-1', basePath: '/project' });
+        await lifecycle.toggle({ serverId: localVoiceHomeId, sessionId });
+        expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', sessionId: control });
+        const binding = voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId: control });
+        if (!binding) throw new Error('Expected the App to bind the Local Voice Run to Home A');
+        expect(binding.targetSessionAddress).toEqual({ serverId: localVoiceHomeId, sessionId });
+        const previousSelection = loadEffectiveHomeViewState();
+        vi.stubEnv('EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT', '1');
+        startConcurrentSessionCacheSync();
+        onTestFinished(async () => {
+            stopConcurrentSessionCacheSync();
+            if (previousSelection) await updateEffectiveHomeViewState(() => previousSelection, { scope: 'device' });
+            vi.unstubAllEnvs();
+        });
+        await updateEffectiveHomeViewState(current => ({ ...current,
+            groups: [{ id: 'local-voice-cross-home', name: 'Local Voice Homes', serverIds: [localVoiceHomeId, second.id] }],
+            activeTargetKind: 'group', activeTargetId: 'local-voice-cross-home',
+        }), { scope: 'device' });
+        await waitForTestEvent(storage.subscribe, () => isSessionListQueryHomeOnline(second.id), Boolean);
+        let nextStream = 0;
+        const speak = async (transcript: string, actions: VoiceAssistantAction[]) => {
+            const streamId = `cross-home-stream-${++nextStream}`;
+            startTurnRpc.mockResolvedValueOnce({ streamId });
+            readTurnRpc.mockResolvedValueOnce(createTurnReadReply({ streamId, assistantText: '', actions }));
+            await vi.waitFor(() => expect(lifecycle.getSnapshot().canCommitInput).toBe(true));
+            await act(async () => {
+                emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript, confidence: 0.9 }] });
+                await lifecycle.commitInput(control);
+            });
+        };
+        if (mode === 'spoken decisions') {
+            const cards = (await getRegisteredVoiceVisualFeature())?.waitingRequests;
+            if (!cards) throw new Error('Expected the current Local Voice call to present approvals');
+            for (const [decision, transcript, status, message] of [
+                ['approve', 'Yes, send it.', 'executed', 'Send the approved message'],
+                ['reject', 'No, leave it.', 'rejected', 'Leave this message unsent'],
+            ] as const) {
+                const speeches = expoSpeechSpeak.mock.calls.length;
+                const previousCardIds = new Set(cards.read().map(item => item.artifactId));
+                await speak(`Tell the other Session: ${message}.`, [attachVoiceAgentActionEffectId(
+                    { t: 'sendSessionMessage', args: { sessionTitle: destinationTitle, message } }, `ask-${decision}`,
+                )]);
+                const card = cards.read().find(item => !previousCardIds.has(item.artifactId)
+                    && item.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && item.guidance === 'spoken_decision');
+                if (!card) throw new Error('Expected a new spoken approval on the destination Home');
+                expect(card.scope.accountId).toBe(accountId);
+                expect(areServerProfileIdentifiersEquivalent(card.scope.serverId, second.id)).toBe(true);
+                expect(ApprovalRequestSchema.parse(JSON.parse(otherArtifacts.readPlainBody(card.artifactId) ?? 'null'))).toMatchObject({ status: 'open' });
+                await vi.waitFor(() => expect(expoSpeechSpeak.mock.calls.length).toBeGreaterThan(speeches));
+                await speak(transcript, [attachVoiceAgentActionEffectId(
+                    { t: 'approval_request_decide', args: { artifactId: card.artifactId, decision } }, `decide-${decision}`,
+                )]);
+                const outcomes = startTurnRpc.mock.calls.flatMap(([{ payload }]) => {
+                    const message = ExecutionRunTurnStreamStartRequestSchema.safeParse(payload).data?.message ?? '';
+                    const marker = message.indexOf(VOICE_TOOL_RESULTS_JSON_PREFIX);
+                    return marker < 0 ? [] : [parseVoiceToolResultsFollowUp(message.slice(marker))];
+                });
+                expect(ApprovalRequestSchema.parse(JSON.parse(otherArtifacts.readPlainBody(card.artifactId) ?? 'null')),
+                    JSON.stringify(outcomes.at(-1))).toMatchObject({ status });
+            }
+            expect(deliveries).toEqual([{ sessionId: destinationId, message: 'Send the approved message' }]);
+            return;
+        }
+        await speak('Open the other Session and send these messages.', ([
+            { t: 'openSession', args: { sessionTitle: destinationTitle } },
+            { t: 'sendSessionMessage', args: { sessionTitle: destinationTitle, message: 'Please run the checks.' } },
+            { t: 'openSession', args: { sessionId: destinationId, serverId: second.id } },
+            { t: 'sendSessionMessage', args: { sessionId: destinationId, message: 'Please check the logs.' } },
+        ] satisfies VoiceAssistantAction[]).map((action, index) => attachVoiceAgentActionEffectId(action, `cross-home-${index}`)));
+        expect(deliveries).toEqual([
+            { sessionId: destinationId, message: 'Please run the checks.' },
+            { sessionId: destinationId, message: 'Please check the logs.' },
+        ]);
+        expect(routerNavigate).toHaveBeenCalledTimes(2);
+        for (const [route] of routerNavigate.mock.calls) {
+            const navigation = new URL(String(route), 'https://app.example.test');
+            expect(navigation.pathname).toBe(`/session/${destinationId}`);
+            expect(areServerProfileIdentifiersEquivalent(navigation.searchParams.get('serverId'), second.id)).toBe(true);
         }
     });
 

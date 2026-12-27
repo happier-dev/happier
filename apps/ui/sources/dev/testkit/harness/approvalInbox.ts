@@ -21,6 +21,7 @@ type ExecuteResult = Awaited<ReturnType<Execute>>;
 /** Filesystem execution lives on the remote daemon, outside this UI process. */
 type MachineFilesystemEffects = Pick<import('@happier-dev/protocol/actions/executor/types').ActionExecutorDeps,
     'languageIntelligenceApply' | 'workspaceFilesReplace' | 'workspaceFilesReplacePreview'>;
+type SessionSend = import('@happier-dev/protocol/actions/executor/types').ActionExecutorDeps['sessionSendMessage'];
 
 /**
  * An explicit UI proposal through the public approval Action. Ordinary UI
@@ -216,15 +217,16 @@ export async function replayApprovedAsDaemon(input: Readonly<{
     runtimeActionExecute?: import('@happier-dev/protocol/actions/executor/types').RuntimeActionExecute;
     artifactAction?: import('@happier-dev/protocol/actions/executor/types').ActionExecutorDeps['artifactAction'];
     machineFilesystemEffects?: MachineFilesystemEffects;
+    sessionSendMessage?: SessionSend;
     /** The Home external-Action ingress decides before replaying at that daemon. */
-    decision?: 'approve';
+    decision?: 'approve' | 'reject';
 }>): Promise<ExecuteResult> {
     const [{ createActionExecutor }, { approvalArtifactBodyMatchesHeaderV1 },
         { captureLazyActionAccountContext }, { createMachineConnectionActionDeps },
         { writeApprovalRequestArtifact }, { isApprovalExecutionOriginCurrentForAccountContext },
         { createUiConnectedServiceAction }, { executeActionOperationActionV1 }, { machineRpcWithServerScope },
         { resolveServerProfileScopeIdForIdentifier }, { createUiProviderActionExecuteV1 }, { createUiProjectWorkerActionV1 },
-        { createUiFilesystemAction }, { createUiScmAction }, { sessionStopWithServerScope }] = await Promise.all([
+        { createUiFilesystemAction }, { createUiScmAction }, { sessionStopWithServerScope }, { readBoundApprovalProfile }] = await Promise.all([
         import('@happier-dev/protocol/actions/actionExecutor'),
         import('@happier-dev/protocol/approvals/approvalArtifactHeaderV1'),
         import('@/sync/ops/actions/actionAccountContext'),
@@ -240,6 +242,7 @@ export async function replayApprovedAsDaemon(input: Readonly<{
         import('@/sync/ops/actions/filesystemActionDeps'),
         import('@/sync/ops/actions/scmActionDeps'),
         import('@/sync/ops/sessions'),
+        import('@/sync/engine/settings/approvalProfileCatalog'),
     ]);
     const account = await captureLazyActionAccountContext(input.serverId, input.signal);
     try {
@@ -250,6 +253,8 @@ export async function replayApprovedAsDaemon(input: Readonly<{
             resolveServerProfileScopeId: resolveServerProfileScopeIdForIdentifier,
             ...(input.runtimeActionExecute ? { runtimeActionExecute: input.runtimeActionExecute } : {}),
             ...(input.artifactAction ? { artifactAction: input.artifactAction } : {}),
+            ...(input.sessionSendMessage ? { sessionSendMessage: input.sessionSendMessage } : {}),
+            readApprovalProfile: (id, context) => readBoundApprovalProfile(account, id, context.signal),
             connectedServiceAction: createUiConnectedServiceAction(account),
             providerActionExecute: createUiProviderActionExecuteV1(account),
             projectWorkerAction: createUiProjectWorkerActionV1(account),
@@ -300,6 +305,7 @@ export async function executeOwnMachineApprovalDecisionBoundary(input: Readonly<
     signal?: AbortSignal | null;
     runtimeActionExecute?: import('@happier-dev/protocol/actions/executor/types').RuntimeActionExecute;
     machineFilesystemEffects?: MachineFilesystemEffects;
+    sessionSendMessage?: SessionSend;
 }>) {
     const [{ ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema }, { getActionSpec }] = await Promise.all([
         import('@happier-dev/protocol/actions/externalActionApi'),
@@ -309,11 +315,13 @@ export async function executeOwnMachineApprovalDecisionBoundary(input: Readonly<
     if (envelope.target?.kind !== 'machine' || envelope.target.machineId !== input.machineId) throw new Error('Wrong approval Machine');
     const decision = getActionSpec('approval.request.decide').inputSchema.parse(envelope.input);
     if (typeof decision !== 'object' || decision === null || !('artifactId' in decision)
-        || typeof decision.artifactId !== 'string') throw new Error('Missing approval Artifact');
+        || typeof decision.artifactId !== 'string' || !('decision' in decision)
+        || (decision.decision !== 'approve' && decision.decision !== 'reject')) throw new Error('Invalid approval decision');
     const result = await replayApprovedAsDaemon({ serverId: input.serverId, machineId: input.machineId,
-        artifactId: decision.artifactId, decision: 'approve', ...(input.signal ? { signal: input.signal } : {}),
+        artifactId: decision.artifactId, decision: decision.decision, ...(input.signal ? { signal: input.signal } : {}),
         ...(input.runtimeActionExecute ? { runtimeActionExecute: input.runtimeActionExecute } : {}),
         ...(input.machineFilesystemEffects ? { machineFilesystemEffects: input.machineFilesystemEffects } : {}),
+        ...(input.sessionSendMessage ? { sessionSendMessage: input.sessionSendMessage } : {}),
     });
     return ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'approval.request.decide', requestId: envelope.requestId, execution: result });
 }

@@ -679,7 +679,9 @@ async function createLocalVoiceAccountHarness() {
     const { storage } = await import('@/sync/domains/state/storage');
     let metadataHttp = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
     return {
-        async setup(serverIdentityId = 'srv_local_voice_actions') {
+        async setup(serverIdentityId = 'srv_local_voice_actions', extraHomes: Parameters<
+            typeof import('@/dev/testkit/harness/actionHomesHttpHarness')['serveAccountHomes']
+        >[0]['homes'] = []) {
             await connection?.dispose();
             metadataHttp = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
             const authoringMemoryHttp = createAuthoringMemoryHttpBoundary();
@@ -796,7 +798,7 @@ async function createLocalVoiceAccountHarness() {
             const { profileDefaults } = await import('@/sync/domains/profiles/profile');
             const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
             const homes = await serveAccountHomes({
-                homes: [{ key: 'voice', serverUrl: 'https://local-voice-actions.example.test', serverIdentityId, accountId: 'account-a',
+                homes: [...extraHomes, { key: 'voice', serverUrl: 'https://local-voice-actions.example.test', serverIdentityId, accountId: 'account-a',
                     currentAccount: true, settings: accountSettings }],
                 route: createSessionReadBatchHttpBoundary(async request => {
                     if (localVoiceHttpResponder) {
@@ -964,6 +966,7 @@ async function createLocalVoiceAccountHarness() {
                     featureToggles: { ...state.settings.featureToggles, voice: true, 'voice.agent': true, 'voice.daemonInference': true, 'execution.runs': true } },
                 machineListByServerId: { [localVoiceHomeId]: Object.values(state.machines) },
             });
+            return homes.homes;
         },
         async dispose() { await connection?.dispose(); connection = null; speechAccount = null; activeAccountHomes = null; activeSessionMetadataHttp = null; },
     };

@@ -436,8 +436,11 @@ function sessionHttpRecord(sessionId: string, serverId: string,
   })).session;
 }
 
-async function createElevenLabsToolHarness() {
+async function createElevenLabsToolHarness({ spokenDecisions = false } = {}) {
   const { createBundledConversationRuntimeHostLease } = await import('@/voice/registry/bundledConversationRuntimeHost');
+  const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+  const decisionLedger = createVoiceSpokenDecisionLedger();
+  let personTurnSeq: number | undefined;
   // UI interactions leave the runtime under test and are not part of tool custody.
   // Refuse unexpected use while keeping the current public UI boundary shape.
   const unavailableUi = (): never => { throw new Error('unexpected Voice UI interaction'); };
@@ -463,6 +466,20 @@ async function createElevenLabsToolHarness() {
   // Action owner: even this forbidden branch delegates to the real handler.
   const directEffect = vi.fn(createVoiceToolHandlers({ resolveSessionId: () => 's1',
     currentSessionAddress: { serverId: homeA, sessionId: 's1' } }).sendSessionMessage);
+  const hostLease = createBundledConversationRuntimeHostLease();
+  const bindingOwner = createVoiceRuntimeAttemptBindingOwner();
+  const adapterId = 'happier.voice.elevenlabs/conversation';
+  const controlSessionId = 'elevenlabs-custody-control';
+  if (spokenDecisions) {
+    const { resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+    setVoiceSessionSnapshot({ adapterId, sessionId: controlSessionId, status: 'connected', mode: 'idle', canStop: true });
+    onTestFinished(resetVoiceSessionStoreForTests);
+  }
+  bindVoiceRuntimeAttemptBinding({ owner: bindingOwner, binding: {
+    adapterId, controlSessionId, conversationSessionId: 's1',
+    conversationSessionAddress: { serverId: homeA, sessionId: 's1' },
+    lifetime: 'runtime_attempt', transcriptMode: 'synthetic', targetSessionAddress: { serverId: homeA, sessionId: 's1' }, updatedAt: 1,
+  } });
   const connection = await runtime.createConnection({
     session: { config: { textOnly: true, dynamicVariables: { sessionId: 's1' } }, safeMetadata: null },
     attemptId: 1,
@@ -478,7 +495,8 @@ async function createElevenLabsToolHarness() {
       createWebRtcConnection() { throw new Error('unexpected WebRTC media'); },
       createPcmConnection() { throw new Error('unexpected PCM media'); },
     },
-    tools: [{
+    tools: [...hostLease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant', controlSessionId, adapterId })
+      .filter(tool => tool.name !== 'sendSessionMessage'), {
       name: 'sendSessionMessage', description: 'Message a session',
       parameters: { type: 'object' }, execute: directEffect,
     }],
@@ -526,17 +544,8 @@ async function createElevenLabsToolHarness() {
     credentials: { phase: 'connection', mediated: null, raw: null },
     signal: lifetime.signal,
   });
-  const hostLease = createBundledConversationRuntimeHostLease();
-  const bindingOwner = createVoiceRuntimeAttemptBindingOwner();
-  const adapterId = 'happier.voice.elevenlabs/conversation';
-  const controlSessionId = 'elevenlabs-custody-control';
-  bindVoiceRuntimeAttemptBinding({ owner: bindingOwner, binding: {
-    adapterId, controlSessionId, conversationSessionId: 's1',
-    conversationSessionAddress: { serverId: homeA, sessionId: 's1' },
-    lifetime: 'runtime_attempt', transcriptMode: 'synthetic', targetSessionAddress: { serverId: homeA, sessionId: 's1' }, updatedAt: 1,
-  } });
   const barrierInput = {
-    adapterId, controlSessionId,
+    adapterId, controlSessionId, decisionLedger,
     resolveSessionId: () => 's1',
     async submitResults(_responseId: string, results: readonly import('@happier-dev/protocol/voice/realtime/events').VoiceRealtimeToolResultV1[]) {
       for (const event of runtime.encodeToolResults(results)) await connection.sendControl(event);
@@ -556,7 +565,7 @@ async function createElevenLabsToolHarness() {
         const task = barrier.run({
           // ElevenLabs has no independent response id; its canonical call
           // already groups this delivery by the real provider tool_call_id.
-          responseId: event.calls[0]!.responseId, calls: event.calls, signal: lifetime.signal, turnOrigin: 'person',
+          responseId: event.calls[0]!.responseId, calls: event.calls, signal: lifetime.signal, turnOrigin: 'person', personTurnSeq,
         }).catch(async (error) => {
           failures.push(error);
           // The production controller terminates the attempt when canonical
@@ -580,9 +589,16 @@ async function createElevenLabsToolHarness() {
   onTestFinished(close);
   return {
     sent, failures, directEffect, connection, close,
+    beginPersonTurn() { personTurnSeq = decisionLedger.beginPersonTurn(); },
+    beginReadout() { decisionLedger.markReadoutBegun(); },
     deliver(callId: string | undefined, message: string) {
       return incoming({ type: 'client_tool_call', client_tool_call: {
         tool_name: 'sendSessionMessage', tool_call_id: callId, parameters: { message },
+      } });
+    },
+    deliverTool(callId: string, name: string, parameters: Record<string, unknown>) {
+      return incoming({ type: 'client_tool_call', client_tool_call: {
+        tool_name: name, tool_call_id: callId, parameters,
       } });
     },
   };
@@ -765,6 +781,227 @@ describe('voice tool handlers', () => {
     expect(pendingEnqueue).toHaveBeenCalledTimes(2);
     expect(harness.sent.at(-1)).toMatchObject({ is_error: true });
     expect(harness.connection.state()).toBe('open');
+  });
+
+  it('lets a call bound to one signed-in Home open and message a Session on another signed-in Home by title and id under the calling Session’s policy', async () => {
+    account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: true });
+    const other = getServerProfileById(homeB);
+    if (!other) throw new Error('Second Home is missing');
+    const credentials = { token: createAccountTokenForTests('account-b', { currentAccount: true }) };
+    const installed = await TokenStorage.setCredentialsForServerUrlWithRollback(other.serverUrl, { serverId: other.id }, credentials);
+    if (!installed) throw new Error('Second Account credentials could not be stored');
+    const { SESSION_OPEN_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { APPROVAL_PROFILE_ARTIFACT_KIND_V1, ApprovalProfileArtifactV1Schema, buildApprovalProfileArtifactHeaderV1 } =
+      await import('@happier-dev/protocol/actions/approvalProfileArtifactV1');
+    const { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+    const { ApprovalRequestSchema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+    const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const { executeOwnMachineApprovalDecisionBoundary } = await import('@/dev/testkit/harness/approvalInbox');
+    const otherArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-b', encryptionMode: 'plain' });
+    const http = account.request.getMockImplementation()!;
+    const policyReads: Array<{ home: string; id: string }> = [];
+    const selectPolicy = async (id: string, rules: { disabledSurfaces?: string[]; approvalRequiredSurfaces?: string[] }) => {
+      const profile = ApprovalProfileArtifactV1Schema.parse({
+        kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: id, actions: {
+          [SESSION_OPEN_ACTION_ID_V1]: rules, [SESSION_MESSAGE_SEND_ACTION_ID_V1]: rules,
+        } },
+      });
+      expect((await account.artifacts.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
+        id, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        header: encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(profile)),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(profile) }),
+      }) }))?.status).toBe(200);
+      const source = state.sessions.s1;
+      sessionDetailReplies.set('s1', createSessionFixture({ ...source,
+        metadata: { ...source.metadata!, approvalProfileId: id },
+      }));
+    };
+    const readsOnB: string[] = [];
+    let sourceReadable = true;
+    let sourceRefusals = 0;
+    const delivered: Array<{ sessionId: string; message: string }> = [];
+    const target = { serverUrl: other.serverUrl, serverIdentityId: 'srv_voice_tools_b', accountId: 'account-b', machineId: 'm1', tokenEpoch: 0 };
+    const send = await createExternalActionAccountHttpBoundary({ ...target, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+      execute(input, { requestId }) {
+        const message = SessionSendMessageInputSchema.parse(input);
+        if (!('message' in message) || typeof message.sessionId !== 'string') throw new Error('Expected addressed Voice message');
+        delivered.push({ sessionId: message.sessionId, message: message.message });
+        return SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId: message.localId ?? requestId });
+      },
+    });
+    sessionDetailReplies.set('s_other', createSessionFixture({ id: 's_other', serverId: homeB, active: true,
+      metadata: { ...createSessionFixture().metadata!, machineId: target.machineId },
+    }));
+    const describe = await createExternalActionAccountHttpBoundary({ ...target, actionId: 'action.spec.get',
+      execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1), {
+        surface: 'voice', includeOutputSchema: false,
+      }) }),
+    });
+    account.request.mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (!sourceReadable && url.origin === homeUrlA &&
+          (url.pathname === '/v2/sessions/s1' || url.pathname === '/v2/sessions/read-batch')) {
+        sourceRefusals += 1;
+        return Response.json({ error: 'unavailable' }, { status: 503 });
+      }
+      for (const id of ['cross-home-policy-off', 'cross-home-policy-ask']) {
+        if (url.pathname.startsWith('/v1/artifacts') &&
+            (url.pathname.includes(id) || typeof init?.body === 'string' && init.body.includes(id))) {
+          if (init?.method !== 'POST' || url.pathname === '/v1/artifacts/read') policyReads.push({ home: url.origin, id });
+        }
+      }
+      if (url.origin === other.serverUrl && url.pathname !== '/health' && url.pathname !== '/v1/features') {
+        if (new Headers(init?.headers).get('Authorization') !== `Bearer ${credentials.token}`) {
+          return Response.json({ error: 'Unauthenticated' }, { status: 401 });
+        }
+        readsOnB.push(url.pathname);
+        if (url.pathname === '/v1/account/profile') return Response.json({ id: 'account-b' });
+        if (url.pathname === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
+          id => id === target.machineId ? send.projectMachineRow(init) : null);
+        const action = await send.handle(url, init) ?? await describe.handle(url, init);
+        if (action) return action;
+        if (url.pathname === '/v1/actions/approval.request.decide') return Response.json(await executeOwnMachineApprovalDecisionBoundary({
+          serverId: homeB, machineId: target.machineId, body: JSON.parse(String(init?.body)), signal: init?.signal,
+          async sessionSendMessage({ sessionId, message, localId }) {
+            delivered.push({ sessionId, message });
+            return SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId });
+          },
+        }));
+        const artifact = otherArtifacts.handle(`${url.pathname}${url.search}`, init);
+        if (artifact) return artifact;
+      }
+      return http(input, init);
+    });
+
+    const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+    const { isSessionListQueryHomeOnline } = await import('@/sync/domains/session/listing/sessionListQueryRuntime');
+    const { loadEffectiveHomeViewState, updateEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+    const previousSelection = loadEffectiveHomeViewState();
+    const previousConcurrentFlag = process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT;
+    process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT = '1';
+    try {
+      startConcurrentSessionCacheSync();
+      await updateEffectiveHomeViewState(current => ({ ...current,
+        groups: [{ id: 'voice-cross-home', name: 'Voice Homes', serverIds: [homeA, homeB] }],
+        activeTargetKind: 'group', activeTargetId: 'voice-cross-home',
+      }), { scope: 'device' });
+      await waitForTestEvent(storage.subscribe, () => isSessionListQueryHomeOnline(homeB), Boolean);
+      expect(isSessionListQueryHomeOnline(homeB)).toBe(true);
+
+      const harness = await createElevenLabsToolHarness({ spokenDecisions: true });
+      harness.beginPersonTurn();
+      await harness.deliverTool('cross-home-open', 'openSession', { sessionTitle: 'Other summary' });
+      await harness.deliverTool('cross-home-send', 'sendSessionMessage', {
+        sessionTitle: 'Other summary', message: 'Please run the checks.',
+      });
+      await harness.deliverTool('cross-home-open-id', 'openSession', { sessionId: 's_other', serverId: homeB });
+      await harness.deliverTool('cross-home-send-id', 'sendSessionMessage', {
+        sessionId: 's_other', message: 'Please check the logs.',
+      });
+      const result = (id: string) => harness.sent.find(event => event.type === 'client_tool_result' && event.tool_call_id === id);
+      expect(readsOnB).toContain('/v1/auth/ping');
+      expect(readsOnB).toContain('/v2/sessions');
+      expect(harness.failures).toEqual([]);
+      expect({
+        open: result('cross-home-open'),
+        send: result('cross-home-send'),
+        exactOpen: result('cross-home-open-id'),
+        exactSend: result('cross-home-send-id'),
+      }).toMatchObject({
+        open: { is_error: false },
+        send: { is_error: false },
+        exactOpen: { is_error: false },
+        exactSend: { is_error: false },
+      });
+      const { areServerProfileIdentifiersEquivalent } = await import('@/sync/domains/server/serverProfiles');
+      expect(routerNavigate).toHaveBeenCalledTimes(2);
+      for (const [route] of routerNavigate.mock.calls) {
+        const navigation = new URL(String(route), 'https://app.example.test');
+        expect(navigation.pathname).toBe('/session/s_other');
+        expect(areServerProfileIdentifiersEquivalent(navigation.searchParams.get('serverId'), homeB)).toBe(true);
+      }
+      expect(delivered).toEqual([
+        { sessionId: 's_other', message: 'Please run the checks.' },
+        { sessionId: 's_other', message: 'Please check the logs.' },
+      ]);
+
+      await selectPolicy('cross-home-policy-off', { disabledSurfaces: ['voice'] });
+      await harness.deliverTool('cross-home-off-open', 'openSession', { sessionTitle: 'Other summary' });
+      await harness.deliverTool('cross-home-off-send', 'sendSessionMessage', { sessionTitle: 'Other summary', message: 'Refused' });
+      for (const id of ['cross-home-off-open', 'cross-home-off-send']) {
+        expect(String(result(id)?.result)).toContain('action_disabled');
+      }
+      expect(routerNavigate).toHaveBeenCalledTimes(2);
+      expect(delivered).toHaveLength(2);
+      expect(policyReads).toContainEqual({ home: homeUrlA, id: 'cross-home-policy-off' });
+
+      await selectPolicy('cross-home-policy-ask', { approvalRequiredSurfaces: ['voice'] });
+      const approvalCreated = createDeferred<void>();
+      otherArtifacts.afterNextCreate(async () => { approvalCreated.resolve(); });
+      const ask = harness.deliverTool('cross-home-ask', 'openSession', { sessionTitle: 'Other summary' });
+      await Promise.race([approvalCreated.promise, ask]);
+      const approval = otherArtifacts.list().find(row =>
+        ApprovalRequestSchema.safeParse(JSON.parse(otherArtifacts.readPlainBody(row.id) ?? 'null')).success);
+      expect(approval, JSON.stringify(result('cross-home-ask'))).toBeDefined();
+      const request = ApprovalRequestSchema.parse(JSON.parse(otherArtifacts.readPlainBody(approval!.id) ?? 'null'));
+      expect(request).toMatchObject({ status: 'open', actionId: SESSION_OPEN_ACTION_ID_V1, executionOriginV1: {
+        surface: 'voice', accountId: 'account-b', approvalProfileId: 'cross-home-policy-ask',
+      } });
+      expect(routerNavigate).toHaveBeenCalledTimes(2);
+      expect(policyReads).toContainEqual({ home: homeUrlA, id: 'cross-home-policy-ask' });
+      expect(policyReads.every(read => read.home === homeUrlA)).toBe(true);
+      const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+      const decision = await createDefaultActionExecutor().execute(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, {
+        artifactId: approval!.id, decision: 'approve',
+      }, { surface: 'ui', serverId: homeB });
+      expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed' } });
+      await ask;
+      expect(routerNavigate).toHaveBeenCalledTimes(3);
+
+      const { getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
+      const cards = (await getRegisteredVoiceVisualFeature())?.waitingRequests;
+      for (const [spokenDecision, expectedStatus, message] of [
+        ['approve', 'executed', 'Send the approved message'],
+        ['reject', 'rejected', 'Leave this message unsent'],
+      ] as const) {
+        harness.beginPersonTurn();
+        const callId = `cross-home-ask-send-${spokenDecision}`;
+        await harness.deliverTool(callId, 'sendSessionMessage', { sessionTitle: 'Other summary', message });
+        const asked = JSON.parse(String(result(callId)?.result));
+        expect(asked).toMatchObject({
+          ok: true, kind: 'approval_request_created', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, artifactId: expect.any(String),
+        });
+        expect(cards?.read()).toContainEqual(expect.objectContaining({
+          artifactId: asked.artifactId, guidance: 'spoken_decision', scope: { serverId: homeB, accountId: 'account-b' },
+        }));
+        harness.beginReadout();
+        harness.beginPersonTurn();
+        const answerId = `cross-home-answer-${spokenDecision}`;
+        await harness.deliverTool(answerId, 'approval_request_decide', { artifactId: asked.artifactId, decision: spokenDecision });
+        expect(ApprovalRequestSchema.parse(JSON.parse(otherArtifacts.readPlainBody(asked.artifactId) ?? 'null')),
+          JSON.stringify(result(answerId)?.result)).toMatchObject({ status: expectedStatus });
+      }
+      expect(delivered.slice(2)).toEqual([{ sessionId: 's_other', message: 'Send the approved message' }]);
+
+      const focusedHomeBeforeRefusal = getActiveServerSnapshot().serverId;
+      sourceReadable = false;
+      await harness.deliverTool('cross-home-unreadable-id', 'openSession', { sessionId: 's_other', serverId: homeB });
+      await harness.deliverTool('cross-home-unreadable-name', 'sendSessionMessage', { sessionTitle: 'Other summary', message: 'Refused' });
+      for (const id of ['cross-home-unreadable-id', 'cross-home-unreadable-name']) {
+        expect(String(result(id)?.result)).toContain('approval_context_unavailable');
+      }
+      expect(sourceRefusals).toBeGreaterThan(0);
+      expect(getActiveServerSnapshot().serverId).toBe(focusedHomeBeforeRefusal);
+      expect(routerNavigate).toHaveBeenCalledTimes(3);
+      expect(delivered).toHaveLength(3);
+    } finally {
+      stopConcurrentSessionCacheSync();
+      if (previousSelection) await updateEffectiveHomeViewState(() => previousSelection, { scope: 'device' });
+      if (previousConcurrentFlag === undefined) delete process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT;
+      else process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT = previousConcurrentFlag;
+      account.request.mockImplementation(http);
+      await installed.rollback();
+    }
   });
 
   it('keeps real ElevenLabs identified calls behind canonical Action approval', async () => {
@@ -2425,22 +2662,6 @@ describe('voice tool handlers', () => {
     expect(routerNavigate).toHaveBeenCalledWith(`/session/s_matrix?serverId=${homeA}`, expect.any(Object));
   });
 
-  it('uses the same approval refusal for an exact or named Session on another Home from the bound call', async () => {
-    retainVoiceSessionReferenceCorpus({
-      addresses: [{ serverId: homeB, sessionId: 's_other' }],
-      complete: true,
-    });
-    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1',
-      currentSessionAddress: { serverId: homeA, sessionId: 's1' },
-    });
-
-    const exact = JSON.parse(await tools.openSession({ sessionId: 's_other', serverId: homeB }));
-    expect(exact).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
-    expect(JSON.parse(await tools.openSession({ sessionTitle: 'Other summary' }))).toEqual(exact);
-    expect(getActiveServerSnapshot().serverId).toBe(homeA);
-    expect(routerNavigate).not.toHaveBeenCalled();
-  });
-
   it('finds a Session by its name beside the hidden Session that keeps Voice’s own history, not beside one that can’t be read', async () => {
     const openMatrixBeside = async (sessionId: string) => {
       retainVoiceSessionReferenceCorpus({ addresses: ['s_matrix', sessionId].map(id => ({ serverId: homeA, sessionId: id })), complete: true });
@@ -3538,8 +3759,8 @@ describe('voice tool handlers', () => {
     const { decodeVoiceToolInput } = await import('./voiceActionExecution');
     expect(decodeVoiceToolInput('memorySearch', { machineId, query })).toMatchObject({ ok: true });
     const foreignHome = JSON.parse(await tools.action_execute!({ actionId: 'memory.search', input: { machineId, query } }, { serverId: homeB }));
-    // The other Home answers for itself (nobody is signed in there), and the bound Project is not searched instead.
-    expect(foreignHome).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
+    // Admission uses the bound Session's profile. Memory still requires the destination's exact Account scope.
+    expect(foreignHome).toMatchObject({ ok: false, errorCode: 'memory_invalid_query' });
     storage.setState({ projectAccountRows: null });
     expect(await search({ machineId, query })).toMatchObject({ ok: true, result: { hits: [] } });
     expect(daemonRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_MEMORY_SEARCH)

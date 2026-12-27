@@ -610,7 +610,8 @@ export function createVoiceToolHandlers(
         return jsonError('server_target_mismatch', 'server_target_mismatch');
       }
     }
-    if ((actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === SESSION_OPEN_ACTION_ID_V1) && input?.sessionTitle !== undefined) {
+    const opensOrSends = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === SESSION_OPEN_ACTION_ID_V1;
+    if (opensOrSends && input?.sessionTitle !== undefined) {
       const spec = getActionSpec(actionId);
       const parsed = (spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema).safeParse(input);
       if (!parsed.success) {
@@ -650,12 +651,17 @@ export function createVoiceToolHandlers(
     // The Session named for a Git Action is where it runs, exactly like the Session of a call that has one.
     const gitSessionId = isGit && !getActionSpec(actionId).sessionTarget ? normalizeId(input?.sessionId) || null : null;
     const memoryQuery = actionId === 'memory.search' ? asPlainObject(input?.query) : null;
-    const serverId = boundAddress?.serverId ?? defaultTarget?.serverId
+    const actionRequestId = resolveVoiceActionRequestId(ctx);
+    const decidesApproval = actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1;
+    const waitingRequests = actionRequestId && (!ctx?.approvalStaysWithCaller || decidesApproval)
+      ? (await getRegisteredVoiceVisualFeature())?.waitingRequests : undefined;
+    const approvalScope = decidesApproval ? waitingRequests?.read().find(card => card.artifactId === input?.artifactId)?.scope : undefined;
+    const serverId = approvalScope?.serverId ?? boundAddress?.serverId ?? defaultTarget?.serverId
       ?? ctx?.serverId ?? (normalizeId(input?.sessionTitle) ? null : capturedTargetServerId) ?? (
       !hasNaturalSessionReference ? currentAddress?.serverId ?? deps.currentServerId : null
     ) ?? (actionId === 'session.list' ? getActiveServerSnapshot().serverId : null)
-      // A send that asks first asks on one Home: the named Session's own, as the send itself resolves it. So does Git.
-      ?? ((actionId === 'session.message.send' || isGit) && typeof input?.sessionId === 'string'
+      ?? (opensOrSends ? getActionSpec(actionId).invocationServerIdForInput?.(parameters) : null)
+      ?? ((opensOrSends || isGit) && typeof input?.sessionId === 'string'
         ? resolvePreferredServerIdForSessionId(input.sessionId.trim()) ?? null : null);
     let actionInput = boundAddress ? { ...input, returnToSessionId: boundAddress.sessionId }
       : defaultTarget ? { ...input, sessionId: defaultTarget.sessionId } : parameters;
@@ -724,10 +730,11 @@ export function createVoiceToolHandlers(
     const namedRun = namedRunId ? readAllRuns(await actionExecute('action.options.resolve', allRunsInput, { surface: 'voice', defaultSessionId: null,
       ...(serverId ? { serverId } : {}), ...(ctx?.signal ? { signal: ctx.signal } : {}) }))?.find(run => run.runId === namedRunId) : undefined;
     if (namedRun) actionInput = { ...asPlainObject(actionInput), sessionId: namedRun.sessionId ?? null };
-    const actionRequestId = resolveVoiceActionRequestId(ctx);
-    const decidesApproval = actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1;
-    const waitingRequests = actionRequestId && (!ctx?.approvalStaysWithCaller || decidesApproval)
-      ? (await getRegisteredVoiceVisualFeature())?.waitingRequests : undefined;
+    const handle = deps.readVoiceAgentHandle?.();
+    const runScope = handle?.accountLifetime.scope;
+    const runOnAnotherHome = serverId && runScope && !areServerProfileIdentifiersEquivalent(serverId, runScope.serverId)
+      && opensOrSends && handle?.actionInvocation?.caller.kind === 'host';
+    const expectedAccountId = approvalScope?.accountId ?? (runOnAnotherHome ? undefined : runScope?.accountId);
     const invoke = (sendExecute = invocationExecute, signal = ctx?.signal) => executeSpokenAction(sendExecute, allRuns ? 'action.options.resolve' : actionId, allRuns
       ? allRunsInput : actionInput, {
         surface: 'voice',
@@ -736,8 +743,7 @@ export function createVoiceToolHandlers(
           spawnAgentTarget = selection.agentTarget;
           spawnSelection = selection;
         } } : {}),
-        ...(deps.readVoiceAgentHandle?.()?.accountLifetime.scope.accountId
-          ? { expectedAccountId: deps.readVoiceAgentHandle()?.accountLifetime.scope.accountId } : {}),
+        ...(expectedAccountId ? { expectedAccountId } : {}),
         defaultSessionId: allRuns ? null : defaultSessionId,
         ...(namedRun?.machineId ? { executionRunTargetMachineId: namedRun.machineId } : {}),
         ...(serverId ? { serverId } : {}),

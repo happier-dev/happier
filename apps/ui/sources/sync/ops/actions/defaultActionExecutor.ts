@@ -1087,6 +1087,19 @@ function deferActionPort<T>(create: () => T): () => T {
     readWidgetInputDescriptor(request: Parameters<NonNullable<ReturnType<typeof createWidgetInputActionDepsV1>['readWidgetInputDescriptor']>>[0]): ReturnType<NonNullable<ReturnType<typeof createWidgetInputActionDepsV1>['readWidgetInputDescriptor']>>;
   }> {
   const accountContext = captured?.account;
+  let voiceProfileAccount: Promise<LazyActionAccountContext> | undefined;
+  const approvalProfileAccount = (context: ActionExecutorContext, address?: SessionAddress | null) => {
+    if (!address) return voiceProfileAccount ?? accountContext;
+    if (!accountContext || areServerProfileIdentifiersEquivalent(address.serverId, accountContext.serverId)) return accountContext;
+    if (context.actionCaller?.kind !== 'host' || accountContext.credentialAuthorityKind !== 'account'
+        || context.externalActionCredential || context.externalActionExecutionAuthorization || context.rpcSessionAuthorization) return undefined;
+    return voiceProfileAccount ??= captureLazyActionAccountContext(address.serverId, context.signal);
+  };
+  const disposeApprovalProfileAccount = async () => {
+    const owned = voiceProfileAccount;
+    voiceProfileAccount = undefined;
+    await owned?.then(account => account.dispose(), () => {});
+  };
   const readAccountSettingsSnapshot = () => captured
     ? (captured.account.readLiveSettings() ?? captured.settings)
     : storage.getState().settings;
@@ -3409,7 +3422,7 @@ function deferActionPort<T>(create: () => T): () => T {
         executionTarget: { serverId: accountContext.serverId, machineId: target.machineId },
       } : {}) } };
     } : undefined,
-    readApprovalProfile: accountContext ? (id, context) => readBoundApprovalProfile(accountContext, id, context.signal) : undefined,
+    readApprovalProfile: accountContext ? async (id, context) => readBoundApprovalProfile(await approvalProfileAccount(context) ?? accountContext, id, context.signal) : undefined,
     readActionApprovalProfileId: async context => {
       const caller = context.actionCaller;
       const voiceBinding = context.surface === 'voice' ? opts?.admittedVoiceBinding?.sessionAddress : null;
@@ -3418,21 +3431,21 @@ function deferActionPort<T>(create: () => T): () => T {
         ? voiceAddress?.sessionId : caller?.kind === 'session' ? caller.sessionId : undefined;
       // Home Voice has no working Session and uses Account rows only.
       if (!sessionId) return undefined;
-      if (!accountContext || (voiceAddress && !areServerProfileIdentifiersEquivalent(voiceAddress.serverId, accountContext.serverId))) {
-        return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
-      }
+      const profileAccount = await approvalProfileAccount(context, voiceAddress);
+      const unavailable = { ok: false as const, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+      if (!profileAccount || (profileAccount !== accountContext && profileAccount.credentialAuthorityKind !== 'account')) return unavailable;
       // An unreadable caller or bound Voice Session leaves its profile selection unknown.
       const session = await runWithServerRequestAuthorityForServerAccountScope({
-        scope: accountContext.accountLifetime.scope, activeRequest: accountContext.request,
+        scope: profileAccount.accountLifetime.scope, activeRequest: profileAccount.request,
       }, authority => readSessionSnapshotForAuthority({ authority, sessionId,
-        includeTurns: false, signal: context.signal, isCurrent: accountContext.accountLifetime.isCurrent }))
+        includeTurns: false, signal: context.signal, isCurrent: profileAccount.accountLifetime.isCurrent }))
         .then(read => read.session, error => { if (error instanceof SessionSnapshotReadError) return null; throw error; });
       const metadata = session ? readSessionOwnerMetadataView(session) : null;
-      if (session && context.surface === 'voice' && !isSessionAccessOwner(session.access, session.accessLevel) && !metadata) {
+      if (profileAccount === accountContext && session && context.surface === 'voice' && !isSessionAccessOwner(session.access, session.accessLevel) && !metadata) {
         // Shared layout-one Sessions keep the owner's profile private; Account rows still apply.
         return { approvalProfileId: null, approvalProfileTeamOrGroupDerived: true };
       }
-      if (!session || !metadata) return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+      if (!session || !metadata || (profileAccount !== accountContext && !isSessionAccessOwner(session.access, session.accessLevel))) return unavailable;
       const approvalProfileId = resolveSessionApprovalProfileReferenceV1(metadata);
       return { approvalProfileId, approvalProfileTeamOrGroupDerived: metadata.approvalProfileTeamOrGroupDerived === true
         || (context.surface === 'voice' && !isSessionAccessOwner(session.access, session.accessLevel)) };
@@ -7245,14 +7258,14 @@ function deferActionPort<T>(create: () => T): () => T {
           invocation: { run: async () => project(await executeAtMachineOrSession(actionId, input, machineContext, resolved)) } };
       }
       // A prepared run reaches the same receiving owner as execute, so its refusal gets the same confirmation.
-      const prepared = await executor.prepare(actionId, input, resolved, options);
+      const prepared = await executor.prepare(actionId, input, resolved, options).finally(disposeApprovalProfileAccount);
       if (prepared.kind === 'settled') return { ...prepared, result: project(prepared.result) };
       return { ...prepared, invocation: { ...prepared.invocation, run: async () =>
         project(await confirmCarriedReview(actionId, input, resolved, await prepared.invocation.run())) } };
     },
     executeAdmittedClientAction: (actionId, input, context) => executor.executeAdmittedClientAction(actionId, input, context),
-    execute: executeAction,
-    executeConfirmed: (actionId, input, context) => executeAction(actionId, input, context, true),
+    execute: (actionId, input, context) => executeAction(actionId, input, context).finally(disposeApprovalProfileAccount),
+    executeConfirmed: (actionId, input, context) => executeAction(actionId, input, context, true).finally(disposeApprovalProfileAccount),
     replayApprovedApprovalRequest: async (args) => await executor.replayApprovedApprovalRequest(args),
   };
   const present = (context?: ActionExecutorContext) => captureAppActionAutomationPresentation({
