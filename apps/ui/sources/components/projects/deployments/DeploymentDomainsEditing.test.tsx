@@ -591,7 +591,10 @@ it('checks a Domain no saved check covers with its own verify when Check again i
   homes.answer(scope.serverId, 'POST /v3/automations/query', {
     select: () => ({ body: AutomationDefinitionDetailsResponseSchema.parse({ automations: [], nextCursor: null }) }) });
   const verify = vi.fn(async () => ({ ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1, domain: item.domain }));
-  const { screen, controller, settle } = await renderDomains(detail, [item], { ...domainActions(detail), previewDomainDns: verify });
+  const domainHealth = vi.fn<(settlement: Promise<unknown>) => void>();
+  const { screen, controller, settle } = await renderDomains(detail, [item], {
+    ...domainActions(detail), previewDomainDns: verify, observeDomainHealth: domainHealth,
+  });
   try {
     expect(await settle('project-deployments.environment.domains.tunnel-domain')).not.toBeNull();
     const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
@@ -599,6 +602,8 @@ it('checks a Domain no saved check covers with its own verify when Check again i
     expect(menu).toBeDefined();
     await act(async () => { menu!.props.onSelect('verify'); });
     expect(verify).toHaveBeenCalledTimes(1);
+    expect(domainHealth).toHaveBeenCalledTimes(1);
+    await expect(domainHealth.mock.calls[0]![0]).resolves.toMatchObject({ ok: true, domain: item.domain });
     // The Domain's own check answered: the press never settles as the refusal the missing saved check used to cause.
     expect(screen.findAllByType(DeployOutcomeBanner).filter(node => node.props.controller.outcome?.kind === 'refused')).toHaveLength(0);
   } finally { await screen.unmount(); controller.retire(); }

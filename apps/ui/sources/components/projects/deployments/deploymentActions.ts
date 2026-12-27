@@ -78,9 +78,8 @@ export type DeploymentUiBackupConfigureInput = DeploymentBackupConfigureInputV1 
 
 export type DeploymentUiDomainAddInput = DeploymentDomainAddInputV1 extends infer T
     ? T extends unknown ? Omit<T, 'serverId' | 'domainId' | 'requestKey'> & Readonly<{ domainId?: string; requestKey?: string }> : never : never;
-type DeploymentUiDomainHealthInput = Readonly<{
-    environmentId: string;
-    domainId: string;
+type DeploymentUiDomainHealthInput = Pick<DeploymentDomainAttachedVerifyInputV1,
+    'environmentId' | 'domainId' | 'expectedRevision' | 'expectedDomainRevision'> & Readonly<{
     targetLinkId: string;
     preferCertificate: boolean;
 }>;
@@ -175,9 +174,8 @@ export interface DeploymentActions {
         input: Omit<DeploymentDomainAttachedVerifyInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>,
         operation?: UiActionOperation,
     ): Promise<z.infer<typeof DeploymentDomainAttachedVerifyResultV1Schema>>;
-    checkDomainHealth(input: DeploymentUiDomainHealthInput): Promise<Readonly<{ ok: true } | {
-        ok: false; error: 'source_unavailable' | 'health_check_result_unavailable';
-    }>>;
+    checkDomainHealth(input: DeploymentUiDomainHealthInput): Promise<z.infer<typeof DeploymentDomainAttachedVerifyResultV1Schema>
+        | Readonly<{ ok: true } | { ok: false; error: 'source_unavailable' }>>;
     createDomainDns(
         input: Omit<DeploymentDomainDnsInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>,
         operation?: UiActionOperation,
@@ -304,6 +302,15 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             assertCurrent();
             return WorkflowTriggerListResultV1Schema.parse(result).sets;
         }, { signal: operation?.signal });
+    }
+    /** The controller re-observes the address or verifies the reviewed provider assignment. */
+    async function verifyDomain(input: Omit<DeploymentDomainAttachedVerifyInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>,
+        operation?: UiActionOperation) {
+        assertCurrent();
+        const result = DeploymentDomainAttachedVerifyResultV1Schema.parse(await invoke('deployments.domains.verify', {
+            ...input, requestKey: input.requestKey ?? randomUUID(), serverId: lifetime.scope.serverId }, operation));
+        assertCurrent();
+        return result;
     }
     async function verifyDomainDraft(input: DeploymentUiDomainDnsPreviewInput, operation?: UiActionOperation) {
         assertCurrent();
@@ -551,15 +558,7 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         async offerTemporaryDomainAddress(input: DeploymentUiDomainDnsPreviewInput, operation?: UiActionOperation) {
             return DeploymentDomainTemporaryOfferResultV1Schema.parse(await verifyDomainDraft(input, operation)).temporaryOffer;
         },
-        /** The controller re-observes the address or verifies the reviewed provider assignment. */
-        async verifyDomain(input: Omit<DeploymentDomainAttachedVerifyInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>,
-            operation?: UiActionOperation) {
-            assertCurrent();
-            const result = DeploymentDomainAttachedVerifyResultV1Schema.parse(await invoke('deployments.domains.verify', {
-                ...input, requestKey: input.requestKey ?? randomUUID(), serverId: lifetime.scope.serverId }, operation));
-            assertCurrent();
-            return result;
-        },
+        verifyDomain,
         async checkDomainHealth(input: DeploymentUiDomainHealthInput) {
             assertCurrent();
             const controller = new AbortController();
@@ -573,16 +572,19 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                 assertCurrent();
                 const source = healthSources?.filter(entry => entry.sourceInstanceId === sourceInstanceId)
                     .reduce<WorkflowTriggerHealthSourceV1 | undefined>(preferWorkflowTriggerHealthSourceV1, undefined);
-                const observerMachineId = source?.observer?.machineId;
-                if (!source || !observerMachineId) return { ok: false as const, error: 'source_unavailable' };
-                const checks = source.source.checks.filter(({ kind, binding }) =>
+                const checks = source?.source.checks.filter(({ kind, binding }) =>
                     kind.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1
                     && (kind.localId === 'http' || kind.localId === 'certificate') && binding.kind !== 'healthCheck'
-                    && binding.domainId === input.domainId && binding.targetLinkId === input.targetLinkId);
+                    && binding.domainId === input.domainId && binding.targetLinkId === input.targetLinkId) ?? [];
                 const kind = input.preferCertificate ? 'certificate' : 'http';
                 const check = checks.find(entry => entry.kind.localId === kind && entry.checkId === input.domainId)
                     ?? checks.find(entry => entry.kind.localId === kind) ?? checks[0];
-                if (!check) return { ok: false as const, error: 'health_check_result_unavailable' };
+                if (!check) {
+                    const { environmentId, domainId, expectedRevision, expectedDomainRevision } = input;
+                    return await verifyDomain({ environmentId, domainId, expectedRevision, expectedDomainRevision }, { signal });
+                }
+                const observerMachineId = source?.observer?.machineId;
+                if (!source || !observerMachineId) return { ok: false as const, error: 'source_unavailable' };
                 await checkNowConfiguredHealthCheck({ subject: source.source.subject, check, observerMachineId, signal,
                     serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId }, execute);
                 assertCurrent();

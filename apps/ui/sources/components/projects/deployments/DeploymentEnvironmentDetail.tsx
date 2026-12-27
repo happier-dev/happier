@@ -1402,6 +1402,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         testIDPrefix="project-deployments.environment.live" openEmphasis={firstServing ? 'primary' : 'secondary'}
         checkAgain={liveDomain && checkDomainHealth ? { review: props.review, onSettled: () => { void environment.refresh(); },
           run: () => checkDomainHealth({ environmentId, domainId: liveDomain.id, targetLinkId: liveDomain.targetLinkId,
+            expectedRevision: detail.environment.revision, expectedDomainRevision: liveDomain.revision,
             preferCertificate: liveDomain.preferCertificate }) } : null} />
     );
     const buildRecovery = (code: string | undefined, id: string, refusal?: Readonly<{ details?: unknown; failureCause?: Parameters<typeof readMissingComposeFileText>[3] }>) => {
