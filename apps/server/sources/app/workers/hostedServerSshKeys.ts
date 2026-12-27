@@ -11,17 +11,21 @@ const SERVER_HOST_PURPOSE = 'happier.managed-server.ssh-host.v1';
  * The two SSH keys of a server this Home makes by itself: the one it logs in with and the one the server proves itself with.
  * They come from the Home's own secret and the computer's id, so a restart or a lost create answer finds the same keys and
  * nothing is stored. The login key stays valid on the server for its whole life, like on a server a person's device makes.
- * Replacing the Home's secret only affects a server that is being set up at that moment.
+ * A new server gets the active pair. One made before the Home's key changed keeps the pair of that time, so the Home reaches
+ * it as long as that key is still among its previous ones, or is its master secret.
  */
 export function deriveHostedServerSshKeys(env: NodeJS.ProcessEnv, managedId: string) {
+    const master = readLegacyServerMasterSecret(env);
     const derive = (purpose: string) => {
         const domain = `${purpose}:${managedId}`;
-        const master = readLegacyServerMasterSecret(env);
-        const seed = createServerAuthPurposeKeyReader(domain)(env)?.active ?? (master && deriveEd25519SigningSeed(master, domain));
-        if (!seed) throw new ManagedMachineError('credential_unavailable');
+        const ring = createServerAuthPurposeKeyReader(domain)(env);
+        const seeds = [...(ring ? [ring.active, ...ring.previous] : []), ...(master ? [deriveEd25519SigningSeed(master, domain)] : [])];
         // The key pair owner asks for its 32-byte seed first and clears it; its other bytes are not secret.
-        return createManagedBootstrapSshKeyPair({ randomBytes: size => size === seed.length ? seed : randomBytes(size) });
+        return seeds.map(seed => createManagedBootstrapSshKeyPair({ randomBytes: size => size === seed.length ? seed : randomBytes(size) }));
     };
-    return { login: derive(SERVER_LOGIN_PURPOSE), host: derive(SERVER_HOST_PURPOSE) };
+    const hosts = derive(SERVER_HOST_PURPOSE);
+    const [active, ...previous] = derive(SERVER_LOGIN_PURPOSE).map((login, index) => ({ login, host: hosts[index]! }));
+    if (!active) throw new ManagedMachineError('credential_unavailable');
+    return { active, previous };
 }
 export type HostedServerSshKeys = ReturnType<typeof deriveHostedServerSshKeys>;

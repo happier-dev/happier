@@ -31,6 +31,8 @@ import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests, selectsField } from '@/testkit/observeSqliteRequests';
+import { updateHostedGuest } from './hostedGuestUpdate';
+import { deriveHostedServerSshKeys } from './hostedServerSshKeys';
 import { createHostedSshServers } from './hostedServerSsh.testkit';
 import { createCloudRunPreset } from './hostedServerProviders.testkit';
 import { createHostedServerProviderWeb, hostedServerProviders, type HostedServerProviderName } from './hostedServerProviderWeb.testkit';
@@ -331,7 +333,7 @@ async function openServerJourney(name: HostedServerProviderName, options: Readon
         ? new Response(archive) : await web.fetch(url, init);
     const startWorker = () => startHostedPresetWorker({ serverRole: 'all', redisEnabled: false, fetch: request, onError, fallbackPollMs: 50 });
     const runState = (id: string) => db.automationRun.findUniqueOrThrow({ where: { id }, select: { state: true, errorCode: true, revision: true, assignments: { select: { machineId: true } } } });
-    return { web, ssh, preset, onError, startWorker, runState,
+    return { web, ssh, preset, onError, request, startWorker, runState,
         computers: () => db.managedMachine.findMany({ where: { presetId: preset.presetId } }),
         placed: async (id: string) => {
             await vi.waitFor(async () => { expect((await runState(id)).assignments, JSON.stringify([ssh.steps, onError.mock.calls.map(([error]) => `${error?.code} ${error}`)])).toHaveLength(1); }, { timeout: 20_000 });
@@ -474,6 +476,56 @@ it('gives the next Run the server that is on and has nothing to do, and makes on
         await vi.waitFor(async () => { expect(await runState(fifth.id)).toMatchObject({ state: 'queued', errorCode: null }); });
         await placed(fifth.id);
     } finally { await worker.stop(); await ssh.close(); }
+}, 120_000);
+
+it.each([
+    { change: 'the Home\'s active key', before: JSON.stringify({ active: { id: 'a', secret: 'signing-a' } }),
+        after: { active: { id: 'b', secret: 'signing-b' }, previous: [{ id: 'a', secret: 'signing-a' }] } },
+    { change: 'the Home\'s one secret to a keyring', before: undefined, after: { active: { id: 'b', secret: 'signing-b' } } },
+])('still updates a server it made before a change of $change, and no other', async ({ before, after }) => {
+    if (before) process.env.HAPPIER_SERVER_AUTH_KEYRING = before; else delete process.env.HAPPIER_SERVER_AUTH_KEYRING;
+    process.env.HANDY_MASTER_SECRET = 'one-secret';
+    const { web, ssh, preset, request, worker, startWorker, report, placed, row } = await openServerAfterItsRun();
+    let next: ReturnType<typeof startWorker> | undefined;
+    try {
+        await worker.stop();
+        const [made] = [...web.servers.values()];
+        const update = async (env: NodeJS.ProcessEnv = process.env) => await updateHostedGuest(await row(), {
+            env, fetch: request, signal: new AbortController().signal, mayRestart: async () => true });
+        ssh.state.onCommand = () => ssh.commands.at(-1)!.includes('restart') ? { status: 0, stdout: '{"ok":true}\n' } : undefined;
+        process.env.HAPPIER_SERVER_AUTH_KEYRING = JSON.stringify(after);
+        ssh.commands.length = 0;
+        expect(await update()).toBe(true);
+        expect(ssh.commands.filter(command => command.includes('restart'))).toHaveLength(1);
+
+        // Another computer at its address, and a Home that no longer has the key it was made with.
+        ssh.commands.length = 0;
+        ssh.state.impostor = true;
+        await expect(update()).rejects.toMatchObject({ code: 'ssh_host_key_changed' });
+        ssh.state.impostor = false;
+        await expect(update({ ...process.env, HANDY_MASTER_SECRET: undefined, HAPPIER_SERVER_AUTH_KEYRING: JSON.stringify({ active: after.active }) }))
+            .rejects.toMatchObject({ code: 'ssh_host_key_changed' });
+        expect(ssh.commands).toEqual([]);
+
+        // A new server gets the active keys alone, and the older one is never offered its login key.
+        await report('busy');
+        next = startWorker();
+        const run = await preset.admitRun();
+        next.wake();
+        await placed(run.id);
+        await next.stop();
+        const added = [...web.servers.values()].find(server => server.id !== made!.id)!;
+        const { active } = deriveHostedServerSshKeys({ HAPPIER_SERVER_AUTH_KEYRING: JSON.stringify({ active: after.active }) }, added.managedId);
+        const { login, hostKey } = ssh.readCloudInit(added.userData);
+        expect([login.ssh_authorized_keys, hostKey.publicKey]).toEqual([[active.login.publicKey], active.host.publicKey]);
+        const older = ssh.readCloudInit(made!.userData);
+        const newest = deriveHostedServerSshKeys(process.env, made!.managedId).active.login.publicKey;
+        made!.userData = made!.userData.replace(older.login.ssh_authorized_keys[0]!, newest);
+        expect(ssh.readCloudInit(made!.userData).login.ssh_authorized_keys).toEqual([newest]);
+        ssh.commands.length = 0;
+        await expect(update()).rejects.toThrow('exitStatus 255');
+        expect(ssh.commands).toEqual([]);
+    } finally { await worker.stop(); await next?.stop(); await ssh.close(); }
 }, 120_000);
 
 it('never gives one idle server to two Runs that come together', async () => {

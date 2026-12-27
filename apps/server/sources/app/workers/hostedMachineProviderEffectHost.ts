@@ -440,8 +440,12 @@ async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGu
     const enrollmentIdentity = MANAGED_SERVER_ENROLLMENT_IDENTITY_V1;
     let close: (() => Promise<void>) | undefined;
     try {
-        const { carrier, trustedHostKey } = await resolveHostedManagedSshBootstrap({ ...input, resource, credentialRef, guestHostPublicKey: keys.host.publicKey });
-        const ssh = await openHostedManagedSsh({ carrier, trustedHostKey, channel, privateKey: keys.login.privateKey, signal, homeFetchImpl: input.fetch });
+        const { carrier, trustedHostKey } = await resolveHostedManagedSshBootstrap({ ...input, resource, credentialRef, guestHostPublicKey: keys.active.host.publicKey });
+        const identities = [{ trustedHostKey, privateKey: keys.active.login.privateKey }, ...keys.previous.flatMap(({ host, login }) => {
+            const earlier = readManagedSshTrustedHostKey(carrier, host.publicKey);
+            return earlier ? [{ trustedHostKey: earlier, privateKey: login.privateKey }] : [];
+        })];
+        const ssh = await openHostedManagedSsh({ carrier, identities, channel, signal, homeFetchImpl: input.fetch });
         close = ssh.close;
         const { binaryPath } = await installRemoteCli({ channel, transport: ssh.transport, signal, bootstrap: {
             parsed: { relay: { relayUrl: homeTarget.applicationUrl }, homeTarget, managedEnrollment: correlation, enrollmentIdentity, guestCli },
@@ -469,7 +473,7 @@ async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGu
 export async function runManagedMachineProviderSandboxProvision(input: SandboxProvisionInput): Promise<SandboxProvisionResult> {
     const { guest } = input;
     const server = guest?.server;
-    const opened = openManagedMachineProviderEffectHost({ ...input, guestHostPrivateKey: server?.keys.host.privateKey });
+    const opened = openManagedMachineProviderEffectHost({ ...input, guestHostPrivateKey: server?.keys.active.host.privateKey });
     const { context, provisioner, invoke } = opened;
     const transport = provisioner.bootstrapTransport;
     if (!provisioner.actions?.acquire || (server ? transport : transport?.kind !== 'native')) {
@@ -493,7 +497,7 @@ export async function runManagedMachineProviderSandboxProvision(input: SandboxPr
     const { acquire: acquireAction } = provisioner.actions;
     const acquire = async () => await report(await invoke(acquireAction,
         { managedId: input.managedId, launch: choices, ...(input.retention.kind === 'until-delete' ? {} : { finiteRun: true }),
-            ...(server ? { bootstrapPublicKey: server.keys.login.publicKey, guestHostPublicKey: server.keys.host.publicKey } : {}) }));
+            ...(server ? { bootstrapPublicKey: server.keys.active.login.publicKey, guestHostPublicKey: server.keys.active.host.publicKey } : {}) }));
     let result = input.recoverUnreportedSubmission || input.retainedResult?.kind === 'unknown'
         ? await recoverByCorrelation(input.retainedResult)
         : input.retainedResult ?? await acquire();
