@@ -233,6 +233,15 @@ describe('SessionTalkPicker (composer To: Send · Ask · Post update)', () => {
     await screen.update(<Matching filter={normalizeSessionListFilterV1({ ...filter })} />);
     expect(previewReads()).toHaveLength(settled);
     expect(homes.requests.filter(request => request.path === '/v2/account/session-follow-rules')).toHaveLength(1);
+
+    const missingRequestedFact = normalizeSessionListFilterV1({
+      ...filter, sections: { include: [], exclude: [{ serverId, sectionId: 'unknown-section' }] },
+    });
+    await screen.update(<Matching filter={missingRequestedFact} />);
+    await vi.waitFor(() => {
+      expect(screen.getTextContent()).toContain('unavailable:');
+      expect(screen.findByTestId('session-list-stored-filter-done')?.props.disabled).toBe(true);
+    });
   });
 
   it('writes an Ask that returns here when the person picks Siblings, and closes', async () => {
@@ -315,7 +324,12 @@ describe('SessionTalkPicker (composer To: Send · Ask · Post update)', () => {
 
   it('chooses Matching sessions with the shared filter editor in the same picker and writes the selector, not the rows', async () => {
     seedRelations();
-    homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [] } });
+    const requestedFilter = normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [serverId] });
+    homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [
+      { ruleId: 'unrelated', receiver: { kind: 'session', sessionId: 'elsewhere' }, version: 1,
+        content: { t: 'plain', v: { v: 1, enabled: true, policy: { preset: 'quiet' },
+          filter: { ...requestedFilter, sections: { include: [{ serverId, sectionId: 'unknown-section' }], exclude: [] } } } } },
+    ] } });
     const { screen, writes, closes } = await renderPicker();
     // The canonical preview decides "My work" from the viewer's own facts: answer as the owner from here on.
     const owned = ['lead', 'api', 'ui'].map((id) => {

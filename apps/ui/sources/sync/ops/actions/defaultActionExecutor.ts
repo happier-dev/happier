@@ -3295,7 +3295,8 @@ function deferActionPort<T>(create: () => T): () => T {
           ...(request.v === 2 && request.executionOriginV1.sessionTargetsV1 ? { sessionTargetsV1: request.executionOriginV1.sessionTargetsV1 } : {}),
           signature: origin.externalActionInputSignature, publicKey: source.installationPublicKey })) || stale('credential_changed');
     },
-    sessionFollowPreview: async (args) => sessionFollowAction({ ...args, serverId: args.serverId ?? args.context.serverId, actionId: 'follow.preview' }, followReadInputs),
+    sessionFollowPreview: async (args) => sessionFollowAction({ ...args, serverId: args.serverId ?? args.context.serverId,
+      actionId: 'follow.preview', previewPurpose: 'selection' }, followReadInputs),
     readSessionFollowRules: async ({ context, serverId, signal }) => {
       if (!accountContext || !areServerProfileIdentifiersEquivalent(serverId, accountContext.serverId)
         || context.expectedAccountId && context.expectedAccountId !== accountContext.accountId

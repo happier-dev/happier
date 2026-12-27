@@ -265,7 +265,7 @@ function publishPersonalFollowSettlement(address: SessionAddress, facts: Session
 
 /** Shared Follow operation for the Action port and already scoped UI reads. */
 export async function executeSessionFollowAction<TActionId extends SessionFollowActionIdV1>(
-    { actionId, input, serverId, signal, expectedAccountId, sourceSessionId, readInputs }: Readonly<{
+    { actionId, input, serverId, signal, expectedAccountId, sourceSessionId, readInputs, previewPurpose }: Readonly<{
         actionId: TActionId;
         input: unknown;
         serverId: string;
@@ -273,6 +273,7 @@ export async function executeSessionFollowAction<TActionId extends SessionFollow
         expectedAccountId?: string;
         sourceSessionId?: string;
         readInputs?: SessionFollowReadInputs;
+        previewPurpose?: 'selection';
     }>,
 ): Promise<SessionFollowApiResult<SessionFollowActionOutputV1[TActionId]>> {
     if (signal?.aborted) return UNAVAILABLE;
@@ -328,7 +329,11 @@ export async function executeSessionFollowAction<TActionId extends SessionFollow
                 let census: Awaited<ReturnType<typeof readRules>> | undefined;
                 try {
                     census = await readRules();
-                    rules = { status: 'ready', accountId: context.targetAccountId, rules: census.rules };
+                    rules = {
+                        status: 'ready',
+                        accountId: context.targetAccountId,
+                        rules: previewPurpose === 'selection' ? [] : census.rules,
+                    };
                 } catch (error) {
                     if (!isCurrent()) return UNAVAILABLE;
                     rules = { status: 'unavailable', reason: classifyAccountStorageReadFailure(error, requestSignal) };
@@ -448,8 +453,9 @@ export async function readAccountSessionDeliveryMutedScopes(
 }
 
 export const sessionFollowAction = async (args: Parameters<NonNullable<ActionExecutorDeps['sessionFollowAction']>>[0]
-    & Readonly<{ sourceSessionId?: string }>, readInputs?: SessionFollowReadInputs) => {
-    const result = await executeSessionFollowAction({ actionId: args.actionId, input: args.input, serverId: args.serverId ?? '', signal: args.signal, sourceSessionId: args.sourceSessionId, readInputs });
+    & Readonly<{ sourceSessionId?: string; previewPurpose?: 'selection' }>, readInputs?: SessionFollowReadInputs) => {
+    const result = await executeSessionFollowAction({ actionId: args.actionId, input: args.input, serverId: args.serverId ?? '',
+        signal: args.signal, sourceSessionId: args.sourceSessionId, readInputs, previewPurpose: args.previewPurpose });
     return result.kind === 'ok' ? result.value : {
         ok: false,
         errorCode: result.error === 'unavailable' ? 'network_error' : result.error,
