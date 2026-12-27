@@ -18,7 +18,7 @@ type ServerGroupsSectionProps = Readonly<{
     groupName?: string | null;
     selectedGroupServerIds: ReadonlySet<string>;
     servers: ReadonlyArray<ServerProfile>;
-    onToggleGroupPresentation: () => void;
+    onSelectGroupPresentation: (presentation: 'grouped' | 'flat-with-badge') => void;
     onToggleGroupServer: (serverId: string) => void;
 }>;
 
@@ -43,7 +43,7 @@ export function ServerGroupsSection(props: ServerGroupsSectionProps) {
                     ]}
                     value={props.groupSelectionPresentation}
                     onChange={(next) => {
-                        if (next !== props.groupSelectionPresentation) props.onToggleGroupPresentation();
+                        if (next !== props.groupSelectionPresentation) props.onSelectGroupPresentation(next);
                     }}
                 />
             </SettingAnchor>

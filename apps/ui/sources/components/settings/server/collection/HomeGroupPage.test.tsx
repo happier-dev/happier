@@ -162,6 +162,41 @@ describe('Home group draft', () => {
         }
     });
 
+    async function renderGroup(serverIds: readonly string[]) {
+        const profiles = new MMKV({ id: scopedStorageId('server-profiles', process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE!) });
+        const state = JSON.parse(profiles.getString('server-state-v1')!);
+        state.homeViewState.groups = [{ id: 'group-a', name: 'Fleet', serverIds, presentation: 'grouped' }];
+        profiles.set('server-state-v1', JSON.stringify(state));
+        const { HomeGroupPage } = await import('./HomeGroupPage');
+        const { HomesCollectionProvider } = await import('./HomesCollection');
+        const screen = await renderScreen(<HomesCollectionProvider><HomeGroupPage groupId="group-a" /></HomesCollectionProvider>);
+        const press = (testID: string) => screen.findAllByProps({ testID })
+            .find((node) => typeof node.props.onPress === 'function')!.props.onPress();
+        return { press, savedGroup: () => JSON.parse(profiles.getString('server-state-v1')!).homeViewState.groups[0] };
+    }
+
+    it('keeps every change made to a group before the page has shown the first one', async () => {
+        const { press, savedGroup } = await renderGroup(['home-a']);
+        await act(async () => {
+            press('server-group-member-home-b');
+            press('server-group-member-home-c');
+            press('server-group-presentation:flat-with-badge');
+        });
+        expect(savedGroup()).toMatchObject({ serverIds: ['home-a', 'home-b', 'home-c'], presentation: 'flat-with-badge' });
+    });
+
+    it('refuses to remove the last Home when both are pressed in quick succession', async () => {
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockClear();
+        const { press, savedGroup } = await renderGroup(['home-a', 'home-b']);
+        await act(async () => {
+            press('server-group-member-home-a');
+            press('server-group-member-home-b');
+        });
+        expect(savedGroup().serverIds).toEqual(['home-b']);
+        expect(Modal.alert).toHaveBeenCalledWith('common.error', 'server.serverGroupMustHaveServer');
+    });
+
     it('honors an explicit empty seed instead of selecting the Home in use', async () => {
         routes.state.router.setParams({ groupServerIds: '[]' });
         const screen = await renderDraft();
