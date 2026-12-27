@@ -870,6 +870,23 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
     await expect(stream.start()).rejects.toThrow('daemon_start_failed');
     expect(receipt()).toMatchObject({ routeKind: 'server_relay', localTransport: 'close_failed' });
   });
+  it('keeps finished relay dictation when sending close fails', async () => {
+    direct = false; publishFeatures(); selectMachine(false);
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), false);
+    const stream = await sender();
+    expect(stream.transportKind).toBe('binary_tunnel');
+    await stream.start();
+    const relaySocket = physicalSockets.findLast(boundary => boundary.socket.emit.mock.calls.some(([event]) =>
+      event === PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT));
+    expect(relaySocket?.socket.connected).toBe(true);
+    vi.stubEnv('EXPO_PUBLIC_HAPPIER_SCOPED_RPC_SOCKET_IDLE_DISCONNECT_MS', '0');
+    closeFailure = true;
+    await expect(stream.finish()).resolves.toMatchObject({ finalText: 'hello' });
+    expect(receipt()).toMatchObject({
+      routeKind: 'server_relay', localTransport: 'close_failed', operation: { kind: 'finish', result: 'ok' },
+    });
+    await vi.waitFor(() => expect(relaySocket?.socket.connected).toBe(false));
+  });
   it('fails closed to compatibility when the actual V2 grant mint is unavailable', async () => {
     grantFailure = true; relay = false; publishFeatures();
     expect((await sender()).transportKind).toBe('json_rpc_compat');

@@ -363,7 +363,7 @@ function createSelection(input: Readonly<{
     carrierKind: 'binary_tunnel_frame_v2',
   });
   let localTransportClosePromise: Promise<void> | null = null;
-  const closeCall = () => { void recordLocalTransportClose().catch(() => undefined); };
+  const closeCall = () => { void recordLocalTransportClose(); };
   const recordLocalTransportClose = (): Promise<void> => {
     input.callSignal?.removeEventListener('abort', closeCall);
     localTransportClosePromise ??= Promise.resolve()
@@ -378,9 +378,8 @@ function createSelection(input: Readonly<{
         () => {
           receipt.recordLocalTransportClose('closed');
         },
-        (error: unknown) => {
+        () => {
           receipt.recordLocalTransportClose('close_failed');
-          throw error;
         },
       );
     return localTransportClosePromise;
@@ -407,11 +406,11 @@ function createSelection(input: Readonly<{
           // A start that never produced a stream leaves this tunnel unusable.
           // Close it before surfacing the original failure so the caller's
           // fresh selection opens a new tunnel instead of leaking this one.
-          await recordLocalTransportClose().catch(() => undefined);
+          await recordLocalTransportClose();
           throw error;
         }
         if (!response.ok) {
-          await recordLocalTransportClose().catch(() => undefined);
+          await recordLocalTransportClose();
           return response;
         }
         receipt.recordStreamIdentity({
@@ -428,7 +427,7 @@ function createSelection(input: Readonly<{
           if (!response.ok && !cancelled) await recordLocalTransportClose();
           return response;
         } catch (error) {
-          if (!cancelled) await recordLocalTransportClose().catch(() => undefined);
+          if (!cancelled) await recordLocalTransportClose();
           throw error;
         }
       },
@@ -720,9 +719,11 @@ async function tryOpenServerRelayTunnel(
       }
     },
     async close() {
-      await Promise.resolve(result.stream.close()).finally(() => {
-        relaySocket.disconnect();
-      });
+      try {
+        await result.stream.close();
+      } finally {
+        await relaySocket.disconnect();
+      }
     },
   };
 }
