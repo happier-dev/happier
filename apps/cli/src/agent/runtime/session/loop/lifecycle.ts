@@ -1799,11 +1799,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       };
     }
   };
+  const terminalTopology = terminalRemoteModeLoop?.topology ?? (terminalRemoteModeLoop ? 'exclusive' : null);
   const beforePendingMaterialize = async (): Promise<boolean> => {
     const decision = resolvePendingQueueHandoff({
       currentMode: activeTerminalRemoteMode,
       remoteTurnInFlight: sessionTurnLifecycle.hasActiveTurn(),
-      terminalTopology: terminalRemoteModeLoop?.topology ?? (terminalRemoteModeLoop ? 'exclusive' : null),
+      terminalTopology,
       terminalRemoteWritable: terminalRemoteModeLoop?.remoteWritable === true,
       terminalTurnState: terminalTurnStateMachine.getState(),
       pendingCount: await resolvePendingCountForHandoff(),
@@ -2002,6 +2003,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         }
       },
       startRuntimeBeforeFirstPrompt: params.config.startRuntimeBeforeFirstPrompt === true,
+      shouldWaitForIdleOverrides: () => activeTerminalRemoteMode !== 'terminal' || terminalTopology !== 'exclusive',
       pendingQueueDeliveryTiming: resolveSessionPendingQueueDeliveryTiming(params.opts.accountSettingsContext?.settings ?? null),
       setActiveAgentCompositionToolSelection: params.setActiveAgentCompositionToolSelection,
       readReferenceAction: params.readReferenceAction,

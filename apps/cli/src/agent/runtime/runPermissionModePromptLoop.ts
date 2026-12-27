@@ -658,6 +658,7 @@ export async function runPermissionModePromptLoop(opts: {
     startupRejection?: RuntimeInputRejectionError['rejection'];
   }>) => void | Promise<void>;
   startRuntimeBeforeFirstPrompt?: boolean;
+  shouldWaitForIdleOverrides?: () => boolean;
   onAfterStart?: (() => void | Promise<void>) | null;
   /** Everything that runs before the first prompt has run. An Agent that starts with its first prompt has not started yet. */
   onStartupSettled?: (() => void) | null;
@@ -1002,6 +1003,14 @@ export async function runPermissionModePromptLoop(opts: {
 
   syncOverridesFromMetadata();
 
+  const flushIdleOverrides = async (): Promise<void> => {
+    // An exclusive native terminal holds the active model until handoff.
+    // Keep consuming input wakes so a queued prompt can request that handoff.
+    if (!turnInFlight && (opts.shouldWaitForIdleOverrides?.() ?? true)) {
+      await overrideSync.flushPendingAfterStart();
+    }
+  };
+
   const ensureRuntimeStarted = async (): Promise<{ startedFreshSessionForTurn: boolean; exitRequested: boolean }> => {
     if (wasStarted) return { startedFreshSessionForTurn: false, exitRequested: false };
     const startedFreshSessionForTurn = nextSessionIsFresh;
@@ -1013,7 +1022,8 @@ export async function runPermissionModePromptLoop(opts: {
 
     await opts.onAfterStart?.();
     wasStarted = true;
-    await overrideSync.flushPendingAfterStart();
+    if (turnInFlight) await overrideSync.flushPendingAfterStart();
+    else await flushIdleOverrides();
     if (!snapshotFreshForNextPromptBoundary) {
       await refreshSessionSnapshotBeforeTurnBestEffort();
     }
@@ -1106,9 +1116,7 @@ export async function runPermissionModePromptLoop(opts: {
           // the already-projected snapshot here so an update that landed during post-turn
           // lifecycle work cannot fall between the previous sync and the next one-shot wait.
           syncOverridesFromMetadata();
-          if (!turnInFlight) {
-            await overrideSync.flushPendingAfterStart();
-          }
+          await flushIdleOverrides();
           opts.messageQueue.discardMatching((queuedMessage, queuedMode) =>
             isQueuedPromptAlreadyLocallyConsumed(opts.session, queuedMessage, queuedMode, opts.agentMessageType),
           );
@@ -1119,9 +1127,7 @@ export async function runPermissionModePromptLoop(opts: {
           // state is applied to its snapshot; re-reading the snapshot here fetched what it
           // already held. Turn boundaries keep their own freshness read.
           syncOverridesFromMetadata();
-          if (!turnInFlight) {
-            await overrideSync.flushPendingAfterStart();
-          }
+          await flushIdleOverrides();
         },
         pendingQueueDeliveryTiming: opts.pendingQueueDeliveryTiming,
         inputConsumer,

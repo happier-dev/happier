@@ -8332,10 +8332,7 @@ export async function startDaemonSessionControlRuntime(
     externalSessionHostOperationOwner,
     get machineId() { return params.machineId; },
     authorizeCurrent: async ({ sessionId, runner, retainedAgent }) => {
-      const tracked = findTrackedSessionByHappySessionId(
-        params.trackedSessionsByKey.values(),
-        sessionId,
-      );
+      const tracked = trackedSessionOnProcess(params.trackedSessionsByKey, runner.pid, sessionId);
       if (
         !tracked ||
         !authorizeTrackedRunnerAgentDaemonServiceOperation({
@@ -8363,10 +8360,7 @@ export async function startDaemonSessionControlRuntime(
       retainedAgent,
       witness,
     }) => {
-      const tracked = findTrackedSessionByHappySessionId(
-        params.trackedSessionsByKey.values(),
-        sessionId,
-      );
+      const tracked = trackedSessionOnProcess(params.trackedSessionsByKey, runner.pid, sessionId);
       if (
         !tracked ||
         !authorizeTrackedRunnerAgentDaemonServiceOperation({

@@ -1891,13 +1891,51 @@ if (isSdkStreamJson) {
   void runPrintStreamJsonAndExit();
 } else {
   // Local/interactive: keep the process alive until the parent aborts us (SIGTERM on mode switch).
-  renderLocalIdleComposer();
+  if (scenario !== 'terminal-resume') renderLocalIdleComposer();
   const interval = setInterval(() => {}, 1000);
   const stop = () => {
     clearInterval(interval);
     safeAppendJsonl(logPath, { type: 'local_exited', invocationId, ts: Date.now() });
     process.exit(0);
   };
+  if (scenario === 'terminal-resume') {
+    const input = readline.createInterface({ input: process.stdin, terminal: false });
+    let parentUuid = null;
+    void (async () => {
+      void sessionStartReported.then(renderLocalIdleComposer);
+      for await (const line of input) {
+        await sessionStartReported;
+        const prompt = line.trim();
+        if (prompt === '/exit') return stop();
+        if (!prompt) continue;
+        const forward = async (event, data) => {
+          await runHookForwarder({
+            hook: hook?.type === 'node' ? { ...hook, hookEventName: event } : hook,
+            payload: { session_id: sessionId, transcript_path: transcriptPath, cwd: process.cwd(), hook_event_name: event, ...data },
+            logPath,
+            invocationId,
+          });
+        };
+        await forward('UserPromptSubmit', { prompt });
+        const append = (type, message) => {
+          const uuid = randomUUID();
+          safeAppendTranscriptJsonl({
+            type, message, uuid, parentUuid, sessionId, cwd: process.cwd(), isSidechain: false,
+            timestamp: new Date().toISOString(),
+          });
+          parentUuid = uuid;
+        };
+        append('user', { role: 'user', content: prompt });
+        const reply = fakeClaudeEchoResponseText(prompt);
+        append('assistant', {
+          id: 'msg_' + randomUUID(), role: 'assistant', type: 'message', model: answeringModel,
+          content: [{ type: 'text', text: reply }], stop_reason: 'end_turn', stop_sequence: null,
+        });
+        await forward('Stop', { stop_hook_active: false });
+        process.stdout.write(reply + '\n');
+      }
+    })();
+  }
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
 }
