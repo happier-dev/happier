@@ -4027,7 +4027,8 @@ contains both the delivered access token and the member's derived inference key.
 
 Brokered usage limits block brokered choices only. Current Direct model rows
 remain selectable under that limit; reconnect, withdrawal and missing or stale
-Direct material still refuse selection. UI and CLI consume the same Protocol
+Direct material still refuse selection. A recipient with a current Direct-only Provider
+share can see that the resource is available without choosing an application or broker Machine. UI and CLI consume the same Protocol
 delivery-readiness rule. Experimental compatibility stays separate.
 The actual worker's admitted adapter computes compatibility at selection and
 launch. Source-reported compatibility is not worker authority.
@@ -4065,6 +4066,9 @@ marker is written.
 In unreleased 0.3, a verified Session broker refresh reports `access_removed`
 when the member loses brokered access or the custodian deletes the share. A
 request on an already admitted job also reports `access_removed` after deletion.
+For an encrypted Account, the sharer's device removes its recorded permission
+before requesting deletion. A definite refusal restores that entry if the slot
+is still empty. If the result is unknown, the permission stays removed.
 Home checks entitlement before comparing
 the requested resource revision. An entitled member using an old revision gets
 `resource_changed`. A fresh Open keeps the generic resource refusal when access
@@ -4150,7 +4154,10 @@ New Session credential readiness uses the selected current Team model's binding
 facts and the Agent's admitted authentication-isolation declaration, as Account
 Provider selections do. When that binding replaces native authentication, native
 sign-in is not a launch prerequisite; installation and worker compatibility
-remain required.
+remain required. When a Session starts on another person's Machine, a name or
+policy edit can leave its prepared Direct material at an older revision. The
+Session grant binds the current admitted revision, and the worker matches the
+material by Team, resource, source version, and source member.
 
 In 0.3 development, `session.status.get` uses fresh Session runtime evidence
 for conversation readiness when the caller can submit Agent input and the
@@ -4182,7 +4189,8 @@ merger. An application refusal outranks generic available discovery with no
 models. A completed broker model read with no models settles as the existing
 `broker_unavailable` / `catalog_empty` refusal and offers Retry; generic
 credential discovery and current Direct material remain independent of broker
-model availability.
+model availability. A paid Team recipient with an exact grant who needs a seat
+receives `team_seat_required` when opening Direct material.
 Native Connected Account purposes remain limited to the Agent's declared
 services. A resource from another service can still supply Provider models when
 their complete application matches an application supported by that Agent;
@@ -4304,8 +4312,9 @@ Resource access therefore has three distinct delivery/privacy contracts:
 
 - **Brokered** access keeps usable credential material on one exact broker Machine. A custodian
   can configure that Machine directly or choose a personal Machine Pool. For a genuinely new
-  Pool-backed open, the source-owning daemons return only current eligibility status, the Home
-  applies the canonical Pool selector once, and the ordinary exact-Machine broker path continues.
+  Pool-backed private model open, the Home considers connected Machines with a usable peer
+  endpoint and model broker protocol before asking the source-owning daemons for current
+  eligibility. The Home ranks those eligible Machines and continues with the exact broker.
   In 0.3 development, the worker may use its own Machine as the broker, including
   through a Pool. The native carrier uses that endpoint's active local Machine
   admission instead of an unsupported Iroh self-connection. Fresh signed authority,
@@ -4389,7 +4398,10 @@ resource pinned to this Machine" — a Pool placement never pins. Saving a Pool 
 mirrors the saved exact-Machine rule: the Pool must be the custodian's and carry at least
 one enabled member that is a compatible persistent broker. Presence is not required to save,
 because an offline Pool is repairable while an empty or incompatible one is simply not a
-broker location.
+broker location. Credential Edit can withdraw delivery consent or disable a resource
+while keeping its saved source and broker placement, including when that broker has been
+revoked. Expanding broker authority or selecting a different placement still validates
+the placement. New Direct reads use the remaining grants after the save.
 
 The resource `revision` is an **authority** revision, not a row version. Every durable Session
 binding and signed broker open compares it, so `resourceUpdate.ts` advances it only when an
@@ -4398,9 +4410,14 @@ Session use policy, request policy, audience, or usage limits. A presentation-on
 display-name change — keeps the current revision, so renaming a resource does not invalidate
 live bindings. The optimistic-concurrency precondition is independent of that: `expectedRevision`
 is still required and a stale value still answers `resource_changed`, whichever kind of edit it
-was. Direct delivery tracks its own narrower authority set and clears stored direct source
+was. Restoring a brokered audience checks enabled limits against the saved Session use
+policy before changing the audience or advancing the resource revision.
+Direct delivery tracks its own narrower authority set and clears stored direct source
 versions when the source, the disclosure ceiling, or the direct audience changes, or when the
 resource is disabled.
+
+After disabling an incompatible usage limit and changing the Session use policy, managers can
+still see and remove the disabled limit in Limits alongside current request limits.
 
 For normal Sessions and execution runs, the runtime admission owner supplies the authenticated
 accountable Account independently of message authorship. Background work must not guess that
@@ -4422,6 +4439,9 @@ summaries to repair authentication, without source or audience internals.
 
 Recipient catalogs expose only selection and recovery facts. Source identity, broker placement,
 grant internals, revisions, limits, and encrypted material remain manager/source-owner data.
+When a shared credential limits request protocols, the catalog only offers brokered models
+for applications using an allowed protocol. With no protocol allowlist, all otherwise eligible models
+remain available.
 Readiness and failures use the typed Team-credential result unions; clients must preserve the
 reported recovery action and must not silently fall back to a personal connection or from direct
 to brokered delivery.
@@ -4487,10 +4507,17 @@ current empty catalog with bounded `broker_unavailable.reason` values. These
 failures do not become an unexplained empty model list reported as available.
 Usable rows from another evaluated candidate retain their availability; a
 configured usage limit or structural resource failure still takes precedence.
+Saved-resource Test counts one brokered request per admitted probe and respects request ceilings.
+Token and cost ceilings apply to inference and do not block these probes.
 Request-policy support, administration and saved-resource Test share one
 broker-refusal interpreter. A Pool-wide application or model refusal requires
 every candidate to agree; mixed, missing or malformed observations remain
 `broker_unavailable`.
+A brokered GitHub Automation watcher shares its current authority across deliveries.
+If Home refuses renewal of the previous witness, the watcher closes that carrier
+and requests fresh admission for the same adopted source. Home checks the current
+assignment and Team entitlement before any read uses the new carrier.
+
 A Restricted Machine is never an eligible broker: its sign-in is refused at the
 admission routes a broker calls for every request, and it holds no Account key.
 The Team source list reads live presence once for the eligible broker Machines.

@@ -903,6 +903,16 @@ const DaemonProviderReasoningEffortSupportV1Schema = lazyZodSchema(() => z.union
   })),
 ]));
 
+export function readTeamCredentialRequestProtocolKindForApplicationV1(protocol: string) {
+  return protocol === 'openai-responses'
+    ? 'openai_responses'
+    : protocol === 'openai-chat'
+      ? 'openai_chat_completions'
+      : protocol === 'anthropic'
+        ? 'anthropic_messages'
+        : null;
+}
+
 export const DaemonProviderTeamCredentialRequestPolicySupportV1Schema = lazyZodSchema(() => z.strictObject({
   /** Value-free current catalog metadata required by the Home projection. */
   descriptor: ProviderModelDescriptorV1Schema,
@@ -926,13 +936,7 @@ export const DaemonProviderTeamCredentialRequestPolicySupportV1Schema = lazyZodS
   })),
   reasoningEffort: DaemonProviderReasoningEffortSupportV1Schema,
 }).check(z.superRefine((value, ctx) => {
-  const expectedProtocolKind = value.application.protocol === 'openai-responses'
-    ? 'openai_responses'
-    : value.application.protocol === 'openai-chat'
-      ? 'openai_chat_completions'
-      : value.application.protocol === 'anthropic'
-        ? 'anthropic_messages'
-        : null;
+  const expectedProtocolKind = readTeamCredentialRequestProtocolKindForApplicationV1(value.application.protocol);
   if (value.protocolKind !== expectedProtocolKind) {
     ctx.addIssue({ code: 'custom', path: ['protocolKind'], message: 'Request-policy protocol must match the exact application protocol' });
   }

@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from 'zod/mini';
 import { TeamCredentialSessionUsePolicyV1Schema, TeamCredentialRequestPolicyV1Schema, TeamCredentialResourceReplacementV1Schema, TeamCredentialResourceUpdateInputV1Schema, type TeamCredentialDeliveryPolicyV1, type TeamCredentialResourceUpdateInputV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
-import { narrowTeamCredentialAudience, readTeamCredentialAudience, readTeamCredentialDeliveryConfiguration, serializeTeamCredentialAudience, serializeTeamCredentialAudienceWithAutomationScopes } from './resourceDeliveryRead';
+import { isTeamCredentialAudienceNarrowing, narrowTeamCredentialAudience, readTeamCredentialAudience, readTeamCredentialDeliveryConfiguration, serializeTeamCredentialAudience, serializeTeamCredentialAudienceWithAutomationScopes } from './resourceDeliveryRead';
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
@@ -231,23 +231,28 @@ async function applyResourceReplacementInTx(
         || replacement.usageLimitDelta.upserts.length > 0
         || replacement.usageLimitDelta.deleteIds.length > 0;
     const requestPolicyChanged = !isDeepStrictEqual(storedRequestPolicy.data, replacement.requestPolicy);
+    const disablesResource = resource.enabled && !replacement.enabled;
 
     if (managerOwnedChanged) {
         const managerAuthority = await authority.requireManager();
         if (!managerAuthority.ok) return managerAuthority;
     }
-    if (resource.enabled && !replacement.enabled) {
+    if (disablesResource) {
         const withdrawal = await authority.requireWithdrawal();
         if (!withdrawal.ok) return withdrawal;
     }
 
     const custodianBlock = replacement.custodian;
+    const nextSource = custodianBlock?.source ?? storedSource.data;
+    const nextDeliveryPolicy = custodianBlock?.deliveryPolicy ?? storedDelivery.data.policy;
+    const nextPlacement = custodianBlock === undefined ? storedPlacement.placement : custodianBlock.brokerPlacement;
+    const sourceChanged = !isDeepStrictEqual(storedSource.data, nextSource);
+    const placementChanged = !isDeepStrictEqual(storedPlacement.placement, nextPlacement);
+    const retainsCustodianConsent = !sourceChanged && !placementChanged
+        && withdrawsRouteConsent(storedDelivery.data.policy, nextDeliveryPolicy);
     if (custodianBlock !== undefined) {
         if (!authority.isCustodian) return { ok: false, error: "resource_forbidden" };
-        const withdrawsOnly = isDeepStrictEqual(storedSource.data, custodianBlock.source)
-            && isDeepStrictEqual(storedPlacement.placement, custodianBlock.brokerPlacement)
-            && withdrawsRouteConsent(storedDelivery.data.policy, custodianBlock.deliveryPolicy);
-        const custodianAuthority = withdrawsOnly
+        const custodianAuthority = retainsCustodianConsent
             ? await authority.requireWithdrawal()
             : await authority.requireCustodianConsent();
         if (!custodianAuthority.ok) return custodianAuthority;
@@ -261,10 +266,7 @@ async function applyResourceReplacementInTx(
             label: replacement.displayName,
         });
     if (displayName.kind !== 'ready') return { ok: false, error: 'invalid_resource_input' };
-    const nextSource = custodianBlock?.source ?? storedSource.data;
-    const nextDeliveryPolicy = custodianBlock?.deliveryPolicy ?? storedDelivery.data.policy;
     const deliveryPolicyChanged = !isDeepStrictEqual(storedDelivery.data.policy, nextDeliveryPolicy);
-    const nextPlacement = custodianBlock === undefined ? storedPlacement.placement : custodianBlock.brokerPlacement;
     const removesAllowedRoute = storedDelivery.data.policy.preferredAllowedModes.some(route => !nextDeliveryPolicy.preferredAllowedModes.includes(route));
     const nextAudience = removesAllowedRoute
         ? narrowTeamCredentialAudience(replacement, nextDeliveryPolicy.preferredAllowedModes)
@@ -325,10 +327,20 @@ async function applyResourceReplacementInTx(
         audience: nextAudience,
     });
     if (!audience.ok) return audience;
-    // Retained direct-only placement does not block withdrawal or repair, but
-    // selecting another location is always validated, even without brokered grants.
-    if (!isDeepStrictEqual(nextPlacement, storedPlacement.placement)
-        || requestedRoutes.some(routes => routes.includes('brokered'))) {
+    // A replacement may withdraw consent while retaining an unavailable broker.
+    // Selecting a broker or granting more authority still needs save readiness.
+    const withdrawsFromSavedBroker = retainsCustodianConsent
+        && (disablesResource || removesAllowedRoute)
+        && (resource.enabled || !replacement.enabled)
+        && replacement.sessionUsePolicy === storedSessionPolicy.data
+        && !requestPolicyChanged
+        && replacement.usageLimitDelta.upserts.length === 0
+        && replacement.usageLimitDelta.deleteIds.length === 0
+        && isTeamCredentialAudienceNarrowing(
+            narrowTeamCredentialAudience(currentAudience.data, ['brokered']),
+            narrowTeamCredentialAudience(nextAudience, ['brokered']),
+        );
+    if (!withdrawsFromSavedBroker && (placementChanged || requestedRoutes.some(routes => routes.includes('brokered')))) {
         const placement = await validateTeamCredentialBrokerPlacementForSaveInTx(tx, {
             custodianAccountId: resource.custodianAccountId,
             placement: nextPlacement,
@@ -407,7 +419,6 @@ async function applyResourceReplacementInTx(
     );
     if (retainedLimitRefusal) return { ok: false, error: retainedLimitRefusal };
 
-    const sourceChanged = !isDeepStrictEqual(storedSource.data, nextSource);
     const directAuthorityChanged = sourceChanged
         || storedDelivery.data.policy.preferredAllowedModes.includes('direct') !== nextDeliveryPolicy.preferredAllowedModes.includes('direct')
         || (resource.enabled && !replacement.enabled);
@@ -420,7 +431,7 @@ async function applyResourceReplacementInTx(
     // usage admission, so an edit must not retire admitted broker jobs.
     const authorityChanged = sourceChanged
         || deliveryPolicyChanged
-        || !isDeepStrictEqual(storedPlacement.placement, nextPlacement)
+        || placementChanged
         || resource.enabled !== replacement.enabled
         || resource.sessionUsePolicy !== replacement.sessionUsePolicy
         || requestPolicyChanged

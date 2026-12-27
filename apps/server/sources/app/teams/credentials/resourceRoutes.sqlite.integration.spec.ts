@@ -3500,6 +3500,20 @@ describe("Team credential resource routes (SQLite integration)", () => {
             }),
         };
 
+        const exactDirect = await post("/v1/teams/credential-resources/entitled/list", recipient.id, {
+            teamId: team.id, resourceId: directResource.id,
+        });
+        expect(exactDirect.statusCode, exactDirect.body).toBe(200);
+        expect(exactDirect.json().resources).toMatchObject([{
+            id: directResource.id,
+            readiness: { kind: "available" },
+            recoveryAction: null,
+            mayBroker: false,
+            mayReceiveDirect: true,
+            directMaterialState: "current",
+        }]);
+        expect(rpc).not.toHaveBeenCalled();
+
         const response = await post("/v1/teams/credential-resources/entitled/list", recipient.id, {
             teamId: team.id,
             application,

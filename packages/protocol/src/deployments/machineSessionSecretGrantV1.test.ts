@@ -151,12 +151,18 @@ describe('Session-scoped Machine secret grants', () => {
         expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader, sessionId: 'session-b', grant })).toBeNull();
     });
 
-    it('refuses Team material that names another resource, revision or Team than its subject', async () => {
+    it('opens still-current Team material under a fresh Session grant revision and refuses a different Team or resource', async () => {
         const installation = await recipientKeys();
+        const credential = { ...teamCredential, resourceRevision: 1 };
         const seal = (payload: typeof teamPayload) => sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer,
-            subject: subjectFor('session-a', teamCredential), installationXWingPublicKey: installation.publicKey,
+            subject: subjectFor('session-a', credential), installationXWingPublicKey: installation.publicKey,
             content: { kind: 'teamCredential', payload }, randomBytes: random });
-        await expect(seal({ ...teamPayload, resourceRevision: 1 })).rejects.toThrow();
+        const grant = await seal(teamPayload);
+        const reader = { ...recipientIds, sessionId: 'session-a', installationXWingSeed: installation.seed };
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader, grant }))
+            .toEqual({ kind: 'teamCredential', payload: teamPayload });
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader,
+            grant: { ...grant, credential: teamCredential } })).toBeNull();
         await expect(seal({ ...teamPayload, resourceId: 'team-resource-2' })).rejects.toThrow();
         await expect(seal({ ...teamPayload, teamId: 'team-2' })).rejects.toThrow();
     });

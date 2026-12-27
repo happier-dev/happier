@@ -190,7 +190,7 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
           if (lent !== undefined) {
             if (!lent) throw new LentConnectedAccountsRefusedError(SESSION_RESTART_REFUSAL.code, SESSION_RESTART_REFUSAL.message);
             return lent.teamId === request.teamId && lent.resourceId === request.resourceId
-              && lent.resourceRevision === request.expectedResourceRevision && lent.sourceVersion === request.expectedSourceVersion
+              && lent.sourceVersion === request.expectedSourceVersion
               && computeTeamCredentialSourceMemberKeyV1(lent.sourceMember) === request.sourceMemberKey
               ? { ok: true as const, payload: lent } : { ok: false as const, reason: 'source_changed' as const };
           }

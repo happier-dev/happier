@@ -127,16 +127,21 @@ export const CURRENT_TEAM_CREDENTIAL_USAGE_ROUTES = Object.freeze([
 
 export function resolveCurrentTeamCredentialUsageCapabilitiesForRoute(
     routeId: TeamCredentialUsageRouteId,
-): TeamCredentialUsageCapabilitiesV1 {
+): TeamCredentialUsageCapabilitiesV1 & Readonly<{
+    tokenObservation: TeamCredentialUsageRouteCapability['tokenObservation'];
+}> {
     const route = CURRENT_TEAM_CREDENTIAL_USAGE_ROUTES.find((candidate) => candidate.id === routeId);
-    return resolveTeamCredentialUsageCapabilities({ routes: route ? [route] : [] });
+    return {
+        ...resolveTeamCredentialUsageCapabilities({ routes: route ? [route] : [] }),
+        tokenObservation: route?.tokenObservation ?? 'unavailable',
+    };
 }
 
 export const CURRENT_TEAM_CREDENTIAL_USAGE_CAPABILITIES = resolveTeamCredentialUsageCapabilities({
     // This projection describes the whole enabled product surface. Filtering
     // to the routes that already observe tokens would advertise a partial
     // ceiling as complete and let administration create a limit that later
-    // fails when a detached Run, external request, or resource test uses it.
+    // fails when a detached Run or an external request uses it.
     routes: CURRENT_TEAM_CREDENTIAL_USAGE_ROUTES,
 });
 

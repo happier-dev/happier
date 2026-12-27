@@ -435,8 +435,16 @@ export async function resolveTeamCredentialBrokerPlacementInTx(
             if (candidateMachineIds.length > 0 && compatible.length === 0) return { ok: false, error: 'update_required' };
             candidateMachineIds = compatible;
         }
+        if (input.poolInitiator !== undefined) {
+            const peers = candidateMachineIds.filter(machineId => snapshot.value.machineEndpointIds.get(machineId) != null);
+            if (candidateMachineIds.length > 0 && peers.length === 0) {
+                return { ok: false, error: 'broker_unavailable', refusalReason: 'placement_endpoint_missing' };
+            }
+            candidateMachineIds = peers;
+        }
         const sourceEligibleMachineIds = input.poolSourceEligibility?.eligibleMachineIds ?? input.poolEligibleMachineIds;
-        if (sourceEligibleMachineIds === undefined && input.requiredProtocolVersion === undefined) {
+        if (sourceEligibleMachineIds === undefined
+            && (input.poolInitiator !== undefined || input.requiredProtocolVersion === undefined)) {
             return { ok: true, broker: null, poolSnapshot, candidateMachineIds };
         }
         selectedMachineId = selectTeamCredentialBrokerPoolMachine({

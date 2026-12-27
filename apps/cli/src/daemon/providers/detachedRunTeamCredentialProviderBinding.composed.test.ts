@@ -53,7 +53,7 @@ it.each([
     if (!application) throw new Error('Fixture Agent does not support the offered application');
     const selection = {
       kind: 'team_credential_provider_model' as const, teamId: 'team', resourceId: `${audience}-offer`,
-      expectedResourceRevision: 1, agentTargetKey, modelId: 'model-a', deliveryMode: 'direct' as const,
+      expectedResourceRevision: signedStart ? 2 : 1, agentTargetKey, modelId: 'model-a', deliveryMode: 'direct' as const,
     };
     const sourceMember = { kind: 'provider_credential_slot' as const, connectionId: 'run-gateway', credentialSlotId: 'apiKey' };
     const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
@@ -94,7 +94,7 @@ it.each([
     });
     const payload = TeamCredentialDirectMaterialPayloadV1Schema.parse({
       v: 1, domain: 'happier.team-credential-direct-material', homeServerIdentityId: 'home',
-      teamId: selection.teamId, resourceId: selection.resourceId, resourceRevision: selection.expectedResourceRevision,
+      teamId: selection.teamId, resourceId: selection.resourceId, resourceRevision: 1,
       recipientAccountId: audience, sourceMember, sourceVersion,
       material: { kind: 'provider_api_key', value: 'fixture-direct-material',
         runtimeBinding: { provider: { identity: application.implementationIdentity, definitionRevision: 1 },

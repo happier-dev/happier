@@ -2058,7 +2058,7 @@ describe('Team credential Provider broker admission', () => {
         }
     });
 
-    it.each(['machine', 'endpoint'] as const)('selects the same Machine Pool broker while excluding a different Machine with a colliding endpoint (%s)', async topology => {
+    it.each(['machine', 'endpoint', 'missing-endpoint', 'missing-protocol'] as const)('chooses a usable Machine Pool peer (%s)', async topology => {
         const fixture = await createBrokerFixture(`pool-peer-${topology}`);
         const capabilities = {
             providerBrokerIngress: { protocolVersions: [1] },
@@ -2073,8 +2073,12 @@ describe('Team credential Provider broker admission', () => {
                 operationProtocolCapabilities: capabilities,
             } })
             : await db.machine.create({ data: {
-                id: `same-endpoint-${fixture.custodian.id}`, accountId: fixture.custodian.id,
-                metadata: '{}', kind: 'persistent', operationProtocolCapabilities: capabilities,
+                id: `pool-primary-${fixture.custodian.id}`, accountId: fixture.custodian.id,
+                metadata: '{}', kind: 'persistent', operationProtocolCapabilities: topology === 'missing-endpoint'
+                    ? { providerBrokerIngress: capabilities.providerBrokerIngress }
+                    : topology === 'missing-protocol'
+                        ? { irohMachineEndpoint: { ...capabilities.irohMachineEndpoint, endpointId: '3'.repeat(64) } }
+                        : capabilities,
                 operationProtocolCapabilitiesRevision: 1,
             } });
         if (topology === 'machine') {
@@ -2083,14 +2087,17 @@ describe('Team credential Provider broker admission', () => {
                 principal: { kind: 'account', accountId: fixture.requester.id }, level: 'view',
             }))).resolves.toMatchObject({ kind: 'saved', readiness: 'ready' });
         }
-        const members = [coinciding.id, fixture.broker.id].map(machineId => ({ machineId, priorityTier: 0, enabled: true }));
+        const members = [
+            { machineId: coinciding.id, priorityTier: 0, enabled: true },
+            { machineId: fixture.broker.id, priorityTier: topology.startsWith('missing-') ? 1 : 0, enabled: true },
+        ];
         const pool = await db.machinePool.create({ data: {
             id: crypto.randomUUID(), accountId: fixture.custodian.id, name: 'Distinct peers',
             members: { create: members },
         } });
         const resource = await fixture.createResource(`connection-pool-peer-${topology}`);
         await db.teamCredentialResource.update({ where: { id: resource.id }, data: { brokerMachineId: null, brokerPoolId: pool.id } });
-        // Pin a consumer whose ordinary Pool hash chooses the coinciding peer.
+        // Use a consumer for which ordinary Pool ranking prefers the first peer.
         let sequence = 0;
         let sessionId: string;
         do {

@@ -1,9 +1,9 @@
-import { TeamCredentialRequestPolicyModelSupportV1Schema, TeamCredentialProviderModelCatalogEntryV1Schema, type TeamCredentialRequestPolicyModelSupportV1, type TeamCredentialProviderModelCatalogEntryV1, type TeamCredentialResourceSourcePresentationV1, type TeamCredentialRequestPolicyV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialRequestPolicyModelSupportV1Schema, TeamCredentialProviderModelCatalogEntryV1Schema, type TeamCredentialRequestPolicyModelSupportV1, type TeamCredentialProviderModelCatalogEntryV1, type TeamCredentialResourceSourcePresentationV1, type TeamCredentialRequestPolicyV1, type TeamCredentialRequestProtocolKindV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import { type ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
-import { admitTeamCredentialSourceModelRowsV1, DaemonProviderTeamCredentialRequestPolicySupportResponseV1Schema, type TeamCredentialSourceModelProjectionFailureV1, type DaemonProviderTeamCredentialRequestPolicySupportV1, type DaemonProviderModelProjectionRequestV1 } from '@happier-dev/protocol/rpc/providers';
+import { admitTeamCredentialSourceModelRowsV1, DaemonProviderTeamCredentialRequestPolicySupportResponseV1Schema, readTeamCredentialRequestProtocolKindForApplicationV1, type TeamCredentialSourceModelProjectionFailureV1, type DaemonProviderTeamCredentialRequestPolicySupportV1, type DaemonProviderModelProjectionRequestV1 } from '@happier-dev/protocol/rpc/providers';
 import {
     selectMachinePoolCandidate,
     type MachinePoolSelectableMemberV1,
@@ -165,6 +165,7 @@ type TeamCredentialProviderModelInput = Readonly<{
     agentTargetKey: string;
     application: ProviderBrokerApplicationBindingV1;
     allowedModelIds: readonly string[] | null;
+    allowedProtocolKinds?: readonly TeamCredentialRequestProtocolKindV1[] | null;
     reasoningEffort?: TeamCredentialRequestPolicyV1['reasoningEffort'];
     source: TeamCredentialSourceBindingV1;
     deliveryMode: 'brokered' | 'direct' | 'vendor-native';
@@ -207,6 +208,9 @@ export function projectAdmittedTeamCredentialProviderModels(
 ): TeamCredentialProviderModelProjection {
     if (admitted.status !== 'success') return { ...admitted, models: [] };
     const allowed = input.allowedModelIds === null ? null : new Set(input.allowedModelIds);
+    const allowedProtocols = input.allowedProtocolKinds;
+    const protocolKind = allowedProtocols ? readTeamCredentialRequestProtocolKindForApplicationV1(input.application.protocol) : null;
+    const protocolAllowed = !allowedProtocols || (protocolKind !== null && allowedProtocols.includes(protocolKind));
     let sourceRowCount = 0;
     let applicationRowCount = 0;
     let sourcePresentation: ProviderSourcePresentation | undefined;
@@ -224,6 +228,7 @@ export function projectAdmittedTeamCredentialProviderModels(
                 || row.application.protocol !== input.application.protocol) return [];
             applicationRowCount += 1;
             if (row.application.agentTargetKey !== input.agentTargetKey
+                || !protocolAllowed
                 || (allowed !== null && !allowed.has(row.descriptor.id))) return [];
             const candidate = TeamCredentialProviderModelCatalogEntryV1Schema.safeParse({
                 selection: {

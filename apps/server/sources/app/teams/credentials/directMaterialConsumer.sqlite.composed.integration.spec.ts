@@ -495,13 +495,122 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         }
     });
 
+    it("withdraws Direct consent through a replacement that retains an unavailable broker", async () => {
+        const custodian = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
+        const recipient = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
+        const team = await db.team.create({ data: { name: "Credential consent" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: "owner" } });
+        const membership = await db.teamMembership.create({
+            data: { teamId: team.id, accountId: recipient.id, role: "member" },
+        });
+        const broker = await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: custodian.id, kind: "persistent", metadata: "{}",
+            operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1, revokedAt: new Date(),
+        } });
+        const source = {
+            v: 1 as const, kind: "provider_connection" as const, connectionId: "consent-connection" as ProviderConnectionId,
+            connectionSecurityFingerprint: "connection-security:v1:test", credentialSlotId: "apiKey",
+        };
+        const sourceMember = {
+            kind: "provider_credential_slot" as const, connectionId: source.connectionId, credentialSlotId: source.credentialSlotId,
+        };
+        const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
+        const sourceVersion = "initial-source";
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: custodian.id, displayName: storedPlainPrivateLabel("Shared provider"),
+            disclosureCeiling: "direct_allowed", sessionUsePolicy: "personal_allowed", sourceBindingJson: JSON.stringify(source),
+            directSourceVersionsJson: JSON.stringify({ [sourceMemberKey]: sourceVersion }), brokerMachineId: broker.id,
+            memberGrants: { create: { teamMembershipId: membership.id, deliveryMode: "both" } },
+        } });
+        const stored = createTeamCredentialDirectMaterialStoredV1({ recipientMode: "plain", payload: {
+            v: 1, domain: "happier.team-credential-direct-material",
+            homeServerIdentityId: await getOrCreateServerIdentityId(process.env),
+            teamId: team.id, resourceId: resource.id, resourceRevision: resource.revision,
+            recipientAccountId: recipient.id, sourceMember, sourceVersion,
+            material: { kind: "provider_api_key", value: "test-provider-key", runtimeBinding: {
+                provider: { identity: { pluginId: "happier.provider.test", localId: "test" }, definitionRevision: 1 },
+                endpoints: [{
+                    endpointTemplateId: "responses", normalizedUrl: "https://api.example.test/v1",
+                    protocol: "openai-responses", publicHeaders: {},
+                    credentialTransport: {
+                        id: "api-key", protocols: ["openai-responses"], uses: ["runtime"],
+                        destination: { kind: "httpHeader", name: "Authorization", format: "bearer" },
+                    },
+                }],
+            } },
+        } });
+        await db.teamCredentialRecipientMaterial.create({ data: {
+            resourceId: resource.id, recipientAccountId: recipient.id, recipientMode: "plain",
+            sourceMemberKey, sourceVersion, storedMaterial: Buffer.from(JSON.stringify(stored)),
+        } });
+        const session = await db.session.create({ data: {
+            accountId: recipient.id, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain",
+            teamCredentialBindings: { create: {
+                slotKind: "provider_model:direct", slotKey: Buffer.from(encodeSessionTeamCredentialSlotKeyV1({ kind: "provider_model" })),
+                resourceId: resource.id, resourceRevision: resource.revision,
+            } },
+        } });
+        const app = createAuthenticatedTestApp();
+        registerTeamCredentialResourceRoutes(app);
+        try {
+            const openMaterial = () => app.inject({
+                method: "POST", url: `/v2/teams/${team.id}/credential-resources/${resource.id}/direct-material`,
+                headers: { "x-test-user-id": recipient.id },
+                payload: { resourceId: resource.id, consumer: { kind: "session", sessionId: session.id },
+                    slot: { kind: "provider_model" }, sourceMemberKey },
+            });
+            const before = await openMaterial();
+            expect(before.statusCode, before.body).toBe(200);
+            expect(before.json()).toMatchObject({ status: "ready" });
+
+            const replacement = {
+                enabled: true, sessionUsePolicy: "personal_allowed", requestPolicy: null,
+                allMembersAllowedRoutes: null as string[] | null, groupGrants: [],
+                memberGrants: [{ teamMembershipId: membership.id, allowedRoutes: ["brokered"] }],
+                usageLimitDelta: { upserts: [], deleteIds: [] },
+                custodian: { source, deliveryPolicy: { preferredAllowedModes: ["brokered"] },
+                    brokerPlacement: { kind: "machine", machineId: broker.id } },
+            };
+            const save = (draft: typeof replacement, expectedRevision = resource.revision) => app.inject({
+                method: "POST", url: "/v1/teams/credential-resources/update",
+                headers: { "x-test-user-id": custodian.id },
+                payload: { resourceId: resource.id, expectedRevision, replacement: draft },
+            });
+            const changedPlacement = await save({ ...replacement, custodian: {
+                ...replacement.custodian, brokerPlacement: { kind: "machine", machineId: crypto.randomUUID() },
+            } });
+            expect(changedPlacement.json()).toEqual({ error: "broker_unavailable" });
+            const addedBrokerGrant = await save({ ...replacement, allMembersAllowedRoutes: ["brokered"] });
+            expect(addedBrokerGrant.json()).toEqual({ error: "broker_unavailable" });
+
+            const withdrawn = await save(replacement);
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expect(withdrawn.json()).toEqual({ resourceId: resource.id, revision: resource.revision + 1 });
+            const after = await openMaterial();
+            expect(after.statusCode, after.body).toBe(200);
+            expect(after.json()).toEqual({ status: "unavailable", reason: "access_removed" });
+            await expect(db.teamCredentialMemberGrant.findFirst({ where: { resourceId: resource.id } }))
+                .resolves.toMatchObject({ teamMembershipId: membership.id, deliveryMode: JSON.stringify(["brokered"]) });
+            await expect(db.teamCredentialResource.findUnique({ where: { id: resource.id } }))
+                .resolves.toMatchObject({ brokerMachineId: broker.id });
+
+            const disabled = await save({ ...replacement, enabled: false }, resource.revision + 1);
+            expect(disabled.statusCode, disabled.body).toBe(200);
+            const reenabled = await save(replacement, resource.revision + 2);
+            expect(reenabled.json()).toEqual({ error: "broker_unavailable" });
+        } finally {
+            await app.close();
+        }
+    });
+
     it("fetches recipient material over authenticated HTTP and feeds the real Provider credential consumer", async () => {
         const custodian = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         const recipient = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         const team = await db.team.create({ data: { name: "Direct consumer team" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: "owner" } });
         const recipientMembership = await db.teamMembership.create({
-            data: { teamId: team.id, accountId: recipient.id, role: "member" },
+            data: { teamId: team.id, accountId: recipient.id, role: "guest" },
         });
         const resource = await db.teamCredentialResource.create({ data: {
             teamId: team.id,
@@ -814,6 +923,26 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             await db.teamCredentialResource.update({ where: { id: resource.id }, data: { sessionUsePolicy: 'team_visibility_required' } });
             await expect(directClient.open({ teamId: team.id, ...attachedRequest }))
                 .resolves.toMatchObject({ ok: true });
+
+            const openSessionMaterial = () => app.inject({
+                method: "POST",
+                url: `/v2/teams/${team.id}/credential-resources/${resource.id}/direct-material`,
+                payload: { resourceId: resource.id, consumer: { kind: "session", sessionId: session.id },
+                    slot: { kind: "provider_model" }, sourceMemberKey },
+            });
+            await db.team.update({ where: { id: team.id }, data: { paidSeats: 1 } });
+            const unseated = await openSessionMaterial();
+            expect({ status: unseated.statusCode, body: unseated.json() }).toEqual({
+                status: 403, body: { error: "team_seat_required" },
+            });
+
+            // Rejoining does not inherit the exact grant from the old membership.
+            await db.teamMembership.delete({ where: { id: recipientMembership.id } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: "guest" } });
+            const expired = await openSessionMaterial();
+            expect({ status: expired.statusCode, body: expired.json() }).toEqual({
+                status: 200, body: { status: "unavailable", reason: "access_removed" },
+            });
         } finally {
             await app.close();
         }

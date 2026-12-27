@@ -59,6 +59,38 @@ export function serializeTeamCredentialAllowedRoutes(routes: TeamCredentialAllow
 export type TeamCredentialAudience = Pick<TeamCredentialResourceReplacementV1,
     'allMembersAllowedRoutes' | 'groupGrants' | 'memberGrants'>;
 
+function isDeliveryNarrowing(
+    current: TeamCredentialAllowedRoutesV1 | null,
+    next: TeamCredentialAllowedRoutesV1 | null,
+): boolean {
+    return (next ?? []).every(route => current?.includes(route));
+}
+
+function grantsBySubject<T extends string>(
+    grants: readonly Readonly<{ allowedRoutes: TeamCredentialAllowedRoutesV1 } & Record<T, string>>[],
+    subject: T,
+): ReadonlyMap<string, TeamCredentialAllowedRoutesV1> {
+    return new Map(grants.map(grant => [grant[subject], grant.allowedRoutes]));
+}
+
+/** A withdrawal may retain or drop a route from the same grant subject. */
+export function isTeamCredentialAudienceNarrowing(
+    current: TeamCredentialAudience,
+    next: { readonly [Key in keyof TeamCredentialAudience]: Readonly<TeamCredentialAudience[Key]> },
+): boolean {
+    const currentGroups = grantsBySubject(current.groupGrants, 'teamGroupId');
+    const currentMembers = grantsBySubject(current.memberGrants, 'teamMembershipId');
+    return isDeliveryNarrowing(current.allMembersAllowedRoutes, next.allMembersAllowedRoutes)
+        && next.groupGrants.every(grant => isDeliveryNarrowing(
+            currentGroups.get(grant.teamGroupId) ?? null,
+            grant.allowedRoutes,
+        ))
+        && next.memberGrants.every(grant => isDeliveryNarrowing(
+            currentMembers.get(grant.teamMembershipId) ?? null,
+            grant.allowedRoutes,
+        ));
+}
+
 /** The single persisted-audience boundary, shared by administration and mutation. */
 export function readTeamCredentialAudience(value: Readonly<{
     allMembersDeliveryMode: string | null;

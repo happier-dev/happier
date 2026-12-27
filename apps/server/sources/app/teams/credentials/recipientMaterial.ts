@@ -607,7 +607,8 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
         if (admitted.reason === "team_context_required" || admitted.reason === "team_visibility_required") {
             return { ok: false, outcome: "operation_error", error: admitted.reason };
         }
-        return { ok: false, outcome: "unavailable", reason: "access_removed" };
+        return { ok: false, outcome: "unavailable",
+            reason: admitted.reason === "team_seat_required" ? admitted.reason : "access_removed" };
     }
     if (admitted.binding.resourceId !== input.resourceId) {
         return { ok: false as const, outcome: "unavailable" as const, reason: "access_removed" as const };

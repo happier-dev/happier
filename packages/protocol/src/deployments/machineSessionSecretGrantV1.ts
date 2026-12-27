@@ -99,12 +99,11 @@ function connectedAccountSourceMemberKey(content: MachineSessionSecretGrantConte
     return undefined;
 }
 
-/** Content belongs to its subject: same kind, and Team material names the subject's exact resource revision. */
+/** Team material names the subject's resource. Its prepared revision can precede this Session grant's revision. */
 function contentMatchesSubject(subject: MachineSessionSecretGrantSubjectV1, content: MachineSessionSecretGrantContentV1): boolean {
     if (subject.credential.kind !== content.kind) return false;
     if (subject.credential.kind !== 'teamCredential' || content.kind !== 'teamCredential') return true;
-    return content.payload.teamId === subject.credential.teamId && content.payload.resourceId === subject.credential.resourceId
-        && content.payload.resourceRevision === subject.credential.resourceRevision;
+    return content.payload.teamId === subject.credential.teamId && content.payload.resourceId === subject.credential.resourceId;
 }
 
 function admitEnvelope(subject: MachineSessionSecretGrantSubjectV1, content: MachineSessionSecretGrantContentV1): z.infer<typeof envelopeSchema> {

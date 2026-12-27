@@ -158,6 +158,14 @@ export function createTeamCredentialShareStoreV1(transport: ShareRecordTransport
       edit(share.resourceId, TeamCredentialShareEntryV1Schema.parse(share), { entry: seen }),
     /** A single record write that skips ended shares and refuses changed terms. */
     replaceMany,
-    remove: async (resourceId: string) => { await edit(resourceId, null); },
+    /** Returns the entry removed by the successful write, including after a rebase. */
+    remove: async (resourceId: string): Promise<TeamCredentialShareEntryV1 | null> => {
+      let removed: TeamCredentialShareEntryV1 | null = null;
+      await editShareRecordV1(transport, parse, current => {
+        removed = current.shares.find(share => share.resourceId === resourceId) ?? null;
+        return change(current, resourceId, null);
+      });
+      return removed;
+    },
   };
 }

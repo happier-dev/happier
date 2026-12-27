@@ -12,7 +12,7 @@ import type { MachinePoolPrivateLabelProjectionV1 } from '@happier-dev/protocol/
 
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
-import type { TeamCredentialAutomationScopeV1, TeamCredentialErrorCodeV1, TeamCredentialRequestPolicyV1, TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type { TeamCredentialAutomationScopeV1, TeamCredentialErrorCodeV1, TeamCredentialRequestPolicyV1, TeamCredentialRequestProtocolKindV1, TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
 import {
     qualifyTeamOperationAuthenticationInTx,
@@ -614,6 +614,7 @@ export type TeamCredentialCatalogProjectionRequest = Readonly<{
     brokerPoolId: string | null;
     source: ReturnType<typeof TeamCredentialSourceBindingV1Schema.parse>;
     allowedModelIds: readonly string[] | null;
+    allowedProtocolKinds?: readonly TeamCredentialRequestProtocolKindV1[] | null;
     reasoningEffort?: TeamCredentialRequestPolicyV1['reasoningEffort'];
     deliveryMode: 'brokered' | 'direct' | 'vendor-native';
     nativeTarget?: NonNullable<Awaited<ReturnType<typeof readManagedNativeCredentialTargetInTx>>>;
@@ -826,34 +827,6 @@ async function projectCatalogEntryInTx(
         custodianAccountId: row.custodianAccountId,
         source,
     });
-    // A reached allowance is the recipient-visible readiness for this route, not
-    // a silent `available`: the limit owner already resolved the exact metric and
-    // reset, and the picker renders both. It stays behind the structural reasons
-    // above, which no retry can clear.
-    const readiness = source === null || !policy.success
-        || (sourceResolution?.status === "unavailable" && sourceResolution.reason === "invalid_source_binding")
-        ? { kind: "resource_corrupt" as const }
-        : sourceResolution?.status === "unavailable"
-            ? { kind: "source_unavailable" as const }
-            : projectSourceAuthenticationReadiness(sourceResolution) ?? (source?.kind === 'provider_connection'
-                // The source is there; only its computer can say more, and it hasn't been asked yet.
-                ? row.brokerMachineId !== null || row.brokerPoolId !== null
-                    ? { kind: "broker_unavailable" as const, reason: "projection_unavailable" as const }
-                    : { kind: "broker_unavailable" as const }
-                : usageLimit
-                    ? {
-                        kind: "limit_reached" as const,
-                        metric: usageLimit.metric,
-                        resetsAtUtc: usageLimit.resetsAtUtc,
-                    }
-                    : { kind: "available" as const });
-    const recoveryAction = readiness.kind === "available" ? null
-        : readiness.kind === "source_unavailable" ? "source_owner_action" as const
-            : readiness.kind === "resource_corrupt" ? "source_owner_action" as const
-                : readiness.kind === "limit_reached" ? "retry" as const
-                : readiness.kind === "broker_unavailable"
-                    ? readiness.reason === undefined ? "source_owner_action" as const : "retry" as const
-                    : "choose_another_resource" as const;
     let directMaterialState: "revoked" | "never_delivered" | "preparing" | "current" | "stale" = "revoked";
     // Retained first-disclosure history, kept apart from readiness: a
     // custodian prepares a tuple before the recipient ever opens it, so
@@ -890,6 +863,36 @@ async function projectCatalogEntryInTx(
                     ? "preparing"
                     : "never_delivered";
     }
+    // A reached allowance is the recipient-visible readiness for this route, not
+    // a silent `available`: the limit owner already resolved the exact metric and
+    // reset, and the picker renders both. It stays behind the structural reasons
+    // above, which no retry can clear.
+    const readiness = source === null || !policy.success
+        || (sourceResolution?.status === "unavailable" && sourceResolution.reason === "invalid_source_binding")
+        ? { kind: "resource_corrupt" as const }
+        : sourceResolution?.status === "unavailable"
+            ? { kind: "source_unavailable" as const }
+            : projectSourceAuthenticationReadiness(sourceResolution) ?? (source?.kind === 'provider_connection'
+                && (entitlement.mayBroker || directMaterialState !== "current")
+                // A broker still needs its live decision. A Direct-only share with
+                // current material already has what this unqualified read needs.
+                ? row.brokerMachineId !== null || row.brokerPoolId !== null
+                    ? { kind: "broker_unavailable" as const, reason: "projection_unavailable" as const }
+                    : { kind: "broker_unavailable" as const }
+                : usageLimit
+                    ? {
+                        kind: "limit_reached" as const,
+                        metric: usageLimit.metric,
+                        resetsAtUtc: usageLimit.resetsAtUtc,
+                    }
+                    : { kind: "available" as const });
+    const recoveryAction = readiness.kind === "available" ? null
+        : readiness.kind === "source_unavailable" ? "source_owner_action" as const
+            : readiness.kind === "resource_corrupt" ? "source_owner_action" as const
+                : readiness.kind === "limit_reached" ? "retry" as const
+                : readiness.kind === "broker_unavailable"
+                    ? readiness.reason === undefined ? "source_owner_action" as const : "retry" as const
+                    : "choose_another_resource" as const;
     const placementRead = readTeamCredentialBrokerPlacement(row);
     const hasBrokerPlacement = placementRead.ok && placementRead.placement !== null;
     captureProjectionFacts?.({ entitlement, source, sourceIsCurrent: sourceResolution?.status === 'current',
@@ -933,7 +936,7 @@ async function projectCatalogEntryInTx(
             ]
             : [],
         sourcePresentation: source === null ? null : source.kind === "provider_connection"
-            ? null
+            ? readiness.kind === "available" ? { kind: "provider", provider: null } : null
             : {
                 kind: "connected_service",
                 service: source.kind === "connected_account" ? source.target.account.service : source.target.service,
@@ -1256,6 +1259,7 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
             };
             if (entitlement.mayBroker && hasBrokerPlacement) {
                 projectionRequests.push({ ...base, deliveryMode: "brokered",
+                    ...(requestPolicy.data?.allowedProtocolKinds != null ? { allowedProtocolKinds: requestPolicy.data.allowedProtocolKinds } : {}),
                     reasoningEffort: requestPolicy.data?.reasoningEffort, directMaterialReferences: [] });
             }
             if (entitlement.mayReceiveDirect) {

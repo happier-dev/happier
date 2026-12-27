@@ -1,5 +1,5 @@
 import { TeamCredentialAllowedRoutesV1Schema, type TeamCredentialAutomationScopeV1, type TeamCredentialBrokerPlacementV1, type TeamCredentialDeliveryPolicyV1, type TeamCredentialAllowedRoutesV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import { readTeamCredentialAudience, readTeamCredentialDeliveryConfiguration, serializeTeamCredentialAudienceWithAutomationScopes } from './resourceDeliveryRead';
+import { isTeamCredentialAudienceNarrowing, readTeamCredentialAudience, readTeamCredentialDeliveryConfiguration, serializeTeamCredentialAudienceWithAutomationScopes } from './resourceDeliveryRead';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { acquireTeamMembershipAccountAdmissionInTx } from "../memberships/membershipService";
@@ -18,6 +18,7 @@ import { resolveTeamCredentialResourceSourceInTx } from "./resourceSourceResolve
 import { advanceBrokerJobRevisionsForMembershipsInTx } from './brokerJobWithdrawal';
 import { publishNativeCredentialPolicyChangesInTx, readNativeCredentialPolicyPublicationAccountIdsInTx } from './nativePolicyChanges';
 import { readTeamCredentialResourceDisplayNameStored } from './privateLabels';
+import { findTeamCredentialUsageLimitCapabilityRefusal, resolveCurrentTeamCredentialUsageCapabilitiesForResource } from './usageCapabilities';
 
 export type TeamCredentialAudienceInput = Readonly<{
     resourceId: string;
@@ -220,20 +221,6 @@ export async function revokeTeamCredentialAudienceForMembershipInTx(
     });
 }
 
-function isDeliveryNarrowing(
-    current: TeamCredentialAllowedRoutesV1 | null,
-    next: TeamCredentialAllowedRoutesV1 | null,
-): boolean {
-    return (next ?? []).every(route => current?.includes(route));
-}
-
-function grantsBySubject<T extends string>(
-    grants: readonly Readonly<{ allowedRoutes: TeamCredentialAllowedRoutesV1 } & Record<T, string>>[],
-    subject: T,
-): ReadonlyMap<string, TeamCredentialAllowedRoutesV1> {
-    return new Map(grants.map(grant => [grant[subject], grant.allowedRoutes]));
-}
-
 /** Replace the complete audience at the resource's one revision boundary. */
 export async function setTeamCredentialAudienceInTx(
     tx: Tx,
@@ -264,6 +251,7 @@ export async function setTeamCredentialAudienceInTx(
             displayName: true,
             disclosureCeiling: true,
             sourceBindingJson: true,
+            sessionUsePolicy: true,
             allMembersDeliveryMode: true,
             allMembersAllowTeamAutomations: true,
             brokerMachineId: true,
@@ -364,19 +352,7 @@ export async function setTeamCredentialAudienceInTx(
         const current = readTeamCredentialAudience({ allMembersDeliveryMode: resource.allMembersDeliveryMode,
             groupGrants: currentGroupGrants, memberGrants: currentMemberGrants });
         if (!current.success) return { ok: false, error: 'resource_corrupt' };
-        const currentGroups = grantsBySubject(current.data.groupGrants, 'teamGroupId');
-        const currentMembers = grantsBySubject(current.data.memberGrants, 'teamMembershipId');
-        const narrowsAudience = isDeliveryNarrowing(
-            current.data.allMembersAllowedRoutes,
-            input.allMembersAllowedRoutes,
-        ) && input.groupGrants.every(grant => isDeliveryNarrowing(
-            currentGroups.get(grant.teamGroupId) ?? null,
-            grant.allowedRoutes,
-        )) && input.memberGrants.every(grant => isDeliveryNarrowing(
-            currentMembers.get(grant.teamMembershipId) ?? null,
-            grant.allowedRoutes,
-        ));
-        if (!narrowsAudience) return { ok: false, error: "resource_forbidden" };
+        if (!isTeamCredentialAudienceNarrowing(current.data, input)) return { ok: false, error: "resource_forbidden" };
     }
     const storedPlacement = readTeamCredentialBrokerPlacement(resource);
     if (!storedPlacement.ok) return { ok: false, error: "resource_corrupt" };
@@ -387,20 +363,27 @@ export async function setTeamCredentialAudienceInTx(
         audience: input,
     });
     if (!validation.ok) return validation;
+    const storedAudience = serializeTeamCredentialAudienceWithAutomationScopes({
+        allMembersAllowedRoutes: input.allMembersAllowedRoutes,
+        groupGrants: [...input.groupGrants],
+        memberGrants: [...input.memberGrants],
+    }, { ...resource, groupGrants: currentGroupGrants, memberGrants: currentMemberGrants });
     // An audience-only withdrawal does not select a new location. Retain its
     // repair path; an audience that still grants brokerage validates the saved location.
     if (modes.some(routes => routes.includes('brokered'))) {
+        const limits = await tx.teamCredentialUsageLimit.findMany({
+            where: { resourceId: resource.id, enabled: true },
+            select: { metric: true, enabled: true },
+        });
+        const limitRefusal = findTeamCredentialUsageLimitCapabilityRefusal(limits,
+            resolveCurrentTeamCredentialUsageCapabilitiesForResource({ ...storedAudience, sessionUsePolicy: resource.sessionUsePolicy }));
+        if (limitRefusal) return { ok: false, error: limitRefusal };
         const placement = await validateTeamCredentialBrokerPlacementForSaveInTx(tx, {
             custodianAccountId: resource.custodianAccountId,
             placement: storedPlacement.placement,
         });
         if (!placement.ok) return placement;
     }
-    const storedAudience = serializeTeamCredentialAudienceWithAutomationScopes({
-        allMembersAllowedRoutes: input.allMembersAllowedRoutes,
-        groupGrants: [...input.groupGrants],
-        memberGrants: [...input.memberGrants],
-    }, { ...resource, groupGrants: currentGroupGrants, memberGrants: currentMemberGrants });
     const updated = await tx.teamCredentialResource.updateMany({
         where: { id: resource.id, revision: input.expectedRevision },
         data: { allMembersDeliveryMode: storedAudience.allMembersDeliveryMode,

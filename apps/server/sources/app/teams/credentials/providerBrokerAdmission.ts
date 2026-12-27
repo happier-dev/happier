@@ -668,6 +668,7 @@ async function prepareBrokerOpenPlacement(
         ].join('\u0000'),
         pinnedMachineId,
         poolInitiator: { machineId: parsedRequest.initiatorMachineId, endpointId: initiatorEndpoint.endpointId },
+        requiredProtocolVersion: 1,
         ...(poolSourceEligibility === null ? {} : { poolSourceEligibility }),
     });
     if (!placement.ok) {

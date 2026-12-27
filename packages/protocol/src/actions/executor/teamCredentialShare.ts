@@ -147,15 +147,20 @@ async function execute(request: Input): Promise<unknown> {
   if (request.kind === 'delete') {
     const { resourceId } = request.input;
     const host = await openHost(request);
-    if (host.mode === 'e2ee') {
-      try { await host.store.remove(resourceId); }
-      catch {
-        // A Team manager ending somebody else's share has no entry of their own to remove.
-        const resource = await request.readResource(resourceId);
-        if (resource.custodianAccountId === host.accountId) return recordUnavailable();
-      }
+    if (host.mode !== 'e2ee') return await request.callHome(request.input);
+    let removed: TeamCredentialShareEntryV1 | null = null;
+    try { removed = await host.store.remove(resourceId); }
+    catch {
+      // A Team manager ending somebody else's share has no entry of their own to remove.
+      const resource = await request.readResource(resourceId);
+      if (resource.custodianAccountId === host.accountId) return recordUnavailable();
     }
-    return await request.callHome(request.input);
+    const result = await request.callHome(request.input);
+    const failure = readActionFailureEnvelope(result);
+    if (removed && failure && !isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) {
+      await host.store.replace(null, removed).catch(() => undefined);
+    }
+    return result;
   }
 
   let next: TeamCredentialShareEntryV1;

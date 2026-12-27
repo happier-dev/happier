@@ -111,6 +111,35 @@ describe('recording a Team share', () => {
 
   const refusal = (errorCode: string) => ({ ok: false, errorCode, error: errorCode });
 
+  it.each([
+    { code: 'resource_changed', restores: true },
+    { code: 'outcome_unknown', restores: false },
+  ])('restores a deleted share record only after a clear refusal ($code)', async ({ code, restores }) => {
+    let rejectDelete = false;
+    const w = world({ home: () => {
+      if (!rejectDelete) return { resourceId: 'share', revision: 1 };
+      expect(w.shares()).toEqual([]);
+      return refusal(code);
+    } });
+    await w.create({ deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] } });
+    const before = w.shares();
+    rejectDelete = true;
+    await expect(w.remove()).resolves.toEqual(refusal(code));
+    expect(w.shares()).toEqual(restores ? before : []);
+  });
+
+  it('keeps the share record removed when the delete response is lost', async () => {
+    let loseResponse = false;
+    const w = world({ home: () => {
+      if (loseResponse) throw new Error('socket hang up');
+      return { resourceId: 'share', revision: 1 };
+    } });
+    await w.create();
+    loseResponse = true;
+    await expect(w.remove()).rejects.toThrow('socket hang up');
+    expect(w.shares()).toEqual([]);
+  });
+
   it.each(['not_found_or_not_visible', 'forbidden', 'resource_changed'])('keeps the old share working when the Home refuses a change with %s', async code => {
     let refuse = false;
     const w = world({ home: () => refuse ? refusal(code) : { resourceId: 'share', revision: 1 } });
@@ -146,7 +175,7 @@ describe('recording a Team share', () => {
     let duringHome: (() => Promise<void>) | undefined;
     const w = world({ home: async () => { await duringHome?.(); return refuses && duringHome ? refusal('resource_changed') : { resourceId: 'share', revision: 1 }; } });
     await w.create({ deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] } });
-    duringHome = () => w.store.remove('share');
+    duringHome = async () => { await w.store.remove('share'); };
     await expect(w.update({ ...custodian(account('shared'), ['direct', 'vendor-native']) }))
       .resolves.toMatchObject({ errorCode: refuses ? 'resource_changed' : 'share_again_required' });
     expect(w.shares()).toEqual([]);

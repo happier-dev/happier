@@ -42,6 +42,7 @@ export default defineConfig({
             "sources/app/automations/planD1Closure.sqlite.composed.integration.spec.ts",
             "sources/app/automations/automationAssignmentResidency.integration.spec.ts",
             "sources/app/teams/credentials/resourceActivity.sqlite.integration.spec.ts",
+            "sources/app/teams/credentials/resourceLimits.sqlite.integration.spec.ts",
             "sources/app/teams/usageSharing.sqlite.integration.spec.ts",
             "sources/app/billing/teamBilling.sqlite.integration.spec.ts",
             "sources/app/billing/teamPlanJourney.sqlite.integration.spec.ts",

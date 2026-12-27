@@ -313,21 +313,6 @@ export async function listTeamCredentialUsageLimitsInTx(
         return { ok: true as const, limits: [], nextCursor: null };
     }
     const parsedRows = page.map(parseLimitRow);
-    if (parsedRows.some((row) => row.metric === 'total_tokens')) {
-        const usageCapabilities = resolveCurrentTeamCredentialUsageCapabilitiesForResource({
-            allMembersDeliveryMode: auth.resource.allMembersDeliveryMode,
-            groupGrants: await tx.teamCredentialGroupGrant.findMany({
-                where: { resourceId: auth.resource.id }, select: { deliveryMode: true },
-            }),
-            memberGrants: await tx.teamCredentialMemberGrant.findMany({
-                where: { resourceId: auth.resource.id }, select: { deliveryMode: true },
-            }),
-            sessionUsePolicy: auth.resource.sessionUsePolicy,
-        });
-        if (usageCapabilities.totalTokens !== 'available') {
-            return { ok: false as const, error: 'token_limit_unavailable' as const };
-        }
-    }
     const evaluation = await projectTeamCredentialUsageLimitsInTx(tx, {
         resourceId: input.resourceId,
         custodianAccountId: auth.resource.custodianAccountId,
