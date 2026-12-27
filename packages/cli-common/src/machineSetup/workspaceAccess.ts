@@ -5,7 +5,7 @@ import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { MachineSetupEffectError, readMachineSetupObservationFailureV1, type MachineRecipeStepV1, type MachineSetupStepObservationV1 } from './index.js';
 import { readLocalAccount, type NativeRun } from './nativeSystemBackend.js';
-import { MISSING_ACL_REMEDY, parsePosixAcl, posixAclEntryAllows } from './posixAcl.js';
+import { MISSING_ACL_REMEDY, parsePosixAcl, posixAclEntryAllows, posixAclMaskAdmittingTraversal } from './posixAcl.js';
 import { inspectNativeAncestors, isMissingNativeFile } from './nativeFileSafety.js';
 
 type WorkspaceStep = Extract<MachineRecipeStepV1, { kind: 'workspaceAccess' | 'pathTraversal' }>;
@@ -171,7 +171,16 @@ export function createWorkspaceAccessBackend(run: NativeRun) {
             const user = await readLocalAccount(run, 'passwd', step.agentUsername);
             if (!user) throw new MachineSetupEffectError('required_fact_unavailable');
             if (step.kind === 'pathTraversal') {
-                await checked('setfacl', ['-m', `u:${user[2]}:--x`, '--', step.path]);
+                const { status, facts } = await observeTraversal(step);
+                if (status === 'satisfied') return;
+                if (!Array.isArray(facts.acl)) throw new MachineSetupEffectError('required_fact_unavailable');
+                // setfacl would work the mask out again from every entry and so undo a chmod that shut others out.
+                const access = posixAclMaskAdmittingTraversal(facts.acl.map(String), `user:${user[2]}:`);
+                if ('shutOut' in access) throw new MachineSetupEffectError('foreign_effect_conflict', {
+                    kind: 'native_effect_failed', reason: 'foreign_effect_conflict', requiredFact: step.kind,
+                    remedy: `Letting the Agent through ${step.path} would also let others back in who are shut out now (${access.shutOut}). Remove that entry from the folder or allow it again, then try again.`,
+                });
+                await checked('setfacl', ['-n', '-m', `u:${user[2]}:--x,m::${access.mask}`, '--', step.path]);
                 return;
             }
             const group = await readLocalAccount(run, 'group', step.group);
