@@ -17,13 +17,13 @@ Sign a new phone or browser into your Happier account, restore access with a sec
 
 ## The three flows at a glance
 
-- **Sign in on a new phone** using a computer that is already signed in (**Add your phone** + **Restore account**)
+- **Sign in on a new phone** using a computer that is already signed in (**Add your phone**, then **I already use Happier** in 0.3 development or **Restore account** in released 0.2)
 - **Restore access on a new computer or browser** using a saved secret key or a device already enrolled in that Home
 - **Connect a terminal** so the CLI and daemon can run sessions (**Scan QR to connect terminal**)
 
 These are separate flows on purpose:
 
-- **Add your phone / Restore account** signs a new user-facing device into the same Happier account.
+- **Add your phone** and account restore sign a new user-facing device into the same Happier account.
 - **Terminal connect** authorizes a CLI or daemon, not a new phone or browser.
 
 ## What each option means
@@ -42,7 +42,7 @@ The live QR and temporary link are short-lived bearer capabilities. Keep them pr
 
 ### Restore account
 
-Use **Restore account** on a logged-out device when you want that device to join an existing account.
+On the Welcome screen, choose **I already use Happier** in 0.3 development or **Restore account** in released 0.2 to sign in to an existing account.
 
 What happens next depends on the device and whether Happier already knows the exact Home:
 
@@ -58,7 +58,7 @@ discovery path first.
 
 ### Login with secret key instead
 
-Use **Login with secret key instead** when:
+Choose **Recovery key** in 0.3 development or **Login with secret key instead** in released 0.2 when:
 
 - you do not have another signed-in device available
 - scanning is not possible
@@ -92,7 +92,7 @@ reporting that the Home's sign-in method is disabled.
 
 1. On the signed-in desktop or web app, open [Add your phone](#add-your-phone).
 2. If Happier isn't on the phone yet, install it. In 0.3 development, scan the store codes on the computer's screen.
-3. Open Happier on the phone and scan the pairing QR, or paste the pairing link. In released 0.2, choose **Restore account** first.
+3. Open Happier on the phone. On the Welcome screen, choose **I already use Happier** in 0.3 development or **Restore account** in released 0.2. Scan the pairing QR or paste the pairing link.
 4. Keep both screens open while Happier adds the Home.
 
 After verification, the phone adds that Home with no comparison code or second approval prompt.
@@ -105,9 +105,9 @@ To undo that link, use **Settings → Account → Homes → Stop delegated sign-
 
 ### Restore a new browser or desktop
 
-1. On the new browser or computer, open **Restore account**.
+1. On the new browser or computer, choose **I already use Happier** in 0.3 development or **Restore account** in released 0.2.
 2. If Happier shows a saved, verified Home, keep the requester QR open and scan it from a device already enrolled in that Home. In 0.3 development, that device asks whether to add the new one. Check the device and Home it names, then add it or choose **Don’t add**.
-3. Otherwise, choose **Login with secret key instead** and enter the recovery key you previously saved.
+3. Otherwise, choose **Recovery key** in 0.3 development or **Login with secret key instead** in released 0.2. Enter the recovery key you previously saved.
 
 If you are using a phone as the new device, Happier usually opens the direct Home QR scanner first instead.
 
@@ -212,17 +212,17 @@ For advanced/operator HTTPS ingress, set `HAPPIER_PUBLIC_SERVER_URL` to an endpo
 Use this quick rule:
 
 - **I want my phone to sign in to my existing account** → **Add your phone**
-- **I want a saved, verified Home to add this browser/computer** → **Restore account**, then scan its QR from a device already enrolled in that Home
-- **This device does not know my Home yet** → use **Login with secret key instead** or a temporary link from that Home
+- **I want a saved, verified Home to add this browser/computer** → [Restore a new browser or desktop](#restore-a-new-browser-or-desktop), then scan its QR from a device already enrolled in that Home
+- **This device does not know my Home yet** → use your recovery key or a temporary link from that Home
 - **I want the CLI/terminal to connect** → **Scan QR to connect terminal**
-- **I cannot scan right now** → **Enter URL manually** or **Login with secret key instead**
+- **I cannot scan right now** → use a pairing link or your recovery key
 
 ## When it goes wrong
 
 - **QR invite expired or exposed:** Do not reuse it. Create a fresh QR from **Add your phone** or rerun `happier home pair-device`.
 - **Phone cannot reach a self-hosted server (`localhost`):** A phone cannot reach `localhost` on your computer. Publish an Iroh endpoint or configure `HAPPIER_PUBLIC_SERVER_URL` to a LAN IP, Tailscale HTTPS address, or public domain, then generate a new QR.
 - **“Older version of Happier” QR error:** Update Happier on the device that generated the QR, then create and scan a new QR.
-- **Camera unavailable or scanning fails:** In 0.3 development, choose **Copy link** on the signed-in device's **Add your phone** screen and paste it under **Use a pairing link**. In released 0.2, choose **Show link** and paste it into **Enter URL manually**. You can also use **Login with secret key instead**.
+- **Camera unavailable or scanning fails:** In 0.3 development, choose **Copy link** on the signed-in device's **Add your phone** screen. On the new device, choose **I already use Happier** and enter the link in **Paste a pairing link** when offered. In released 0.2, choose **Show link** and paste it into **Enter URL manually**. You can also sign in with your recovery key.
 - **Terminal says it cannot work in a Team:** Approve a fresh `happier auth login` from a device signed in with the sign-in method that Team requires.
 
 ## Related
