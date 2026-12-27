@@ -707,6 +707,37 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
     expect(opens[0]).toMatchObject({ v: 2, routeKind: 'loopback_direct', proof: { kind: 'ephemeral_ed25519' } });
     expect(grants).toHaveLength(1);
   });
+  it('settles an outstanding PCM packet when the loopback socket closes', async () => {
+    direct = true; selectMachine(true); publishFeatures();
+    const stream = await sender();
+    expect(stream.transportKind).toBe('binary_tunnel');
+    await stream.start();
+    const socket = NativeWebSocket.instances[0]!;
+    let acknowledge!: () => void;
+    const held = new Promise<void>(resolve => { acknowledge = resolve; });
+    holdPcmResponse = () => held;
+    let outcome: unknown;
+    const packet = stream.pushChunk(new Uint8Array([1, 0])).then(
+      result => { outcome = result; },
+      error => { outcome = error; },
+    );
+    let finishOutcome: unknown;
+    const finishing = stream.finish().catch(error => { finishOutcome = error; });
+    try {
+      await vi.waitFor(() => expect(receivedPcm).toHaveLength(1));
+      socket.onclose?.();
+      await vi.waitFor(() => expect(outcome).toMatchObject({ message: 'daemon_voice_inference_substream_closed:peer_tunnel_stream_closed' }));
+      await vi.waitFor(() => expect(finishOutcome).toBeInstanceOf(Error));
+      expect(network.requests.some(request => request.method.endsWith('.finish'))).toBe(false);
+      const sent = socket.sent.length;
+      await expect(stream.pushChunk(new Uint8Array([2, 0]))).rejects.toThrow();
+      expect(socket.sent).toHaveLength(sent);
+    } finally {
+      acknowledge();
+      await stream.cancel().catch(() => undefined);
+      await Promise.all([packet, finishing]);
+    }
+  });
   it('remembers a failed loopback open and admits only the relay on the next start', async () => {
     holdOpenResponse = async () => { throw new TypeError('Failed to fetch'); };
     const first = await sender();

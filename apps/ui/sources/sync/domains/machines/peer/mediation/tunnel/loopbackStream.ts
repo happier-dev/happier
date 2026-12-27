@@ -10,7 +10,7 @@ import {
 } from '@happier-dev/peer-transport/duplexFrames';
 
 import type { PeerTcpTunnelClientStream } from './client';
-import { assertPeerTcpTunnelStreamWritable } from './streamClosed';
+import { assertPeerTcpTunnelStreamWritable, PEER_TCP_TUNNEL_STREAM_CLOSED_CODE } from './streamClosed';
 
 export type PeerTcpTunnelWebSocketLike = {
     binaryType?: string;
@@ -92,10 +92,11 @@ export async function openPeerTcpTunnelLoopbackStream(input: Readonly<{
         handlers.clear();
         substreamHandlers.clear();
     };
-    const retire = (closeTransport: boolean): void => {
+    const retire = (closeTransport: boolean, lost = false): void => {
         if (closed) return;
         closed = true;
         clearOpenWait();
+        const listeners = lost ? [...handlers] : [];
         detachLifetime();
         if (closeTransport) {
             try {
@@ -105,6 +106,8 @@ export async function openPeerTcpTunnelLoopbackStream(input: Readonly<{
             }
         }
         input.onRetired?.();
+        for (const handler of listeners) handler({ v: 1, kind: 'close', tunnelId: input.open.tunnelId,
+            halfClose: false, reasonCode: PEER_TCP_TUNNEL_STREAM_CLOSED_CODE });
     };
     const close = (): void => retire(true);
     const failOpen = (error: Error): void => {
@@ -189,8 +192,8 @@ export async function openPeerTcpTunnelLoopbackStream(input: Readonly<{
         if (!frame || frame.tunnelId !== input.open.tunnelId) return;
         for (const handler of handlers) handler(frame);
     };
-    socket.onerror = () => close();
-    socket.onclose = () => retire(false);
+    socket.onerror = () => retire(true, true);
+    socket.onclose = () => retire(false, true);
 
     return {
         sendFrame: (frame) => {
