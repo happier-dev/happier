@@ -97,7 +97,7 @@ describe('Session spawn Home admission', () => {
     const preflight = deps.sessionSpawnNewDirectoryApprovalPreflight;
     if (!preflight) throw new Error('Missing Session directory preflight');
     await expect(preflight({ input })).resolves.toEqual({ type: 'error',
-      result: { type: 'error', code: 'permission_denied', retryable: false, failureCause } });
+      result: { type: 'error', code: 'target_unavailable', retryable: true, failureCause } });
   });
   it('keeps an admitted requester directory preflight inside its receiving Machine', async () => {
     // Receiving authorization is the Home/native-ingress boundary; registration,
