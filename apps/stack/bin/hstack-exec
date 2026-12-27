@@ -616,7 +616,7 @@ run_there() {
   esac
   [ -z "$large" ] || size=large
   # With a priority that everybody asks for, those who don't would never get a turn.
-  [ -z "$first" ] || [ "$size" = large ] || { first=''; say 'a small run goes in the order it came, also with --queue-first'; }
+  [ -z "$first" ] || [ "$size" = large ] || { first=''; say '--queue-first has no effect for small runs; name a computer with room: --worker --target=<name>'; }
   needs=${docker:-$needs}${arch:+,$arch}
   # A worker chosen by name was not asked before; a file name alone does not make it refuse.
   insist=-; [ -z "$target" ] || insist=${docker:--}${arch:+,$arch}
@@ -661,9 +661,9 @@ run_there() {
       done <<<"$free"
       [ -n "$name" ] || [ -z "$free" ] || continue
       if [ -z "$name" ]; then
-        why=$(for one in "$own"/probe.*; do echo "  ${one##*/probe.}: $(tail -n 1 "$one" | grep . || echo 'no answer')"; done)
+        why=$(reasons)
         # Said again when a reason changes; numbers do all the time.
-        [ "${why//[0-9]/}" = "${said-}" ] || { say 'every worker is full; waiting'; echo "$why" >&2; }
+        [ "${why//[0-9]/}" = "${said-}" ] || { say "$(why_none "$own"/probe.*)"; echo "$why" >&2; }
         said=${why//[0-9]/}; sleep 10; continue
       fi
     fi
@@ -681,6 +681,14 @@ run_there() {
   done
 }
 
+reasons() { for one in "$own"/probe.*; do echo "  ${one##*/probe.}: $(tail -n 1 "$one" | grep . || echo 'no answer')"; done; }
+
+# A worker says that its places are taken only when it has the memory, the disk and the rest for the run.
+why_none() { # answers
+  if cat "$@" 2>/dev/null | grep -qE ' are taken$| is next$|^[0-9]+ [0-9]+$'; then echo 'every worker is full; waiting'; return; fi
+  echo "no worker fits this run now, it needs $(needed_memory "$size") GB of memory and 20 GB of disk$([ "$needs" = - ] || echo ", and ${needs//,/ }"); waiting"
+}
+
 # Waits if at least so many others have waited longer for the same thing, until the first of them takes a place or ends:
 # it lets go of its mark then. Hundreds of runs that looked again every ten seconds kept this computer busy.
 ahead() { # places
@@ -690,7 +698,11 @@ ahead() { # places
     if (lock -n 5) 5<"$one"; then rm -f "$one"; else older=$((older + 1)) oldest=${oldest:-$one}; fi
   done 2>/dev/null
   [ "$older" -gt 0 ] && [ "$older" -ge "$1" ] || return 1
-  [ -n "${said-}" ] || say 'waiting; the next place is for a run that came earlier'
+  # The answers that those at the front share.
+  one=$(ls "$answers"/*."$kind".* 2>/dev/null | grep -v '\.lock$') && one=$(why_none $one) || one=every
+  case "$one" in every*) one=waiting ;; esac
+  one="$one; the next place is for a run that came earlier"
+  [ "$one" = "${told-}" ] || say "$one"; told=$one
   # A launcher from before it let go of its mark keeps the lock as long as its run: look again after a minute.
   said=turn; (lock -s -w60 5) 2>/dev/null 5<"$oldest" || sleep 10
 }

@@ -681,7 +681,7 @@ case "$*" in *MemAvailable*/proc/meminfo) echo 64 ;; *) exec ${awk} "\${@/#*happ
   for (const [name, value] of [['directTests', 'true'], ['directTestFreeMemory', '0']]) {
     execFileSync('git', ['config', `happier.${name}`, value], { cwd: repo });
   }
-  for (const [where, ...said] of [['--worker', 'w: 4 GB left for jobs, needs 24'], ['--local', 'waiting for 13 GB', '(4 GB left for jobs']]) {
+  for (const [where, ...said] of [['--worker', 'no worker fits this run now, it needs 24 GB of memory and 20 GB of disk', 'w: 4 GB left for jobs, needs 24'], ['--local', 'waiting for 13 GB', '(4 GB left for jobs']]) {
     slice(48 * 2 ** 30, 47);
     const waiting = spawn(command, [where, '--large', '--', 'echo', 'ran'], { cwd: repo, env });
     t.after(() => waiting.kill());
@@ -692,6 +692,14 @@ case "$*" in *MemAvailable*/proc/meminfo) echo 64 ;; *) exec ${awk} "\${@/#*happ
     while (!said.every(text => stderr.includes(text))) {
       assert.equal(stdout, '', `${where} started: ${stderr}`);
       await sleep(50, null, { signal: t.signal });
+    }
+    if (where === '--worker') {
+      // One that waits behind it does not ask itself, and says the same.
+      const behind = spawn(command, [where, '--large', '--', 'true'], { cwd: repo, env });
+      t.after(() => behind.kill());
+      let text = '';
+      behind.stderr.on('data', data => { text += data; });
+      while (!/no worker fits this run now.*came earlier/.test(text)) await sleep(50, null, { signal: t.signal });
     }
     slice(...(where === '--worker' ? [48 * 2 ** 30, 20] : ['max', 47]));
     assert.deepEqual(await ended, [0, null], stderr);
@@ -825,6 +833,9 @@ test('launchers that wait for the same worker share its answers, and one of them
   holder.kill();
   await until(() => lines('ran').length);
   assert.deepEqual(lines('ran'), ['urgent']);
+  const words = Object.values(said).join('');
+  assert.match(words, /every worker is full/);
+  assert.doesNotMatch(words, /no worker fits/, 'a taken place is worth waiting for');
   // The others go on waiting, again with one question for all of them.
   const before = lines('asked').length;
   // Only the one at the front reads the list of workers and asks; the others start next to nothing.
