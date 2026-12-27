@@ -36,24 +36,29 @@ export async function captureSessionOrganizationDisplayHost(params: Readonly<{
       material: storage.material, writePolicy: storage.admittedWritePolicy, randomBytes: getRandomBytes });
   const envelopeMatchesMode = (envelope: SessionOrganizationContentEnvelope | null) => !envelope
     || envelope.t === (storage.mode === 'e2ee' ? 'encrypted' : 'plain');
+  const openFolders = async (folders: readonly SessionOrganizationFolder[]): Promise<SessionSectionFolderV1[]> => {
+    const reader = createSessionOrganizationDisplayReaderV1(storage);
+    try {
+      const opened = await Promise.all(folders.map(async folder => {
+        const displayState = folder.displayState ? { status: 'locked' as const, reason: folder.displayState.reason }
+          : !envelopeMatchesMode(folder.display) ? { status: 'locked' as const, reason: 'storage_mode_mismatch' as const }
+          : await reader.open(folder.display);
+        return { ...folder, displayState };
+      }));
+      await assertCurrent();
+      return opened;
+    } finally {
+      reader.dispose();
+    }
+  };
   return {
     assertCurrent,
     accountEncryptionMode: storage.mode,
     credentials: params.credentials ?? { token: params.token, encryption: null },
     prepareFolderInput: (request: SessionOrganizationFolderWriteRequest): SessionOrganizationFolderWriteRequest =>
       ({ ...request, display: prepare(request.display) }),
-    openFolder: async (folder: SessionOrganizationFolder): Promise<SessionSectionFolderV1> => {
-      const reader = createSessionOrganizationDisplayReaderV1(storage);
-      try {
-        const displayState = folder.displayState ? { status: 'locked' as const, reason: folder.displayState.reason }
-          : !envelopeMatchesMode(folder.display) ? { status: 'locked' as const, reason: 'storage_mode_mismatch' as const }
-          : await reader.open(folder.display);
-        await assertCurrent();
-        return { ...folder, displayState };
-      } finally {
-        reader.dispose();
-      }
-    },
+    openFolders,
+    openFolder: async (folder: SessionOrganizationFolder): Promise<SessionSectionFolderV1> => (await openFolders([folder]))[0]!,
     prepareInput: (actionId: HomeDomainActionIdV1, input: unknown): unknown => {
       if (actionId === 'session.tags.create' || actionId === 'session.tags.rename') {
         const parsed = CreateOrUpdateSessionOrganizationTagRequestSchema.parse(input);

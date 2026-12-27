@@ -2255,7 +2255,7 @@ export function createAccountServerActionDeps(input: Readonly<{
             const result = await request('GET', `/v2/session-organization?${query}`, SessionOrganizationSnapshotResponseSchema);
             if ('ok' in result) return result;
             const folders = result.snapshot.folders.length
-              ? await Promise.all(result.snapshot.folders.map((await getDisplay()).openFolder)) : [];
+              ? await (await getDisplay()).openFolders(result.snapshot.folders) : [];
             return { folders, folderAssignments: result.snapshot.folderAssignments };
           },
           upsertFolder: async folder => {
