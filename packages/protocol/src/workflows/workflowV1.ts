@@ -831,9 +831,11 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
     : optionalIds ? workflowFieldsWithOptionalId(WorkflowStepSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowStepSchema;
   const action = optionalIds ? workflowFieldsWithOptionalId(WorkflowActionLeafV1Schema).check(z.superRefine(refineWorkflowActionBindings), z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowActionLeafV1Schema;
   const workflow = optionalIds ? workflowFieldsWithOptionalId(WorkflowNestedLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowNestedLeafV1Schema;
-  const wait = optionalIds ? workflowFieldsWithOptionalId(WorkflowWaitLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowWaitLeafV1Schema;
+  const wait = dialect === 'draft' ? replaceWorkflowChildFields(WorkflowWaitLeafV1Schema, { document: workflowStepFields.shape.document })
+    : optionalIds ? workflowFieldsWithOptionalId(WorkflowWaitLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowWaitLeafV1Schema;
   const finish = optionalIds ? workflowFieldsWithOptionalId(WorkflowFinishLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowFinishLeafV1Schema;
-  const code = optionalIds ? workflowFieldsWithOptionalId(WorkflowCodeLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowCodeLeafV1Schema;
+  const code = dialect === 'draft' ? replaceWorkflowChildFields(WorkflowCodeLeafV1Schema, { code: z.string() })
+    : optionalIds ? workflowFieldsWithOptionalId(WorkflowCodeLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowCodeLeafV1Schema;
   const parallel = optionalIds ? workflowFieldsWithOptionalId(WorkflowParallelBlockFieldsSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowParallelBlockFieldsSchema;
   // A lane's blank name is omitted, exactly as a block's (one canonical spelling).
   const branch = (optionalIds ? lazyZodSchema(() => z.partial(WorkflowParallelBranchFieldsSchema, { id: true })) : WorkflowParallelBranchFieldsSchema).check(z.overwrite(omitEmptyWorkflowBlockName));

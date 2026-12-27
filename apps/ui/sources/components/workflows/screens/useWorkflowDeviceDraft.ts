@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { z } from 'zod/mini';
+import { WorkflowDraftRoleV1Schema } from '@happier-dev/protocol/prompts/roles/rolesV1';
+import { WorkflowInputDefinitionSchema } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowDraftSettingsV1Schema } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { matchesConfidentialInputPath, readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
@@ -22,6 +24,8 @@ export type WorkflowEditorSnapshot = Readonly<Omit<z.infer<typeof WorkflowDraftS
 const draftSchema = z.extend(z.omit(WorkflowDefinitionBaseSchema, { version: true, blocks: true, onRunFailure: true, alwaysAtEnd: true }), {
     draftId: z.string(),
     name: z.string(),
+    inputs: z._default(z.array(z.safeExtend(WorkflowInputDefinitionSchema, { name: z.string() })), []),
+    roles: z.optional(z.array(WorkflowDraftRoleV1Schema)),
     blocks: z.array(WorkflowDraftBlockSchema),
     onRunFailure: z.optional(z.array(WorkflowDraftBlockSchema)),
     alwaysAtEnd: z.optional(z.array(WorkflowDraftBlockSchema)),

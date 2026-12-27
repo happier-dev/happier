@@ -5134,6 +5134,78 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(actions[0]?.destructive).not.toBe(true);
         await screen.unmount();
     });
+    it.each(['code', 'wait', 'input name', 'role name'] as const)('recovers a cleared %s with its validation issue', async (field) => {
+        const { applyWorkflowDefinitionEditsV1, setWorkflowInputs, updateWorkflowBlock } = await import('@happier-dev/protocol/workflows/workflowDefinitionEditV1');
+        const base = createWorkflowDefinitionFixture();
+        const definition = createWorkflowDefinitionFixture({
+            ...base,
+            defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            inputs: [{ name: 'topic', valueType: 'string', required: false }],
+            roles: [{ roleId: 'reviewer', name: 'Reviewer', instructions: roleInstructionsFromTextV1('Check the outcome'), runsAs: { kind: 'session' } }],
+            blocks: [
+                ...base.blocks,
+                { kind: 'code', id: 'check', code: 'return 1;', input: [] },
+                { kind: 'wait', id: 'hold', document: { text: 'Review the result', references: [], attachments: [] } },
+            ],
+        });
+        const boundary = await serveMountedDraftActionHome(definition);
+        setEditorMachines([createMachineFixture({ id: 'machine-a', activeAt: Date.now() })]);
+        const source = { kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID } as const;
+        const screen = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus.kind).toBe('saved'));
+        const edit = (value: string) => {
+            const editor = readBodyProps()!;
+            const draft = editor.draftStore.get();
+            if (field === 'input name') {
+                editor.onChange(setWorkflowInputs(draft, [{ ...draft.inputs[0]!, name: value }]));
+            } else if (field === 'role name') {
+                const role = draft.roles![0]!;
+                const result = applyWorkflowDefinitionEditsV1(draft, [{ kind: 'upsert_role', role: { ...role, name: value } }]);
+                if (!result.ok) throw new Error('Expected to edit the role');
+                editor.onChange(result.draft);
+            } else {
+                editor.onChange(updateWorkflowBlock(draft, field === 'code' ? 'check' : 'hold', block =>
+                    block.kind === 'code' ? { ...block, code: value }
+                        : block.kind === 'wait' ? { ...block, document: { ...block.document, text: value } } : block));
+            }
+        };
+        await act(async () => {
+            readBodyProps()!.onChangeDescription!('Keep this description');
+            readBodyProps()!.onChangeProjectTarget!({ machineId: 'machine-a', directory: '/owned/recovered-workflow' });
+            edit('');
+        });
+        const readField = () => {
+            const draft = readBodyProps()!.draftStore.get();
+            if (field === 'input name') return draft.inputs[0]?.name;
+            if (field === 'role name') {
+                const role = draft.roles?.[0];
+                return role && 'name' in role ? role.name : undefined;
+            }
+            return field === 'code' ? draft.blocks.find(block => block.kind === 'code')?.code
+                : draft.blocks.find(block => block.kind === 'wait')?.document.text;
+        };
+        expect(readField()).toBe('');
+        const issues = readBodyProps()!.mountedDraftActions!.getSnapshot()!.validationIssues;
+        expect(issues).toEqual(expect.arrayContaining([expect.objectContaining({ severity: 'error' })]));
+        await screen.unmount();
+
+        const reopened = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        await vi.waitFor(() => expect(readBodyProps()?.description).toBe('Keep this description'));
+        expect(readField()).toBe('');
+        expect(readBodyProps()!.mountedDraftActions!.getSnapshot()!.validationIssues).toEqual(issues);
+        await reopened.pressByTestIdAsync('workflow-editor-save');
+        await reopened.pressByTestIdAsync('workflow-editor-run-now');
+        expect(reopened.findByTestId('workflow-editor-validity')).not.toBeNull();
+        expect(boundary.updates).toHaveLength(0);
+        expect(runStartSpy).not.toHaveBeenCalled();
+
+        await act(async () => edit(field === 'code' ? 'return 2;' : field === 'input name' ? 'subject' : 'Check again'));
+        await reopened.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(boundary.updates).toHaveLength(1));
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus.kind).toBe('saved'));
+        await reopened.unmount();
+    });
+
     it('recovers unsaved edits after abrupt editor loss, then saves them explicitly', async () => {
         const boundary = await serveMountedDraftActionHome();
         const project = { machineId: 'machine-a', directory: '/owned/recovered-workflow' };

@@ -32,6 +32,12 @@ export const WorkflowRoleV1Schema = defineStoredReadProjection(z.union([
 ]));
 export type WorkflowRoleV1 = z.infer<typeof WorkflowRoleV1Schema>;
 
+/** A local edit can temporarily clear the inline name before saving. */
+export const WorkflowDraftRoleV1Schema = lazyZodSchema(() => z.union([
+  RoleOverrideV1Schema,
+  z.extend(InlineWorkflowRoleV1Schema, { name: z.string() }),
+]));
+
 export const RoleResolutionLayerV1Schema = lazyZodSchema(() => z.enum(['run', 'workflow', 'session', 'settings']));
 export type RoleResolutionLayerV1 = z.infer<typeof RoleResolutionLayerV1Schema>;
 export const ResolvedRoleV1Schema = lazyZodSchema(() => z.extend(RoleArtifactV1Schema, {
