@@ -14,6 +14,7 @@ import type { WorkspaceSyncRelationshipOwner } from '@/workspaces/sync/workspace
 import type { ManagedWorkspaceReturnTarget } from '@/workspaces/sync/managedWorkspaceReturn';
 import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 import type { WorkspaceSyncTargetAuthority } from '@/workspaces/sync/workspaceSyncTargetAuthority';
+import { registerSessionWorkspaceReturnRpcHandlers } from '@/rpc/handlers/sessionWorkspaceReturn';
 import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSyncRelationshipIdentity';
 import { doesWorkspaceSyncTargetPrepareMatchAdmittedAction, type PrivateWorkspaceSyncTargetAdmission, type PrivateWorkspaceSyncTargetExecutionResolution } from './machineRpcAuthorization';
 import { ProjectWorkerDependencyQueryV1Schema, ProjectWorkerDependencyV1Schema,
@@ -275,6 +276,7 @@ export function registerMachineWorkspaceSyncRpcHandlers(params: Readonly<{
   rpcHandlerManager: RpcHandlerRegistrar;
   service?: MachineWorkspaceSyncRpcService;
 }>): void {
+  registerSessionWorkspaceReturnRpcHandlers(params.rpcHandlerManager, params.service);
   const rpcHandlerManager = createWorkspaceSyncRpcRegistrar(params.rpcHandlerManager);
   const service = (): MachineWorkspaceSyncRpcService => params.service ?? unavailable();
   const requesterService = async (context?: RpcHandlerContext, options?: Readonly<{ includeAvailability?: boolean }>) => {
