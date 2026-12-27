@@ -162,6 +162,9 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', a
             return boundary.runResponse as R;
         }
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_UNDO && boundary.savedResult) return { success: true, result: boundary.savedResult } as R;
+        if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION && boundary.savedResult) {
+            return { ok: false, errorCode: 'revision_conflict', error: 'The walkthrough changed.' } as R;
+        }
         throw new Error(`Unexpected Session boundary method: ${request.method}`);
     };
     return createServerScopedSessionRpcModuleMock({ importOriginal, overrides: {
@@ -197,7 +200,7 @@ async function chooseFromMenu(screen: Awaited<ReturnType<typeof renderScreen>>, 
     });
     await act(async () => { await menu.props.onSelect(row.id); });
 }
-const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+const { createPlainSessionByIdResponseFixture, createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
 const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
 const { readMachineActivity } = await import('@/sync/domains/machines/machineActivity');
 const { getStorage } = await import('@/sync/domains/state/storage');
@@ -1568,28 +1571,16 @@ describe('SessionWalkthroughView START through real generation and model owners'
         expect(generationCalls()).toEqual([]);
     }, 120_000);
 
-    it('restores a review’s walkthrough the machine saved after the view opened, then places its findings beside the stop, with no model work', async () => {
+    it.each(['review', 'generation'] as const)('maps review findings onto a restored %s walkthrough', async producerKind => {
         boundary.capabilities = async () => ({ protocolVersion: 1, results: {} });
-        boundary.savedSessionId = 'reviewed-session';
-        const { screen, home, machine } = await mount({ kind: 'workingTree' }, boundary.savedSessionId);
-        await vi.waitFor(() => expect(boundary.calls.some((call) => call.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST)).toBe(true));
-        expect(screen.getTextContent()).not.toContain('Keys follow the route');
-
-        const comparison = { id: 'review-comparison', source: { kind: 'workingTree' }, repository: { rootPath: '/repo/exact' }, endpoints: {},
-            inventory: { state: 'complete', reasons: [], files: [{ path: 'src/a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
-                evidence: { state: 'available', unifiedDiff: 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,3 +1,4 @@\n a\n b\n c\n+d' },
-                occurrences: [{ id: 'src/a.ts#0', alias: 'c1', path: 'src/a.ts', before: { startLine: 1, lineCount: 3 }, after: { startLine: 1, lineCount: 4 }, position: 0 }] }] } };
-        boundary.savedResult = ScmDiffSummaryResultSchema.parse({ resultId: 'review-result', revision: 1, canUndo: false,
-            output: { success: true, resultId: 'review-result', revision: 1, sourceKey: 'review-comparison', runId: 'review-run',
-                metadata: { sourceKey: 'review-comparison', source: { kind: 'workingTree' } }, requestedOutputs: ['walkthrough'], comparison,
-                outputs: { walkthrough: { state: 'complete', value: { title: 'Keys follow the route', intro: 'Narrated from the review.',
-                    stops: [{ id: 's1', title: 'The new line', explanationMarkdown: 'Adds d.', changeRefs: ['src/a.ts#0'], findingRefs: ['f1'],
-                        reviewExplanations: [{ markdown: 'The finding questions validation, without changing the walkthrough.', findingRefs: [{ runId: 'review-run', findingId: 'f1' }],
-                            provenance: { requestedBy: { kind: 'agent', id: 'review-agent' }, requestedAtMs: 151, generatedAtMs: 160, modelId: 'explanation-model', runId: 'explanation-run' } }] }], otherChangeRefs: [] } } },
-                analysis: { suppliedChangeRefs: ['src/a.ts#0'], analysedChangeRefs: ['src/a.ts#0'], remainingChangeRefs: [] },
-                producer: { kind: 'review', modelId: 'Opus 5.5', runId: 'review-run', narrationMode: 'continued_review', comparisonFreshness: 'unchanged',
-                    reviewedRuns: [{ runId: 'review-run', callId: 'review-call', backendId: 'codex', status: 'succeeded', hasOutput: true, comparisonId: 'review-comparison', reviewOutcome: 'complete' }] },
-            } });
+        boundary.savedSessionId = `walkthrough-${producerKind}`;
+        const generation = producerKind === 'generation';
+        if (generation) boundary.accountRoute = async request => {
+            if (request.path !== `/v2/sessions/${boundary.savedSessionId}`) return undefined;
+            const session = getStorage().getState().sessions[boundary.savedSessionId];
+            return session && Response.json(createPlainSessionByIdResponseFixture(session));
+        };
+        const producerRunId = generation ? 'generation-run' : 'review-run';
         boundary.runResponse = ExecutionRunGetResponseSchema.parse({ run: {
             runId: 'review-run', callId: 'review-call', sidechainId: 'review-sidechain', intent: 'review',
             backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only', retentionPolicy: 'resumable',
@@ -1597,20 +1588,55 @@ describe('SessionWalkthroughView START through real generation and model owners'
         }, structuredMeta: { kind: 'review_findings.v2', payload: { runRef: { runId: 'review-run', callId: 'review-call', backendId: 'codex' },
             comparisonId: 'review-comparison', summary: 'One finding.', overviewMarkdown: 'One finding.', generatedAtMs: 150,
             findings: [{ id: 'f1', title: 'The new line skips validation', severity: 'high', category: 'correctness', summary: 'd is unchecked.', filePath: 'src/a.ts', startLine: 4 }] } } });
+        const { screen, home, machine } = await mount({ kind: 'workingTree' }, boundary.savedSessionId, null, undefined, true,
+            undefined, generation ? props => <SessionWalkthroughView {...props} startedReviewRunIds={['review-run']} /> : undefined);
+        await vi.waitFor(() => expect(boundary.calls.some((call) => call.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST)).toBe(true));
+        expect(screen.getTextContent()).not.toContain('Keys follow the route');
+
+        const comparison = { id: 'review-comparison', source: { kind: 'workingTree' }, repository: { rootPath: '/repo/exact' }, endpoints: {},
+            inventory: { state: 'complete', reasons: [], files: [{ path: 'src/a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
+                evidence: { state: 'available', unifiedDiff: 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,3 +1,4 @@\n a\n b\n c\n+d' },
+                occurrences: [{ id: 'src/a.ts#0', alias: 'c1', path: 'src/a.ts', before: { startLine: 1, lineCount: 3 }, after: { startLine: 1, lineCount: 4 }, position: 0 }] }] } };
+        boundary.savedResult = ScmDiffSummaryResultSchema.parse({ resultId: 'review-result', revision: 2, canUndo: false,
+            output: { success: true, resultId: 'review-result', revision: 2, sourceKey: 'review-comparison', runId: producerRunId,
+                metadata: { sourceKey: 'review-comparison', source: { kind: 'workingTree' } }, requestedOutputs: ['walkthrough'], comparison,
+                outputs: { walkthrough: { state: 'complete', value: { title: 'Keys follow the route', intro: 'Narrated from the review.',
+                    stops: [{ id: 's1', title: 'The new line', explanationMarkdown: 'Adds d.', changeRefs: ['src/a.ts#0'],
+                        ...(generation ? {} : { findingRefs: ['f1'],
+                            reviewExplanations: [{ markdown: 'The finding questions validation, without changing the walkthrough.', findingRefs: [{ runId: 'review-run', findingId: 'f1' }],
+                                provenance: { requestedBy: { kind: 'agent', id: 'review-agent' }, requestedAtMs: 151, generatedAtMs: 160, modelId: 'explanation-model', runId: 'explanation-run' } }] }),
+                    }], otherChangeRefs: [] } } },
+                analysis: { suppliedChangeRefs: ['src/a.ts#0'], analysedChangeRefs: ['src/a.ts#0'], remainingChangeRefs: [] },
+                producer: generation ? { kind: 'generation', runId: producerRunId } : {
+                    kind: 'review', modelId: 'Opus 5.5', runId: producerRunId, narrationMode: 'continued_review', comparisonFreshness: 'unchanged',
+                    reviewedRuns: [{ runId: 'review-run', callId: 'review-call', backendId: 'codex', status: 'succeeded', hasOutput: true, comparisonId: 'review-comparison', reviewOutcome: 'complete' }],
+                },
+            } });
         // Saved content is invalidated by its exact Machine result revision, independently of Run activity.
         await act(async () => { await pushSavedResult(home.id, machine.id); });
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Keys follow the route'));
         await vi.waitFor(() => expect(screen.findByTestId('walkthrough-finding-f1')).not.toBeNull());
-        expect(screen.findByTestId('walkthrough-finding-ref-f1')).not.toBeNull();
-        expect(screen.findByTestId('walkthrough-review-fact')).not.toBeNull();
         expect(screen.findByTestId('review-walkthrough-steps')).not.toBeNull();
-        // The review wrote this walkthrough with its findings in view, so explaining them again is not offered.
-        expect(screen.findByTestId('walkthrough-explain-findings')).toBeNull();
-        expect(screen.findByTestId('walkthrough-review-explanation:s1:0')).not.toBeNull();
         expect(screen.getTextContent()).toContain('Adds d.');
-        expect(screen.getTextContent()).toContain('The finding questions validation, without changing the walkthrough.');
-        expect(screen.getTextContent()).toContain('explanation-model');
-        expect(screen.getTextContent()).toContain('review-agent');
+        if (generation) {
+            await screen.pressByTestIdAsync('walkthrough-explain-findings');
+            await vi.waitFor(() => expect(boundary.sessionCalls
+                .filter(call => call.method === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION)).toEqual([
+                expect.objectContaining({ sessionId: boundary.savedSessionId, payload: expect.objectContaining({
+                    runId: 'review-run', actionId: 'review.explain_findings',
+                    input: { cwd: '/repo/exact', resultId: 'review-result', expectedRevision: 2,
+                        reviewRunIds: ['review-run'], findingIds: [{ runId: 'review-run', findingId: 'f1' }] },
+                }) }),
+            ]));
+        } else {
+            expect(screen.findByTestId('walkthrough-finding-ref-f1')).not.toBeNull();
+            expect(screen.findByTestId('walkthrough-review-fact')).not.toBeNull();
+            expect(screen.findByTestId('walkthrough-explain-findings')).toBeNull();
+            expect(screen.findByTestId('walkthrough-review-explanation:s1:0')).not.toBeNull();
+            expect(screen.getTextContent()).toContain('The finding questions validation, without changing the walkthrough.');
+            expect(screen.getTextContent()).toContain('explanation-model');
+            expect(screen.getTextContent()).toContain('review-agent');
+        }
         expect(generationCalls()).toEqual([]);
     }, 120_000);
 });

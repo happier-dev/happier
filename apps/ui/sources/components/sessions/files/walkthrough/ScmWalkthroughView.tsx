@@ -236,7 +236,7 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
             const done = await requestExplainReviewFindings({
                 ...(bound.host.sessionId ? { sessionId: bound.host.sessionId } : { sessionId: null, machineId: bound.host.machineId! }),
                 serverId: scope?.serverId ?? props.serverId ?? null, accountId: scope?.accountId, cwd,
-                runId: viewModel?.producer?.runId ?? review.reviewRunIds[0]!, reviewRunIds: review.reviewRunIds,
+                runId: review.reviewRunIds[0]!, reviewRunIds: review.reviewRunIds,
                 resultId: savedForExplain.resultId, expectedRevision: savedForExplain.revision,
                 findingIds: explainTargets.map((view) => ({ runId: view.runId, findingId: view.findingId })),
             }).catch((cause: unknown) => ({ ok: false as const, ...normalizeActionExecutorThrownError(cause, 'review.explain_findings') }));
@@ -249,7 +249,7 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
                     context: readSafeFailureDetails(failure?.details) });
             }
         }
-        : null), [bound.isCurrent, bound.host.sessionId, bound.host.machineId, canSend, cwd, explainTargets, props.serverId, scope, reading?.phase, review, savedForExplain, setError, viewModel?.producer?.runId]);
+        : null), [bound.isCurrent, bound.host.sessionId, bound.host.machineId, canSend, cwd, explainTargets, props.serverId, scope, reading?.phase, review, savedForExplain, setError]);
     // A walkthrough the review wrote already reads with its findings (lab WT5-R6): Explain is offered only over a
     // walkthrough written before or apart from the review (WT5-R2).
     const explainOffered = onExplain && viewModel?.producer?.kind !== 'review';
