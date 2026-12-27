@@ -157,8 +157,11 @@ describe('PublicShareViewerScreen (e2ee)', () => {
             }) });
         const screen = await renderScreen(<PublicShareViewerScreen />);
         try {
-            await flushHookEffects({ cycles: 1, turns: 2 });
-            expect(screen.getTextContent()).toContain(metadata.name);
+            // Opening the title takes real decryption, which ends when the computer gets to it.
+            await vi.waitFor(async () => {
+                await flushHookEffects({ cycles: 1, turns: 2 });
+                expect(screen.getTextContent()).toContain(metadata.name);
+            });
             expect(screen.getTextContent()).not.toContain(metadata.path);
             expect(screen.getTextContent()).not.toContain(metadata.host);
         } finally {

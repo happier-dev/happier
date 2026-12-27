@@ -218,7 +218,10 @@ describe('the mounted unified list feed', () => {
         const hook = await renderHook(({ pathname }: { pathname: string }) =>
             useVisibleSessionListPaneState('all', { pathname, workFilter: filter(['sessions', 'runs']) }),
         { initialProps: { pathname: '/' } });
-        await flushHookEffects();
+        await vi.waitFor(async () => {
+            await flushHookEffects({ cycles: 1, turns: 2 });
+            expect(hook.getCurrent().workflowRunWindow?.status).toBe('loaded');
+        });
         console.info('Workflow viewport transfer', { corpusRows: runs.length,
             unpagedBytes: Buffer.byteLength(JSON.stringify(bodyFor(runs))), initial: transfers[0] });
         expect(transfers.map(page => page.rows)).toEqual([10]);
@@ -228,7 +231,7 @@ describe('the mounted unified list feed', () => {
         }
         expect(transfers).toHaveLength(1);
         for (let page = 1; hook.getCurrent().workflowRunWindow?.hasMore && page <= runs.length; page++) {
-            await act(async () => { hook.getCurrent().workflowRunWindow?.loadMore(); });
+            await act(async () => { await hook.getCurrent().workflowRunWindow?.loadMore(); });
             await flushHookEffects();
         }
         const window = hook.getCurrent().workflowRunWindow;
