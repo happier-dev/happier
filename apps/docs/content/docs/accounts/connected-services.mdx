@@ -680,6 +680,10 @@ it only after every account that still has included quota. Happier never buys
 credits or changes whether your provider spends them; if the provider itself reports
 a usage limit, the pool switches as usual.
 
+If work is waiting for pool capacity, a fresh quota reading that shows newly usable
+credits on a backup account can bring the next pool check forward. Provider
+request-rate limits and the original account's reported refusal still apply.
+
 Pool member capacity, usage rows, and session usage badges use the pool's selected
 allowances. Account-wide facts such as the plan, subscription identity, and reset
 credits remain visible. When the provider reports a window duration, the selector

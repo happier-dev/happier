@@ -754,7 +754,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
             const source = { serviceId, profileId: 'primary', bindingKind: 'group_member' as const, groupId, groupGeneration: currentGroup.generation };
             const quotaChecks: Promise<void>[] = [];
             const unsubscribe = accountUsageStore.subscribeToAdvancedSnapshots((previous, snapshot) => {
-                const matchesAllowance = readQuotaRecoveryTrigger(previous, snapshot, Date.now());
+                const matchesAllowance = readQuotaRecoveryTrigger(previous, snapshot, Date.now())?.matchesAllowance;
                 if (matchesAllowance && accountUsageStore.resolveBySource(source)?.recordId === snapshot.recordId) {
                     quotaChecks.push(scheduler.wakeMatchingQuotaRecoveries({
                         fetchedAtMs: snapshot.fetchedAtMs,

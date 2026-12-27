@@ -108,7 +108,7 @@ describe('provider account usage store', () => {
         const checks: number[] = [];
         const unsubscribe = store.subscribeToAdvancedSnapshots((previous, snapshot) => {
             if (readQuotaRecoveryProviderBindings(snapshot.providerId).includesAgent('codex')
-                && readQuotaRecoveryTrigger(previous, snapshot, 5_000)?.('weekly')) checks.push(snapshot.fetchedAtMs);
+                && readQuotaRecoveryTrigger(previous, snapshot, 5_000)?.matchesAllowance('weekly')) checks.push(snapshot.fetchedAtMs);
         });
         store.recordSnapshot(quota(1_000, 100));
         store.recordSnapshot(quota(2_000, 40)); // Hydration can carry a provider timestamp and original source.

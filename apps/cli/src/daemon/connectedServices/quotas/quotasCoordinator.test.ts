@@ -2876,6 +2876,81 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     }
   });
 
+  it.each([
+    { scenario: 'backup becomes usable on credit', previousCredit: 0, currentCredit: 5, wakes: true },
+    { scenario: 'backup credit is unchanged', previousCredit: 5, currentCredit: 5, wakes: false },
+    { scenario: 'backup still has no credit', previousCredit: 0, currentCredit: 0, wakes: false },
+    { scenario: 'backup is still rate limited', previousCredit: 0, currentCredit: 5, rateLimited: true, wakes: false },
+    { scenario: 'the refused account adds credit', previousCredit: 0, currentCredit: 5, refusedAccount: true, wakes: false },
+    { scenario: 'a single-account wait adds credit', previousCredit: 0, currentCredit: 5, single: true, wakes: false },
+    { scenario: 'backup was already usable on allowance', previousCredit: 0, currentCredit: 5, hasAllowance: true, wakes: false },
+  ])('wakes on an advanced quota observation only when $scenario', async ({
+    previousCredit, currentCredit, rateLimited, refusedAccount, single, hasAllowance, wakes,
+  }) => {
+    let now = 1_000_000;
+    vi.useFakeTimers({ now });
+    const accountUsageStore = createProviderAccountUsageStore();
+    const group = buildQualifiedConnectedAccountGroupV4Fixture({});
+    const serviceId = buildQualifiedPluginContributionKey(group.ref.service);
+    const profileId = group.activeConnectedAccountId!;
+    const observedProfile = refusedAccount || single ? profileId : 'backup';
+    const groupId = single ? null : group.ref.groupId;
+    const record = (remaining: number) => {
+      const base = buildConnectedGroupProviderAccountUsageSnapshot({ profileId: observedProfile, now, remainingPct: hasAllowance ? 70 : 0 });
+      const recordKey = { ...base.recordKey, providerId: 'openai-codex' };
+      accountUsageStore.recordSnapshot({
+        ...base,
+        recordKey, recordId: buildProviderAccountUsageRecordId(recordKey), providerId: recordKey.providerId,
+        meters: [
+          ...base.meters.map(meter => rateLimited ? { ...meter, details: { limitCategory: 'rate_limit' } } : meter),
+          { meterId: 'credits', label: 'Credits', used: null, limit: null, remaining, unit: 'credits',
+            utilizationPct: null, resetsAt: null, status: 'ok' },
+        ],
+      }, { sources: [{ serviceId, profileId: observedProfile, bindingKind: 'profile' }], live: true });
+    };
+    record(previousCredit);
+    const recoveries: string[] = [];
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => now,
+      recover: async ({ sessionId }) => {
+        recoveries.push(sessionId);
+        return { status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'backup', generation: 2 } };
+      },
+    });
+    const work: Promise<void>[] = [];
+    const stop = subscribeRuntimeAuthQuota({
+      store: accountUsageStore, now: () => now, isQuiescing: () => false, readGroup: async () => group,
+      owns: async () => true,
+      wakeMatchingQuotaRecoveries: input => {
+        const wake = scheduler.wakeMatchingQuotaRecoveries(input);
+        work.push(wake);
+        return wake;
+      },
+    });
+    onTestFinished(() => { stop(); scheduler.dispose(); });
+    const sessionId = 'credit-recovery';
+    const resetsAtMs = now + 60_000;
+    const classification = {
+      kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, profileId, groupId,
+      groupGeneration: single ? null : group.generation, resetsAtMs, retryAfterMs: null, quotaScope: 'account',
+      providerLimitId: single ? null : 'weekly', action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+    } as const;
+    const intake = await scheduler.beginClassifiedFailure({ sessionId, classification, resumePromptMode: 'standard' });
+    await scheduler.settleResultByKey({ sessionId, serviceId, profileId, groupId, expectedAttemptId: intake.attemptId,
+      classificationFailureKind: 'usage_limit', classificationResetsAtMs: resetsAtMs,
+      result: { status: 'no_eligible_member', generation: group.generation, groupExhausted: true, retryAtMs: resetsAtMs, excluded: [] },
+    });
+    expect(scheduler.read(sessionId)?.status).toBe('waiting');
+    now += 1_000;
+    vi.setSystemTime(now);
+    record(currentCredit);
+    await Promise.all(work);
+    expect(recoveries).toEqual(wakes ? [sessionId] : []);
+    expect(scheduler.read(sessionId)).toMatchObject(wakes
+      ? { status: 'resumed_awaiting_proof', pendingTargetProfileId: 'backup' }
+      : { status: 'waiting', nextRetryAtMs: resetsAtMs });
+  });
+
   it.each(['same_window', 'same_window_local_subject', 'refresh_without_session', 'refresh_with_remaining_only', 'refresh_without_readable_quota',
     'idle_send_with_credit', 'idle_send_with_active_backup_credit', 'idle_send_with_partial_quota_read', 'idle_send_without_readable_quota', 'idle_send_without_consent', 'idle_send_without_reader', 'different_window', 'within_policy_cooldown'] as const)(
     'reconciles qualified persisted exhaustion only with recovered same-window quota (%s)', async scenario => {

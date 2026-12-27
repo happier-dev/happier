@@ -1,6 +1,10 @@
 import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import type { ConnectedServiceQuotaMeterV1, ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol';
-import { isConnectedServiceQuotaCreditMeter, isConnectedServiceQuotaMeterApplicableToModel } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
+import {
+  hasConnectedServiceQuotaCreditHeadroom,
+  isConnectedServiceQuotaCreditMeter,
+  isConnectedServiceQuotaMeterApplicableToModel,
+} from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
@@ -18,7 +22,7 @@ import type {
 } from '../accountGroups/switching/buildConnectedServiceAuthGroupSwitchStateFromAccountUsage';
 
 function allowanceMeters(meters: readonly ConnectedServiceQuotaMeterV1[]) {
-  return meters.map(normalizeConnectedServiceAuthGroupQuotaMeter).filter(meter =>
+  return meters.filter(meter => !isConnectedServiceQuotaCreditMeter(meter)).map(normalizeConnectedServiceAuthGroupQuotaMeter).filter(meter =>
     meter.applicable && (meter.limitCategory === 'usage_limit' || meter.limitCategory === 'rate_limit'));
 }
 
@@ -31,9 +35,9 @@ export function readQuotaLimitState(
     && (meter.providerLimitId === providerLimitId || meter.meterId === providerLimitId);
   const hasNamed = meters.some(isNamed);
   // The model isn't known here: a limit of some models counts when it stopped the work, or when nothing named one.
-  const relevant = allowanceMeters(meters.filter(meter => !isConnectedServiceQuotaCreditMeter(meter) && (isNamed(meter)
+  const relevant = allowanceMeters(meters.filter(meter => isNamed(meter)
     || (isConnectedServiceQuotaMeterApplicableToModel(meter, { modelId: null, modelFamily: null })
-      && !(hasNamed && meter.modelFamilies?.length)))))
+      && !(hasNamed && meter.modelFamilies?.length))))
     .map(meter => ({ meter, headroom: readConnectedServiceQuotaMeterHeadroom(meter) }));
   if (relevant.some(({ headroom }) => headroom === false)) return 'waiting';
   return relevant.some(({ meter, headroom }) => headroom === true && (providerLimitId === null || isNamed(meter)))
@@ -58,12 +62,12 @@ export function readQuotaRecoveryProviderBindings(providerId: string) {
   };
 }
 
-/** An exhausted or unknown allowance gaining headroom can wake a check, but cannot authorize continuation. */
+/** A gain in allowance or backup capacity can wake a check, but cannot authorize continuation. */
 export function readQuotaRecoveryTrigger(
   previous: ProviderAccountUsageSnapshotV1 | null,
   snapshot: ProviderAccountUsageSnapshotV1,
   nowMs: number,
-): ((providerLimitId: string | null) => boolean) | null {
+) {
   if (snapshot.state !== 'loaded_data' || snapshot.source === 'cached'
     || (previous && previous.fetchedAtMs >= snapshot.fetchedAtMs)
     || !isConnectedServiceQuotaObservationFresh({
@@ -75,8 +79,22 @@ export function readQuotaRecoveryTrigger(
     const prior = priorById.get(meter.meterId);
     return !prior || readConnectedServiceQuotaMeterHeadroom(prior) !== true;
   });
-  if (recovered.length === 0) return null;
-  return limit => limit === null || recovered.some(meter => meter.providerLimitId === limit || meter.meterId === limit);
+  const creditOnly = recovered.length === 0;
+  if (creditOnly && (previous?.state !== 'loaded_data'
+    || previous.meters.some(hasConnectedServiceQuotaCreditHeadroom)
+    || !snapshot.meters.some(hasConnectedServiceQuotaCreditHeadroom))) return null;
+  return {
+    creditOnly,
+    matchesAllowance: (limit: string | null) => recovered.some(meter =>
+      limit === null || meter.providerLimitId === limit || meter.meterId === limit),
+  };
+}
+
+function provesPoolQuotaUsable(snapshot: ProviderAccountUsageSnapshotV1, policy: ConnectedServiceAuthGroupAccountUsageView['policy']): boolean {
+  const quota = projectConnectedServiceAuthGroupQuotaSnapshot(
+    projectProviderAccountUsageSnapshotToAuthGroupRuntimeState(snapshot)?.quotaSnapshot ?? null, policy,
+  );
+  return quota !== null && connectedServiceAuthGroupSnapshotProvesQuotaUsable(quota);
 }
 
 /**
@@ -86,13 +104,11 @@ export function readQuotaRecoveryTrigger(
 export function listQuotaUsablePoolMembers(input: Readonly<{
   group: ConnectedServiceAuthGroupAccountUsageView;
   snapshot: ProviderAccountUsageSnapshotV1;
+  previous?: ProviderAccountUsageSnapshotV1;
   accountUsageStore: AccountUsageStoreForAuthGroupSwitchState;
 }>): string[] {
-  const { group, snapshot } = input;
-  const quotaSnapshot = projectConnectedServiceAuthGroupQuotaSnapshot(
-    projectProviderAccountUsageSnapshotToAuthGroupRuntimeState(snapshot)?.quotaSnapshot ?? null, group.policy,
-  );
-  if (!quotaSnapshot || !connectedServiceAuthGroupSnapshotProvesQuotaUsable(quotaSnapshot)) return [];
+  const { group, snapshot, previous } = input;
+  if (!provesPoolQuotaUsable(snapshot, group.policy) || (previous && provesPoolQuotaUsable(previous, group.policy))) return [];
   const service = snapshot.accountSubject.kind === 'provisionalLocalSubject'
     ? parseQualifiedPluginContributionKey(group.serviceId) : null;
   return group.members.filter(member => member.enabled && (service

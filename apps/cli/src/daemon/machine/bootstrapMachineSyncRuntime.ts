@@ -1059,7 +1059,7 @@ export async function bootstrapMachineSyncRuntime(
   const usageStore = params.providerAccountUsageStore;
   const unsubscribeFromAccountUsage = usageStore?.subscribeToAdvancedSnapshots((previous, snapshot) => {
     if (params.isShuttingDown() || params.isPublicationQuiescing?.()) return;
-    if (!readQuotaRecoveryTrigger(previous, snapshot, Date.now())) return;
+    if (!readQuotaRecoveryTrigger(previous, snapshot, Date.now())?.matchesAllowance(null)) return;
     const bindings = readQuotaRecoveryProviderBindings(snapshot.providerId);
     void inactiveUsageLimitRecoveryScheduler.wakeMatchingQuotaRecoveries({
       fetchedAtMs: snapshot.fetchedAtMs,

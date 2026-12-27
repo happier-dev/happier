@@ -21,8 +21,9 @@ export function subscribeRuntimeAuthQuota(input: Readonly<{
   const { store } = input;
   return store.subscribeToAdvancedSnapshots((previous, snapshot) => {
     if (input.isQuiescing()) return;
-    const matchesAllowance = readQuotaRecoveryTrigger(previous, snapshot, input.now());
-    if (!matchesAllowance) return;
+    const trigger = readQuotaRecoveryTrigger(previous, snapshot, input.now());
+    if (!trigger) return;
+    const { creditOnly, matchesAllowance } = trigger;
     const bindings = readQuotaRecoveryProviderBindings(snapshot.providerId);
     const organization = snapshot.recordKey.quotaScope === 'organization' ? snapshot.recordKey.quotaScopeId ?? null : null;
     // Every matched Session uses this store's Account, so one read per pool serves them all.
@@ -32,7 +33,9 @@ export function subscribeRuntimeAuthQuota(input: Readonly<{
       const members = usableMembersByPool.get(poolKey)
         ?? input.readGroup({ serviceId, groupId, sessionId }).then(
           group => group ? listQuotaUsablePoolMembers({
-            group: buildQualifiedConnectedAccountAuthGroupAccountUsageView(group), snapshot, accountUsageStore: store }) : [],
+            group: buildQualifiedConnectedAccountAuthGroupAccountUsageView(group), snapshot, accountUsageStore: store,
+            ...(creditOnly && previous ? { previous } : {}),
+          }) : [],
           error => {
             logger.warn('[DAEMON RUN] Pool read for an early usage-limit check failed', serializeAxiosErrorForLog(error));
             return [];
@@ -43,7 +46,7 @@ export function subscribeRuntimeAuthQuota(input: Readonly<{
     void input.wakeMatchingQuotaRecoveries({
       fetchedAtMs: snapshot.fetchedAtMs,
       matches: async ({ classification: failure, sessionId }) => {
-        if (!failure.profileId) return false;
+        if (!failure.profileId || (creditOnly && !failure.groupId)) return false;
         const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(failure.serviceId);
         if (!service) return false;
         const serviceId = buildQualifiedPluginContributionKey(service);
