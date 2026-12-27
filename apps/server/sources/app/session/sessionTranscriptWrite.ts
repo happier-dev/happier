@@ -14,6 +14,7 @@ import { prepareSessionMessageToolOutputForWrite, SessionMessageToolOutputInvali
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { isSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import { SessionIndexedIdentifierMaxLengthV1 } from '@happier-dev/protocol/sessions/idsV1';
 import { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } from '@happier-dev/protocol/sessions/control/contract';
 import { type SessionMessageAttentionImpact } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { isStoredContentKindAllowedForSessionByStoragePolicy, type SessionEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
@@ -24,6 +25,7 @@ import { type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessi
 import type { StoredPendingRequestEqualityEvidenceV1 } from "./pending/pendingRequestEqualityEvidence";
 import { type SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { type SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
+import { listActivelyFollowingAccountIdsInTx } from "./personal/followFacts";
 import { advanceCaughtUpViewerReadCursorsInTx, stampViewerUnreadEntryInTx } from "./personal/readState";
 import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "./sessionTranscriptPublicationPolicy";
 import { resolveMessageAttentionImpact } from "./messageAttentionImpact";
@@ -391,6 +393,7 @@ async function applyHostedTranscriptAttentionInTx(
     session: Readonly<{ tag: string; accountId: string; seq: number }>,
     message: Pick<SessionTranscriptMessageWriteParams, 'sessionId' | 'content' | 'localId' | 'sidechainId' | 'attentionImpact' | 'activelyFollowingAccountIds'>,
     createdAt: Date,
+    readBatchFollowers?: () => Promise<readonly string[]>,
 ): Promise<void> {
     const voiceHistory = session.tag === VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG;
     const impact = resolveMessageAttentionImpact({
@@ -405,7 +408,7 @@ async function applyHostedTranscriptAttentionInTx(
             previousVisibleSeq: voiceHistory ? 0 : session.seq - 1,
             nextVisibleSeq: session.seq,
             ownerAccountId: session.accountId,
-            activelyFollowingAccountIds: message.activelyFollowingAccountIds,
+            activelyFollowingAccountIds: message.activelyFollowingAccountIds ?? await readBatchFollowers?.(),
         });
     } else {
         await stampViewerUnreadEntryInTx(tx, {
@@ -867,7 +870,11 @@ export async function writeHistoricalSessionMessageBatchInTx(
         const content = normalizeSessionMessageContentForStorage(rawItem.content);
         if (!content) return { ok: false as const, error: "invalid-item" as const };
         const item = { ...rawItem, content };
-        if (!item.localId) return { ok: false as const, error: "invalid-item" as const };
+        // MySQL stores localId as VARCHAR(191), measured in Unicode characters.
+        if (!item.localId || (item.localId.length > SessionIndexedIdentifierMaxLengthV1
+            && [...item.localId].length > SessionIndexedIdentifierMaxLengthV1)) {
+            return { ok: false as const, error: "invalid-item" as const };
+        }
         // The Agent-transition divider local-ID namespace is reserved for the
         // owner-only transition service. It is refused HERE, at the canonical
         // historical-batch owner, rather than at any one of its adapters: the
@@ -1026,8 +1033,15 @@ export async function writeHistoricalSessionMessageBatchInTx(
             select: SESSION_TRANSCRIPT_WRITE_SELECT,
         }).then(decodeStoredSessionMessages);
         if (writeAuthority === "hosted") {
+            let activelyFollowingAccountIds: readonly string[] | undefined;
+            const readBatchFollowers = async () => {
+                activelyFollowingAccountIds ??= await listActivelyFollowingAccountIdsInTx(tx, { sessionId: params.sessionId });
+                return activelyFollowingAccountIds;
+            };
             for (const message of inserted) {
-                await applyHostedTranscriptAttentionInTx(tx, { ...allocation.session, seq: message.seq }, message, message.createdAt);
+                await applyHostedTranscriptAttentionInTx(
+                    tx, { ...allocation.session, seq: message.seq }, message, message.createdAt, readBatchFollowers,
+                );
             }
         }
         notifySessionTranscriptMessageBatchInsertAfterCommit(tx, inserted);
