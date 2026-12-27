@@ -1108,16 +1108,24 @@ describe('canonical Run page occurrence target', () => {
         }
     });
 
-    it('opens the preceding successful projection beside the failed hosted occurrence', async () => {
+    it('opens the preceding successful projection for the same hosted View across history pages', async () => {
         const artifactId = '11c490a5-79b2-4c64-be98-5fae7ad9e093';
         const row = run({ createdAt: 20, updatedAt: 21, errorCode: 'data_view_revision_invalidated' });
+        const otherView = run({ id: 'run-other-view', state: 'succeeded', createdAt: 15, updatedAt: 16, errorCode: null });
         const previous = run({ id: 'run-before', state: 'succeeded', errorCode: null });
         const newer = run({ id: 'run-after', state: 'succeeded', createdAt: 30, updatedAt: 31, errorCode: null });
         const previousResultPath = HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', previous.id);
         const previousDetailPath = `/v3/automations/a1/runs/${previous.id}`;
         await harness.setActionPolicy(serverId, [HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1], 'ui', 'allowed');
         harness.answer(serverId, DETAIL_PATH, { body: detail(row, { hostedDataViewRun: true, hostedDataViewArtifactId: artifactId }) });
-        harness.answer(serverId, LIST_PATH, { body: { runs: [newer, row, previous], nextCursor: null } });
+        harness.answer(serverId, LIST_PATH, { body: { runs: [newer, row, otherView], nextCursor: otherView.id } });
+        const anchoredPage = `${LIST_PATH}&cursor=${row.id}`;
+        const earlierPage = `${LIST_PATH}&cursor=${otherView.id}`;
+        harness.answer(serverId, anchoredPage, { body: { runs: [otherView], nextCursor: otherView.id } });
+        harness.answer(serverId, earlierPage, { body: { runs: [previous], nextCursor: null } });
+        harness.answer(serverId, `/v3/automations/a1/runs/${otherView.id}`, {
+            body: detail(otherView, { hostedDataViewRun: true, hostedDataViewArtifactId: '203e8997-9715-4fad-9da2-d901c26647e0' }),
+        });
         harness.answer(serverId, previousDetailPath, { body: detail(previous, { hostedDataViewRun: true, hostedDataViewArtifactId: artifactId }) });
         harness.answer(serverId, previousResultPath, { body: { ok: true, runId: previous.id, viewId: 'view-1',
             viewRevision: 3, sourceKind: 'analytics_view', rowCount: 1, projection: { values: [{ date: '2026-12-01', value: 42 }] } } });
@@ -1127,6 +1135,9 @@ describe('canonical Run page occurrence target', () => {
         await screen.pressByTestIdAsync('hosted-data-view-result-open');
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('2026-12-01'));
         expect(screen.findByTestId('hosted-data-view-result-renew')).toBeTruthy();
+        expect(harness.requestsFor(LIST_PATH)).toHaveLength(0);
+        expect(harness.requestsFor(anchoredPage)).toHaveLength(1);
+        expect(harness.requestsFor(earlierPage)).toHaveLength(1);
         expect(harness.requestsFor(previousDetailPath)).toHaveLength(1);
         expect(harness.requestsFor(previousResultPath)).toHaveLength(1);
         expect(harness.requestsFor(HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', newer.id))).toHaveLength(0);

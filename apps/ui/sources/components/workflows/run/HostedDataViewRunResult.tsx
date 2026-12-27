@@ -37,6 +37,7 @@ export function getHostedDataViewRenewalReason(code: string | null): string | nu
 }
 
 async function findPreviousResultRun(
+    failedRunId: string,
     renewal: RenewalTarget,
     accountLifetime: ServerAccountScopeLifetime,
     signal: AbortSignal,
@@ -44,13 +45,19 @@ async function findPreviousResultRun(
     const transport = await captureActionAccountTransport(accountLifetime.scope, signal);
     try {
         const requestContext = { ...transport, serverId: accountLifetime.scope.serverId, invocationSignal: signal };
-        const { runs } = await listAutomationDefinitionRuns({
-            credentials: transport.credentials, automationId: renewal.automationId, requestContext, signal,
-        });
-        const previous = runs.find(run => run.state === 'succeeded' && run.createdAt < renewal.runCreatedAt);
-        if (!previous) return null;
-        const detail = await getAutomationRunDetail(transport.credentials, renewal.automationId, previous.id, requestContext);
-        return detail.hostedDataViewArtifactId === renewal.artifactId ? detail.id : null;
+        let cursor: string | null = failedRunId;
+        while (cursor !== null) {
+            const page = await listAutomationDefinitionRuns({
+                credentials: transport.credentials, automationId: renewal.automationId, cursor, requestContext, signal,
+            });
+            for (const run of page.runs) {
+                if (run.state !== 'succeeded') continue;
+                const detail = await getAutomationRunDetail(transport.credentials, renewal.automationId, run.id, requestContext);
+                if (detail.hostedDataViewArtifactId === renewal.artifactId) return detail.id;
+            }
+            cursor = page.nextCursor;
+        }
+        return null;
     } finally {
         transport.dispose();
     }
@@ -142,7 +149,7 @@ export function HostedDataViewRunResult({ runId, accountLifetime, focused, renew
             if (!controller.signal.aborted && accountLifetime.isCurrent()) setState(next);
         };
         try {
-            const resultRunId = renewal ? await findPreviousResultRun(renewal, accountLifetime, controller.signal) : runId;
+            const resultRunId = renewal ? await findPreviousResultRun(runId, renewal, accountLifetime, controller.signal) : runId;
             if (!resultRunId) {
                 update({ kind: 'unavailable' });
                 return;
