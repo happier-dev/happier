@@ -903,6 +903,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         'sessionTerminalHost',
         'sessionUseTmux',
         'sessionTmuxByMachineId',
+        'sessionTmuxOptionsByMachineId',
         'sessionTerminalHostByMachineId',
         'sessionTmuxSessionName',
         'sessionTmuxIsolated',

@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { buildMachineTerminalHostSettingMutation, readMachineTerminalHostSetting } from '@happier-dev/protocol/actions/settings/machineTerminalHostSetting';
 import { z } from 'zod/mini';
 
 import { applySettings, settingsDefaults, settingsParse } from './settings';
@@ -11,6 +12,37 @@ const ReleasedSessionTmuxMachineOverrideSchema = z.object({
 });
 
 describe('resolveTerminalSpawnOptions', () => {
+    it('saves machine options independently and uses them when the Account later selects tmux', () => {
+        const initial = settingsParse({ sessionTerminalHost: 'herdr',
+            sessionTmuxByMachineId: {
+                other: { useTmux: true, sessionName: 'other', isolated: false, tmpDir: null },
+                disabled: { useTmux: false, sessionName: 'disabled', isolated: false, tmpDir: null },
+            },
+        });
+        const patch = buildMachineTerminalHostSettingMutation(initial, 'inherit', { tmux: { sessionName: 'machine-work' } });
+        expect(patch).not.toBeNull();
+        const saved = settingsParse({ ...initial, ...patch });
+        expect(resolveTerminalSpawnOptions({ settings: saved, machineId: 'inherit' })).toEqual({ mode: 'herdr', herdr: { sessionName: 'default' } });
+        expect(readMachineTerminalHostSetting(saved, 'inherit')).toEqual({ host: null, tmux: { sessionName: 'machine-work' } });
+
+        const changed = settingsParse({ ...saved, sessionTerminalHost: 'tmux', sessionTmuxIsolated: false, sessionTmuxTmpDir: '/tmp/work' });
+        expect(resolveTerminalSpawnOptions({ settings: changed, machineId: 'inherit' })).toEqual({
+            mode: 'tmux', tmux: { sessionName: 'machine-work', isolated: false, tmpDir: '/tmp/work' },
+        });
+        expect(resolveTerminalSpawnOptions({ settings: changed, machineId: 'disabled' })).toBeNull();
+        expect(resolveTerminalSpawnOptions({ settings: changed, machineId: 'other' })).toMatchObject({
+            mode: 'tmux', tmux: { sessionName: 'other' },
+        });
+
+        const explicitNone = buildMachineTerminalHostSettingMutation(changed, 'inherit', { host: 'none' });
+        const disabled = settingsParse({ ...changed, ...explicitNone });
+        expect(resolveTerminalSpawnOptions({ settings: disabled, machineId: 'inherit' })).toBeNull();
+        const restoreInheritance = buildMachineTerminalHostSettingMutation(disabled, 'inherit', { host: null });
+        const inherited = settingsParse({ ...disabled, ...restoreInheritance });
+        expect(resolveTerminalSpawnOptions({ settings: inherited, machineId: 'inherit' })).toEqual({
+            mode: 'tmux', tmux: { sessionName: 'machine-work', isolated: false, tmpDir: '/tmp/work' },
+        });
+    });
     it.each([
         ['Separate users on', { platform: 'linux', agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } }, null],
         ['one shared Agent user', { platform: 'linux', agentIsolation: { enabled: true } }, { mode: 'zellij' }],

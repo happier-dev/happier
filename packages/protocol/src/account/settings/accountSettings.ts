@@ -852,11 +852,16 @@ export const DEFAULT_TRANSCRIPT_TOOL_CALLS_COLLAPSED_PREVIEW_COUNT = 3;
 const MACHINE_NON_TMUX_TERMINAL_HOSTS = ['zellij', 'herdr', 'agent_manager', 'herdr_core'] as const;
 export const MACHINE_TERMINAL_HOSTS = ['none', 'tmux', ...MACHINE_NON_TMUX_TERMINAL_HOSTS] as const;
 
-export const SessionTmuxMachineOverrideSchema = lazyZodSchema(() => classicZ.pipe(z.looseObject({
-    useTmux: z.boolean(),
+const SessionTmuxOptionFieldsSchema = lazyZodSchema(() => z.object({
     sessionName: accountBoundedString(256),
     isolated: z.boolean(),
     tmpDir: z.nullable(accountBoundedString(16 * 1024)),
+}));
+const SessionTmuxOptionsPatchSchema = lazyZodSchema(() => z.partial(SessionTmuxOptionFieldsSchema));
+
+export const SessionTmuxMachineOverrideSchema = lazyZodSchema(() => classicZ.pipe(z.looseObject({
+    useTmux: z.boolean(),
+    ...SessionTmuxOptionFieldsSchema.shape,
 }), z.transform(({ terminalHost: _retiredDevelopmentHost, ...override }) => override)));
 const AccountInstallablePolicyOverrideSchema = lazyDefinition(() => z.looseObject({
     autoInstallWhenNeeded: z.optional(z.boolean()),
@@ -2249,6 +2254,8 @@ const ACCOUNT_RUNTIME_AND_WORKFLOW_CATALOG_DEFINITIONS = {
         identityScope: 'person',
         serializeCurrentProperties: buildSessionTmuxOverrideSummaryProperties,
     }),
+    // Sparse options can exist without making a host choice in the legacy record.
+    sessionTmuxOptionsByMachineId: accountPreference(z._default(z.record(accountBoundedString(1024), SessionTmuxOptionsPatchSchema), {}), {}, 'session terminal defaults', 64 * 1024),
     sessionTerminalHostByMachineId: accountPreference(z._default(z.record(accountBoundedString(1024), z.enum(MACHINE_NON_TMUX_TERMINAL_HOSTS)), {}), {}, 'session terminal defaults', 64 * 1024),
     sessionTmuxSessionName: accountPreference(accountBoundedString(256), 'happy', 'session terminal defaults'),
     sessionTmuxIsolated: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'session terminal defaults'), {

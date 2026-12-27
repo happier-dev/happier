@@ -451,16 +451,20 @@ export function categoryBinding(category: MachineRetentionCategoryV1): PortableA
 export { MACHINE_TERMINAL_HOSTS };
 export type MachineTerminalHost = typeof MACHINE_TERMINAL_HOSTS[number];
 const terminalHostValueSchema = z.enum(MACHINE_TERMINAL_HOSTS);
-type MachineTerminalSettings = Pick<CoupledSettings, 'sessionTerminalHost' | 'sessionUseTmux' | 'sessionTmuxByMachineId' | 'sessionTerminalHostByMachineId'>;
+type MachineTerminalSettings = Pick<CoupledSettings, 'sessionTerminalHost' | 'sessionUseTmux' | 'sessionTmuxByMachineId' | 'sessionTerminalHostByMachineId'>
+    & Partial<Pick<AccountSettings, 'sessionTmuxOptionsByMachineId'>>;
 
 export function readMachineTerminalHostOverride(settings: MachineTerminalSettings, machineId: string) {
     const tmuxByMachineId = settings.sessionTmuxByMachineId;
     const tmux = tmuxByMachineId && Object.hasOwn(tmuxByMachineId, machineId) ? tmuxByMachineId[machineId] : undefined;
     const hosts = settings.sessionTerminalHostByMachineId;
     const host = hosts && Object.hasOwn(hosts, machineId) ? hosts[machineId] : undefined;
+    const machineOptions = settings.sessionTmuxOptionsByMachineId;
+    const savedOptions = machineOptions && Object.hasOwn(machineOptions, machineId) ? machineOptions[machineId] : undefined;
+    const legacyOptions = tmux && { sessionName: tmux.sessionName, isolated: tmux.isolated, tmpDir: tmux.tmpDir };
     return {
         host: tmux?.useTmux ? 'tmux' as const : host ?? (tmux ? 'none' as const : null),
-        tmux,
+        tmux: savedOptions ? { ...legacyOptions, ...savedOptions } : legacyOptions,
     };
 }
 
@@ -472,44 +476,26 @@ export function resolveTerminalHost(params: { settings: MachineTerminalSettings;
     if (settings.sessionUseTmux) return 'tmux';
     return 'none';
 }
-export type MachineTerminalHostSettingChange = Readonly<{
-    host?: MachineTerminalHost | null;
-    tmux?: Readonly<Partial<NonNullable<CoupledSettings['sessionTmuxByMachineId'][string]>>>;
-}>;
-/** A sparse per-machine intent, rebased by the existing Account Settings CAS writer. */
+/** Update only the host choice and its representation for older clients. */
 export function buildMachineTerminalSettingsPatch(params: Readonly<{
     settings: Pick<CoupledSettings, 'sessionTmuxByMachineId' | 'sessionTerminalHostByMachineId' | 'sessionTmuxSessionName' | 'sessionTmuxIsolated' | 'sessionTmuxTmpDir'>;
     machineId: string;
-    change: MachineTerminalHostSettingChange;
+    host: MachineTerminalHost | null;
 }>): Pick<CoupledSettings, 'sessionTmuxByMachineId' | 'sessionTerminalHostByMachineId'> {
-    const { settings, machineId, change } = params;
-    let tmuxByMachineId = { ...settings.sessionTmuxByMachineId };
-    let hostByMachineId = { ...settings.sessionTerminalHostByMachineId };
-    if (change.host !== undefined) {
-        delete hostByMachineId[machineId];
-        if (change.host === null) {
-            delete tmuxByMachineId[machineId];
-        } else {
-            const prior = (Object.hasOwn(tmuxByMachineId, machineId) ? tmuxByMachineId[machineId] : undefined) ?? {
-                sessionName: settings.sessionTmuxSessionName,
-                isolated: settings.sessionTmuxIsolated,
-                tmpDir: settings.sessionTmuxTmpDir,
-            };
-            tmuxByMachineId = { ...tmuxByMachineId, [machineId]: {
-                ...prior,
-                useTmux: change.host === 'tmux',
-            } };
-            if (change.host !== 'none' && change.host !== 'tmux') hostByMachineId = { ...hostByMachineId, [machineId]: change.host };
-        }
-    }
-    if (change.tmux) {
+    const { settings, machineId, host } = params;
+    const tmuxByMachineId = { ...settings.sessionTmuxByMachineId };
+    const hostByMachineId = { ...settings.sessionTerminalHostByMachineId };
+    delete hostByMachineId[machineId];
+    if (host === null) {
+        delete tmuxByMachineId[machineId];
+    } else {
         const prior = (Object.hasOwn(tmuxByMachineId, machineId) ? tmuxByMachineId[machineId] : undefined) ?? {
-            useTmux: false,
             sessionName: settings.sessionTmuxSessionName,
             isolated: settings.sessionTmuxIsolated,
             tmpDir: settings.sessionTmuxTmpDir,
         };
-        tmuxByMachineId = { ...tmuxByMachineId, [machineId]: { ...prior, ...change.tmux } };
+        tmuxByMachineId[machineId] = { ...prior, useTmux: host === 'tmux' };
+        if (host !== 'none' && host !== 'tmux') hostByMachineId[machineId] = host;
     }
     return { sessionTmuxByMachineId: tmuxByMachineId, sessionTerminalHostByMachineId: hostByMachineId };
 }

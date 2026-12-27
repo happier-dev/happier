@@ -1718,7 +1718,7 @@ describe('navigation placement Settings Actions', () => {
         expect(await owner.action({ actionId: 'settings.set', input: { anchor, key: 'machine', value: { host: null } } }))
             .toMatchObject({ anchor, value: { host: null } });
         expect(await owner.action({ actionId: 'settings.get', input: { anchor, key: 'machine' } }))
-            .toMatchObject({ value: { host: null, tmux: null } });
+            .toMatchObject({ value: { host: null, tmux: { isolated: true } } });
         expect(await owner.action({ actionId: 'settings.set', input: { anchor, value: { host: 'tmux' } } }))
             .toMatchObject({ ok: false, errorCode: 'setting_key_required' });
     });

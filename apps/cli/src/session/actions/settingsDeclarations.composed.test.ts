@@ -402,8 +402,9 @@ describe('CLI declared Account settings', () => {
       favoriteMachines: ['concurrent'], futureSetting: 'preserved',
       sessionTmuxByMachineId: {
         neighbor: { useTmux: true, sessionName: 'neighbor-work', isolated: true, tmpDir: null },
-        'machine-a': { useTmux: false, sessionName: 'my-work' },
+        'machine-a': { useTmux: false },
       },
+      sessionTmuxOptionsByMachineId: { 'machine-a': { sessionName: 'my-work' } },
       sessionTerminalHostByMachineId: { neighbor: 'zellij', 'machine-a': 'herdr' },
     } });
   });

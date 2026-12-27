@@ -32,7 +32,7 @@ export const MachineTerminalSettingsSection = React.memo(function MachineTermina
     const { value: selectedMachineTerminalHost, fixedReason, setOverridden: setTmuxOverrideEnabled } = hostChoice;
     const tmuxOverrideEnabled = hostChoice.overridden && !fixedReason;
     const tmuxOverride = useSettingsSelector(settings => readMachineTerminalHostSetting(settings, machineId).tmux,
-        ['sessionTerminalHost', 'sessionUseTmux', 'sessionTerminalHostByMachineId', 'sessionTmuxByMachineId']);
+        ['sessionTerminalHostByMachineId', 'sessionTmuxByMachineId', 'sessionTmuxOptionsByMachineId']);
 
     const updateTmuxOverride = React.useCallback(async (patch: Partial<NonNullable<typeof tmuxOverride>>) => {
         if (!machineId || !tmuxOverride) return false;
@@ -89,7 +89,7 @@ export const MachineTerminalSettingsSection = React.memo(function MachineTermina
                                         key={machineId}
                                         accessibilityLabel={t('profiles.tmuxSession')}
                                         placeholder={t('profiles.tmux.sessionNamePlaceholder')}
-                                        value={tmuxOverride.sessionName}
+                                        value={tmuxOverride.sessionName ?? ''}
                                         onCommit={(value) => updateTmuxOverride({ sessionName: value })}
                                         autoCapitalize="none"
                                         monospace
@@ -100,7 +100,7 @@ export const MachineTerminalSettingsSection = React.memo(function MachineTermina
                             <Item
                                 title={t('profiles.tmux.isolatedServerTitle')}
                                 subtitle={tmuxOverride.isolated ? t('profiles.tmux.isolatedServerEnabledSubtitle') : t('profiles.tmux.isolatedServerDisabledSubtitle')}
-                                rightElement={<Switch value={tmuxOverride.isolated} onValueChange={(next) => { void updateTmuxOverride({ isolated: next }); }} />}
+                                rightElement={<Switch value={tmuxOverride.isolated ?? false} onValueChange={(next) => { void updateTmuxOverride({ isolated: next }); }} />}
                                 showChevron={false}
                                 onPress={() => { void updateTmuxOverride({ isolated: !tmuxOverride.isolated }); }}
                             />

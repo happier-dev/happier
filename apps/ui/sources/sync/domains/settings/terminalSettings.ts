@@ -28,7 +28,7 @@ export const TERMINAL_HOST_DISPLAY_NAMES = {
 
 export type TerminalSpawnSettings = Pick<Settings,
     | 'sessionTerminalHost' | 'sessionUseTmux' | 'sessionTmuxByMachineId' | 'sessionTerminalHostByMachineId'
-    | 'sessionTmuxSessionName' | 'sessionTmuxIsolated' | 'sessionTmuxTmpDir'>;
+    | 'sessionTmuxSessionName' | 'sessionTmuxIsolated' | 'sessionTmuxTmpDir' | 'sessionTmuxOptionsByMachineId'>;
 
 export { resolveTerminalHost };
 
@@ -49,7 +49,7 @@ export function buildMachineTerminalSettingsPatch(params: {
     host: TerminalHost | null;
 }): Pick<Settings, 'sessionTmuxByMachineId' | 'sessionTerminalHostByMachineId'> {
     return buildCanonicalMachineTerminalSettingsPatch({ settings: params.settings, machineId: params.machineId,
-        change: { host: params.host } });
+        host: params.host });
 }
 
 function normalizeTmuxSessionName(value: unknown): string | null {
@@ -71,19 +71,18 @@ export function resolveTerminalSpawnOptions(params: {
     const { settings, machineId } = params;
     if (machineRunsSessionsWithoutTerminalHost(params.machineMetadata)) return null;
 
-    const override = machineId ? readMachineTerminalHostOverride(settings, machineId).tmux : undefined;
-
     const selectedHost = resolveTerminalHost(params);
     if (selectedHost === 'none') return null;
     if (selectedHost === 'herdr') return { mode: 'herdr', herdr: { sessionName: 'default' } };
     if (selectedHost !== 'tmux') return { mode: selectedHost };
 
+    const override = machineId ? readMachineTerminalHostOverride(settings, machineId).tmux : undefined;
     // NOTE: empty string means "use current/most recent tmux session".
     const sessionName = (override ? normalizeTmuxSessionName(override.sessionName) : null)
         ?? normalizeTmuxSessionName(settings.sessionTmuxSessionName)
         ?? 'happy';
 
-    const isolated = override ? override.isolated : settings.sessionTmuxIsolated;
+    const isolated = override?.isolated ?? settings.sessionTmuxIsolated;
 
     const tmpDir = (override ? normalizeOptionalString(override.tmpDir) : null)
         ?? normalizeOptionalString(settings.sessionTmuxTmpDir)
