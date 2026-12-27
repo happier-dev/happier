@@ -49,6 +49,16 @@ const baseSnapshot = {
 } as const;
 
 describe('Action operation v1 contract', () => {
+  it('replays the retained result of cancelled isolation setup', () => {
+    const cancelled = { ...baseSnapshot, actionId: 'machines.agentIsolation.set', state: 'cancelled', startedAt: 110, settledAt: 120 };
+    const result = { kind: 'failed', operationId: cancelled.operationId, code: 'cancelled',
+      setup: { outcome: 'not_applied', reasonCode: 'cancelled' } };
+    expect(readActionOperationTerminalResultV1(ActionOperationSnapshotV1Schema.parse(cancelled)))
+      .toEqual({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
+    expect(readActionOperationTerminalResultV1(ActionOperationSnapshotV1Schema.parse({ ...cancelled, result })))
+      .toEqual({ ok: true, result });
+  });
+
   it('retains the spawn destination and first input identity only in the current operation projection', () => {
     const domainRef = { kind: 'spawnAttempt' as const, id: 'creation-request', destinationSessionId: 'created-session',
       firstTurnLocalId: 'initial-input' };

@@ -849,6 +849,10 @@ export function projectDeploymentBackupFailureResultV1(actionId: string, errorCo
 export function readActionOperationTerminalResultV1(snapshot: ActionOperationSnapshotV1): ActionExecuteResult | null {
   const metadata = snapshot.operationCredentialUses ? { operationCredentialUses: snapshot.operationCredentialUses } : {};
   if (snapshot.state === 'succeeded') return { ok: true, result: snapshot.result, ...metadata };
+  if (snapshot.actionId === 'machines.agentIsolation.set' && (snapshot.state === 'failed' || snapshot.state === 'cancelled')) {
+    const isolation = MachineAgentIsolationSetResultV1Schema.safeParse(snapshot.result);
+    if (isolation.success && isolation.data.kind === 'failed') return { ok: true, result: isolation.data, ...metadata };
+  }
   if (snapshot.state === 'failed') {
     const spawn = snapshot.actionId === 'session.spawn_new'
       ? SessionSpawnNewActionResultV1Schema.safeParse(snapshot.result) : null;
@@ -864,9 +868,6 @@ export function readActionOperationTerminalResultV1(snapshot: ActionOperationSna
         ...metadata,
       };
     }
-    const isolation = snapshot.actionId === 'machines.agentIsolation.set'
-      ? MachineAgentIsolationSetResultV1Schema.safeParse(snapshot.result) : null;
-    if (isolation?.success && isolation.data.kind === 'failed') return { ok: true, result: isolation.data, ...metadata };
     const backupFailure = projectDeploymentBackupFailureResultV1(snapshot.actionId,
       snapshot.error?.errorCode ?? 'action_operation_failed', snapshot.result);
     const linkFailure = projectDeploymentTargetLinkFailureV1(snapshot.actionId, snapshot.result);
