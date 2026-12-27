@@ -27,6 +27,7 @@ import { UnauthenticatedRouteStep, type AuthRouteStepAction } from '@/components
 import type { IconName } from '@/components/ui/icons/Icon';
 import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { openAddHome } from '@/components/homes/add/openAddHome';
 import { createHomeCertificateRepairAction } from '@/components/homes/add/homeCertificateRepairAction';
 import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
@@ -150,16 +151,16 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
     const selected = selection ? projectTeamAuthSelection(selection) : null;
     const [postAuthState, setPostAuthState] = React.useState<
         | Readonly<{ kind: 'loading' }>
-        | Readonly<{ kind: 'ready'; continuation: TeamInvitationPostAuthContinuationV1 }>
+        | Readonly<{ kind: 'ready'; continuation: TeamInvitationPostAuthContinuationV1; release: () => void }>
         | Readonly<{ kind: 'unavailable' }>
     >({ kind: 'loading' });
-    const postAuthClaimRef = React.useRef<Promise<typeof postAuthState> | null>(null);
+    const postAuthReadRef = React.useRef<Promise<typeof postAuthState> | null>(null);
 
     React.useEffect(() => {
         if (postAuthState.kind !== 'loading' || !expectsPostAuthInvitation || !teamId || home.kind !== 'resolved'
             || scopeResolution.kind !== 'bound') return;
         let active = true;
-        postAuthClaimRef.current ??= (async () => {
+        postAuthReadRef.current ??= (async () => {
             const state = await TokenStorage.readPendingExternalAuthContinuationState();
             const pending = state.value;
             const continuation = pending?.postAuthInvitation;
@@ -171,20 +172,25 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
             if (!matches) {
                 return { kind: 'unavailable' } as const;
             }
-            const cleared = await TokenStorage.clearPendingExternalAuth({
-                serverUrl: pending.serverUrl,
-                serverId: pending.serverId,
-                removeExact: pending,
-            });
-            return cleared
-                ? { kind: 'ready', continuation } as const
-                : { kind: 'unavailable' } as const;
+            // A reload while the seat is waiting needs the opaque reference, never the
+            // sign-in secret. The Home owns invitation consumption and the reference's expiry.
+            const target = { serverUrl: pending.serverUrl, serverId: pending.serverId };
+            const { secret, ...held } = pending;
+            if (secret !== undefined && !await TokenStorage.setPendingExternalAuth(held, target)
+                && !await TokenStorage.clearPendingExternalAuth({ ...target, removeExact: pending })) {
+                return { kind: 'unavailable' } as const;
+            }
+            return {
+                kind: 'ready', continuation,
+                release: () => fireAndForget(TokenStorage.clearPendingExternalAuth({ ...target, removeExact: held }),
+                    { tag: 'TeamSignInRoute.releaseHeldInvitation' }),
+            } as const;
         })();
-        void postAuthClaimRef.current.then((next) => {
+        void postAuthReadRef.current.then((next) => {
             if (active) setPostAuthState(next);
         });
         return () => { active = false; };
-    }, [expectsPostAuthInvitation, home, postAuthState.kind, scopeResolution, teamId]);
+    }, [expectsPostAuthInvitation, home, postAuthState.kind, scopeResolution, teamId, carrier]);
 
     // Two unusable-target states with two different remedies, matching the join
     // surface: a carrier this build cannot route is terminal for this device,
@@ -304,6 +310,7 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
         return (
             <TeamJoinScreen
                 postAuthContinuation={postAuthState.continuation}
+                onInvitationSettled={postAuthState.release}
                 homeTarget={carrier ?? serverId}
             />
         );

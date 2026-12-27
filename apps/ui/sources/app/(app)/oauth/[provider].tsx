@@ -674,7 +674,8 @@ function OAuthProviderReturnBody() {
                                     () => acquireAccountServiceAuthTransport({ ...home, certificateScope: 'home' }));
                             }
                             // Only a retained invitation continuation keeps the
-                            // pending record; the Team page claims it exactly once.
+                            // pending record; the Team page drops its secret and removes
+                            // it once the invitation has a final answer.
                             if (!ctx.teamContinuation) {
                                 await TokenStorage.clearPendingExternalAuth();
                             } else if (!retainPostAuthInvitation) {

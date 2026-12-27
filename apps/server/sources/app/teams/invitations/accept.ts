@@ -9,6 +9,7 @@ import { admitTeamMemberInTx } from "../memberships/membershipService";
 import { publishTeamChangedInTx } from "../teamChanges";
 import {
     consumeTeamInvitationForAcceptanceInTx,
+    readTeamInvitationAdmissionReferenceInTx,
     readTeamInvitationByIdInTx,
     readTeamInvitationByTokenHashInTx,
     type TeamInvitationRecord,
@@ -89,12 +90,8 @@ export async function acceptTeamInvitationAdmissionReferenceInTx(
         accountId: string;
     }>,
 ): Promise<TeamInvitationAcceptResultV1> {
-    const invitation = await readTeamInvitationByIdInTx(tx, input.invitationId);
+    const invitation = await readTeamInvitationAdmissionReferenceInTx(tx, input);
     if (invitation === null) return { outcome: "not_found" };
-    if (!/^[0-9a-f]{64}$/u.test(input.tokenHash)
-        || !Buffer.from(invitation.tokenHash).equals(Buffer.from(input.tokenHash, "hex"))) {
-        return { outcome: "not_found" };
-    }
     return await acceptResolvedTeamInvitationInTx(tx, invitation, input);
 }
 

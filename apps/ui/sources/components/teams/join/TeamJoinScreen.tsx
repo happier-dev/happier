@@ -91,8 +91,9 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
         token: string;
         targetBinding?: string | null;
         postAuthContinuation?: never;
+        onInvitationSettled?: never;
     }>
-    | Readonly<{ token?: never; postAuthContinuation: TeamInvitationPostAuthContinuationV1 }>
+    | Readonly<{ token?: never; postAuthContinuation: TeamInvitationPostAuthContinuationV1; onInvitationSettled?: () => void }>
 )) {
     const navigation = useNavigation();
     const router = useRouter();
@@ -425,6 +426,7 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
             onSelectAction={(next) => setSelection(next)}
             onAdmissionComplete={(result) => openTeamOnExactHome(target.serverId, result.teamId)}
             onSetupTeam={(result) => openTeamOnExactHome(target.serverId, result.teamId, 'setup')}
+            onInvitationSettled={props.onInvitationSettled}
         />
     );
 });

@@ -93,6 +93,19 @@ export async function readTeamInvitationByIdInTx(
     return tx.teamInvitation.findUnique({ where: { id: invitationId } });
 }
 
+export async function readTeamInvitationAdmissionReferenceInTx(
+    tx: Tx,
+    input: Readonly<{ invitationId: string; tokenHash: string; teamId?: string }>,
+): Promise<TeamInvitationRecord | null> {
+    if (!/^[0-9a-f]{64}$/u.test(input.tokenHash)) return null;
+    const invitation = await readTeamInvitationByIdInTx(tx, input.invitationId);
+    return invitation
+        && (input.teamId === undefined || invitation.teamId === input.teamId)
+        && Buffer.from(invitation.tokenHash).equals(Buffer.from(input.tokenHash, "hex"))
+        ? invitation
+        : null;
+}
+
 /**
  * Re-reads the exact server-held OAuth admission reference without consuming it.
  *
@@ -109,17 +122,14 @@ export async function readActiveTeamInvitationAdmissionReferenceInTx(
         tokenHash: string;
     }>,
 ): Promise<TeamInvitationRecord | null> {
-    if (!/^[0-9a-f]{64}$/u.test(input.tokenHash)) return null;
     const [invitation, now] = await Promise.all([
-        readTeamInvitationByIdInTx(tx, input.invitationId),
+        readTeamInvitationAdmissionReferenceInTx(tx, input),
         readTransactionDatabaseTime(tx),
     ]);
     if (!invitation
-        || invitation.teamId !== input.teamId
         || invitation.acceptedAt !== null
         || invitation.revokedAt !== null
-        || invitation.expiresAt.getTime() <= now.getTime()
-        || !Buffer.from(invitation.tokenHash).equals(Buffer.from(input.tokenHash, "hex"))) {
+        || invitation.expiresAt.getTime() <= now.getTime()) {
         return null;
     }
     return invitation;

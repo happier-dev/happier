@@ -1018,6 +1018,60 @@ describe('resolveAuthEntry', () => {
         }
     });
 
+    it.each(['confirmed', 'cancelled'] as const)('reopens a held invitation while its paid seat waits and after it is %s', async (status) => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_PLANS__ENABLED: 'true', HAPPIER_PLANS__CONFIG: 'cloud', POLAR_ACCESS_TOKEN: 'test-token',
+        });
+        const team = await activeInvitation();
+        await db.team.update({ where: { id: team.id }, data: { paidSeats: 1 } });
+        const requester = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
+        const stranger = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
+        const invitation = await db.teamInvitation.findFirstOrThrow({ where: { teamId: team.id } });
+        const continuation = await inTx((tx) => createTeamInvitationPostAuthContinuationInTx(tx, {
+            accountId: requester.id, teamId: team.id, invitationId: invitation.id,
+            tokenHash: Buffer.from(invitation.tokenHash).toString('hex'), expiresAt: invitation.expiresAt,
+        }));
+        const tokenFor = (accountId: string) => auth.createToken(accountId, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const app = routeApp();
+        const read = async (accountId: string) => {
+            const response = await app.inject({
+                method: 'POST', url: '/v1/auth/entry',
+                headers: { authorization: `Bearer ${await tokenFor(accountId)}` },
+                payload: { v: 1, scope: { kind: 'invitation', continuation } },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json();
+        };
+        const accept = () => inTx((tx) => acceptTeamInvitationPostAuthContinuationInTx(tx, {
+            continuation, accountId: requester.id,
+        }));
+        try {
+            expect(await read(requester.id)).toMatchObject({ state: 'admission_required', preview: { state: 'active' } });
+            expect(await accept()).toMatchObject({ outcome: 'seat_pending', teamId: team.id });
+            expect(await read(requester.id)).toMatchObject({ state: 'unavailable', reason: 'seat_pending' });
+            expect(await accept()).toEqual({ outcome: 'used' });
+            expect(await read(requester.id)).toMatchObject({ state: 'unavailable', reason: 'seat_pending' });
+            expect(await read(stranger.id)).toMatchObject({ state: 'unavailable', reason: 'invitation_unavailable' });
+            const request = await db.teamSeatRequest.findUniqueOrThrow({
+                where: { invitationId: invitation.id, accountId: requester.id },
+            });
+            await db.teamSeatRequest.update({ where: { id: request.id }, data: { status } });
+            if (status === 'confirmed') {
+                await db.teamMembership.create({ data: { teamId: team.id, accountId: requester.id, role: 'member' } });
+                expect(await read(requester.id)).toMatchObject({ state: 'already_member', team: { teamId: team.id } });
+            } else {
+                expect(await read(requester.id)).toMatchObject({ state: 'unavailable', reason: 'seat_declined' });
+            }
+            await db.repeatKey.update({ where: { key: continuation.reference }, data: { expiresAt: new Date(0) } });
+            expect(await read(requester.id)).toMatchObject({ state: 'unavailable', reason: 'invitation_unavailable' });
+            expect(await accept()).toEqual({ outcome: 'not_found' });
+        } finally {
+            await app.close();
+        }
+    });
+
     it('tells a suspended member so on a working invitation and on the Team sign-in page', async () => {
         const team = await activeInvitation();
         const suspended = await member(team.id, { status: 'suspended' });

@@ -19,6 +19,7 @@ import {
     activeTeamInvitationWhere,
     createTeamInvitationInTx,
     readActiveTeamInvitationAdmissionReferenceInTx,
+    readTeamInvitationAdmissionReferenceInTx,
     readTeamInvitationByTokenHashInTx,
     reissueTeamInvitationInTx,
     revokeTeamInvitationInTx,
@@ -670,10 +671,12 @@ export async function resolveTeamInvitationAuthEntryContextInTx(
  */
 export async function resolveSpentTeamInvitationAuthEntryContextInTx(
     tx: Tx,
-    input: Readonly<{ token: unknown }>,
+    input: Readonly<{ token: unknown }> | Readonly<{ invitationId: string; tokenHash: string; teamId: string }>,
 ): Promise<(TeamInvitationAuthEntryContext & { invitationId: string }) | null> {
-    const tokenHash = tryDigestTeamInvitationToken(input.token);
-    const record = tokenHash === null ? null : await readTeamInvitationByTokenHashInTx(tx, tokenHash);
+    const tokenHash = 'token' in input ? tryDigestTeamInvitationToken(input.token) : null;
+    const record = 'token' in input
+        ? tokenHash === null ? null : await readTeamInvitationByTokenHashInTx(tx, tokenHash)
+        : await readTeamInvitationAdmissionReferenceInTx(tx, input);
     if (record === null) return null;
     const team = await tx.team.findUnique({
         where: { id: record.teamId },

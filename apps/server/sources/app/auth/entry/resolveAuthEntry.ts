@@ -777,14 +777,15 @@ async function resolveInvitationAuthEntry(
         const preview = held
             ? await previewTeamInvitationByReferenceInTx(tx, { ...held.stored, home })
             : null;
-        if (held && !preview) return unavailableInvitationProjection('invitation_unavailable');
-        const spent = !invitation && principal && 'token' in scope
-            ? await resolveSpentTeamInvitationAuthEntryContextInTx(tx, { token: scope.token })
+        const activeEntry = held && !preview ? null : invitation;
+        const spentReference = 'token' in scope ? scope : held?.stored;
+        const spent = !activeEntry && principal && spentReference
+            ? await resolveSpentTeamInvitationAuthEntryContextInTx(tx, spentReference)
             : null;
         const memberEntry = spent && await resolveTeamMemberInTx(tx, { teamId: spent.team.teamId, principal })
             ? spent
             : null;
-        const entry = invitation ?? memberEntry;
+        const entry = activeEntry ?? memberEntry;
         if (!entry && spent && principal) {
             const seatRequest = await tx.teamSeatRequest.findUnique({
                 where: { invitationId: spent.invitationId, accountId: principal.accountId },

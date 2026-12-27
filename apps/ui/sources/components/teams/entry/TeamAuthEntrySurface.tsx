@@ -231,6 +231,7 @@ type TeamAuthEntrySurfaceProps = Readonly<{
         invitation?: never;
         onAdmissionComplete?: never;
         onSetupTeam?: never;
+        onInvitationSettled?: never;
     }>
     /**
      * Team entry for somebody already signed in to that exact Home. The scope is
@@ -244,6 +245,7 @@ type TeamAuthEntrySurfaceProps = Readonly<{
         invitation?: never;
         onAdmissionComplete?: never;
         onSetupTeam?: never;
+        onInvitationSettled?: never;
     }>
     | Readonly<{
         teamId?: never;
@@ -255,6 +257,8 @@ type TeamAuthEntrySurfaceProps = Readonly<{
         onAdmissionComplete: (result: InvitationAdmissionSuccess) => ReturnType<OpenJoinedTeam>;
         /** Optional member setup continues the same admitted Account after its name step. */
         onSetupTeam?: (result: InvitationAdmissionSuccess) => ReturnType<OpenJoinedTeam>;
+        /** This invitation has its final answer; its holder needs no way back to it. */
+        onInvitationSettled?: () => void;
     }>
 );
 
@@ -368,6 +372,16 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
     const completedAdmission = admissionState.kind === 'complete' && admissionState.entryKey === entryKey
         ? admissionState
         : null;
+    // Everything but an open offer, a waiting seat and a failed read or request is a final answer.
+    const invitationSettled = completedAdmission !== null || admissionState.kind === 'terminal'
+        || (loadState.requestKey === requestKey && (
+            (loadState.kind === 'ready' && loadState.projection.state === 'already_member')
+            || (loadState.kind === 'unavailable'
+                && (loadState.reason === 'seat_declined' || loadState.reason === 'invitation_unavailable'))));
+    const onInvitationSettled = props.onInvitationSettled;
+    React.useEffect(() => {
+        if (invitationSettled) onInvitationSettled?.();
+    }, [invitationSettled, onInvitationSettled]);
     const [pendingActionId, setPendingActionId] = React.useState<string | null>(null);
     const activeActionIdRef = React.useRef<string | null>(null);
     // The entry is read once per destination; the way on is whatever the page holds when the answer comes.
@@ -620,7 +634,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                 }
                 return;
             }
-            if (value.outcome === 'seat_pending' && invitationToken) {
+            if (value.outcome === 'seat_pending') {
                 setAdmissionState({ kind: 'idle' });
                 setLoadState({ kind: 'unavailable', requestKey: requestedKey, reason: 'seat_pending' });
                 return;

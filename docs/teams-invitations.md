@@ -206,8 +206,10 @@ Matching Protocol, server, and UI source reload together; older strict developme
 readers reject the additional field. There is no released compatibility adapter.
 
 Unreleased 0.3 auth entry returns `seat_pending` or `seat_declined` only to the signed-in
-Account that owns the paid-seat request from the exact spent invitation. The open App
-re-reads that entry on the Home's Team Account change for approval or decline. Public
+Account that owns the paid-seat request from the exact spent invitation. This works
+with the link or the Account-bound post-authentication reference until that reference
+expires. The open App re-reads the entry on the Home's Team Account change for approval
+or decline. Public
 preview keeps its existing answer. Released 0.2 has no Team invitation entry flow.
 An earlier 0.3 Home returns its generic spent-link reason to the newer App. An earlier
 0.3 App rejects the new reasons, so load matching Protocol, Home and App source together.
