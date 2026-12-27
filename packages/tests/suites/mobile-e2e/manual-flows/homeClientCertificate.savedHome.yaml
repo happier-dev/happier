@@ -62,8 +62,8 @@ appId: ${HAPPIER_E2E_MOBILE_APP_ID}
 - assertVisible:
     text: '(?s)^(CN=)?B(\s.*)?$'
 
-# Select B again. The gateway witness checks that the same identity causes no
-# new verification or protected socket upgrade.
+# Select B again. The gateway witness sees one verification of B. The healthy
+# protected socket stays open without a new upgrade.
 - tapOn:
     id: settings.homes.home.certificate.card.options
 - tapOn:
