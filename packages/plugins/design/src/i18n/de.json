@@ -1535,6 +1535,7 @@
   "plugins.design.ui.couldNotOpenThisCheckout": "Diese Checkout-Datei konnte nicht geöffnet werden.",
   "plugins.design.ui.couldNotOpenSourceControl": "Die Versionsverwaltung für diesen Checkout konnte nicht geöffnet werden.",
   "plugins.design.ui.theEditWasNotSaved": "Die Änderung wurde nicht gespeichert.",
+  "plugins.design.ui.retryReplacesTheOtherVersion": "Wenn du es erneut versuchst, ersetzt du die andere Version, die im Verlauf verfügbar bleibt.",
   "plugins.design.ui.loadedTheLatestFromThe": "Der neueste Stand aus dem Checkout wurde geladen. Mit „Rückgängig“ holst du deinen Entwurf zurück.",
   "plugins.design.ui.couldNotRefreshTheCheckout": "Der Checkout konnte nicht aktualisiert werden.",
   "plugins.design.ui.copy2": "{title} – Kopie",

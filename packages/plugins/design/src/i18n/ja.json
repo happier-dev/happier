@@ -1535,6 +1535,7 @@
   "plugins.design.ui.couldNotOpenThisCheckout": "このチェックアウトのファイルを開けませんでした。",
   "plugins.design.ui.couldNotOpenSourceControl": "このチェックアウトのソース管理を開けませんでした。",
   "plugins.design.ui.theEditWasNotSaved": "編集は保存されませんでした。",
+  "plugins.design.ui.retryReplacesTheOtherVersion": "再試行すると、もう一方のバージョンが置き換わりますが、そのバージョンは履歴に残ります。",
   "plugins.design.ui.loadedTheLatestFromThe": "チェックアウトの最新版を読み込みました。「取り消す」で下書きを復元できます。",
   "plugins.design.ui.couldNotRefreshTheCheckout": "チェックアウトを更新できませんでした。",
   "plugins.design.ui.copy2": "{title} のコピー",

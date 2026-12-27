@@ -3092,8 +3092,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       refuse(error);
       if (onFailure) return onFailure(error);
       if (!repo) {
-        const message = error instanceof Error && !isPluginError(error) ? error.message
+        const reason = error instanceof Error && !isPluginError(error) ? error.message
           : await failureText(error, say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.'), input.presentFailure, input.signal);
+        const message = write && isPluginError(error) && error.code === 'version_mismatch'
+          && isRecord(error.details) && typeof error.details.frameRevision === 'number'
+          ? `${reason} ${say('plugins.design.ui.retryReplacesTheOtherVersion', 'Retry replaces the other version, which stays in History.')}`
+          : reason;
         if (!root || input.signal.aborted) return;
         // An explicit Retry can reapply the original operations to the reopened Work.
         const retryWrites = isPluginError(error) && write ? [{ write, savesRestoredDraft }] : undefined;

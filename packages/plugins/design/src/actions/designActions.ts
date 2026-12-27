@@ -391,12 +391,14 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
         designLayerEditUsesMode(edit) || edit.op === 'set_parameters' || edit.op === 'rename_parameter');
     function apply(basis: OpenArtifactWork, expectedRevision: z.infer<typeof revision>) {
         const { artifact, work } = basis;
-        const frame = work.frames[input.frameId];
+        const frameRevision = work.frames[input.frameId]?.frameRevision;
+        if (frameRevision !== input.expectedFrameRevision) {
+            conflict(expectedRevision, artifact.revision, frameRevision);
+        }
         if ((requiresWorkRevision && !pluginJsonValuesEqual(expectedRevision, artifact.revision))
             || expectedRevision.bodyVersion > artifact.revision.bodyVersion
-            || expectedRevision.headerVersion > artifact.revision.headerVersion
-            || frame?.frameRevision !== input.expectedFrameRevision) {
-            conflict(expectedRevision, artifact.revision, frame?.frameRevision);
+            || expectedRevision.headerVersion > artifact.revision.headerVersion) {
+            conflict(expectedRevision, artifact.revision);
         }
         return applyDesignFrameOperations(work, input.frameId, operations, artifact.revision.bodyVersion + 1, allowLocked, asset?.assetId);
     }

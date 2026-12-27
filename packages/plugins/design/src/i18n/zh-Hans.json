@@ -1535,6 +1535,7 @@
   "plugins.design.ui.couldNotOpenThisCheckout": "无法打开此检出目录中的文件。",
   "plugins.design.ui.couldNotOpenSourceControl": "无法打开此检出目录的源代码管理。",
   "plugins.design.ui.theEditWasNotSaved": "编辑未保存。",
+  "plugins.design.ui.retryReplacesTheOtherVersion": "重试会替换另一个版本，该版本仍可在历史记录中找到。",
   "plugins.design.ui.loadedTheLatestFromThe": "已从检出目录加载最新版本。“撤销”可以恢复你的草稿。",
   "plugins.design.ui.couldNotRefreshTheCheckout": "无法刷新检出目录。",
   "plugins.design.ui.copy2": "{title} 副本",
