@@ -512,14 +512,7 @@ export async function applyTeamGroupContributionsBatchInTx(
             const pair = uniquePairs.get(key)!;
             if (!state.existedInDb && !state.present) continue;
             if (state.existedInDb && !state.present) {
-                // Deleting TeamGroupMembership cascades or we delete external contributions first.
-                for (const bindingId of state.initialExternal) {
-                    externalToDelete.push({
-                        teamGroupId: pair.teamGroupId,
-                        teamMembershipId: pair.teamMembershipId,
-                        externalGroupBindingId: bindingId,
-                    });
-                }
+                // Its external contributions go with it (onDelete: Cascade).
                 membershipsToDelete.push(pair);
                 continue;
             }
@@ -543,13 +536,6 @@ export async function applyTeamGroupContributionsBatchInTx(
             // existedInDb && present
             if (state.newlyMinted) {
                 // Removed and re-added within the same batch: mint fresh horizon by deleting then recreating.
-                for (const bindingId of state.initialExternal) {
-                    externalToDelete.push({
-                        teamGroupId: pair.teamGroupId,
-                        teamMembershipId: pair.teamMembershipId,
-                        externalGroupBindingId: bindingId,
-                    });
-                }
                 membershipsToDelete.push(pair);
                 membershipsToRecreate.push({
                     teamId: input.teamId,

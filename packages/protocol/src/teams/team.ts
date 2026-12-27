@@ -41,7 +41,7 @@ export const TEAM_PRINCIPAL_ROLES_V1: readonly TeamRoleV1[] = Object.freeze(['ow
  * guest exclusion, which is the failure the ratified decision exists to prevent.
  */
 export function isTeamPrincipalRoleV1(role: TeamRoleV1): boolean {
-  return role !== 'guest';
+  return TEAM_PRINCIPAL_ROLES_V1.includes(role);
 }
 
 /** Shared audience vocabulary; each resource reads its own independent Team preference. */

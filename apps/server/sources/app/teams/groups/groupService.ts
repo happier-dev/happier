@@ -216,17 +216,7 @@ export async function authorizeTeamGroupDefaultsInTx(
 ): Promise<"group_not_found" | "team_archived" | "team_forbidden" | "group_archived" | null> {
     const row = await readGroupRowInTx(tx, { teamId: input.context.team.id, groupId: input.teamGroupId });
     if (!row) return "group_not_found";
-    if (input.context.team.archivedAt !== null) return "team_archived";
-    if (!input.context.teamCapabilities.manageGroups) return "team_forbidden";
-    if (row.archivedAt !== null) return "group_archived";
-    const bindings = await readTeamGroupBindingsInTx(tx, { teamGroupId: row.id });
-    const capabilities = resolveTeamGroupCapabilitiesV1({
-        manageGroups: input.context.teamCapabilities.manageGroups,
-        teamArchivedAt: input.context.team.archivedAt,
-        group: row,
-        management: projectTeamGroupManagementV1(bindings),
-    });
-    return capabilities.manageNativeMembers ? null : "team_forbidden";
+    return authorizeGroupRosterInTx({ context: input.context, row });
 }
 
 /** Commit-time Group grantability through the canonical member Team directory. */
@@ -1018,7 +1008,7 @@ export async function listTeamGroupMembersForActorInTx(
 function authorizeGroupRosterInTx(input: Readonly<{
     context: TeamActorContext;
     row: TeamGroupRow;
-}>): TeamGroupServiceError | null {
+}>): "team_archived" | "team_forbidden" | "group_archived" | null {
     if (input.context.team.archivedAt !== null) return "team_archived";
     if (!input.context.teamCapabilities.manageGroups) return "team_forbidden";
     if (input.row.archivedAt !== null) return "group_archived";

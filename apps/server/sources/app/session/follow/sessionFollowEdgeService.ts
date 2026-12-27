@@ -1901,14 +1901,16 @@ export async function admitSessionFollowRelationsForInputInTx(tx: Tx, input: Rea
         select: { id: true, accountId: true, archivedAt: true, seq: true, agentStateVersion: true, encryptionMode: true } });
     if ('sourceTurn' in input.delivery.original && (!('event' in input.delivery)
         || !isDeepStrictEqual(input.delivery.event, resolveSessionFollowTurnEventV1(input.delivery.original.sourceTurn)))) return null;
-    if (!source || source.archivedAt !== null || !(await evaluateCurrentSessionContextPairInTx(tx, pair)).ok
+    if (!source || source.archivedAt !== null
         || !await readSessionFollowOriginalOccurrenceFrontiersInTx(tx, { source, publication: null, occurrence: input.delivery.original,
             delivered: { transcriptSeq: 0, readyEventSeq: 0, agentStateVersion: 0, turn: null } })) return null;
     if (input.authentication) {
+        // Also decides the pair itself, as the branch below does for a computer.
         if (input.authentication.sessionRuntimePrincipal || !(await mayInjectSessionContextInTx(tx, {
             configuringAccountId: input.accountId, authentication: input.authentication, ...pair,
         })).ok) return null;
     } else {
+        if (!(await evaluateCurrentSessionContextPairInTx(tx, pair)).ok) return null;
         const sourceTarget = source.accountId === input.accountId
             ? await readCurrentCommittedSessionInputMachineTargetInTx(tx, source.id) : null;
         const matchedSourceTarget = sourceTarget?.accountId === input.accountId && sourceTarget.machineId === input.sourceMachineId;
