@@ -740,9 +740,9 @@ function createSessionUsageWorkEvidenceFold(session: OpenedUsageSession, retaine
 
     function finish(messagesComplete?: boolean): UsageHowYouWorkDetailInput {
         const turns = session.sessionTurns?.sessionId === session.id ? session.sessionTurns.turns : [];
-        // failTurn can publish a failed host carrier without ever starting a native run.
-        // Keep its lifecycle facts, but it contributes no Run length observation.
-        const closedTurns = turns.filter(turn => turn.status !== 'failed' || turn.agentTurnId !== undefined)
+        // A failed host carrier with neither a native turn ID nor elapsed time does not witness a run.
+        const closedTurns = turns.filter(turn => turn.status !== 'failed' || turn.agentTurnId !== undefined
+            || (turn.terminalAt !== undefined && turn.terminalAt > turn.startedAt))
             .map(turn => ({ workId: workId(turn.turnId), agentId: turn.agentId ?? null,
                 startMs: turn.startedAt, endMs: timestamp(turn.terminalAt), status: turn.status }));
         if (!hasMessages) {

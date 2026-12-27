@@ -596,6 +596,7 @@ describe('Usage shared work evidence', () => {
                 status: 'failed', startedAt: 100, terminalAt: 100, updatedAt: 100 })),
             { turnId: 'completed', agentId: 'codex', status: 'completed', startedAt: 100, terminalAt: 400, updatedAt: 400 },
             { turnId: 'native-failed', agentId: 'codex', agentTurnId: 'native-failed', status: 'failed', startedAt: 100, terminalAt: 200, updatedAt: 200 },
+            { turnId: 'failed-without-provider-id', agentId: 'codex', status: 'failed', startedAt: 100, terminalAt: 210, updatedAt: 210 },
             { turnId: 'native-zero', agentId: 'codex', agentTurnId: 'native-zero', status: 'failed', startedAt: 100, terminalAt: 100, updatedAt: 100 },
         ] });
         const input = { ...session, sessionTurns, seq: 3, active: false };
@@ -607,12 +608,17 @@ describe('Usage shared work evidence', () => {
             })),
         });
         const detail = projectSessionUsageWorkEvidence({ ...input, ...(saved ? { usageWorkFactsV1: legacy } : {}) });
-        const result = resolveUsageHowYouWork({ period: { startMs: 0, endMs: 1_000 }, timeZoneOffsetMinutes: 0, detail });
-        expect(result.runLengths).toMatchObject({ sampleCount: 3, byAgent: [
-            { agentId: 'codex', medianMs: 100, durationsMs: [0, 100, 300] },
-        ] });
-        expect(detail.facts?.filter(fact => fact.kind === 'busy')).toHaveLength(7);
-        expect(input.sessionTurns.turns.filter(turn => turn.status === 'failed')).toHaveLength(6);
+        const stored = workEvidence.UsageSessionWorkFactsV1Schema.parse(
+            JSON.parse(JSON.stringify(workEvidence.createUsageSessionWorkFactsV1(input, detail))));
+        const reopened = projectSessionUsageWorkEvidence({ ...input, sessionTurns: undefined, usageWorkFactsV1: stored });
+        for (const observed of [detail, reopened]) {
+            const result = resolveUsageHowYouWork({ period: { startMs: 0, endMs: 1_000 }, timeZoneOffsetMinutes: 0, detail: observed });
+            expect(result.runLengths).toMatchObject({ sampleCount: 4, byAgent: [
+                { agentId: 'codex', durationsMs: [0, 100, 110, 300] },
+            ] });
+        }
+        expect(detail.facts?.filter(fact => fact.kind === 'busy')).toHaveLength(8);
+        expect(input.sessionTurns.turns.filter(turn => turn.status === 'failed')).toHaveLength(7);
         expect(input.sessionTurns.turns).toEqual(sessionTurns.turns);
     });
     it('projects witnessed run/native identities once and never stores labels, instructions or current Agent guesses', () => {
