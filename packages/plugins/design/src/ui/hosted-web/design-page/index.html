@@ -21,7 +21,8 @@
     button { font: inherit; color: inherit; }
     %23status:empty, %23works:empty { display: none; }
     %23status { position: fixed; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center; gap: 10px; margin: 0; padding: 0 24px; color: var(--shell-text2); text-align: center; pointer-events: none; }
-    %23status[aria-busy=true]::before { content: ''; width: 14px; height: 14px; flex: none; box-sizing: border-box; border-radius: 999px; border: 1.5px solid rgb(127 127 127 / .3); border-top-color: currentColor; animation: design-shell-spin .8s linear infinite; }
+    main:not(:has(> div, > %23work:not(:empty))) > %23status[aria-busy=true] { color: var(--shell-text); font-size: 16px; line-height: 22px; font-weight: 600; }
+    %23status[aria-busy=true]::before { content: ''; width: 22px; height: 22px; flex: none; box-sizing: border-box; border-radius: 999px; border: 2.5px solid rgb(127 127 127 / .3); border-top-color: currentColor; animation: design-shell-spin .8s linear infinite; }
     %23status[role=alert] { color: var(--shell-text); }
     %23retry:not([hidden]) { position: fixed; z-index: 2; left: 0; right: 0; top: calc(50vh + 20px); width: max-content; margin: auto; height: 30px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--shell-text); color: var(--shell-bg); font-weight: 600; cursor: pointer; }
     .design-repo-recovery { position: fixed; z-index: 2; inset: calc(50vh + 58px) 0 auto; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 0 24px; }
@@ -46,7 +47,7 @@
 </head>
 <body>
   <main>
-    <p id="status" role="status" aria-busy="true">&nbsp;</p>
+    <p id="status" role="status" aria-busy="true">Design</p>
     <button id="retry" type="button" hidden>Try again</button>
     <ul id="works" aria-label="Design work"></ul>
     <button id="more" type="button" hidden>Load more</button>

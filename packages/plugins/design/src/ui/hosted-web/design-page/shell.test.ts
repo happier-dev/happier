@@ -6,7 +6,7 @@ import { join } from 'node:path';
 
 import { expect, it } from 'vitest';
 
-it('styles the loading shell before Studio JavaScript runs', async () => {
+it('shows a readable busy status before Studio JavaScript runs', async () => {
     document.open();
     const loaded = new Promise<void>(resolve => window.addEventListener('load', () => resolve(), { once: true }));
     document.write(readFileSync(join(import.meta.dirname, 'index.html'), 'utf8'));
@@ -14,4 +14,5 @@ it('styles the loading shell before Studio JavaScript runs', async () => {
     await loaded;
 
     expect(getComputedStyle(document.body).backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
+    expect(document.querySelector('[role="status"][aria-busy="true"]')?.textContent).toMatch(/\S/u);
 });

@@ -15,6 +15,7 @@ vi.mock('react-native', () => ({
     select: <T,>(values: { ios?: T; web?: T; native?: T; default?: T }) => values[platform.os] ?? values.native ?? values.default,
   },
   Easing: { bezier: () => (value: number) => value },
+  Dimensions: { get: () => ({ width: 402, height: 800, scale: 3, fontScale: 1 }) },
   PanResponder: { create: (handlers: Record<string, unknown>) => ({ panHandlers: handlers }) },
   StyleSheet: {
     hairlineWidth: 0.5,
@@ -102,6 +103,36 @@ it('keeps a native Collection row readable when its timestamp hint has no Relati
   });
   expect(renderer!.root.find(node => node.type === 'Pressable' && node.props.testID === 'task').props.accessibilityHint)
     .toBe(new intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(at));
+});
+
+it('lets a tap on a native grid card preview reach the open target beneath its content', () => {
+  const context = createSurfaceContext({ platform: 'ios' });
+  const opened: Array<string | null> = [];
+  function Designs() {
+    const model = useHappierCollection({ items: ['work'], keyOf: item => item, openKey: null, onOpenChange: key => opened.push(key) });
+    return <Collection model={model} presentation="grid" detail="none" accessibilityLabel="Designs" testID="designs"
+      anatomy={{ glyph: () => null, title: item => item, accessibilityLabel: item => item, testID: item => item,
+        preview: () => <View />, previewAspectRatio: 1.25, columnTitles: { title: 'Name' } }} />;
+  }
+  act(() => {
+    renderer = create(<PluginUiProvider context={context} hostApi={createHostApiStub(context)}><Designs /></PluginUiProvider>);
+  });
+  const stage = renderer!.root.find(node => node.type === 'View' && node.props.testID === 'designs:stage');
+  act(() => stage.props.onLayout({ nativeEvent: { layout: { width: 402, height: 800 } } }));
+  const target = renderer!.root.find(node => node.type === 'Pressable' && node.props.testID === 'work');
+  const preview = renderer!.root.find(node => node.type === 'View' && node.props.testID === 'work:preview');
+  const chrome = renderer!.root.find(node => node.type === 'View' && node.props.testID === 'work:chrome');
+  // The preview sits over the card's padded surface. Unlike CSS, native hit testing stops at
+  // every auto View, even when its parent is box-none. Inspect the whole stack above the button.
+  const pointerEvents = (node: typeof chrome) => node.props.pointerEvents ?? StyleSheet.flatten(node.props.style)?.pointerEvents ?? 'auto';
+  expect(pointerEvents(preview)).toBe('none');
+  const blockers: string[] = [];
+  for (let node: typeof chrome | null = chrome; node && !node.findAll(child => child === target).length; node = node.parent) {
+    if (node.type === 'View' && !['none', 'box-none'].includes(pointerEvents(node))) blockers.push(node.props.testID ?? 'content');
+  }
+  expect(blockers).toEqual([]);
+  act(() => target.props.onPress());
+  expect(opened).toEqual(['work']);
 });
 
 it('exposes native branch disclosure separately from activation and announces the expanded state', () => {

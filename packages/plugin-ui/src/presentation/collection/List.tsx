@@ -971,6 +971,8 @@ export function HappierListItem({
     // A Collection plans each row's exact height from the shared row pitches; a density floor would grow it past them.
     : collectionRow ? 0 : requestedRowHeight;
 
+  const layered = contentBesidePressable === true && isInteractive && resolvedTheme !== undefined && resolvedTheme !== null;
+  const contentPointerEvents = layered ? HAPPIER_ROW_CONTENT_POINTER_EVENTS : undefined;
   const renderSemanticContent = (isBusy: boolean, includeAccessory: boolean) => {
     if (!resolvedTheme) return customContent;
     const detailBeneathText = detailBeneath && detail ? <HappierText
@@ -988,9 +990,9 @@ export function HappierListItem({
       />
     ) : null;
     if (!hasSemanticContent) return (
-      <View style={[{ flexDirection: 'row', alignItems: 'center', minWidth: 0 }, fillCell ? CELL_FILL_STYLE : null]}>
+      <View pointerEvents={contentPointerEvents} style={[{ flexDirection: 'row', alignItems: 'center', minWidth: 0 }, fillCell ? CELL_FILL_STYLE : null]}>
         {/* This slot stays mounted when pending changes; custom row state belongs to its author. */}
-        <View style={[{ flex: 1, minWidth: 0 }, fillCell ? CELL_FILL_CROSS_STYLE : null]}>{customContent}</View>
+        <View pointerEvents={contentPointerEvents} style={[{ flex: 1, minWidth: 0 }, fillCell ? CELL_FILL_CROSS_STYLE : null]}>{customContent}</View>
         {busyIndicator}
       </View>
     );
@@ -1195,7 +1197,6 @@ export function HappierListItem({
     && behavior.accessoryPlacement === 'outside' && !replaceTrailingValue && !overlayTouchActions && (precisePointer || collectionItem?.table === true);
   const trailingActionsRevealed = actionsFocused || accessoryHeld === true;
   const rowActionsRevealed = trailingActionsRevealed || selected === true || openRow;
-  const layered = contentBesidePressable === true && isInteractive && resolvedTheme !== undefined && resolvedTheme !== null;
   const fillCell = cardFillsCell && Platform.OS === 'web';
   const withRowLayer = (style: HappierPortableStyle): HappierPortableStyle => layered ? { ...style, ...ROW_LAYER_TARGET_STYLE } : style;
   const pressRole = accessibilityRole ?? 'button';
@@ -1290,7 +1291,7 @@ export function HappierListItem({
   const row = layered ? (
     <View style={fillCell ? [ROW_LAYER_STYLE, CELL_FILL_STYLE] : ROW_LAYER_STYLE}>
       {pressTarget}
-      <View pointerEvents={HAPPIER_ROW_CONTENT_POINTER_EVENTS} style={[{ minHeight: rowHeight, borderWidth: 1, borderColor: 'transparent' }, fillCell ? CELL_FILL_STYLE : null]}>
+      <View pointerEvents={contentPointerEvents} style={[{ minHeight: rowHeight, borderWidth: 1, borderColor: 'transparent' }, fillCell ? CELL_FILL_STYLE : null]}>
         {renderSemanticContent(busy === true, includeAccessory)}
       </View>
     </View>

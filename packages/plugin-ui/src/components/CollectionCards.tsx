@@ -21,7 +21,7 @@ import { HappierCardActionsCornerContext, HappierCardFillsCellContext, HappierCa
 import { HAPPIER_COLLECTION_GRID_MIN_CARD_WIDTH_PX, resolveHappierCollectionGridGeometry } from '../presentation/collection/collectionTable.js';
 import { useHappierCollectionViewport, type HappierCollectionModel, type HappierCollectionViewport } from '../presentation/collection/useCollection.js';
 import { HappierSkeletonBlock, HappierSkeletonTitle } from '../presentation/feedback/Skeleton.js';
-import { HappierListSection } from '../presentation/collection/List.js';
+import { HAPPIER_ROW_CONTENT_POINTER_EVENTS, HappierListSection } from '../presentation/collection/List.js';
 import { HappierSegmentedChoice } from '../presentation/form/SegmentedChoice.js';
 import { HappierPressable } from '../presentation/interaction/Pressable.js';
 import { Button } from './Button.js';
@@ -1335,7 +1335,7 @@ const ringStyle: HappierPortableStyle = {
 };
 const boardRowStyle: HappierPortableStyle = { flex: 1, flexDirection: 'row', minWidth: 0, minHeight: 0 };
 const boardRowScrollStyle: HappierPortableStyle = { flexGrow: 1, flexDirection: 'row' };
-const boardCardStyle: HappierPortableStyle = { borderWidth: 1, borderRadius: RADIUS, overflow: 'visible' };
+const boardCardStyle: HappierPortableStyle = { borderWidth: 1, borderRadius: RADIUS, overflow: 'visible', pointerEvents: HAPPIER_ROW_CONTENT_POINTER_EVENTS };
 const gridContentStyle: HappierPortableStyle = { padding: GUTTER, gap: HAPPIER_PAGE_METRICS.sectionGapPx };
 const shelfStyle: HappierPortableStyle = { gap: GUTTER };
 const shelfHeaderStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'flex-end', paddingHorizontal: HAPPIER_PAGE_METRICS.headingOpticalInsetPx };
