@@ -238,6 +238,7 @@ async function setupAcknowledgedSave(options: Readonly<{
                 row.revision += 1;
                 row.content = { t: 'plain', v: record };
             },
+            removeElsewhere: (id: string) => rows.splice(rows.findIndex(row => row.id === id), 1),
         };
 }
 
@@ -1095,6 +1096,29 @@ describe('Profile editor acknowledged save', () => {
         const reopened = await renderScreen(<ProfileDetailScreen target={target} />);
         await vi.waitFor(() => expect(reopened.getTextContent()).toContain(formatTriggerSetSummary([savedTrigger])));
         expect(save.writtenId()).toBe(source.id);
+    });
+
+    it.each(['pristine', 'dirty'] as const)('refreshes an open Preset from peer changes while the editor is %s', async state => {
+        const source = { ...createEmptyCustomProfile(), name: 'Before', description: 'Original text' };
+        const record = (profile: typeof source): ProfileRecordV1 => ({ v: 1, id: source.id, definition: { kind: 'inline', profile },
+            enabled: true, promptStack: [], skillSeeds: [], secretBindings: {} });
+        const save = await setupAcknowledgedSave({ initialRecord: record(source) });
+        const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: source.id }} />);
+        expect(screen.findByTestId('profile-slim-name')?.props.value).toBe('Before');
+        if (state === 'dirty') await act(async () => { screen.tree.changeTextByTestId('profile-slim-description', 'My draft'); });
+        save.changeElsewhere(record({ ...source, name: 'Peer title', description: 'Peer text' }));
+        await act(async () => { await refreshProfileCatalog(save.scope); });
+        expect(screen.findByTestId('profile-slim-name')?.props.value).toBe(state === 'pristine' ? 'Peer title' : 'Before');
+        expect(screen.findByTestId('profile-slim-description')?.props.value).toBe(state === 'pristine' ? 'Peer text' : 'My draft');
+        save.removeElsewhere(source.id);
+        await act(async () => { await refreshProfileCatalog(save.scope); });
+        expect(screen.findByTestId('settings.profiles.detail.notFound')).not.toBeNull();
+        if (state === 'dirty') {
+            expect(screen.findByTestId('profile-slim-description')?.props.value).toBe('My draft');
+            expect(save.writtenId()).toBeNull();
+        } else {
+            expect(screen.findByTestId('profile-slim-name')).toBeNull();
+        }
     });
 
     it.each(['keep mine', 'discard'] as const)('offers a way on after the Preset was changed elsewhere: %s', async choice => {

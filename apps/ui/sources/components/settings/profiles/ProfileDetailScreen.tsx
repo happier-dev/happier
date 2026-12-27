@@ -178,7 +178,14 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
     const { draft, discard } = useLaunchProfileEditorDraft({ enabled: true, fromDraftId, scope,
         cloneFrom: sourceId, saveAsBuiltin: target.kind === 'profile' });
     const saved = target.kind === 'profile' ? collection.resolveProfile(target.profileId) : null;
-    const profile = draft.status === 'ready' ? draft.profile : saved;
+    const [dirtyProfile, setDirtyProfile] = React.useState<{ profile: AiLaunchProfile; scope: ServerAccountScope | null } | null>(null);
+    const retained = target.kind === 'profile' && dirtyProfile?.profile.id === target.profileId
+        && areServerAccountScopesEqual(dirtyProfile.scope, scope) ? dirtyProfile.profile : null;
+    const removed = draft.status !== 'ready' && !saved && retained !== null;
+    const profile = draft.status === 'ready' ? draft.profile : (saved ?? retained);
+    const onDirtyChange = React.useCallback((next: AiLaunchProfile | null) => {
+        setDirtyProfile(previous => next ? (previous?.profile === next && previous.scope === scope ? previous : { profile: next, scope }) : null);
+    }, [scope]);
     const reading = draft.status === 'loading' || (target.kind === 'profile' && collection.isInitialLoading);
     const locked = useLockedPresetReference(scope, sourceId !== null && !profile && !reading && draft.status !== 'migration');
     if ((fromDraftId || fromTeam) && !credentialLifetime && (!addressedServerId || resolution.kind !== 'resolving')) {
@@ -205,6 +212,8 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
             backHref={teamReturnHref} onRetry={scope ? () => refreshProfileCatalog(scope) : undefined} />;
     }
     return <ProfileDetail key={profile.id} profile={profile} isDraft={draft.status === 'ready'}
+        isDirty={dirtyProfile?.profile.id === profile.id && areServerAccountScopesEqual(dirtyProfile.scope, scope)}
+        onDirtyChange={onDirtyChange} removed={removed}
         draftSecretBindings={draft.status === 'ready' ? draft.secretBindings : undefined}
         folderChanged={draft.status === 'ready' && draft.folderChanged}
         sourcePresetName={draft.status === 'ready' ? draft.sourcePresetName : undefined}
@@ -258,6 +267,9 @@ const ProfileReadRefusal = React.memo(function ProfileReadRefusal(props: Readonl
 const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     profile: AiLaunchProfile;
     isDraft: boolean;
+    isDirty: boolean;
+    onDirtyChange(profile: AiLaunchProfile | null): void;
+    removed: boolean;
     draftSecretBindings?: ProfileRecordV1['secretBindings'];
     folderChanged?: boolean;
     sourcePresetName?: string;
@@ -270,7 +282,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     teamReturnHref?: string;
     returnToComposerHost?: ReturnToComposerHost;
 }>) {
-    const { profile, isDraft, collection, credentialLifetime, teamReturnHref } = props;
+    const { profile, isDraft, isDirty, onDirtyChange, removed, collection, credentialLifetime, teamReturnHref } = props;
     const router = useNewSessionEntryRouter();
     const navigation = useNavigation();
     const focusedScope = useActiveServerAccountScope();
@@ -280,7 +292,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         snapshot => profile.artifactId ? snapshot?.artifactsById.get(profile.artifactId) : undefined);
     const storedOwner = storedArtifact?.owner;
     const { canEdit, canManage, canShare } = readArtifactAccessCapabilities(storedArtifact);
-    const viewOnly = !isDraft && !canEdit;
+    const viewOnly = !isDraft && !removed && !canEdit;
     const offline = useSavedPresetOffline(isDraft ? null : accountScope);
     // The authoring owner opens the ordinary New Session draft with this Preset chosen, docked or full page, and shows any refusal.
     const startSession = React.useCallback(() => {
@@ -322,15 +334,18 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     const saveLaunchProfile = useSaveLaunchProfile(saveOptions);
     const [createOwner, setCreateOwner] = React.useState<ArtifactTeamOwner | undefined>(() =>
         props.fromTeamId ? { kind: 'team', teamId: props.fromTeamId } : undefined);
-    const [isDirty, setIsDirty] = React.useState(false);
+    const setIsDirty = React.useCallback((dirty: boolean) => onDirtyChange(dirty ? profile : null), [onDirtyChange, profile]);
     const isDirtyRef = React.useRef(false);
     const ignoreGuardRef = React.useRef(false);
     const saveRef = React.useRef<((options?: Readonly<{ ontoCurrent?: boolean }>) => boolean | Promise<boolean>) | null>(null);
     const mountedRef = useMountedRef();
     // A save made on the way out (the unsaved-changes prompt) only saves; the exit continues.
     const savingForExitRef = React.useRef(false);
-    // A saved edit remounts the editor on the saved profile, so its unsaved-changes baseline is fresh.
+    // Reset on an acknowledged save or discard, and on a peer revision whenever the form is pristine.
     const [saveGeneration, setSaveGeneration] = React.useState(0);
+    const currentReceipt = JSON.stringify([profile.profileRecordRevision, profile.revision?.headerVersion, profile.revision?.bodyVersion]);
+    const [editorReceipt, setEditorReceipt] = React.useState(currentReceipt);
+    if (!isDirty && editorReceipt !== currentReceipt) setEditorReceipt(currentReceipt);
     const [migrationView, setMigrationView] = React.useState<MigrationView>(null);
     const draftTitle = useCollectionDraftTitle();
     const [savedNameStore] = React.useState<HappierCollectionDraftTitleStore>(() => createHappierCollectionDraftTitleStore());
@@ -353,7 +368,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         isDirtyRef.current = false;
         setIsDirty(false);
         openProfileCollectionHref(router, href, true, tag);
-    }, [router]);
+    }, [router, setIsDirty]);
 
     const discardEditorDraft = React.useCallback(() => {
         setSaveRefusal(null);
@@ -367,7 +382,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             setSaveGeneration(generation => generation + 1);
         }
         return true;
-    }, [isDraft, leaveTo, nameStore, profile.name, props.onDiscardDraft, teamReturnHref]);
+    }, [isDraft, leaveTo, nameStore, profile.name, props.onDiscardDraft, setIsDirty, teamReturnHref]);
 
     // The displayed Profile carries its reviewed row/body receipt. Admission still
     // checks the canonical current catalog at the moment an Action uses this draft.
@@ -437,10 +452,10 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             setSaveGeneration((generation) => generation + 1);
         }
         return true;
-    }, [accountScope, createOwner, credentialLifetime, isDraft, leaveTo, mountedRef, navigation, props.fromDraftId, props.returnToComposerHost, router, saveLaunchProfile, props.draftSecretBindings, props.legacyCloneSource, teamReturnHref]);
+    }, [accountScope, createOwner, credentialLifetime, isDraft, leaveTo, mountedRef, navigation, props.fromDraftId, props.returnToComposerHost, router, saveLaunchProfile, props.draftSecretBindings, props.legacyCloneSource, setIsDirty, teamReturnHref]);
 
     const requestDecision = React.useCallback(() => promptLaunchProfileUnsavedChanges(profile), [profile]);
-    const saveEditor = React.useCallback(async () => await saveRef.current?.() ?? false, []);
+    const saveEditor = React.useCallback(async () => removed ? false : await saveRef.current?.() ?? false, [removed]);
     const saveEditorForExit = React.useCallback(async () => {
         savingForExitRef.current = true;
         try {
@@ -614,13 +629,15 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             nameStore={nameStore}
             collection={collection}
             dirty={isDirty}
-            onSave={offline || viewOnly ? undefined : saveEditor}
+            onSave={offline || viewOnly || removed ? undefined : saveEditor}
             onStart={!isDraft && !builtIn && !isDirty && accountScope ? startSession : undefined}
             startDisabledReason={placementMachineMissing ? t('machine.removedMachine') : undefined}
-            menuActions={offline ? [] : menuActions}
+            menuActions={offline || removed ? [] : menuActions}
             profileFacts={profileFacts}
             lastUsed={!isDraft && !builtIn && listModel.lastUsedProfile === profile.id}
         />
+        {removed ? <SurfaceStateCard testID="settings.profiles.detail.notFound" kind="unavailable"
+            title={t('profilesPage.notFoundTitle')} reason={t('profilesPage.notFoundDescription')} /> : null}
         {isDraft && !props.fromDraftId && isLaunchProfileV2(profile) ? <ArtifactCreateOwnerField
             testID="settings.profiles.draft.owner" serverId={accountScope?.serverId ?? null}
             owner={createOwner} onChange={setCreateOwner} /> : null}
@@ -637,7 +654,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     );
     return (
         <LaunchProfileEditForm
-            key={saveGeneration}
+            key={JSON.stringify([saveGeneration, editorReceipt])}
             profile={profile}
             sourcePreservingClone={props.legacyCloneSource !== undefined}
             draftSecretBindings={props.draftSecretBindings}
