@@ -72,7 +72,7 @@ export function createSecretRecipientProof(input: Readonly<{
     context: SecretDeliveryContext;
     signal?: AbortSignal;
 }> & (Readonly<{ machineIds: readonly string[]; selectedInstallations?: never }>
-    | Readonly<{ machineIds?: never; selectedInstallations: readonly Pick<SecretRecipientInstallation, 'machineId' | 'installationId'>[] }>)
+    | Readonly<{ machineIds?: never; selectedInstallations: readonly Readonly<{ machineId: string; installationId?: string }>[] }>)
 ): SecretRecipientProof {
     const { accountId, serverId, serverHttpBaseUrl, signal } = input;
     const machineIds = input.machineIds ?? input.selectedInstallations.map(item => item.machineId);
@@ -175,12 +175,15 @@ export function createSecretRecipientProof(input: Readonly<{
                 || context.approvedActionReplay || context.presentUserApproval) return saved;
             if (input.selectedInstallations && !input.environment?.content.previewProvenance) {
                 const facts = await (loaded ??= load());
-                if (facts) for (const { machineId, installationId } of input.selectedInstallations) {
+                if (facts) for (const selected of input.selectedInstallations) {
+                    const { machineId } = selected;
                     const read = facts.machines.get(machineId);
                     const machine = read?.status === 'found' ? read.machine : undefined;
                     if (machine && (!machine.access?.custodian || machine.access.custodian.accountId === accountId)) continue;
+                    // Build placement names the Machine; a runtime link also pins its installation.
+                    const installationId = selected.installationId ?? machine?.installationId;
                     // Nothing is sent here, so an unconfirmed computer is only not remembered. The delivery refuses it.
-                    if (!machine?.installationXWingPublicKey || machine.installationId !== installationId) continue;
+                    if (!installationId || !machine?.installationXWingPublicKey || machine.installationId !== installationId) continue;
                     await proof.prove({ machineId, installationId, xWingPublicKey: decodeBase64(machine.installationXWingPublicKey, 'base64url') });
                 }
             }

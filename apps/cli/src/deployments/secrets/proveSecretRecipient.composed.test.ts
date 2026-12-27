@@ -60,7 +60,7 @@ const testComputer = async (name: string, fill: number) => {
 async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBindingV1[]; environmentId?: string;
     /** A Team Environment: its other members, and the Home, can write content for this person. */
     team?: true; confirmed?: DeploymentEnvironmentContentV1['confirmedSecretRecipients'];
-    previewOf?: string; runtime?: { machineId: string; installationId: string } }> = {}) {
+    previewOf?: string; runtime?: { machineId: string; installationId: string }; buildMachineId?: string }> = {}) {
     const mine = await testComputer('my-computer', 61);
     const machineKey = new Uint8Array(32).fill(62);
     const contentRoot = deriveAccountContentRootV2(machineKey);
@@ -69,7 +69,7 @@ async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBin
     const credentials: StoredCredentials = { token, encryption: { type: 'dataKey', machineKey, contentRoot,
         publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey } };
     const detail = createDeploymentEnvironmentDetailV1();
-    const environment = { ...detail.environment, serverId: homeId, buildMachineId: undefined,
+    const environment = { ...detail.environment, serverId: homeId, buildMachineId: options.buildMachineId,
         ...(options.environmentId ? { id: options.environmentId } : {}),
         ...(options.team ? { owner: { kind: 'team' as const, teamId: 'team' } } : {}) };
     const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'owner/app' };
@@ -162,14 +162,14 @@ async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBin
             if (!opened.ok) throw new Error(opened.error);
             return { environment: requireLiveDeploymentEnvironmentForHost(environment), content: opened.content, targetLinks: links };
         },
-        async savePreviewBlueprint() {
+        async savePreviewBlueprint(phase: 'build' | 'runtime' = 'runtime', buildMachineId?: string) {
             const runtime = links.find(link => link.role === 'runtime')!;
             const prepared = await prepareContent({ actionId: 'deployments.environments.update',
-                context: { surface: 'cli', authority: 'present_user' }, input: { ...scope, contentArtifactId: environment.contentArtifactId,
+                context: { surface: 'ui', authority: 'present_user' }, input: { ...scope, contentArtifactId: environment.contentArtifactId,
                     contentHeaderVersion: environment.contentHeaderVersion, contentBodyVersion: environment.contentBodyVersion,
-                    patch: { previewTemplate: {
+                    patch: { ...(buildMachineId && { buildMachineId }), previewTemplate: {
                     v: 1, enabled: true, forkPreviews: 'off', repository, runtimeTargetLinkId: runtime.id,
-                    domain: null, data: [], bindingBlueprints: [{ purpose: 'variable', name: 'SECRET', phase: 'runtime', source: secret }],
+                    domain: null, data: [], bindingBlueprints: [{ purpose: 'variable', name: 'SECRET', phase, source: secret }],
                 } } } });
             expect(prepared).toMatchObject({ input: { contentArtifactId: expect.any(String) } });
             if (prepared && 'input' in prepared && prepared.input.contentArtifactId) {
@@ -189,7 +189,8 @@ async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBin
         },
         save: (context: ActionExecutorContext = { surface: 'cli', authority: 'present_user' }) => prepare({ context, input: { ...scope,
             set: [{ purpose: 'variable', phase: 'runtime', name: 'SECRET', source: secret }], remove: [] } }),
-        run: (input: DeploymentBindingsSetInputV1) => prepare({ context: { surface: 'cli', authority: 'present_user' }, input }) };
+        run: (input: DeploymentBindingsSetInputV1, context: ActionExecutorContext = { surface: 'cli', authority: 'present_user' }) =>
+            prepare({ context, input }) };
 }
 
 it('seals to the person’s own computer and names it', async () => {
@@ -307,13 +308,16 @@ it('takes a list only for the Environment it was saved in, and for that Environm
     expect(await preview.remembered()).toEqual(confirmed);
 });
 
-it('lets a Workflow seal to the teammate chosen by a blueprint-only Preview save until its key changes', async () => {
+it.each(['runtime', 'build'] as const)('lets a Workflow seal a %s Preview blueprint to its computer until its key changes', async phase => {
     const theirs = await testComputer('team-server', 65);
-    const template = await home({ environmentId: 'template', runtime: theirs.wire });
-    const row = { ...publishedMachineInstallationRow({ installation: theirs.wire, owner: teammate }),
-        installationXWingPublicKey: theirs.wire.xWingPublicKey };
-    template.state.rows.set(theirs.wire.machineId, row);
-    await template.savePreviewBlueprint();
+    const builder = phase === 'build' ? await testComputer('build-server', 66) : undefined;
+    const template = await home({ environmentId: 'template', runtime: theirs.wire, buildMachineId: builder?.wire.machineId });
+    const recipient = builder ?? theirs;
+    const rowFor = ({ wire }: typeof theirs) => ({ ...publishedMachineInstallationRow({ installation: wire, owner: teammate }),
+        installationXWingPublicKey: wire.xWingPublicKey });
+    template.state.rows.set(theirs.wire.machineId, rowFor(theirs));
+    if (builder) template.state.rows.set(builder.wire.machineId, rowFor(builder));
+    await template.savePreviewBlueprint(phase);
 
     const { environment, repository } = template;
     const runtimeTargetLinkId = environment.runtimeTargetLinkId!;
@@ -328,13 +332,37 @@ it('lets a Workflow seal to the teammate chosen by a blueprint-only Preview save
         async assertCurrent() {}, resolveRequestHeaders: () => ({}),
     });
     if ('errorCode' in admitted) throw new Error(admitted.errorCode);
-    const preview = await home({ environmentId: 'preview', previewOf: environment.id, confirmed: admitted.confirmedSecretRecipients });
-    preview.state.rows.set(theirs.wire.machineId, row);
-    preview.state.preparation = { runtimeInstallations: [theirs.wire] };
-    expect(await preview.save(workflowStep)).toMatchObject({ grants: [{ machineId: theirs.wire.machineId }] });
-    const swapped = await testComputer('team-server', 69);
-    preview.state.preparation = { runtimeInstallations: [swapped.wire] };
-    expect(await preview.save(workflowStep)).toMatchObject({ ok: false, errorCode: 'secret_recipient_review_required' });
+    const preview = await home({ environmentId: 'preview', previewOf: environment.id, confirmed: admitted.confirmedSecretRecipients,
+        buildMachineId: admitted.input.buildMachineId });
+    preview.state.rows.set(theirs.wire.machineId, rowFor(theirs));
+    if (builder) preview.state.rows.set(builder.wire.machineId, rowFor(builder));
+    preview.state.preparation = { runtimeInstallations: [theirs.wire], ...(builder && { buildInstallation: builder.wire }) };
+    const bindings = { ...preview.scope, set: admitted.nativeTemplate?.explicitBindings ?? [], remove: [] };
+    expect(await preview.run(bindings, workflowStep)).toMatchObject({ grants: [{ machineId: recipient.wire.machineId }] });
+    const swapped = await testComputer(recipient.wire.machineId, 69);
+    preview.state.preparation = builder
+        ? { runtimeInstallations: [theirs.wire], buildInstallation: swapped.wire }
+        : { runtimeInstallations: [swapped.wire] };
+    preview.state.rows.set(swapped.wire.machineId, rowFor(swapped));
+    expect(await preview.run(bindings, workflowStep)).toMatchObject({ ok: false, errorCode: 'secret_recipient_review_required' });
+});
+
+it('remembers the build computer chosen in the same save, not the one it replaces', async () => {
+    const [runtime, before, chosen] = [await testComputer('team-server', 65), await testComputer('old-builder', 66), await testComputer('new-builder', 67)];
+    const template = await home({ environmentId: 'template', runtime: runtime.wire, buildMachineId: before.wire.machineId });
+    const publish = (rows: typeof template.state.rows) => { for (const { wire } of [runtime, before, chosen]) rows.set(wire.machineId, {
+        ...publishedMachineInstallationRow({ installation: wire, owner: teammate }), installationXWingPublicKey: wire.xWingPublicKey }); };
+    publish(template.state.rows);
+    await template.savePreviewBlueprint('build', chosen.wire.machineId);
+    const confirmed = await template.remembered();
+    const saveFor = async (builder: typeof chosen) => {
+        const preview = await home({ environmentId: 'preview', previewOf: 'template', confirmed, buildMachineId: builder.wire.machineId });
+        publish(preview.state.rows);
+        preview.state.preparation = { runtimeInstallations: [runtime.wire], buildInstallation: builder.wire };
+        return preview.run({ ...preview.scope, set: [{ purpose: 'variable', phase: 'build', name: 'SECRET', source: secret }], remove: [] }, workflowStep);
+    };
+    expect(await saveFor(chosen)).toMatchObject({ grants: [{ machineId: 'new-builder' }] });
+    expect(await saveFor(before)).toMatchObject({ ok: false, errorCode: 'secret_recipient_review_required' });
 });
 
 it.each(['reinstalled', 'without a key', 'not visible'] as const)('saves preview blueprints for a teammate’s computer that is %s, and remembers nothing', async state => {

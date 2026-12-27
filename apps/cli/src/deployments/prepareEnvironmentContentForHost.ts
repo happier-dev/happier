@@ -301,11 +301,15 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     const authorization = request.context.externalActionExecutionAuthorization;
                     const credentials = authorization ? readRequesterAccountActionTransportContext(authorization)?.credentials : host.credentials;
                     if (runtime && credentials) {
+                        const buildMachineId = previewTemplate.bindingBlueprints.some(blueprint => blueprint.phase === 'build' && blueprint.source.kind === 'secret')
+                            ? request.input.patch?.buildMachineId ?? loaded.environment.buildMachineId : undefined;
+                        const selectedInstallations = buildMachineId && !runtime.members.some(member => member.machineId === buildMachineId)
+                            ? [...runtime.members, { machineId: buildMachineId }] : runtime.members;
                         const proof = createSecretRecipientProof({
                             credentials, installedCredentials: host.credentials,
                             accountId: authorization?.binding.accountId ?? readAccountIdFromToken(credentials.token),
                             serverId: request.input.serverId, homeId: authorization?.binding.serverIdentityId,
-                            serverHttpBaseUrl: host.serverHttpBaseUrl, selectedInstallations: runtime.members,
+                            serverHttpBaseUrl: host.serverHttpBaseUrl, selectedInstallations,
                             environment: { id: loaded.environment.id, content: candidate.content },
                             context: request.context, signal: request.context.signal,
                         });
