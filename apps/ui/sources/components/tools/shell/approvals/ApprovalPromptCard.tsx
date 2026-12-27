@@ -390,8 +390,8 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
 
 const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(props: ApprovalPromptCardProps<ApprovalRequest>) {
     const transcriptSource = useSessionTranscriptSource();
-    const decide = useApprovalDecisionHandler(props.artifact, props.approval, props.sessionId);
-    const approvalHome = useApprovalHome(props.artifact, props.approval, props.sessionId);
+    const decide = useApprovalDecisionHandler(props.artifact, props.approval, props.sessionId, transcriptSource.serverId);
+    const approvalHome = useApprovalHome(props.artifact, props.approval, props.sessionId, transcriptSource.serverId);
     const computerNotice = useApprovalExecutorComputer(props.approval, props.artifact.id);
     const computerDeleted = computerNotice?.kind === 'deleted';
     const [isDeciding, setIsDeciding] = React.useState(false);

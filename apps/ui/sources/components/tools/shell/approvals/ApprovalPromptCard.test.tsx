@@ -359,6 +359,41 @@ describe('ApprovalPromptCard', () => {
         />, createApprovalTestSource());
     }
 
+    it('withdraws from the mounted Home when the saved Home also has that approval', async () => {
+        const saved = localUiApprovalRequest(homeId);
+        const approval = ApprovalRequestV2Schema.parse({
+            ...saved, executionOriginV1: { ...saved.executionOriginV1, accountId: 'account-1' },
+        });
+        await seedApproval(approval, homeId);
+        await seedApproval(approval, headerHomeId);
+        const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+            artifact={approvalArtifact(homeId)}
+            approval={approval} sessionId="session-1" canApprove chrome="inline"
+        />, { ...createApprovalTestSource(), serverId: headerHomeId });
+
+        await screen.pressByTestIdAsync('approval-prompt-reject');
+
+        await vi.waitFor(() => expect(readApproval(headerHomeId).status).toBe('canceled'));
+        expect(readApproval(homeId).status).toBe('open');
+    });
+
+    it('opens the tool in the mounted Home from the composer permission card', async () => {
+        const { AgentInputPermissionRequests } = await import('@/components/sessions/agentInput/components/AgentInputPermissionRequests');
+        const screen = await renderWithSessionTranscriptSource(<AgentInputPermissionRequests
+            sessionId="session-1" serverId={headerHomeId}
+            permissionRequests={[{ id: 'tool-permission', kind: 'permission', tool: 'FixtureTool', arguments: {}, createdAt: null }]}
+            permissionLocationsById={new Map([['tool-permission', { kind: 'top', messageId: 'tool-message', seq: 7 }]])}
+            metadata={null} canApprovePermissions maxHeightPx={200}
+            onContentSizeChange={() => {}} onLayout={() => {}} onScroll={() => {}}
+        />, { ...createApprovalTestSource(), serverId: headerHomeId });
+
+        await screen.pressByTestIdAsync('permission-prompt-view-tool');
+
+        expect(routerPushSpy).toHaveBeenCalledWith(
+            `/session/session-1?jumpSeq=7&serverId=${encodeURIComponent(headerHomeId)}`,
+        );
+    });
+
     describe('for a deployment an Agent asks for', () => {
         const environmentId = 'cenvironmentrawid00000001';
         const targetLinkId = 'link-1';

@@ -384,6 +384,7 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                     request={item.request}
                     location={props.permissionLocationsById.get(item.request.id) ?? null}
                     sessionId={props.sessionId}
+                    serverId={props.serverId}
                     metadata={props.metadata}
                     canApprovePermissions={props.canApprovePermissions}
                     disabledReason={props.disabledReason}
