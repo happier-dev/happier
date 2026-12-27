@@ -2023,11 +2023,12 @@ describe('Growth worker SQLite execution', () => {
     });
 
     it.each([
-        { encryptionMode: 'e2ee', teamScoped: false, grouped: false },
-        { encryptionMode: 'plain', teamScoped: false, grouped: false },
-        { encryptionMode: 'e2ee', teamScoped: true, grouped: false },
-        { encryptionMode: 'plain', teamScoped: false, grouped: true },
-    ] as const)('publishes admitted $encryptionMode Artifact media (Team scope $teamScoped, grouped $grouped)', async ({ encryptionMode, teamScoped, grouped }) => {
+        { encryptionMode: 'e2ee', teamScoped: false, grouped: false, start: 'due' },
+        { encryptionMode: 'plain', teamScoped: false, grouped: false, start: 'due' },
+        { encryptionMode: 'plain', teamScoped: false, grouped: false, start: 'post now' },
+        { encryptionMode: 'e2ee', teamScoped: true, grouped: false, start: 'due' },
+        { encryptionMode: 'plain', teamScoped: false, grouped: true, start: 'due' },
+    ] as const)('publishes admitted $encryptionMode Artifact media (Team scope $teamScoped, grouped $grouped, $start)', async ({ encryptionMode, teamScoped, grouped, start }) => {
         await worker.stop();
         const workerKeys = tweetnacl.box.keyPair();
         const seed = tweetnacl.randomBytes(32);
@@ -2193,10 +2194,18 @@ describe('Growth worker SQLite execution', () => {
                 expect(linked.statusCode, linked.body).toBe(200);
                 expect(linked.json()).toMatchObject({ value: { automationId, outcome: null }, revision: 2 });
             }
-            vi.useFakeTimers({ toFake: ['Date'] });
-            vi.setSystemTime(due.getTime() + 1);
+            if (start === 'due') {
+                vi.useFakeTimers({ toFake: ['Date'] });
+                vi.setSystemTime(due.getTime() + 1);
+            }
             worker = execution.startGrowthWorker({ env: { ...env, ...workerEnv } });
-            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+            if (start === 'due') {
+                expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+            } else {
+                const started = await api.inject({ method: 'POST', url: `/v3/automations/${automationId}/run-now`,
+                    headers: { ...author, 'idempotency-key': randomUUID() }, payload: { scheduledSocialPostId: scheduledPostId } });
+                expect(started.statusCode, started.body).toBe(200);
+            }
             const run = await db.automationRun.findFirstOrThrow({ where: { automationId }, select: { id: true } });
             const terminal = await vi.waitFor(async () => {
                 const state = await db.automationRun.findUniqueOrThrow({ where: { id: run.id },

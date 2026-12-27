@@ -10,7 +10,7 @@ import { automationRunWithoutExecutionWhere } from './automationPersistenceSelec
 import type { AutomationRecipeFeaturePolicy } from './automationRecipeFeaturePolicy';
 import { AUTOMATION_RUN_RELEASED_STATES } from './automationTypes';
 
-/** A vendor fetch may use only the exact, still-leased scheduled occurrence admitted for its requester. */
+/** A vendor fetch may use only the exact, still-leased occurrence (due or Post now) admitted for its requester. */
 export function activeScheduledAutomationOccurrenceWhere(binding: Readonly<{
     requesterAccountId: string;
     teamId: string | null;
@@ -24,8 +24,10 @@ export function activeScheduledAutomationOccurrenceWhere(binding: Readonly<{
         cloudTeamId: binding.teamId,
         occurrenceKey: binding.occurrenceId,
         attempt: binding.attempt,
-        causeKind: 'trigger',
-        causeTriggerKind: 'schedule',
+        OR: [
+            { causeKind: 'trigger', causeTriggerKind: 'schedule' },
+            { causeKind: 'manual', cloudJobKind: 'social_publish' },
+        ],
         state: { in: ['claimed', 'running'] },
         leaseExpiresAt: { gt: now },
     };
