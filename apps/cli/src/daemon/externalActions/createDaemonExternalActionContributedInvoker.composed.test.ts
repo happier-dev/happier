@@ -615,7 +615,11 @@ describe('createDaemonExternalActionContributedInvoker', () => {
             });
             if (!projected) throw new Error('Expected exact Session Account custody');
             const retained = retainVerifiedExternalActionRequester({ authorization: projected, isCurrent: async () => true });
-            return { authorization: rebindRequesterAccountActionContext(retained, retained) };
+            return { authorization: rebindRequesterAccountActionContext(retained, retained),
+              dispose: async () => {
+                if (scenario === 'same-account') throw new Error('Fixture requester teardown failed');
+              },
+            };
           },
           resolvePreparedApprovalExecutionOriginCurrentness: () => source.isApprovalExecutionOriginCurrent,
           acquireRuntimeRegistryLease: async () => lease,

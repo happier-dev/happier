@@ -174,7 +174,7 @@ describe('managed native-role custody at contributed dispatch', () => {
             .toMatchObject({ ok: false, errorCode: 'plugin_managed_provider_operation_custody_invalid' });
         expect(effects).toBe(0);
     });
-    it.each(['selected', 'foreign', 'absent', 'opaque', 'team', 'team-brokered', 'team-brokered-foreign'] as const)('uses the reviewed Account power credential without a controller (%s binding)', async scenario => {
+    it.each(['selected', 'foreign', 'absent', 'opaque', 'team', 'team-brokered', 'team-brokered-foreign', 'cleanup-failed'] as const)('uses the reviewed Account power credential without a controller (%s binding)', async scenario => {
         const service = { pluginId: 'acme.accounts', localId: 'cloud' };
         const team = scenario.startsWith('team');
         const brokered = scenario.startsWith('team-brokered');
@@ -232,11 +232,27 @@ describe('managed native-role custody at contributed dispatch', () => {
                     configuration: null, authenticationModeId: 'token' },
             } }; },
         });
+        const teardown: string[] = [];
+        const authority = createManagedProviderOperationAuthority({ materializationBaseDir: tmpdir(),
+            purposeBindingOwner: { ...owner, admitActionPurposeBindings }, requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(),
+            resolveRequestAuthHttpPort: () => 43123, createRedactionLease: () => ({ add() {}, close() {} }),
+        });
         const invoke = createCommittedContributedActionInvoker({ acquireRuntimeRegistryLease: async () => ({ registry: f.runtimeRegistry,
-            source: 'ephemeral', durableRevision: -1, release: async () => {} }), managedProviderOperationAuthority: createManagedProviderOperationAuthority({ materializationBaseDir: tmpdir(),
-        purposeBindingOwner: { ...owner, admitActionPurposeBindings }, requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(),
-        resolveRequestAuthHttpPort: () => 43123, createRedactionLease: () => ({ add() {}, close() {} }),
-      }) });
+            source: 'ephemeral', durableRevision: -1, release: async () => {
+                if (scenario !== 'cleanup-failed') return;
+                teardown.push('registry');
+                throw new Error('Fixture registry teardown failed');
+            } }), managedProviderOperationAuthority: scenario !== 'cleanup-failed' ? authority : {
+                ...authority,
+                async activate(args) {
+                    const activation = await authority.activate(args);
+                    return { ...activation, async cleanup() {
+                        await activation.cleanup();
+                        teardown.push('credential');
+                        throw new Error('Fixture credential teardown failed');
+                    } };
+                },
+            } });
         const port = createHostReviewedChildPortV1({ actionId: 'machines.managed.power.set', input: { homeId: machine.homeId, managedId: machine.id,
             expectedRevision: 2, intent: 'start', when: 'now' }, context, reviewAdmitted: true,
             plan: { children: ['power', 'inspect'].map(role => ({ action: { pluginId, localId: role }, role })) },
@@ -255,10 +271,12 @@ describe('managed native-role custody at contributed dispatch', () => {
             isCurrent: () => true, managedOperation: { role: 'power' as const, isCurrent: () => true } };
         const result = await port.invoke({ action: identity, role: 'power', input: { resource: {}, intent: 'start' },
             invocationServices: { managedMachine: machine, ...(scenario === 'absent' ? {} : { connectedAccountPurposeBinding: binding }) } });
-        expect(result, JSON.stringify(result)).toMatchObject(scenario === 'selected' || scenario === 'team' || scenario === 'team-brokered' ? { ok: true, result: { kind: 'confirmed' } }
+        const usesSelectedAccount = scenario === 'selected' || scenario === 'cleanup-failed';
+        expect(result, JSON.stringify(result)).toMatchObject(usesSelectedAccount || scenario === 'team' || scenario === 'team-brokered' ? { ok: true, result: { kind: 'confirmed' } }
             : { ok: false, errorCode: 'plugin_managed_provider_operation_custody_invalid' });
-        expect(disclosed).toEqual(scenario === 'selected' ? ['selected-account'] : []);
-        expect(f.effects()).toBe(scenario === 'selected' ? 1 : 0);
+        expect(disclosed).toEqual(usesSelectedAccount ? ['selected-account'] : []);
+        expect(f.effects()).toBe(usesSelectedAccount ? 1 : 0);
+        if (scenario === 'cleanup-failed') expect(teardown).toEqual(['credential', 'registry']);
         expect(teamEffects).toBe(scenario === 'team' ? 1 : 0);
         expect(directOpens).toBe(scenario === 'team' ? 1 : 0);
         expect(brokerEffects).toBe(scenario === 'team-brokered' ? 1 : 0);

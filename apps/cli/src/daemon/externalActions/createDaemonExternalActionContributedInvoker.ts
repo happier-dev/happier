@@ -147,11 +147,20 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
   const now = input.now ?? Date.now;
   const readInstallationIdentity = input.readInstallationIdentity
     ?? readInstallationIdentityIfExistsSync;
+  const disposePreparedRequester = async (
+    prepared: Awaited<ReturnType<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>> | undefined,
+  ): Promise<void> => {
+    try {
+      await prepared?.dispose?.();
+    } catch {
+      logger.warnLocalFile('[ExternalAction] Replay requester teardown failed');
+    }
+  };
   const prepareExactRequester: NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']> = async request => {
     const prepared = await input.prepareApprovalExecutionAuthorization?.(request);
     if (!prepared || prepared.authorization.token !== request.authorization.token
       || !sameStrictJsonValue(prepared.authorization.binding, request.authorization.binding)) {
-      await prepared?.dispose?.();
+      await disposePreparedRequester(prepared);
       return null;
     }
     return prepared;
@@ -179,7 +188,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
         : input.isApprovalExecutionOriginCurrent;
       return currentness !== undefined && await currentness({ origin: projected.executionOriginV1, request: projected,
         ...(signal ? { signal } : {}) });
-    } finally { await prepared?.dispose?.(); }
+    } finally { await disposePreparedRequester(prepared); }
   };
   const createDecision = (preview: Parameters<NonNullable<ActionExecutorDeps['targetActionApprovalReplay']>>[0]['initialRead']) => createTargetActionApprovalDecision({
     read: async (artifactId, initialRead) => {
@@ -525,7 +534,14 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
 
       return await settleTargetActionExecution({ request: approved, result: executionResult,
         operationCredentialUses, persist, executedAtMs: nextTimestamp(approved) });
-      } finally { await workflowRequester?.release(); await preparedSource?.dispose?.(); }
+      } finally {
+        try {
+          await workflowRequester?.release();
+        } catch {
+          logger.warnLocalFile('[ExternalAction] Replay Workflow requester release failed');
+        }
+        await disposePreparedRequester(preparedSource);
+      }
     },
   });
   return args => createDecision(args.initialRead)(args);

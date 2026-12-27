@@ -41,6 +41,7 @@ import type { AdmittedManagedProviderOperationExecutionRequest } from './managed
 import { projectContributedActionFailure } from './contributedActionFailure';
 import { withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectAutomationInvocationCaller } from '@/daemon/workflows/workflowActionAdmission';
+import { logger } from '@/ui/logger';
 
 const admittedProjectedActionDefinitions = new WeakSet<ActionDefinitionV1>();
 
@@ -339,8 +340,16 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
       if (attempt.result.details !== undefined) return attempt.result;
       return withActionAutomationNoticesV1(projectContributedActionFailure(attempt.result), attempt.result.automationNotices);
     } finally {
-      await purposeActivation?.cleanup();
-      await lease.release();
+      try {
+        await purposeActivation?.cleanup();
+      } catch {
+        logger.warnLocalFile('[Contributed Action] Credential teardown failed');
+      }
+      try {
+        await lease.release();
+      } catch {
+        logger.warnLocalFile('[Contributed Action] Registry lease release failed');
+      }
     }
   };
 }
