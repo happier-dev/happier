@@ -8,14 +8,14 @@ import { resolveAgentRequestKind } from './requestKind';
 
 /** The request owner's canonical semantic event, shared by publication and current reads. */
 export function readForegroundAgentRequestFollowEvent(request: Readonly<{
-  tool: string; source?: string; questionV1?: unknown; currentHandler?: unknown;
+  tool: string; kind?: unknown; source?: string; questionV1?: unknown; currentHandler?: unknown;
 }>): FollowEventV1 | null {
   const question = SessionQuestionContextV1Schema.safeParse(request.questionV1);
   const handler = SessionQuestionHandlerV1Schema.safeParse(request.currentHandler);
   if (request.questionV1 !== undefined && !question.success
     || request.currentHandler !== undefined && !handler.success) return null;
   return resolveRequestFollowEventV1({ requestKind: resolvePendingRequestAttentionReasonV1({
-    kind: resolveAgentRequestKind(request.tool), source: request.source,
+    kind: resolveAgentRequestKind(request.tool, request.kind, question.data), source: request.source,
   }) === 'permission_required' ? 'permission' : 'user_action', questionV1: question.data, currentHandler: handler.data });
 }
 
