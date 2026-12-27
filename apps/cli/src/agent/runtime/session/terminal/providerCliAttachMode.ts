@@ -543,7 +543,7 @@ function followAfterAttachFailure({ sessionId, code, message, isolatedHostedAtta
     if (isolatedHostedAttach) {
         return {
             type: 'switch' as const,
-            followerNotice: 'With Separate users turned on, this Agent has no terminal of its own to show. The Session continues in chat.',
+            followerNotice: 'With Separate users turned on, this Agent has no terminal of its own to show. The Session continues in chat. For a terminal on that computer, open the Session’s Shell in the app.',
         };
     }
     const publicReason = code === 'project_account_rows_unavailable'
