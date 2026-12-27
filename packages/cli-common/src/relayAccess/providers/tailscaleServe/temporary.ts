@@ -39,16 +39,18 @@ export const prepareTemporaryTailscaleServe: PrepareTemporaryRelayAccess = async
         const command = await resolveTailscaleBin({ env: ctx.env }, deps);
         const deadline = resolveTailscaleRelayAccessDeadline(options);
         const params = { ...resolveTailscaleRelayAccessCommandParams({ ...ctx, upstreamUrl }, { ...options, deadline }), tailscaleBin: command };
+        const savedUrl = address === undefined ? undefined : new URL(address);
         // Exact existing routes also have an owner. This temporary session
         // may only acquire a vacant port and stops through its own process.
         const ports = freeHttpsPorts(await runTailscaleServeStatus(params, deps), upstreamUrl,
-            address === undefined ? TAILNET_HTTPS_PORTS : [Number(new URL(address).port || 443)]);
+            savedUrl === undefined ? TAILNET_HTTPS_PORTS : [Number(savedUrl.port || 443)]);
         const first = await ports.next();
         if (first.done) return { kind: 'unavailable', reason: 'tailscale_root_slot_conflict' };
         phase = 'tailscale.status';
         const backend = await runTailscaleStatusJson(params, deps);
         if (!backend.running) return { kind: 'unavailable', reason: backend.daemonReachable && !backend.loggedIn
             ? 'provider_not_authenticated' : 'tailscale_not_running' };
+        if (savedUrl && savedUrl.hostname !== backend.dnsName) return { kind: 'unavailable', reason: 'connector_start_failed' };
         if (!origin) return { kind: 'available', connector: null };
         const readApproval = (line: string) => {
             const approvalUrl = extractTailscaleServeApprovalUrl(line);
