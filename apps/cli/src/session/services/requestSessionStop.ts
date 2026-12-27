@@ -65,7 +65,6 @@ export function projectSessionStopActionCommandResult(sessionId: string, stop: u
 }
 
 const MACHINE_STOP_NOT_SENT = Symbol('machineStopNotSent');
-type OwningMachineStopRefusal = ActionExecuteFailure & { [MACHINE_STOP_NOT_SENT]?: true };
 
 type StopSessionAttemptResult = StopSessionResult | Readonly<{
   status: 'incomplete';
@@ -128,7 +127,7 @@ async function stopSessionOnOwningMachine(params: Readonly<{
   signal?: AbortSignal;
   externalAction?: Parameters<typeof callMachineRpc>[0]['externalAction'];
   invokeMachineRpc?: typeof callMachineRpc;
-}>): Promise<StopSessionAttemptResult | Readonly<{ status: 'command_result'; result: SessionStopCommandResult }> | OwningMachineStopRefusal> {
+}>): Promise<StopSessionAttemptResult | Readonly<{ status: 'command_result'; result: SessionStopCommandResult }> | ActionExecuteFailure> {
   try {
     const response = await (params.invokeMachineRpc ?? callMachineRpc)({
       credentials: params.credentials,
@@ -199,7 +198,8 @@ async function stopSessionOnOwningMachine(params: Readonly<{
       && disposition === 'notSent'
       && isRpcError(error)
       && error.details && 'reason' in error.details && error.details.reason === 'machine_offline') {
-      return { ok: false, errorCode: rpcErrorCode, error: rpcErrorCode, failureCause, [MACHINE_STOP_NOT_SENT]: true };
+      return { status: 'incomplete', reason: 'target_daemon_unavailable', failureCause,
+        effectAttempted: false, [MACHINE_STOP_NOT_SENT]: true };
     }
     if (rpcErrorCode === RPC_ERROR_CODES.FORBIDDEN
       || rpcErrorCode === RPC_ERROR_CODES.TEAM_AUTHENTICATION_REQUIRED
@@ -534,8 +534,7 @@ export async function requestSessionStop(params: Readonly<{
         && await readRegisteredMachineId(serverId, readAccountIdFromToken(params.credentials.token)) === machineId;
       if (!mayStopOnThisMachine) {
         if ('ok' in physicalStopResult) {
-          const { [MACHINE_STOP_NOT_SENT]: _notSent, ...refusal } = physicalStopResult;
-          return { ...refusal, code: refusal.errorCode };
+          return { ...physicalStopResult, code: physicalStopResult.errorCode };
         }
         if (physicalStopResult.status === 'command_result') {
           return { ...physicalStopResult.result, ok: true };

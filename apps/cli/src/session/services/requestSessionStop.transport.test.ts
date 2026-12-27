@@ -1379,13 +1379,14 @@ describe('requestSessionStop machine transport', () => {
   it.each([
     { name: 'Home refused admission', acknowledgement: offlineAtAdmission, local: true, stopped: true },
     { name: 'Home found the socket gone', acknowledgement: socketVanished, local: true, stopped: true },
-    { name: 'Home refused another Machine', acknowledgement: offlineAtAdmission, local: false, stopped: false, forbidden: true },
+    { name: 'Home found the owning Machine offline', acknowledgement: offlineAtAdmission,
+      local: false, stopped: false, unavailable: true },
     { name: 'Home issued a plain denial', acknowledgement: { ok: false, error: 'Forbidden', errorCode: 'RPC_FORBIDDEN' },
       local: true, stopped: false, forbidden: true },
     { name: 'the Machine answered', acknowledgement: { ok: true, result: {
       error: socketVanished.error, errorCode: socketVanished.errorCode, machineAvailabilityDiagnostic: offlineDiagnostic,
     } }, local: true, stopped: false },
-  ])('stops only a local runner after a proven Home refusal ($name)', async ({ acknowledgement, local, stopped, forbidden }) => {
+  ])('stops only a local runner after a proven Home refusal ($name)', async ({ acknowledgement, local, stopped, forbidden, unavailable }) => {
     vi.useRealTimers();
     const homeDirectory = await createTempDir('happier-stop-home-refusal-');
     vi.stubEnv('HAPPIER_HOME_DIR', homeDirectory);
@@ -1419,6 +1420,10 @@ describe('requestSessionStop machine transport', () => {
       expect(result, JSON.stringify(result)).toMatchObject(forbidden
         ? { ok: false, errorCode: 'RPC_FORBIDDEN' }
         : { ok: true, result: { sessionId, stopped } });
+      if (unavailable) expect(result).toMatchObject({ ok: true, result: {
+        effectAttempted: false, failureCause: offlineAtAdmission.failureCause,
+        stopOutcome: { status: 'physical_stop_unconfirmed', reason: 'target_daemon_unavailable' },
+      } });
       expect(issuedMethods).toEqual(['owning-machine:stop-session']);
       if (stopped) await exited;
       else {
