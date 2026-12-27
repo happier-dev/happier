@@ -341,6 +341,27 @@ describe('virtualized List data ownership', () => {
     mount.unmount();
   });
 
+  it('answers slash on the main page when the focused region has no search, never from a dialog or a text field', async () => {
+    const list = (id: string) => <List accessibilityLabel={`${id} findings`} items={[{ id, label: id }]} keyForItem={(item) => item.id}
+      renderItem={(item) => <List.Item title={item.label} />} search={{ label: `Search ${id}`, testID: `search-${id}`, filter: () => true }} />;
+    const mount = mountList(<>
+      <nav><button data-testid="menu">Store</button><input data-testid="menu-field" /></nav>
+      <main>{list('page')}<section role="region"><button data-testid="page-region">Group</button></section></main>
+      <aside>{list('side')}<button data-testid="side">Side</button></aside>
+      <div role="dialog"><section role="region"><button data-testid="dialog">Close</button></section></div>
+    </>);
+    const at = (id: string) => mount.container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    for (const [from, search] of [['menu', 'page'], ['page-region', 'page'], ['side', 'side']] as const) {
+      expect((await pressSlashFrom(at(from))).defaultPrevented, from).toBe(true);
+      expect(document.activeElement, from).toBe(at(`search-${search}`));
+    }
+    for (const from of ['dialog', 'menu-field']) {
+      expect((await pressSlashFrom(at(from))).defaultPrevented, from).toBe(false);
+      expect(document.activeElement, from).toBe(at(from));
+    }
+    mount.unmount();
+  });
+
   it('passes the author-owned item array through unchanged to the native virtualizer', () => {
     const items = [
       { id: 'first', label: 'First finding' },
