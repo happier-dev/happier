@@ -13,12 +13,14 @@ import { spawnSupervisedPluginProcess } from '@/plugins/runtime/exec/processSupe
 import { createJsonRpcProcessClient } from '@/plugins/runtime/exec/jsonRpc';
 import { createJsonStreamProcessClient } from '@/plugins/runtime/exec/jsonStream';
 import { adaptStablePluginExecLegacyProcessHandle } from '@/plugins/runtime/invocation/services/exec';
+import { AcpBackend } from '@/agent/acp/AcpBackend';
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createAcpNdJsonStream } from '@/agent/acp/createAcpNdJsonStream';
 import { ACP_SESSION_HOLDER_HANDSHAKE } from '@/agent/acp/acpSessionHolderHandshake';
 
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 
-import { createSessionHolderSocketPath, currentSessionHolderScope, readSessionAgentTreeJobNames, readSessionAgentTreeScopes, sessionHolderWindowsJobName, SessionHolderChild } from './sessionHolder';
+import { attachSessionHolderChild, createSessionHolderSocketPath, currentSessionHolderScope, SESSION_HOLDER_ADOPT_ENV_KEY, readSessionAgentTreeJobNames, readSessionAgentTreeScopes, sessionHolderWindowsJobName, SessionHolderChild } from './sessionHolder';
 import { createSessionHolderAdoption, JSON_RPC_FRAME_CODEC, JSON_RPC_INITIALIZE_HANDSHAKE, JSON_STREAM_ADOPT_HANDSHAKES, JSON_STREAM_CONTROL_HANDSHAKE } from './sessionHolderAdoption';
 
 /**
@@ -405,6 +407,89 @@ describeHolder('per-Session holder adopt contract', () => {
 
         await second.dispose('caller');
         secondClient.dispose();
+    }, 30_000);
+
+    it('resumes an exited ACP Agent through its final update and process exit', async () => {
+        const socketPath = createSessionHolderSocketPath();
+        const releaseFile = join(directory, 'release-acp-tail');
+        const promptFile = join(directory, 'acp-prompt-started');
+        const agent = join(directory, 'acp-exit-agent.mjs');
+        await writeFile(agent, String.raw`
+import { watch } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { createInterface } from 'node:readline';
+const [releaseFile, promptFile] = process.argv.slice(2);
+const send = record => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...record }) + '\n');
+let authenticated = false;
+createInterface({ input: process.stdin }).on('line', async line => {
+  const request = JSON.parse(line);
+  const reply = result => send({ id: request.id, result });
+  if (request.method === 'initialize') return reply({ protocolVersion: 1, agentCapabilities: { loadSession: true },
+    authMethods: [{ id: 'cached-login', name: 'Cached login' }] });
+  if (request.method === 'authenticate') {
+    authenticated = request.params.methodId === 'cached-login';
+    return reply({});
+  }
+  if (request.method === 'session/new' && authenticated) return reply({ sessionId: 'held-session' });
+  if (request.method !== 'session/prompt') return;
+  const watcher = watch(new URL('.', import.meta.url), (_event, file) => {
+    if (file !== releaseFile.split(/[\\/]/).at(-1)) return;
+    watcher.close();
+    send({ method: 'session/update', params: { sessionId: 'held-session',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'final held update' } } } });
+    reply({ stopReason: 'end_turn' });
+    process.stdout.write('', () => process.exit(0));
+  });
+  await writeFile(promptFile, '');
+});
+`);
+        const first = spawnSupervisedPluginProcess({ command: process.execPath, args: [agent, releaseFile, promptFile],
+            cwd: directory, env: {}, pipeStdout: true,
+            sessionHolder: { kind: 'spawn', executablePath: holderExecutable, socketPath, role: 'primary' } });
+        const child = first.child as SessionHolderChild;
+        const firstClient = createJsonRpcProcessClient({ stdout: child.stdout,
+            write: async data => first.handle.write(typeof data === 'string' ? Buffer.from(data) : data),
+            sessionHolderAdoption: deliver => createSessionHolderAdoption({ child, handshake: ACP_SESSION_HOLDER_HANDSHAKE, deliver }) });
+        try {
+            await firstClient.client.request('initialize', { protocolVersion: 1 });
+            own(child);
+            await firstClient.client.request('authenticate', { methodId: 'cached-login' });
+            await expect(firstClient.client.request('session/new', { cwd: directory, mcpServers: [] }))
+                .resolves.toEqual({ sessionId: 'held-session' });
+            void firstClient.client.request('session/prompt', { sessionId: 'held-session', prompt: [] }).catch(() => undefined);
+            await vi.waitFor(() => readFile(promptFile));
+            await child.handOver();
+            const token = { socketPath, holderPid: child.holderPid!, agentPid: child.pid! };
+            await writeFile(releaseFile, '');
+            await vi.waitFor(async () => {
+                const probe = await attachSessionHolderChild(socketPath, 'primary', token);
+                try { expect(probe.hasExitedAgent).toBe(true); }
+                finally { probe.detach(); }
+            });
+            await runAddedHostedSession({ environment: { [SESSION_HOLDER_ADOPT_ENV_KEY]: JSON.stringify(token) },
+                workingDirectory: directory, end() {} }, async () => {
+                const observed: string[] = [];
+                const backend = new AcpBackend({
+                    agentName: 'fixture', command: process.execPath, cwd: directory, hostFinalizedLaunch: true,
+                    sessionHolderRole: 'primary', sessionHolderTranscriptCredit: true, authMethodId: 'cached-login',
+                    onProcessExit: ({ code }) => { observed.push(`exit:${code}`); },
+                });
+                backend.onMessage(message => {
+                    if (message.type === 'model-output' && message.textDelta) observed.push(message.textDelta);
+                });
+                try {
+                    await expect(backend.loadSession('held-session')).resolves.toEqual({ sessionId: 'held-session' });
+                    expect(backend.hasResumedHeldPrompt()).toBe(true);
+                    backend.releaseResumedHeldOutput();
+                    await vi.waitFor(() => expect(observed).toEqual(['final held update', 'exit:0']));
+                } finally {
+                    await backend.dispose();
+                }
+            });
+        } finally {
+            child.detach();
+            firstClient.dispose();
+        }
     }, 30_000);
 
     it('applies the same contract below the ACP SDK stream: the held prompt completes and the same SDK id resolves its own caller', async () => {

@@ -26,7 +26,7 @@ import { spawnSupervisedPluginProcess, type SupervisedPluginProcess } from '@/pl
 import { observeProcessLaunch } from '@/processes/launchNotification';
 import { resolveAgentSessionHolderLaunch, SessionHolderChild } from '@/subprocess/supervision/sessionHolder';
 import { createSessionHolderAdoption, type SessionHolderAdoption } from '@/subprocess/supervision/sessionHolderAdoption';
-import { ACP_SESSION_HOLDER_HANDSHAKE } from './acpSessionHolderHandshake';
+import { createAcpSessionHolderHandshake } from './acpSessionHolderHandshake';
 import { SpawnFailureError } from '@/processes/spawnFailure/classifySpawnFailure';
 import {
   RequestError,
@@ -1383,19 +1383,27 @@ export class AcpBackend implements CatalogAcpBackend {
       onMessageWritten: (message) => {
         this.observeAcpTransportMessageWritten(message);
       },
-      ...(transcriptHolder ? { onHolderRecord: (message, range) => {
-        if ('method' in message && message.method === 'session/update') {
-          bindHolderReplayRecord(range, {
-            adopted: transcriptHolder.adoptedMeta !== null,
-            acceptRange: value => transcriptHolder.acceptTranscriptRange(value),
-          });
-        } else if ('method' in message) {
-          transcriptHolder.acceptTranscriptRange(range);
-        }
-      } } : {}),
       sessionHolderAdoption: (deliver, settleInOrder) => createSessionHolderAdoption({
-        child: spawnedProcess, handshake: ACP_SESSION_HOLDER_HANDSHAKE, deliver, settleInOrder,
+        child: spawnedProcess,
+        handshake: createAcpSessionHolderHandshake(this.options.extensions
+          ?.filter(registration => registration.kind === 'request' && registration.interactive)
+          .map(registration => registration.method)),
+        deliver,
+        settleInOrder,
         ...(transcriptHolder ? {
+          onRouted: frame => {
+            if (!('method' in frame)) return;
+            const range = getHolderReplayRange(frame);
+            if (!range) return;
+            if (frame.method === 'session/update') {
+              bindHolderReplayRecord(range, {
+                adopted: transcriptHolder.adoptedMeta !== null,
+                acceptRange: value => transcriptHolder.acceptTranscriptRange(value),
+              });
+            } else {
+              transcriptHolder.acceptTranscriptRange(range);
+            }
+          },
           acceptResponse: (range, afterTerminalTurn) => transcriptHolder.acceptTranscriptResponse(range, afterTerminalTurn),
         } : {}),
       }),
@@ -1661,6 +1669,8 @@ export class AcpBackend implements CatalogAcpBackend {
       closeSession: asRecord(sessionCapabilities?.close) !== null,
       deleteSession: asRecord(sessionCapabilities?.delete) !== null,
     });
+
+    if (this.isDrainingExitedHolder()) return { initTimeout };
 
     const advertisedMethodIds = readAdvertisedAuthMethodIds(initResponse);
     const staticAuthMethodId = typeof this.options.authMethodId === 'string'

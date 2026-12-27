@@ -1,5 +1,7 @@
 import { createJsonRpcQuestions, JSON_RPC_FRAME_CODEC, type SessionHolderHandshake } from '@/subprocess/supervision/sessionHolderAdoption';
 
+const ACP_PERMISSION_REQUEST_METHOD = 'session/request_permission';
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
@@ -26,5 +28,13 @@ export const ACP_SESSION_HOLDER_HANDSHAKE: SessionHolderHandshake = Object.freez
     : (method === 'session/load' || method === 'session/resume')
       && asRecord(stored)?.sessionId === asRecord(params)?.sessionId ? stored : undefined,
   readyAfter: Object.freeze([]),
-  questions: createJsonRpcQuestions(new Set(['session/request_permission'])),
+  questions: createJsonRpcQuestions(new Set([ACP_PERMISSION_REQUEST_METHOD])),
 });
+
+export function createAcpSessionHolderHandshake(interactiveRequestMethods?: readonly string[]): SessionHolderHandshake {
+  if (!interactiveRequestMethods?.length) return ACP_SESSION_HOLDER_HANDSHAKE;
+  return {
+    ...ACP_SESSION_HOLDER_HANDSHAKE,
+    questions: createJsonRpcQuestions(new Set([ACP_PERMISSION_REQUEST_METHOD, ...interactiveRequestMethods])),
+  };
+}

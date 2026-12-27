@@ -20,7 +20,6 @@ export function createAcpNdJsonStream(
     onMessageReading?: (message: AnyMessage) => void;
     onMessageWriting?: (message: AnyMessage) => void;
     onMessageWritten?: (message: AnyMessage) => void;
-    onHolderRecord?: (message: AnyMessage, range: HolderReplayRange) => void;
     /**
      * A held Agent's adopt contract, applied below the ACP SDK (which owns its
      * own request ids): handshake answers, id shifting and held requests.
@@ -56,7 +55,6 @@ export function createAcpNdJsonStream(
           setHolderReplayRange(message, range);
           const params = 'params' in message ? message.params : undefined;
           if (params && typeof params === 'object') setHolderReplayRange(params, range);
-          options?.onHolderRecord?.(message, range);
         }
         options?.onMessageReading?.(message);
         const routed = adoption ? adoption.incoming(message as Record<string, unknown>) : message;

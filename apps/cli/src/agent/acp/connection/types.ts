@@ -66,6 +66,7 @@ export type AcpExtensionContextFactory = (
 export type AcpExtensionRegistration = Readonly<{
   kind: 'request' | 'notification';
   method: string;
+  interactive?: true;
   register: (app: ClientApp, createContext: AcpExtensionContextFactory) => void;
 }>;
 
@@ -81,6 +82,7 @@ function parseExtensionParams<Params>(parser: ParamsParser<Params>, value: unkno
 export function defineAcpExtensionRequest<Params, Response>(
   definition: Readonly<{
     method: string;
+    interactive?: true;
     params: ParamsParser<Params>;
     handler: (
       params: Params,
@@ -91,6 +93,7 @@ export function defineAcpExtensionRequest<Params, Response>(
   return {
     kind: 'request',
     method: definition.method,
+    ...(definition.interactive ? { interactive: true } : {}),
     register: (app, createContext) => {
       app.onRequest(definition.method, { parse: value => parseExtensionParams(definition.params, value) }, (context) => (
         definition.handler(

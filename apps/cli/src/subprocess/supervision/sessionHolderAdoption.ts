@@ -304,6 +304,8 @@ export function createSessionHolderAdoption(input: Readonly<{
      * earlier frame, so a held turn never ends before the output it produced. Default: now.
      */
     settleInOrder?: (settle: () => void) => void;
+    /** Observes a frame after adoption has recorded its state, before delivery. */
+    onRouted?: (frame: Frame) => void;
     acceptResponse?: (range: HolderReplayRange, afterTerminalTurn?: () => void) => void;
 }>): SessionHolderAdoption | null {
     const child = input.child;
@@ -399,6 +401,12 @@ export function createSessionHolderAdoption(input: Readonly<{
     };
 
     function route(frame: Frame): Frame | null {
+        const routed = routeFrame(frame);
+        input.onRouted?.(frame);
+        return routed;
+    }
+
+    function routeFrame(frame: Frame): Frame | null {
         const closed = openTurns.length > 0 ? codec.turn?.closes(frame) : null;
         if (closed) {
             const remaining = openTurns.filter(id => !closed.ids.includes(id));

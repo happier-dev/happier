@@ -566,6 +566,7 @@ function createExtensionRegistrations(
     assertExtensionMethod(method);
     registrations.push(defineAcpExtensionRequest({
       method,
+      ...(options.extensions?.interactiveRequestMethods?.includes(method) ? { interactive: true } : {}),
       params: { parse: parseExtensionJson },
       handler: async (params, context) => parseExtensionJson(await handler(params, context)),
     }));

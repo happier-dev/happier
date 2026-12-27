@@ -145,6 +145,7 @@ export function createGrokAcpRuntimeExtensions(
     requests: Object.freeze(Object.fromEntries(
       GROK_ASK_USER_QUESTION_METHODS.map((method) => [method, askQuestion]),
     )),
+    interactiveRequestMethods: GROK_ASK_USER_QUESTION_METHODS,
     notifications: Object.freeze({
       ...Object.fromEntries(GROK_PROMPT_COMPLETE_METHODS.map((method) => [
         method,

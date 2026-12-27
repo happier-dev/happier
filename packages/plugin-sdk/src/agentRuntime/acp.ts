@@ -143,6 +143,8 @@ export type AgentAcpRuntimeExtensions = Readonly<{
   /** This connection carries secrets in request results. Raw ACP diagnostics must omit its transport bytes. */
   requestResultsContainSecrets?: true;
   requests?: Readonly<Record<string, AgentAcpRequestExtension>>;
+  /** Registered requests that await a person and can be presented again after ACP runner adoption. */
+  interactiveRequestMethods?: readonly string[];
   notifications?: Readonly<Record<string, AgentAcpNotificationExtension>>;
 }>;
 
