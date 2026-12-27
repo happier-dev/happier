@@ -11703,6 +11703,10 @@ const enSession = {
   },
 
   pendingMessages: {
+    deliveryAlreadyUnderway: {
+      title: 'The agent was not interrupted',
+      body: 'This message was already on its way to the agent. Stop whatever the agent is working on now?',
+    },
     queueSupportUnknown: 'Happier couldn’t confirm the message queue for this session. Your message is still in the composer.',
     title: 'Pending messages',
     indicator: ({ count }: { count: number }) => `${count} queued`,

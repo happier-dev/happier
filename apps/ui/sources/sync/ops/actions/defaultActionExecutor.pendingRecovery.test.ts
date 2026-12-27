@@ -134,7 +134,13 @@ describe('registered UI Pending recovery Action delivery', () => {
         expect(homes.requests.filter(request => request.method === 'DELETE')).toEqual([]);
     });
 
-    it.each(['steer_now', 'interrupt_and_send'] as const)('sends the retained identity with %s through the Pending owner', async deliveryIntent => {
+    it.each([
+        { deliveryIntent: 'steer_now', outcome: 'updated' },
+        { deliveryIntent: 'interrupt_and_send', outcome: 'updated' },
+        { deliveryIntent: 'steer_now', outcome: 'delivering' },
+        { deliveryIntent: 'interrupt_and_send', outcome: 'committed' },
+        { deliveryIntent: 'interrupt_and_send', outcome: 'removed' },
+    ] as const)('answers $deliveryIntent on the exact Home when the Pending input is $outcome', async ({ deliveryIntent, outcome }) => {
         const serverIdentityId = 'srv_pending_recovery';
         const serverId = await homes.addHome({ name: 'Pending Home', serverUrl: 'https://pending-recovery.test',
             serverIdentityId, accountId: 'pending-owner', currentAccount: true, active: false });
@@ -159,6 +165,7 @@ describe('registered UI Pending recovery Action delivery', () => {
         const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId, expectedAccountId: 'pending-owner' };
         const { storage } = await import('@/sync/domains/state/storage');
         const session = createSessionFixture({ id: 'session', serverId, encryptionMode: 'plain', active: true,
+            thinking: true, thinkingAt: Date.now(), presence: 'online',
             metadata: { path: '/repo', host: 'machine', machineId: 'pending-machine', flavor: 'claude', version: '999.0.0' } });
         storage.setState({ sessions: { session } });
         homes.answer(serverId, 'GET /v2/sessions/session', { body: createPlainSessionByIdResponseFixture(session) });
@@ -167,10 +174,38 @@ describe('registered UI Pending recovery Action delivery', () => {
             createdAt: 1, updatedAt: 1, rawRecord: { role: 'user', content: { type: 'text', text: 'Retain this input' }, meta: {} } });
         const path = '/v2/sessions/session/pending/input/action';
         const requestedAction = { v: 1, kind: deliveryIntent === 'steer_now' ? 'steer_now' : 'send_now' };
-        homes.answer(serverId, `PATCH ${path}`, { body: { ok: true, didUpdate: true, requestedAction } });
-        const result = await createDefaultActionExecutor().execute(ActionIdSchema.parse('session.pending.sendNow'),
-            { sessionId: 'session', localId: 'input', serverId, deliveryIntent }, context);
-        expect(result, result.ok ? undefined : result.errorCode).toMatchObject({ ok: true, result: { type: 'retry_scheduled' } });
+        if (outcome === 'updated') {
+            homes.answer(serverId, `PATCH ${path}`, { body: { ok: true, didUpdate: true, requestedAction } });
+            const result = await createDefaultActionExecutor().execute('session.pending.sendNow',
+                { sessionId: 'session', localId: 'input', serverId, deliveryIntent }, context);
+            expect(result, result.ok ? undefined : result.errorCode).toMatchObject({ ok: true, result: { type: 'retry_scheduled' } });
+        } else {
+            const message = storage.getState().sessionPending.session!.messages[0]!;
+            const deliveryRow = outcome === 'delivering' ? [{
+                localId: message.localId, content: { t: 'plain', v: message.rawRecord }, status: 'queued',
+                deliveryState: 'delivering', position: 1, createdAt: 1, updatedAt: 2,
+            }] : [];
+            homes.answer(serverId, `PATCH ${path}`, outcome === 'delivering'
+                ? { status: 409, body: { error: 'action-conflict' } } : { status: 404, body: { error: 'not-found' } });
+            homes.answer(serverId, 'GET /v2/sessions/session/pending', { body: { pending: deliveryRow } });
+            const lookup = '/v2/sessions/session/messages/by-local-id/input';
+            homes.answer(serverId, `GET ${lookup}`, outcome === 'committed'
+                ? { body: { message: { id: 'committed', seq: 1, localId: message.localId, createdAt: 1, updatedAt: 2,
+                    content: { t: 'plain', v: message.rawRecord } } } } : { status: 404 });
+            await homes.setActionPolicy(serverId, 'session.pending.sendNow', 'ui', 'allowed');
+            vi.mocked(Modal.confirm).mockResolvedValue(false);
+            const { sendPendingMessageWithIntent } = await import('@/components/sessions/pending/pendingMessageSendActions');
+            await sendPendingMessageWithIntent({ sessionId: 'session', serverId, expectedAccountId: 'pending-owner',
+                session, message, deliveryIntent, executor: createDefaultActionExecutor() });
+            if (outcome === 'committed') {
+                expect(Modal.confirm).toHaveBeenCalledWith(expect.any(String), expect.any(String),
+                    expect.objectContaining({ destructive: true }));
+            } else {
+                expect(Modal.confirm).not.toHaveBeenCalled();
+            }
+            expect(Modal.alert).toHaveBeenCalledTimes(outcome === 'removed' ? 1 : 0);
+            expect(homes.requestsFor(lookup)).toEqual(outcome === 'delivering' ? [] : [expect.objectContaining({ serverId })]);
+        }
         expect(homes.requestsFor(path)).toMatchObject([{ serverId }]);
         expect(homes.requestsFor('/v1/actions/session.open')).toEqual([]);
         expect(homes.requests.filter(request => request.method === 'DELETE')).toEqual([]);

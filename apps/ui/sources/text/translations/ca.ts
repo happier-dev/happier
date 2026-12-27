@@ -10309,6 +10309,10 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             },
 
             pendingMessages: {
+              deliveryAlreadyUnderway: {
+                title: 'No s’ha interromput l’agent',
+                body: 'Aquest missatge ja anava de camí a l’agent. Vols aturar el que estigui fent ara?',
+              },
               queueSupportUnknown: 'Happier no ha pogut confirmar la cua de missatges d’aquesta sessió. El missatge encara és al camp de text.',
                 title: 'Missatges pendents',
                 indicator: ({ count }: { count: number }) => `${count} en cua`,

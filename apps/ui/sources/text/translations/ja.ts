@@ -11237,6 +11237,10 @@ localTailscale: {
       },
 
       pendingMessages: {
+        deliveryAlreadyUnderway: {
+          title: 'エージェントは中断されていません',
+          body: 'このメッセージはすでにエージェントへ送られていました。現在の作業を停止しますか？',
+        },
         queueSupportUnknown: 'このセッションのメッセージキューを確認できませんでした。メッセージは入力欄に残っています。',
         title: "保留中メッセージ",
         indicator: ({ count }: { count: number }) => `${count}件待機中`,

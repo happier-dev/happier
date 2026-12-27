@@ -11468,6 +11468,10 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         },
 
         pendingMessages: {
+          deliveryAlreadyUnderway: {
+            title: 'Работа агента не прервана',
+            body: 'Это сообщение уже было на пути к агенту. Остановить то, чем агент занят сейчас?',
+          },
           queueSupportUnknown: 'Happier не удалось проверить очередь сообщений этого сеанса. Ваше сообщение осталось в поле ввода.',
           title: "Отложенные сообщения",
           indicator: ({ count }: { count: number }) => `${count} в очереди`,

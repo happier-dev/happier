@@ -1,4 +1,9 @@
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
+import { log } from '@/log';
+import { hasSessionMessageAtHome } from '@/sync/api/session/sessionMessageInvocationApi';
+import { isPendingMessageInDelivery } from '@/sync/domains/pending/pendingTranscriptProjection';
 import { resolvePendingMutationIdentity } from '@/sync/engine/pending/pendingQueueV2';
 import { sync } from '@/sync/sync';
 import type { LazyActionAccountContext } from './actionAccountContext';
@@ -15,6 +20,22 @@ export function createUiPendingSendNowAction(
         const resolveInput = () => resolvePendingMutationIdentity(input.sessionId, input.localId, scope, input.targetExecutionRunId);
         const projected = await resolveInput();
         let { target, localId } = projected;
+        const explainsMainSessionRefusal = input.context.surface === 'ui' && isPresentUserHostInvocation(input.context)
+            && !input.targetExecutionRunId && input.deliveryIntent !== 'deliver_and_resume';
+        const isCurrent = () => account.accountLifetime.isCurrent() && !input.context.signal?.aborted;
+        const observeDeliveryAfterRefusal = async (readTarget: () => Promise<typeof target>) => {
+            if (!explainsMainSessionRefusal || !isCurrent()) return false;
+            try {
+                const current = await readTarget();
+                if (!isCurrent()) return false;
+                if (current) return isPendingMessageInDelivery(current);
+                return await hasSessionMessageAtHome({ scope, sessionId: input.sessionId, localId, isCurrent });
+            } catch (error) {
+                log.log('Failed to verify Pending delivery after a refused send: ' + String(error));
+                return false;
+            }
+        };
+        const deliveryObserved = { pendingDeliveryAlreadyUnderway: true } as const;
         account.assertCurrent();
         if (!target) {
             await sync.fetchPendingMessages(input.sessionId, scope, projected.recipient, { accountLifetime: account.accountLifetime });
@@ -22,14 +43,29 @@ export function createUiPendingSendNowAction(
             ({ target, localId } = await resolveInput());
             account.assertCurrent();
         }
-        if (!target) return { ok: false, errorCode: 'pending_message_not_loaded', error: 'pending_message_not_loaded' };
+        if (!target) {
+            const deliveryUnderway = await observeDeliveryAfterRefusal(async () => target);
+            return { ok: false, errorCode: 'pending_message_not_loaded', error: 'pending_message_not_loaded',
+                ...(deliveryUnderway ? { details: deliveryObserved } : {}) };
+        }
         if (input.deliveryIntent === 'deliver_and_resume') return await deliverHeldOriginal(input, target);
         const owner = { serverId: account.serverId, accountLifetime: account.accountLifetime,
             ...(input.targetExecutionRunId ? { targetExecutionRunId: input.targetExecutionRunId } : {}) };
-        const result = await sync.sendPendingMessageNow(input.sessionId, {
-            localId, createdAt: target.createdAt, rawRecord: target.rawRecord, text: target.text,
-            displayText: target.displayText, deliveryIntent: input.deliveryIntent,
-        }, owner);
+        let result: Awaited<ReturnType<typeof sync.sendPendingMessageNow>>;
+        try {
+            result = await sync.sendPendingMessageNow(input.sessionId, {
+                localId, createdAt: target.createdAt, rawRecord: target.rawRecord, text: target.text,
+                displayText: target.displayText, deliveryIntent: input.deliveryIntent,
+            }, owner);
+        } catch (error) {
+            const code = readRecord(error).code;
+            if ((code === 'not-found' || code === 'action-conflict')
+                && await observeDeliveryAfterRefusal(async () => (await resolveInput()).target)) {
+                return { ok: false, errorCode: code, error: error instanceof Error ? error.message : code,
+                    details: deliveryObserved };
+            }
+            throw error;
+        }
         account.assertCurrent();
         // Only positively confirmed legacy provider delivery retires a legacy row.
         // Durable/acceptance-pending inputs keep their existing custody settlement.

@@ -10927,6 +10927,10 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         },
 
         pendingMessages: {
+          deliveryAlreadyUnderway: {
+            title: 'No se interrumpió al agente',
+            body: 'Este mensaje ya iba de camino al agente. ¿Detener lo que esté haciendo ahora?',
+          },
           queueSupportUnknown: 'Happier no pudo confirmar la cola de mensajes de esta sesión. Tu mensaje sigue en el campo de texto.',
           title: "Mensajes pendientes",
           indicator: ({ count }: { count: number }) => `${count} en cola`,

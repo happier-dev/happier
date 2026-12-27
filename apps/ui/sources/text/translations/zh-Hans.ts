@@ -10614,6 +10614,10 @@ export const zhHans: TranslationStructure = {
       },
 
       pendingMessages: {
+        deliveryAlreadyUnderway: {
+          title: '代理未被中断',
+          body: '这条消息此前已在发往代理的途中。要停止代理当前正在做的工作吗？',
+        },
         queueSupportUnknown: 'Happier 无法确认此会话的消息队列。你的消息仍在输入框中。',
         title: "待发送消息",
         indicator: ({ count }: { count: number }) => `${count} 条待发送`,

@@ -10971,6 +10971,10 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
 	        },
 
 	        pendingMessages: {
+	          deliveryAlreadyUnderway: {
+	            title: 'Agent wurde nicht unterbrochen',
+	            body: 'Diese Nachricht war bereits auf dem Weg zum Agenten. Stoppen, woran der Agent gerade arbeitet?',
+	          },
 	          queueSupportUnknown: 'Happier konnte die Nachrichtenwarteschlange für diese Sitzung nicht bestätigen. Deine Nachricht steht noch im Eingabefeld.',
 	            title: 'Offene Nachrichten',
 	            indicator: ({ count }: { count: number }) => `${count} in Warteschlange`,

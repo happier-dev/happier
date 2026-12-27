@@ -10770,6 +10770,10 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         },
 
         pendingMessages: {
+          deliveryAlreadyUnderway: {
+            title: 'L’agent n’a pas été interrompu',
+            body: 'Ce message était déjà en route vers l’agent. Arrêter ce qu’il fait en ce moment ?',
+          },
           queueSupportUnknown: 'Happier n’a pas pu vérifier la file de messages de cette session. Votre message est toujours dans le champ de saisie.',
           title: "Messages en attente",
           indicator: ({ count }: { count: number }) => `${count} en file d’attente`,

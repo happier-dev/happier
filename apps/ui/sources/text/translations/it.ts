@@ -11158,6 +11158,10 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         },
 
         pendingMessages: {
+          deliveryAlreadyUnderway: {
+            title: 'L’agente non è stato interrotto',
+            body: 'Questo messaggio era già in viaggio verso l’agente. Fermare ciò che sta facendo ora?',
+          },
           queueSupportUnknown: 'Happier non ha potuto verificare la coda dei messaggi di questa sessione. Il messaggio è ancora nel campo di testo.',
           title: "Messaggi in sospeso",
           indicator: ({ count }: { count: number }) => `${count} in coda`,

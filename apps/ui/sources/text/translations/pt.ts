@@ -11025,6 +11025,10 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       },
 
       pendingMessages: {
+        deliveryAlreadyUnderway: {
+          title: 'O agente não foi interrompido',
+          body: 'Esta mensagem já estava a caminho do agente. Parar o que ele estiver fazendo agora?',
+        },
         queueSupportUnknown: 'O Happier não conseguiu confirmar a fila de mensagens desta sessão. A sua mensagem continua no campo de texto.',
         title: "Mensagens pendentes",
         indicator: ({ count }: { count: number }) => `${count} na fila`,

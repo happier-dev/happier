@@ -1154,7 +1154,12 @@ validation cannot attach that earlier acceptance to a newer read that already
 proves row removal. The shared requested-action entry point reconciles the exact
 Home, Account, Session and recipient on row `not-found` and `action-conflict`, then
 preserves the original action error. This covers Send now, steering, and resume
-actions without UI-owned row removal.
+actions without UI-owned row removal. For the main Session's Send now and Steer
+now controls, the retained-input Action also reports when the reconciled row is
+delivering or an exact transcript read on the same Home confirms a retired
+row's message. The app then offers the ordinary Stop action if Send now was
+going to interrupt the turn. Steer now and Send now without a running turn
+keep the conversation visible without a dialog.
 
 To distinguish settlement from display failures, inspect the canonical Pending
 read for the exact Session, target, and `localId`. A retained server row points

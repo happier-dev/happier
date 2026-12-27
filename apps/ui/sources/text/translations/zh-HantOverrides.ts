@@ -9290,6 +9290,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             },
 
             pendingMessages: {
+              deliveryAlreadyUnderway: {
+                title: '代理未被中斷',
+                body: '這則訊息先前已在傳往代理的途中。要停止代理目前正在做的工作嗎？',
+              },
               queueSupportUnknown: 'Happier 無法確認此工作階段的訊息佇列。你的訊息仍在輸入框中。',
                 title: '待傳送訊息',
                 indicator: ({ count }: { count: number }) => `${count} 則待傳送`,
