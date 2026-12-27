@@ -158,6 +158,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/actions/actionPolicyActionFamily': () => import('../../actions/actionPolicyActionFamily.js'),
     '@happier-dev/protocol/actions/actionPolicyActionIds': () => import('../../actions/actionPolicyActionIds.js'),
     '@happier-dev/protocol/actions/actionReadOnlyProfile': () => import('../../actions/actionReadOnlyProfile.js'),
+    '@happier-dev/protocol/actions/actionReadOnlyProfileIds.generated': () => import('../../actions/actionReadOnlyProfileIds.generated.js'),
     '@happier-dev/protocol/actions/actionRefusalDiagnostic': () => import('../../actions/actionRefusalDiagnostic.js'),
     '@happier-dev/protocol/actions/actionRequestAttributionSchemaV1': () => import('../../actions/actionRequestAttributionSchemaV1.js'),
     '@happier-dev/protocol/actions/actionRequestAttributionV1': () => import('../../actions/actionRequestAttributionV1.js'),

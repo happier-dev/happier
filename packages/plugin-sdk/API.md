@@ -4992,6 +4992,7 @@
 | `./ui` | `admitPluginListFilterFieldValueV1` | value | any |
 | `./ui` | `artifactHtmlBundleFromBodyV1` | value | any |
 | `./ui` | `buildArtifactHtmlDocumentV1` | value | any |
+| `./ui` | `buildComposerReferenceMentionPayloadV1` | value | any |
 | `./ui` | `classifyAccountActorLabelV1` | value | any |
 | `./ui` | `combineEntityFilterMatchesV1` | value | any |
 | `./ui` | `compileEntityListFilterV1` | value | any |

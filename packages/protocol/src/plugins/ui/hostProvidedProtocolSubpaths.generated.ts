@@ -156,6 +156,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/actions/actionPolicyActionFamily',
     '@happier-dev/protocol/actions/actionPolicyActionIds',
     '@happier-dev/protocol/actions/actionReadOnlyProfile',
+    '@happier-dev/protocol/actions/actionReadOnlyProfileIds.generated',
     '@happier-dev/protocol/actions/actionRefusalDiagnostic',
     '@happier-dev/protocol/actions/actionRequestAttributionSchemaV1',
     '@happier-dev/protocol/actions/actionRequestAttributionV1',

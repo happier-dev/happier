@@ -10284,6 +10284,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `expectedRevision` (integer, required): Expected revision
 - `providers` (json, required): Providers
+- `dailySpendUsd` (json): Daily spend usd
 
 ## `home.economics.analysis.read`
 
@@ -16156,7 +16157,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `machineId` (text): Machine id
-- `limit` (text): Limit
+- `limit` (number): Limit
 
 ## `peerMediation.observability.snapshot`
 
@@ -17834,7 +17835,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `serverId` (text): Home id
 - `machineId` (text): Machine id
-- `limit` (text): Limit
+- `limit` (number): Limit
 - `includeHidden` (boolean): Include hidden projects
 - `includeUnlisted` (boolean): Include folders from your sessions
 - `includeKeywordListIds` (boolean): Include keyword list ids
@@ -18445,8 +18446,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `skillMarkdown` (textarea): SKILL.md markdown
 - `entries` (json): Files
 - `createFolder` (json): New folder
-- `expectedRevision.headerVersion` (text): Reviewed header version
-- `expectedRevision.bodyVersion` (text): Reviewed body version
+- `expectedRevision.headerVersion` (number): Reviewed header version
+- `expectedRevision.bodyVersion` (number): Reviewed body version
 - `folderId` (text): Folder id
 - `tags` (text_list): Tags
 
@@ -18515,8 +18516,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `artifactId` (text, required): Prompt artifact id
 - `title` (text, required): Title
 - `markdown` (textarea, required): Markdown
-- `expectedRevision.headerVersion` (text): Reviewed header version
-- `expectedRevision.bodyVersion` (text): Reviewed body version
+- `expectedRevision.headerVersion` (number): Reviewed header version
+- `expectedRevision.bodyVersion` (number): Reviewed body version
 - `createFolder` (json): New folder
 - `folderId` (text): Folder id
 - `tags` (text_list): Tags
@@ -18620,7 +18621,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `limit` (text): Limit
+- `limit` (number): Limit
 
 ## `prompts.library.list`
 
@@ -18958,7 +18959,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `connectionId` (text): Provider connection
 - `machineId` (text): Computer
 - `displayName` (text): Connection name
-- `expectedRevision` (text): Connection revision
+- `expectedRevision` (number): Connection revision
 - `template.name` (text): Connection name
 - `template.endpointTemplates.[].id` (text): Endpoint
 - `template.endpointTemplates.[].protocol` (text): Protocol
@@ -19008,22 +19009,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `service` (json): Connected service
 - `purpose` (text): Declared gateway purpose
 - `machineId` (text): Installed contribution Machine
-
-## `providers.legacy.prepare`
-
-**Prepare credentials from an earlier version** — No additional description is published.
-
-- Safety: `danger`; side effect: `write`.
-- Approval: `required` result; `blocking` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `api`.
-
-### Input guidance
-
-- `connectionId` (text): Provider connection
-- `machineId` (text): Computer
-- `expectedSettingsVersion` (integer, required): Expected settings version
 
 ## `providers.models.cancel_load`
 
@@ -20605,6 +20590,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `connectedServicesByBackendTargetKey` (json): Connected services by backend target key
 - `modelSelection` (json): Model selection
 - `sessionConfigOptionOverrides` (json): Session config option overrides
+- `capabilitySelection` (json): Capability selection
+- `codingPromptBehaviorOverrides` (json): Coding prompt behavior overrides
 - `teamCredentialSessionBindingConsent` (json): Team credential session binding consent
 
 ## `review.walkthrough`
@@ -21669,6 +21656,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `checkpointReceiptId` (text): Checkpoint receipt id
 - `turnEvidenceMode` (select): Turn evidence mode
 - `modelSelector` (json): Model selector
+- `runnerChoice` (json): Runner choice
 - `cachePolicy` (json): Cache policy
 - `investigateSurroundingFiles` (boolean): Investigate surrounding files
 - `outputLanguage` (text): Output language
@@ -21714,6 +21702,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `modelSelector.modelSelection` (json): Model selection
 - `modelSelector.connectedServices` (json): Connected services
 - `modelSelector.sessionConfigOptionOverrides` (json): Session config option overrides
+- `runnerChoice` (json): Runner choice
 - `cachePolicy` (json): Cache policy
 - `outputLanguage` (text): Output language
 - `pullRequestDraft` (json): Pull request draft
@@ -24837,7 +24826,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.organization.move`
 
-**Move Session organization item** — Move a Session, folder or workspace through the mounted Session list organization owner. Current membership, Home, Account and ordering policy are revalidated before writing. Session reporting relationships use session.manager.set.
+**Move Session organization item** — Move a Session within its folder, or a workspace, in the mounted Session list. File a Session in a folder with session.folder.set; reorder folders with session.folders.reorder. Current membership, Home, Account and ordering policy are revalidated before writing. Session reporting relationships use session.manager.set.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
