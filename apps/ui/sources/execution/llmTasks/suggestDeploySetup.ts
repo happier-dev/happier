@@ -12,6 +12,8 @@ import {
     type DeploySuggestionCatalogV1,
     type DeploySuggestionCheckResultV1,
 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
+import { isMachineRequestReachabilityFailureV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE, MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { LlmTaskRunnerChoiceV1, LlmTaskRunnerConfigV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 import type { LlmTaskRunnerResolutionV1, LlmTaskRunnerUnavailableAgentV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 import { normalizeInteractionTransientQuestionsV1, type InteractionTransientQuestionAnswerV1 } from '@happier-dev/protocol/plugins/interactions/transientV1';
@@ -140,6 +142,7 @@ export async function suggestDeploySetup(params: Readonly<{
         }
         if (params.signal?.aborted) return { kind: 'stopped' };
         const unavailable: DeploySuggestionUnavailableMachine[] = [];
+        let unavailableRead: Extract<DeploySuggestionOutcome, { kind: 'failed'; stage: 'setup' }> | undefined;
         for (const machine of catalog.machines) {
             if (params.signal?.aborted) return { kind: 'stopped' };
             // A row read while its record was still opening carries no name and no home yet.
@@ -160,8 +163,14 @@ export async function suggestDeploySetup(params: Readonly<{
             if (params.signal?.aborted) return { kind: 'stopped' };
             if (!resolved.ok) {
                 if (resolved.errorCode !== 'LLM_TASK_RUNNER_UNAVAILABLE' || !resolved.reason) {
-                    return { kind: 'failed', code: resolved.errorCode ?? 'runner_unavailable', stage: 'setup',
-                        ...(resolved.runError ? { runError: resolved.runError, machineId: machine.machineId } : {}) };
+                    const failure = { kind: 'failed', code: resolved.errorCode ?? 'runner_unavailable', stage: 'setup',
+                        ...(resolved.runError ? { runError: resolved.runError, machineId: machine.machineId } : {}) } as const;
+                    if (!isMachineRequestReachabilityFailureV1(failure)
+                        && failure.code !== MACHINE_RPC_TIMEOUT_ERROR_CODE
+                        && failure.code !== MACHINE_RPC_UNREACHABLE_ERROR_CODE
+                        && failure.code !== RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE) return failure;
+                    unavailableRead ??= failure;
+                    continue;
                 }
                 unavailable.push({ machineId: machine.machineId, ...(machine.label ? { label: machine.label } : {}),
                     online: true, reason: resolved.reason, unavailableAgents: resolved.unavailableAgents ?? [] });
@@ -195,7 +204,7 @@ export async function suggestDeploySetup(params: Readonly<{
             if (questions) return { kind: 'questions', catalog, questions };
             return { kind: 'nothing', catalog, dropped: result.dropped, droppedQuestions: result.droppedQuestions ?? [] };
         }
-        return { kind: 'noAgent', machines: unavailable };
+        return unavailableRead ?? { kind: 'noAgent', machines: unavailable };
     } catch (error) {
         if (params.signal?.aborted) return { kind: 'stopped' };
         const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;

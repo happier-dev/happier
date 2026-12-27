@@ -65,6 +65,46 @@ it('preserves the typed Team policy reason when Start refuses Describe before a 
     });
 });
 
+it.each([
+    { code: 'machine_unavailable', triesNext: true },
+    { code: 'MACHINE_RPC_TIMEOUT', triesNext: true },
+    { code: 'requester_account_context_unavailable', triesNext: false },
+    { code: 'RPC_FORBIDDEN', triesNext: false },
+    { code: 'session_team_credential_binding_rejected', triesNext: false },
+])('handles a runner read refused with $code before any Start', async ({ code, triesNext }) => {
+    const probes: string[] = [];
+    const executionRunStart = vi.fn(async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }));
+    execute.mockImplementation(createActionExecutor(createActionExecutorBoundaryFixture({
+        agentsModelsList: async args => {
+            probes.push(args.machineId ?? '');
+            return args.machineId === 'signed-out'
+                ? { ok: false, errorCode: code, error: code }
+                : { items: [], llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Claude' } };
+        },
+        executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'ready' }),
+        executionRunStart,
+        executionRunWait: async () => ({ ok: true, status: 'succeeded', result: terminal({ recommendations: [recommendation] }) }),
+    })).execute);
+
+    const outcome = await suggestDeploySetup({ serverId: 'home', description: 'Bakery', catalog });
+    if (triesNext) {
+        expect(outcome).toMatchObject({ kind: 'recommendations', recommendations: [recommendation] });
+        expect(probes).toEqual(['signed-out', 'ready']);
+        expect(executionRunStart).toHaveBeenCalledOnce();
+        expect(execute.mock.calls.find(row => row[0] === 'execution.run.start')?.[2])
+            .toMatchObject({ executionRunTargetMachineId: 'ready' });
+
+        const onlyFirstMachine = { ...catalog, machines: catalog.machines.filter(machine => machine.machineId === 'signed-out') };
+        await expect(suggestDeploySetup({ serverId: 'home', description: 'Bakery', catalog: onlyFirstMachine }))
+            .resolves.toMatchObject({ kind: 'failed', stage: 'setup', code });
+        expect(executionRunStart).toHaveBeenCalledOnce();
+    } else {
+        expect(outcome).toMatchObject({ kind: 'failed', stage: 'setup', code });
+        expect(probes).toEqual(['signed-out']);
+        expect(executionRunStart).not.toHaveBeenCalled();
+    }
+});
+
 it('uses the first ready online Machine once and checks model output against the held catalog', async () => {
     const machines: string[] = [];
     let starts = 0;
