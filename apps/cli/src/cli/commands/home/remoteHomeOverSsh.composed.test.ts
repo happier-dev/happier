@@ -524,3 +524,89 @@ it.skipIf(process.platform !== 'linux')('starts the Home again when the other co
     expect(systemctl(sourceHome, 'show', unit)).toContain('ActiveState=active');
   });
 }, 180_000);
+
+it.skipIf(process.platform !== 'linux')('inspects an interrupted restore and rolls it back only with approval', async () => {
+  await withTwoComputers(async ({ sourceHome, canonicalServerUrl, seedHome }) => {
+    const runtime = { channel: 'stable', mode: 'user' } as const;
+    await seedHome(sourceHome, homeId);
+    const { resolveCanonicalPersonalHomeRuntimeLayout } = await import('@happier-dev/cli-common/firstPartyRuntime/personalHome/productionAdapters');
+    const { SYSTEM_TASK_PROTOCOL_VERSION } = await import('@happier-dev/protocol');
+    const { getLiveSystemTasksRunnerAdapter } = await import('@/capabilities/systemTasks/liveSystemTasksRunner');
+    const { runSystemTaskToCompletion } = await import('../systemTaskCliRunner');
+    const layout = await resolveCanonicalPersonalHomeRuntimeLayout({ ...runtime, homeDir: sourceHome });
+    const id = '00000000-0000-4000-8000-000000000071';
+    const stage = `${layout.dataDir}.restore-stage-${process.pid}-${id}`;
+    const journalPath = join(layout.dataDir, '.operations', 'restore-journal.json');
+    const previousBytes = await readFile(layout.masterSecretPath);
+    const promotedBytes = Buffer.from('new Home secret');
+    const rollbackPath = `${layout.masterSecretPath}.restore-rollback-${id}`;
+    const entries = [
+      [layout.databasePath, 'database/home.sqlite'],
+      [layout.publicFilesDir, 'files/public'],
+      [layout.privateFilesDir, 'files/private'],
+      [layout.masterSecretPath, 'secrets/handy-master-secret.txt'],
+      [layout.storageKeyringPath, 'secrets/server-storage-keyring.json'],
+      [layout.authKeyringPath, 'secrets/server-auth-keyring.json'],
+      [layout.derivedDataDir, 'derived'],
+    ].map(([target, source]) => ({
+      target,
+      source: join(stage, source!),
+      rollback: `${target}.restore-rollback-${id}`,
+      hadTarget: existsSync(target!),
+      state: target === layout.masterSecretPath ? 'promoting' : 'untouched',
+    }));
+    await mkdir(stage);
+    await mkdir(dirname(journalPath), { recursive: true });
+    await writeFile(rollbackPath, previousBytes);
+    await writeFile(layout.masterSecretPath, promotedBytes);
+    const journal = JSON.stringify({ version: 2, phase: 'promoting', stage, wasRunning: false, entries });
+    await writeFile(journalPath, journal);
+
+    await expect(runHome(['status'])).resolves.toMatchObject({
+      result: { ok: true, data: {
+        purpose: { kind: 'personal-home', canonicalServerUrl },
+        restoreRecovery: { status: 'rollback_available', phase: 'promoting' },
+      } },
+    });
+
+    const liveRunner = getLiveSystemTasksRunnerAdapter({ personalHomeRuntime: runtime });
+    const runner: import('../systemTaskCliRunner').CliSystemTasksRunnerAdapter = {
+      start: async (params) => await liveRunner.start(params) as Awaited<ReturnType<typeof runner.start>>,
+      poll: async (params) => await liveRunner.poll(params) as Awaited<ReturnType<typeof runner.poll>>,
+      respond: liveRunner.respond,
+      cancel: liveRunner.cancel,
+    };
+    const runtimeTask = (kind: 'relay.runtime.status.v1' | 'relay.runtime.start.v1') => runSystemTaskToCompletion({
+      runner,
+      spec: { kind, protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION, params: { target: { kind: 'local' }, ...runtime } },
+    });
+    await expect(runtimeTask('relay.runtime.status.v1')).resolves.toMatchObject({
+      ok: true, data: { warnings: expect.arrayContaining([expect.any(String)]) },
+    });
+    await expect(runtimeTask('relay.runtime.start.v1')).resolves.toMatchObject({
+      ok: false, error: { code: 'restore_recovery_required' },
+    });
+
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      await expect(handleHomeCommand(['recover-restore', '--channel', 'stable', '--mode', 'user'], {
+        createRunner: () => runner,
+        resolvePath: (path) => resolve(path),
+        isInteractiveTerminal: () => true,
+        promptInput: async () => 'n',
+        sleep: async (ms) => await new Promise((done) => setTimeout(done, ms)),
+        resolveDefaultChannel: () => 'stable',
+      })).rejects.toMatchObject({ code: 'confirmation_declined' });
+    } finally {
+      output.restore();
+    }
+    await expect(readFile(journalPath, 'utf8')).resolves.toBe(journal);
+    await expect(readFile(layout.masterSecretPath)).resolves.toEqual(promotedBytes);
+
+    await expect(runHome(['recover-restore', '--yes'])).resolves.toMatchObject({
+      result: { ok: true, data: { outcome: 'rolled_back' } },
+    });
+    await expect(readFile(layout.masterSecretPath)).resolves.toEqual(previousBytes);
+    await expect(stat(journalPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+}, 60_000);

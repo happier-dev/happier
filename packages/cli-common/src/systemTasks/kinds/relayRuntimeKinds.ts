@@ -665,7 +665,13 @@ export function createRelayRuntimeStatusTaskKind(deps: Pick<RelayRuntimeKindDeps
     async run(ctx) {
       const parsed = parseRelayRuntimeTaskParams(ctx.params);
 
-      await reconcileRelayRuntimeContact(deps, parsed, ctx);
+      let recoveryWarning: string | undefined;
+      try {
+        await reconcileRelayRuntimeContact(deps, parsed, ctx);
+      } catch (error) {
+        if (!(error instanceof SystemTaskExecutionError) || error.code !== 'restore_recovery_required') throw error;
+        recoveryWarning = error.message;
+      }
 
       ctx.emit({
         type: 'progress',
@@ -681,7 +687,11 @@ export function createRelayRuntimeStatusTaskKind(deps: Pick<RelayRuntimeKindDeps
         message: 'Checking that the Home answers',
       });
 
-      return await buildRelayRuntimeStatusResult(snapshot, deps.checkHealth, parsed);
+      return await buildRelayRuntimeStatusResult(
+        recoveryWarning === undefined ? snapshot : { ...snapshot, warnings: [...(snapshot.warnings ?? []), recoveryWarning] },
+        deps.checkHealth,
+        parsed,
+      );
     },
   };
 }
