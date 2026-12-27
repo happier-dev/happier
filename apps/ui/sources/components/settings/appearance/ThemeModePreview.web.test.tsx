@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { StyleSheet } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -20,6 +20,15 @@ vi.mock('react-native-unistyles', async () => {
 afterEach(standardCleanup);
 
 describe('Web material miniature', () => {
+    it('keeps the atmosphere behind both a translucent page and its floating bar', async () => {
+        const palette = { ...darkTheme, colors: { ...darkTheme.colors, surface: {
+            ...darkTheme.colors.surface, base: 'rgba(24, 34, 52, 0.5)',
+        } } };
+        const screen = await renderScreen(<ThemePalettePreview palette={palette} floatingOnly
+            backdrop={<View testID="miniature-atmosphere" style={StyleSheet.absoluteFill} />} />);
+        expect(screen.findAllByType('View').filter(node => node.props.testID === 'miniature-atmosphere')).toHaveLength(2);
+    });
+
     it('paints a coat the fixed point had to thicken at the effective opacity the live surface uses, not the material table', async () => {
         const environment = { desktopWindow: true, nativeWindowMaterialLive: true, atmosphereBehind: 'band' as const };
         const c = darkTheme.colors;

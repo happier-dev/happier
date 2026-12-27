@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { StyleSheet, View, type ViewStyle } from 'react-native';
+import { parseThemeColorValue } from '@happier-dev/protocol/account/settings/themeColor';
 
 import type { HappierUiTheme } from '../../environment/types.js';
 import type { HappierPortableStyle } from '../portableTypes.js';
@@ -76,7 +77,7 @@ export function ThemePalettePreview(props: ThemePalettePreviewProps) {
         );
         return (
             <View style={[{ flex: 1, flexDirection: 'row', overflow: 'hidden', backgroundColor: props.backdrop ? 'transparent' : c.background.canvas }, props.paint?.rootStyle]}>
-              {props.backdrop}
+              {props.backdrop && parseThemeColorValue(c.surface.base)?.alpha !== 1 ? props.backdrop : null}
               <View style={{ flex: 1, padding: 12, backgroundColor: c.surface.base }}>
                 {line('92%', 0)}
                 {line('65%')}

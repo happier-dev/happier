@@ -16,6 +16,7 @@ import { useGlassAppearance } from '@/components/ui/glass/useGlassAppearance';
 import { useGlassRuntimeEnvironment } from '@/components/ui/glass/glassRuntimeEnvironment';
 import { GLASS_PRESETS, readGlassMaterials, readGlassPreset, resolveGlassSurfaceMaterial, resolveGlassPresetSettingsDelta, type GlassMaterialChoice, type GlassMaterialSettings } from '@/components/ui/glass/glassMaterial';
 import { readGlassSurfaceMode } from '@happier-dev/protocol/actions/settings/glassPreferenceMutations';
+import { parseThemeColorValue } from '@happier-dev/protocol/account/settings/themeColor';
 import { resolveGlassPresentationVariables } from '@/components/ui/glass/glassDocumentPresentation';
 import { GlassMaterialSettingsProvider } from '@/components/ui/glass/useGlassMaterialSettings';
 import { useReduceTransparency } from '@/hooks/ui/useReduceTransparency';
@@ -55,6 +56,7 @@ export function GlassPresetPreview(props: GlassPresetPreviewProps) {
 
 
 function GlassStagePreview(props: GlassPresetPreviewProps) {
+    const { theme } = useUnistyles();
     const environment = useGlassRuntimeEnvironment();
     const reduceTransparency = useReduceTransparency();
     const settings = React.useMemo(() => props.preset === 'custom' ? props.settings ?? {}
@@ -65,7 +67,7 @@ function GlassStagePreview(props: GlassPresetPreviewProps) {
     });
     return <GlassMaterialSettingsProvider value={settings}>
         <View style={[{ flex: 1, minWidth: 0, overflow: 'hidden' }, Platform.OS === 'web' ? variables as unknown as ViewStyle : null, props.style]}>
-            <AtmospherePreview />
+            {props.children != null || parseThemeColorValue(theme.colors.surface.base)?.alpha !== 1 ? <AtmospherePreview /> : null}
             {props.children ?? <ThemePalettePreview palette={props.palette ?? lightTheme} materials={readGlassMaterials(settings)} materialSettings={settings} materialEnvironment={{ ...environment, reduceTransparency: reduceTransparency || environment.reduceTransparency === true }} floatingOnly={!environment.desktopWindow} backdrop={<AtmospherePreview />} />}
         </View>
     </GlassMaterialSettingsProvider>;

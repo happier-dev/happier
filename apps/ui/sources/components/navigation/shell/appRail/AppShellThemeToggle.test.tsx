@@ -130,6 +130,32 @@ describe('AppShellThemeToggle', () => {
         await vi.waitFor(() => expect(screen.findAllByProps({ title: 'settingsAppearance.glassControls.effectiveUnavailable' }).length).toBeGreaterThan(0));
     });
 
+    it.each([
+        { desktopWindow: false, form: 'floating' },
+        { desktopWindow: true, form: 'desktop' },
+    ])('mounts one Planet surface per Glass preset in the $form form', async ({ desktopWindow }) => {
+        const { GlassAppearanceControls, GlassPresetPreview } = await import('@/components/settings/appearance/GlassAppearanceControls');
+        const { AtmospherePreview } = await import('@/components/atmosphere/look/AtmospherePreview');
+        const { GlyphSurface } = await import('@/components/atmosphere/glyph/GlyphSurface');
+        const { GlassRuntimeEnvironmentProvider } = await import('@/components/ui/glass/glassRuntimeEnvironment');
+        act(() => storage.setState(state => ({
+            settings: { ...state.settings, homeAtmosphere: { ...state.settings.homeAtmosphere, source: 'planet' } },
+        })));
+        const screen = await renderScreen(<GlassRuntimeEnvironmentProvider value={{ desktopWindow }}>
+            <GlassAppearanceControls presentation="tiles" />
+        </GlassRuntimeEnvironmentProvider>);
+        const tiles = screen.findAllByType(GlassPresetPreview);
+        expect(tiles).toHaveLength(4);
+        const previews = screen.findAllByType(AtmospherePreview);
+        await act(async () => {
+            for (const preview of previews) {
+                const frame = preview.findAllByType('View').find(node => typeof node.props.onLayout === 'function');
+                frame!.props.onLayout({ nativeEvent: { layout: { width: 120, height: 80 } } });
+            }
+        });
+        expect(screen.findAllByType(GlyphSurface)).toHaveLength(4);
+    });
+
     it('describes a Custom browser material without claiming background blur when it is off', async () => {
         const { GlassEffectiveStateLine } = await import('@/components/settings/appearance/GlassAppearanceControls');
         const { glassPresetMaterials } = await import('@/components/ui/glass/glassMaterial');

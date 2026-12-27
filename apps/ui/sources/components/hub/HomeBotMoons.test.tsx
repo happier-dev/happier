@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { Platform } from 'react-native';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -8,6 +9,7 @@ import { getActiveServerSnapshot, removeServerProfile, setActiveServerId } from 
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { horizonPlanetGeometry } from '@happier-dev/brand/planet-placement';
 import { HomeOrbitBotMoon } from '@/components/atmosphere/orbit/HomeOrbitBotMoon';
+import { readGlyphLowPower } from '@/components/atmosphere/glyph/readGlyphLowPower.native';
 import { HomeBotMoons } from './HomeBotMoons';
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import { BotFaceMotion } from '@/components/sessions/bots/face/BotFaceMotion';
@@ -29,6 +31,11 @@ vi.mock('@shopify/react-native-skia', async () => {
 vi.mock('expo-router', async () =>
   (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module,
 );
+
+vi.mock('react-native-device-info', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-native-device-info')>(),
+  getPowerState: async () => ({ lowPowerMode: true }),
+}));
 
 afterEach(async () => { await standardCleanup(); });
 
@@ -72,7 +79,14 @@ it('plays the compact face done reaction once per canonical completion, settles,
   } finally { await screen.unmount(); storage.setState(before, true); }
 });
 
-it('sparks once for each followed recipient Turn without private owner metadata, and learns remounts and hidden finishes', async () => {
+it.each([
+  { name: 'sparks once for each followed recipient Turn and learns remounts and hidden finishes', lowPower: false },
+  { name: 'keeps a native low-power Bot moon visible without orbiting or sparking', lowPower: true },
+])('$name', async ({ lowPower }) => {
+  const previousOS = Platform.OS;
+  if (lowPower) Platform.OS = 'ios';
+  onTestFinished(() => { Platform.OS = previousOS; });
+  resetReanimatedFrameCallbacks();
   const before = storage.getState();
   const previousServerId = getActiveServerSnapshot().serverId;
   const home = await upsertAndActivateServer({ serverUrl: 'https://home-bot-moons.test' });
@@ -81,6 +95,7 @@ it('sparks once for each followed recipient Turn without private owner metadata,
     await removeServerProfile(home.id);
     storage.setState(before, true);
   });
+  storage.setState({ settings: { ...before.settings, botMotion: 'lively' } });
   const serverId = home.id;
   const bot = createSessionListRenderableSessionFixture({ id: 'recipient-bot', serverId, ownerAccountId: 'another-account', accessLevel: 'view',
     metadataLayoutVersion: 1,
@@ -96,6 +111,7 @@ it('sparks once for each followed recipient Turn without private owner metadata,
       phone={false} shown={shown} viewport={null} />
   </InjectedAuthProvider>;
   let screen = await renderScreen(scene());
+  if (lowPower) await act(async () => { await readGlyphLowPower(); });
   const spark = () => screen.findByType(HomeOrbitBotMoon).props.spark;
   const patch = async (observedAt: number, status: 'in_progress' | 'completed' = 'completed') => {
     await act(async () => { storage.getState().applyServerScopedSessionListRowPatches(serverId, [{ sessionId: bot.id,
@@ -103,6 +119,12 @@ it('sparks once for each followed recipient Turn without private owner metadata,
   };
   try {
     expect(spark()).toBe(0);
+    if (lowPower) {
+      expect.soft(readReanimatedFrameCallbacks().filter(record => record.handle.isActive)).toHaveLength(0);
+      await patch(20);
+      expect(spark()).toBe(0);
+      return;
+    }
     await patch(20);
     expect(spark()).toBe(1);
     await patch(20);

@@ -1,8 +1,9 @@
 import * as React from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import type { GlyphPlanetGeometry } from '@happier-dev/brand/planet-placement';
 
 import { createSessionFinishedRippleObserver, type SessionTurnState } from '@/components/atmosphere/sessionFinishedRippleObserver';
+import { readGlyphLowPower } from '@/components/atmosphere/glyph/readGlyphLowPower.native';
 import {
   HomeOrbitMap,
   type HomeOrbitBotsProps,
@@ -51,13 +52,18 @@ export const HomeBotMoons = React.memo(function HomeBotMoons(
 ) {
   const bots = useOrderedBots();
   if (bots.length === 0) return null;
-  return <HomeBotMoonsScene {...props} bots={bots} />;
+  return (
+    <React.Suspense fallback={null}>
+      <HomeBotMoonsScene {...props} bots={bots} />
+    </React.Suspense>
+  );
 });
 
 function HomeBotMoonsScene(
   props: HomeBotMoonsProps & Readonly<{ bots: readonly OrderedBot[] }>,
 ) {
   const { bots, planet, width, height, phone } = props;
+  const lowPower = Platform.OS !== 'web' && React.use(readGlyphLowPower());
   const viewed = useHostActivelyViewed();
   const motionFocused = useHostActivelyFocused();
   const reducedMotion = useReducedMotionPreference();
@@ -65,7 +71,7 @@ function HomeBotMoonsScene(
   const span = React.useMemo(() => ({ top: 0, height }), [height]);
   const onScreen = useIsNearViewport(props.viewport, span);
   const visible = props.shown && viewed && onScreen;
-  const eligible = visible && motionFocused && !reducedMotion && motionMode !== 'still';
+  const eligible = visible && motionFocused && !reducedMotion && !lowPower && motionMode !== 'still';
   const navigateToSession = useNavigateToSession();
   const openBots = useOptionalBotsRosterRuntime()?.open;
   const names = useOrderedBotNames(bots);
