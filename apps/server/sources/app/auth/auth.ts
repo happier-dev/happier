@@ -25,7 +25,7 @@ import { PasswordCredentialMutationDigestV1Schema } from '@happier-dev/protocol/
 import { accountApiTokenLabelBindingV1, type AccountApiTokenLabelSourceV1, parseAccountApiTokenBearerV1, AccountApiTokenCreateEncryptionV1Schema, AccountApiTokenEncryptionAccessSchema, type AccountApiTokenCreateEncryptionV1, type AccountApiTokenEncryptionAccess, type AccountApiTokenEncryptionAccessResponseV1, type ParsedAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { projectPrivateLabelForRecipientV1, serializePrivateLabelStoredV1, type PrivateLabelReadV1, type PrivateLabelStoredV1 } from '@happier-dev/protocol';
 import { isSameRemoteAssistantGrantV2, readRemoteAssistantProfileProofBaseV2 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
-import { applyApiTokenApprovalProfileUpdateV1, ApiTokenGrantV1Schema, StoredApiTokenGrantV1Schema, API_TOKEN_FULL_GRANT_V1, API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, evaluateApiTokenGrantV1, hasApiTokenEncryptedContentConsentV1, isApiTokenGrantRestrictedV1, isApiTokenGrantWithinV1, readApiTokenGrantAvailabilityV1, readSessionPresetControllerV1, type ApiTokenGrantDenialReasonV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { applyApiTokenApprovalProfileUpdateV1, ApiTokenGrantV1Schema, StoredApiTokenGrantV1Schema, API_TOKEN_FULL_GRANT_V1, API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, evaluateApiTokenGrantV1, hasApiTokenEncryptedContentConsentV1, isApiTokenGrantRestrictedV1, isApiTokenGrantTargetMemberV1, isApiTokenGrantWithinV1, readApiTokenGrantAvailabilityV1, readSessionPresetControllerV1, type ApiTokenGrantDenialReasonV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { projectDeploymentNativeAdmissionV1,
     isDeploymentDomainNativeAdmissionV1, isDeploymentDomainDnsNativeAdmissionV1, isDeploymentEnvironmentUpdateNativeAdmissionV1, isDeploymentBackupConfigureNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1,
     createDeploymentCandidatePublicationV1, projectExternalActionDeploymentMetadataEnvironmentIdV1,
@@ -33,7 +33,7 @@ import { projectDeploymentNativeAdmissionV1,
 import { isDeploymentDomainChildActionIdV1, isDeploymentChildRootActionIdV1, isDeploymentBackupActionIdV1 } from '@happier-dev/protocol';
 import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { projectPresentSessionSpawnFirstInputCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { ACTION_INVOKE_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isDeploymentBackupReadActionIdV1, isDeploymentApprovalMetadataPreparationActionIdV1, isDeploymentControllerSetActionIdV1,
     isDeploymentBackupEvidenceActionIdV1,
     DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
@@ -1619,6 +1619,14 @@ class AuthModule {
             ...(supplied.actionId === "session.spawn_new" && !supplied.handoffContinuation && context.input !== undefined ? { spawnInput: context.input } : {}),
         });
         if (!admission.ok) throw refuse('grant', undefined, { grantReason: admission.reason });
+        const handoff = supplied.handoffAdmission;
+        if (supplied.actionId === SESSION_HANDOFF_ACTION_ID_V1 && handoff
+            && !supplied.handoffPreflight && !supplied.handoffContinuation
+            && handoff.targetMachineId !== handoff.sourceMachineId
+            && !isApiTokenGrantTargetMemberV1(supplied.grant, { kind: 'machine', machineId: handoff.targetMachineId })) {
+            const reason = 'target_not_granted';
+            throw refuse('grant', undefined, { grantReason: reason, details: { reason } });
+        }
         if (supplied.target.kind === 'session' && !await hasCurrentOriginalSessionActionTargetInTx(db, supplied)) {
             throw refuse('original_session_target', 'target_unavailable');
         }

@@ -6,12 +6,16 @@ import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import {
     API_TOKEN_FULL_GRANT_V1,
+    type ApiTokenGrantV1,
     MACHINE_PLAIN_DATA_KEY_MARKER,
     sealEncryptedDataKeyEnvelopeV1,
     MachineOperationProtocolCapabilitiesV1Schema,
     encodePlainMachineStoredContent,
 } from '@happier-dev/protocol';
 import {
+    ExternalActionDaemonDispatchRequestSchema,
+    createExternalActionDaemonDispatchResponseV1,
+    prepareExternalActionResponseEnvelopeV1,
     ExternalActionExecutionAuthorizationV1Schema,
     ExternalActionRequestEnvelopeV1Schema,
     bindExternalActionExecutionAuthorizationHttpPathV1,
@@ -34,6 +38,11 @@ import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
+import { remoteMcpTestRequest } from '@/app/api/routes/mcp/remoteMcpTestWire';
+import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
+import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import { isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { snapshotEnv, restoreEnv } from '@/testkit/env';
@@ -47,6 +56,7 @@ import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testk
 describe('session.handoff managed-wake authorization (composed)', () => {
     const homeId = 'srv_handoff_wake_test';
     const initialEnv = snapshotEnv();
+    const homeUrl = 'https://home.happier.example';
     let harness: LightSqliteHarness | undefined;
 
     beforeAll(async () => {
@@ -55,6 +65,7 @@ describe('session.handoff managed-wake authorization (composed)', () => {
             initAuth: true,
             env: {
                 HAPPIER_SERVER_IDENTITY_ID: homeId,
+                HAPPIER_PUBLIC_SERVER_URL: homeUrl,
                 AUTH_REQUIRED_LOGIN_PROVIDERS: '',
                 AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '0',
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
@@ -134,7 +145,7 @@ describe('session.handoff managed-wake authorization (composed)', () => {
         return signed.headers;
     };
 
-    it('admits only host facts for the encrypted PAT handoff destination', async () => {
+    it('admits only destination host facts for encrypted PAT and connected MCP handoffs', async () => {
         const actionId = 'session.handoff';
         const { accountId, retiredContent } = await createRotatedE2eeAccount({});
         const source = await createMachine(accountId, 'encrypted-source');
@@ -163,9 +174,9 @@ describe('session.handoff managed-wake authorization (composed)', () => {
         const handoffAdmission = { sessionId: session.id, sourceMachineId: source.machineId, targetMachineId: destination.machineId };
         const input = { sessionId: session.id, targetMachineId: destination.machineId, targetPath: '/encrypted-target',
             accountServerId: homeId, workspaceAction: { kind: 'copy_once', contentPolicy: createDefaultWorkspaceContentPolicyV1() } };
-        const seal = (id: 'session.handoff' | 'machines.list', input: unknown) => sealExternalActionRequestV2({
+        const seal = (id: 'session.handoff' | 'machines.list', input: unknown, credentialId = pat.tokenId) => sealExternalActionRequestV2({
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-            binding: { serverIdentityId: homeId, accountId, credentialId: pat.tokenId,
+            binding: { serverIdentityId: homeId, accountId, credentialId,
                 actionId: id, requestId: randomUUID(), target },
             input,
             material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) },
@@ -173,6 +184,34 @@ describe('session.handoff managed-wake authorization (composed)', () => {
             projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         });
 
+        const sourceOnly = { machines: [source.machineId], sessions: [] };
+        const bothComputers = { machines: [source.machineId, destination.machineId], sessions: [] };
+        const oneSession = { machines: [], sessions: [session.id] };
+        const createScopedToken = async (targets: ApiTokenGrantV1['targets'], connected: boolean) => {
+            const tokenId = randomUUID();
+            return auth.createApiToken({ accountId, tokenId,
+                label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, 'scoped handoff'),
+                grant: { ...API_TOKEN_FULL_GRANT_V1, targets,
+                    ...(connected ? { oauth: { resource: `${homeUrl}/mcp`, scope: 'mcp:tools' } } : {}) } });
+        };
+        const oauth = await createScopedToken(bothComputers, true);
+        let relayed: ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse> | undefined;
+        const publisher = { connected: true, data: {} };
+        const presence = createSessionPublisherPresence();
+        expect((await presence.registerPublisher({ socket: publisher,
+            binding: { accountId, sessionId: session.id, machineId: source.machineId },
+            completeActivitySnapshot: { state: 'active', activeCount: 1 } })).status).toBe('registered');
+        const dispatch = createExternalActionDaemonDispatcher({
+            io: createSocketRoomDiscoveryHarness(async () => [publisher]),
+            sessionPublisherPresence: presence,
+            forwardRpc: async ({ callParams }) => {
+                relayed = ExternalActionDaemonDispatchRequestSchema.parse(callParams);
+                return { ok: true, result: createExternalActionDaemonDispatchResponseV1(prepareExternalActionResponseEnvelopeV1({
+                    v: 1, actionId: relayed.actionId, requestId: relayed.envelope.requestId,
+                    execution: { ok: true, result: { admittedTargetConfirmed: true } },
+                })) };
+            },
+        });
         const app = fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -183,6 +222,7 @@ describe('session.handoff managed-wake authorization (composed)', () => {
         enableAuthentication(app);
         enableErrorHandlers(app);
         machinesRoutes(app);
+        registerRemoteMcpRoutes(app, { dispatch });
         registerExternalActionRoutes(app);
         await app.ready();
 
@@ -223,6 +263,69 @@ describe('session.handoff managed-wake authorization (composed)', () => {
             expect(machine).not.toHaveProperty('metadata');
             expect(machine).not.toHaveProperty('dataEncryptionKey');
             expect(machine).not.toHaveProperty('installationPublicKey');
+
+            const invoke = async (token: string, actionInput: typeof input, machineId?: string) => {
+                relayed = undefined;
+                const invoked = await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp',
+                    headers: { authorization: `Bearer ${token}` }, payload: { jsonrpc: '2.0', id: 1, method: 'tools/call',
+                        params: { name: 'action_execute', arguments: { actionId, input: actionInput, ...(machineId ? { machineId } : {}) } } } }));
+                expect(invoked.statusCode).toBe(200);
+                return invoked.json().result;
+            };
+
+            for (const machineId of [source.machineId, undefined]) {
+                const invoked = await invoke(oauth.token, input, machineId);
+                expect(invoked.isError, JSON.stringify(invoked)).toBeUndefined();
+                const delivered = relayed as ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse> | undefined;
+                const oauthRoot = delivered?.executionAuthorization;
+                if (!delivered || !oauthRoot) throw new Error('The connected assistant request did not reach the daemon');
+                const signedBinding = await auth.verifyExternalActionExecutionAuthorization(oauthRoot.token);
+                const oauthPeer = await readPeer(oauthRoot, destination.machineId, MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1);
+                expect(oauthPeer.statusCode, oauthPeer.body).toBe(200);
+                expect(oauthPeer.json().machine).toMatchObject({ id: destination.machineId, active: true });
+                expect(oauthPeer.json().machine).not.toHaveProperty('dataEncryptionKey');
+                expect((await readPeer(oauthRoot, unrelated.machineId)).statusCode).toBe(401);
+                expect(signedBinding).toMatchObject({ actionId, credentialId: oauth.tokenId, homeMcp: true, handoffAdmission,
+                    target: machineId ? target : { kind: 'session', sessionId: session.id } });
+                expect(signedBinding && isExternalActionAuthorizationBoundToEnvelope(signedBinding, {
+                    actionId, machineId: source.machineId, envelope: delivered.envelope,
+                })).toBe(true);
+            }
+
+            for (const { targets, machineId, label } of [
+                { targets: sourceOnly, machineId: source.machineId, label: 'source Computer only' },
+                { targets: oneSession, machineId: undefined, label: 'one Session only' },
+            ]) {
+                const scoped = await createScopedToken(targets, true);
+                const result = await invoke(scoped.token, input, machineId);
+                expect.soft(result.isError, label).toBe(true);
+                expect.soft(JSON.parse(result.content[0].text), label).toMatchObject({
+                    errorCode: 'credential_scope_denied',
+                    credentialScopeDiagnostic: { admissionStage: 'execution_authorization', grantReason: 'target_not_granted' },
+                });
+                expect.soft(relayed === undefined, label).toBe(true);
+            }
+
+            const scopedPat = await createScopedToken(sourceOnly, false);
+            const mintScopedPat = (requestInput: typeof input) => app.inject({ method: 'POST',
+                url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${scopedPat.token}`, ...currentAccountStoredContentCompatibilityHeaders },
+                payload: { v: 1, machineId: source.machineId, envelope: {
+                    ...seal(actionId, requestInput, scopedPat.tokenId),
+                    handoffAdmission: { ...handoffAdmission, targetMachineId: requestInput.targetMachineId },
+                } } });
+            const deniedPat = await mintScopedPat(input);
+            expect.soft(deniedPat.statusCode, 'source Computer only via HTTP').toBe(403);
+            if (deniedPat.statusCode === 403) expect(deniedPat.json()).toMatchObject({
+                error: 'credential_scope_denied', details: { reason: 'target_not_granted' },
+            });
+
+            const sameComputerInput = { ...input, targetMachineId: source.machineId, targetPath: '/same-computer-new-folder' };
+            const sameComputerPat = await mintScopedPat(sameComputerInput);
+            expect(sameComputerPat.statusCode).toBe(200);
+            expect(ExternalActionExecutionAuthorizationV1Schema.parse(sameComputerPat.json()).binding).toMatchObject({
+                handoffAdmission: { sourceMachineId: source.machineId, targetMachineId: source.machineId },
+            });
         } finally {
             await app.close();
         }

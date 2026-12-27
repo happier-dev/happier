@@ -82,7 +82,9 @@ In 0.3 development builds, a token limited to a computer can use the computer
 form of a write Action that supports both Account and computer placement.
 Choosing the Account form returns `credential_scope_denied` with reason
 `target_not_granted`. Such a token also can't start a Session or a Workflow on another
-computer or on a new one made from a preset. Crews belong to the whole Account, so a token
+computer or on a new one made from a preset. To move a Session to another
+computer, the token must grant access to the source Session and include the
+destination computer. Crews belong to the whole Account, so a token
 limited to a computer or a Session can't use the Crew Actions (`crews.*`).
 
 If a token's grant names specific Environments, Usage queries, accounting exports
