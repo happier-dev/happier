@@ -395,11 +395,11 @@ describe('ConnectedAccountManualForm', () => {
         expect(empty.tree.findAll(node => node.props.testID === 'connected-account-manual:token:choose')).toHaveLength(0);
         await act(async () => empty.tree.unmount());
 
-        const received = {
+        const received: Parameters<typeof applySavedSecretCatalogPage>[0]['entries'][number] = {
             ref: 'happier:shared-secret:v1:resource-a', source: 'shared_resource', relationship: 'recipient', name: 'Team API key',
             kind: 'apiKey', encryptionMode: null, owner: null, accessSources: [], audience: null, ownerAccountId: 'owner-a', revision: 1,
             materialStatus: 'ready', capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false },
-        } as const;
+        };
         await act(async () => applySavedSecretCatalogPage({ scope, observedAt: 1, entries: [received] }));
         const screen = await renderScreen(<ConnectedAccountManualForm embedded title="API key" submitting={false}
             fields={keyFields} accountLifetime={accountLifetime} onSubmit={vi.fn()} />);
