@@ -204,6 +204,47 @@ describe('Add a Home as a flow sheet', () => {
     await screen.unmount();
   });
 
+  it('keeps the SSH form while it steps on to the plan and back, in the desktop app', async () => {
+    // The desktop shell is the system boundary; no SSH config and no saved host answer from it.
+    vi.stubGlobal('isTauri', true);
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string) => {
+      if (command.endsWith('_read')) return null;
+      throw new Error('no native answer in this test');
+    } });
+    const chromes: Card[] = [];
+    const { HomeAddForm } = await import('./HomeAddForm');
+    const screen = await renderScreen(
+      <AuthProvider initialCredentials={null}>
+        <ModalChromeHost onChrome={(chrome) => { if (chrome?.kind === 'card') chromes.push(chrome); }}>
+          {(setChrome) => <HomeAddForm layout="flow" testID="add-home-sheet" setChrome={setChrome} initialPath="direct" onClose={vi.fn()} />}
+        </ModalChromeHost>
+      </AuthProvider>,
+    );
+    const ssh = 'add-home-sheet.serverHome.ssh';
+    const field = (name: string) => screen.findAllByTestId(`${ssh}-ssh-${name}`).find((node) => typeof node.props.onChangeText === 'function');
+    const continueOn = () => screen.pressByTestIdAsync('add-home-sheet.primary');
+    await screen.pressByTestIdAsync('add-home-sheet.choice:server_home.ssh');
+    await vi.waitFor(() => expect(field('sshHostInput')).toBeTruthy());
+    await act(async () => { field('sshUsernameInput')!.props.onChangeText('dev'); });
+    await act(async () => { field('sshHostInput')!.props.onChangeText('example.test'); });
+
+    for (let round = 0; round < 2; round += 1) {
+      await continueOn();
+      // Set up shows only the plan: none of the paths, and nothing started yet.
+      expect(chromes.at(-1)).toMatchObject({ screenKey: 'set_up' });
+      expect(screen.findAllByTestId(`${ssh}-plan`).length).toBeGreaterThan(0);
+      expect(screen.findByTestId('add-home-sheet.choice:direct')).toBeNull();
+      expect(screen.findByTestId('add-home-sheet.choice:server_home.ssh')).toBeNull();
+
+      await act(async () => { chromes.at(-1)!.back!.onPress(); });
+      expect(chromes.at(-1)).toMatchObject({ screenKey: 'where' });
+      expect(field('sshHostInput')!.props.value).toBe('example.test');
+      expect(field('sshUsernameInput')!.props.value).toBe('dev');
+      expect(screen.findByTestId('add-home-sheet.choice:direct')).not.toBeNull();
+    }
+    await screen.unmount();
+  });
+
   async function renderResult(profile: Readonly<{ id: string; name: string; serverUrl: string }> & Readonly<Record<string, unknown>>,
     overrides: Partial<Pick<ReturnType<typeof import('./useAddHomeFlow').useAddHomeFlow>, 'openConnectedHome'>> = {}) {
     const { HomeAddFlowSheet, useAddHomeSheetSlots } = await import('./HomeAddFlowSheet');

@@ -332,7 +332,7 @@ export function HomeAddFlowSheet(
       />
     );
   }
-  if (step !== 'where') {
+  if (step === 'sign_in') {
     return (
       <View
         testID={`${testID}.${flow.pane.pane}`}
@@ -363,6 +363,8 @@ export function HomeAddFlowSheet(
           value={chosen}
           onChange={choose}
           options={options}
+          // An SSH set-up goes on in the same pane: the rows around it go, its form and its run stay.
+          detailOnly={step === 'set_up'}
         />
       </CorePluginUiPresentationScope>
       {paneUnderRows ? (

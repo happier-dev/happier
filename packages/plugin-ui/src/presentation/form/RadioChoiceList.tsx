@@ -91,6 +91,11 @@ export type HappierRadioChoiceListProps<T extends string> = Readonly<{
      */
     presentation?: 'compact' | 'rows';
     /**
+     * Rows presentation only: the flow has moved on inside the chosen option. Only its `detail` is drawn, without
+     * rows, border or inset, and it stays mounted across the change, so what a person entered there is kept.
+     */
+    detailOnly?: boolean;
+    /**
      * Rows presentation only: reserves `count` placeholder rows inside the same bordered sheet and row geometry
      * while `options` is still loading, so arriving rows replace them without shifting content below.
      */
@@ -265,15 +270,20 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
     );
   }
   const chosenIndex = props.options.findIndex((option) => option.id === props.value);
+  // The chosen row's detail keeps its place in the tree in both forms; only what surrounds it goes.
+  const detailOnly = props.detailOnly === true;
   return (
     <View
-      accessibilityRole="radiogroup"
-      accessibilityLabel={props.accessibilityLabel}
-      aria-label={props.accessibilityLabel}
-      style={[choiceRowStyles.list, { borderColor: palette.sheetBorder, borderRadius: HAPPIER_CHOICE_ROW_METRICS.radiusPx }]}
+      {...(detailOnly ? {} : {
+        accessibilityRole: 'radiogroup' as const,
+        accessibilityLabel: props.accessibilityLabel,
+        'aria-label': props.accessibilityLabel,
+      })}
+      style={detailOnly ? null : [choiceRowStyles.list, { borderColor: palette.sheetBorder, borderRadius: HAPPIER_CHOICE_ROW_METRICS.radiusPx }]}
     >
       {props.options.map((option, index) => {
         const selected = index === chosenIndex;
+        if (detailOnly && !selected) return null;
         const disabled = props.disabled === true || option.disabled === true;
         const described = option.description !== undefined && option.description.length > 0;
         const descriptionId = `${descriptionIdBase}-${option.id}-description`;
@@ -285,12 +295,12 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
           <View
             key={option.id}
             testID={testID === undefined ? undefined : `${testID}:row`}
-            style={[
+            style={detailOnly ? null : [
               index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: ruled ? palette.listRowRule ?? palette.rowDivider : 'transparent' } : null,
               selected ? { backgroundColor: chosenFill } : null,
             ]}
           >
-            <HappierPressable
+            {detailOnly ? null : <HappierPressable
               testID={testID}
               controlRef={(instance) => {
                 controls.current[index] = instance;
@@ -312,9 +322,9 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
               ]}
             >
               <ChoiceRowFace option={option} selected={selected} theme={props.theme} {...(described ? { descriptionId } : {})} />
-            </HappierPressable>
+            </HappierPressable>}
             {selected && option.detail !== undefined && option.detail !== null ? (
-              <View style={choiceRowStyles.detail}>{option.detail}</View>
+              <View style={detailOnly ? null : choiceRowStyles.detail}>{option.detail}</View>
             ) : null}
           </View>
         );
