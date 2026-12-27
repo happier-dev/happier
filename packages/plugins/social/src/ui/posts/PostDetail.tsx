@@ -255,6 +255,7 @@ export function ThreadPreview(
 export function QueuedPostDetail(
   props: Readonly<{
     post: SocialQueuedPost;
+    published?: SocialPublishedPost;
     agentEdit?: ReactNode;
     clock: SocialClock;
     intents: SocialPostIntents;
@@ -264,7 +265,7 @@ export function QueuedPostDetail(
   }>,
 ): ReactElement {
   const t = usePluginTranslation();
-  const { post, clock, intents } = props;
+  const { post, published, clock, intents } = props;
   const { nextSlot } = intents;
   const [editor, setEditor] = useState<'parts' | 'time' | 'outcome' | null>(props.proposedLocalDay ? 'time' : null);
   const unconfirmed = post.attention?.kind === 'notConfirmed' ? post.attention : null;
@@ -282,8 +283,10 @@ export function QueuedPostDetail(
           post.account,
           post.parts.length,
         );
-  return (
-    <Stack gap="large" testID={`social.post.detail.${post.id}`}>
+  const preview = published ? (
+    <PublishedPostDetail post={published} clock={clock} intents={intents} mark={props.mark} narrow={props.narrow} />
+  ) : (
+    <>
       <ItemGroup>
         <Item
           title={attention === null ? when : `${attention.word} · ${when}`}
@@ -354,19 +357,24 @@ export function QueuedPostDetail(
           narrow={props.narrow}
         />
       </Stack>
-      {editor === 'outcome' && unconfirmed && intents.reconcile ? <OutcomeForm post={post}
+    </>
+  );
+  return (
+    <Stack gap="large" testID={`social.post.detail.${post.id}`}>
+      {preview}
+      {editor === 'outcome' && !published && unconfirmed && intents.reconcile ? <OutcomeForm post={post}
         reconcile={async (post, resolution) => {
           const saved = await intents.reconcile!(post, resolution);
           if (saved) setEditor(null);
           return saved;
         }} /> : null}
-      {(editor === 'parts' && editable || editor === 'time' && reschedulable) && intents.saveScheduled ? <ScheduledEditForm key={editor} post={post} mode={editor}
+      {(editor === 'parts' || editor === 'time') && intents.saveScheduled ? <ScheduledEditForm key={editor} post={post} mode={editor}
         proposedLocalDay={props.proposedLocalDay}
         {...(editor === 'time' && intents.rescheduleAccounts ? { rescheduleAccounts: intents.rescheduleAccounts(post) } : {})}
         {...(nextSlot ? { nextSlot: localTime => nextSlot(post, localTime) } : {})}
         onSave={async patch => { const saved = await intents.saveScheduled!(post, patch); if (saved) setEditor(null); return saved; }} /> : null}
       {props.agentEdit}
-      {unconfirmed && (unconfirmed.profileUrl || intents.reconcile) ? (
+      {!published && unconfirmed && (unconfirmed.profileUrl || intents.reconcile) ? (
         <DetailsPaneFooter testID="social.detail.footer">
           {unconfirmed.profileUrl ? <Button
             title={t('plugins.social.action.verify', 'Verify on profile')}
@@ -377,7 +385,7 @@ export function QueuedPostDetail(
             onPress={() => setEditor(editor === 'outcome' ? null : 'outcome')} /> : null}
         </DetailsPaneFooter>
       ) : null}
-      {!unconfirmed && <DetailsPaneFooter testID="social.detail.footer">
+      {!published && !unconfirmed && <DetailsPaneFooter testID="social.detail.footer">
         <Row gap="small" align="center">
           {intents.saveScheduled && editable ? <Button
             title={post.attention?.kind === 'mediaMissing' ? t('plugins.social.action.relink', 'Relink file…') : t('plugins.social.action.edit', 'Edit post…')}

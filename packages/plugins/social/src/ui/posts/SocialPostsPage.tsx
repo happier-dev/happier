@@ -322,7 +322,14 @@ function QueueTab(props: TabProps): ReactElement {
   const t = usePluginTranslation();
   const theme = usePluginTheme();
   const { clock, intents, networkMark } = props;
-  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [selected, setSelected] = useState<SocialQueuedPost | null>(null);
+  const byKey = useMemo(
+    () => new Map(props.queue.map((post) => [post.id, post])),
+    [props.queue],
+  );
+  const published = selected && !byKey.has(selected.id)
+    ? props.published.find(post => post.recordId === selected.id) : undefined;
+  const detailPost = (selected && byKey.get(selected.id)) || (published ? selected : null);
   const fields = useMemo<readonly FilterField[]>(
     () => [
       accountField(t, props.accounts),
@@ -373,8 +380,8 @@ function QueueTab(props: TabProps): ReactElement {
     groups,
     filter: matches,
     selection: 'single',
-    openKey,
-    onOpenChange: setOpenKey,
+    openKey: selected?.id ?? null,
+    onOpenChange: key => setSelected(key === null ? null : byKey.get(String(key)) ?? null),
   });
   const anatomy = useMemo<CollectionAnatomy<SocialQueuedPost>>(
     () => ({
@@ -496,10 +503,6 @@ function QueueTab(props: TabProps): ReactElement {
     (post: SocialQueuedPost) => ({ accessory: <Recovery post={post} intents={intents} />, accessoryWraps: true }),
     [intents],
   );
-  const byKey = useMemo(
-    () => new Map(props.queue.map((post) => [post.id, post])),
-    [props.queue],
-  );
   return (
     <Collection
       model={model}
@@ -521,12 +524,12 @@ function QueueTab(props: TabProps): ReactElement {
         conditions: filter,
         testID: 'social.search',
       }}
-      detailHeader={(key) => {
-        const post = byKey.get(String(key));
+      detailHeader={() => {
+        const post = detailPost;
         return {
           title: post ? accountTitle(post.account) : '',
           subtitle:
-            post === undefined
+            !post
               ? undefined
               : post.parts.length > 1
                 ? t(
@@ -537,15 +540,16 @@ function QueueTab(props: TabProps): ReactElement {
                 : t('plugins.social.detail.post.subtitle', 'One post.'),
         };
       }}
-      renderDetail={(key) => {
-        const post = byKey.get(String(key));
-        return post === undefined ? null : <QueuedPostDetail
+      renderDetail={() => {
+        const post = detailPost;
+        return !post ? null : <QueuedPostDetail
           post={post}
+          published={published}
           clock={clock}
           intents={intents}
           mark={networkMark}
           narrow={props.narrow}
-          agentEdit={props.renderScheduledContext?.(post)}
+          agentEdit={published ? undefined : props.renderScheduledContext?.(post)}
         />;
       }}
       empty={
@@ -798,10 +802,18 @@ function PublishedTab(props: TabProps): ReactElement {
 /** The Calendar with the pressed post opened under it, in the same detail the Queue and Published lists use. */
 function CalendarTab(props: TabProps): ReactElement {
   const t = usePluginTranslation();
-  const [selection, setSelection] = useState<{ entry: SocialCalendarEntry; proposedDay?: string } | null>(null);
+  const [selection, setSelection] = useState<{
+    entry: SocialCalendarEntry; queued?: SocialQueuedPost; proposedDay?: string;
+  } | null>(null);
+  const select = (entry: SocialCalendarEntry, proposedDay?: string) => ({
+    entry,
+    queued: entry.kind === 'queued' ? props.queue.find(post => post.id === entry.postId) : undefined,
+    proposedDay,
+  });
   const open = selection?.entry;
-  const queued = open?.kind === 'queued' ? props.queue.find((post) => post.id === open.postId) : undefined;
-  const published = open?.kind === 'published' ? props.published.find((post) => post.recordId === open.postId) : undefined;
+  const currentQueued = open?.kind === 'queued' ? props.queue.find(post => post.id === open.postId) : undefined;
+  const published = open && !currentQueued ? props.published.find(post => post.recordId === open.postId) : undefined;
+  const queued = currentQueued ?? (published ? selection?.queued : undefined);
   return (
     <Stack gap="large">
       <SocialCalendar
@@ -812,8 +824,8 @@ function CalendarTab(props: TabProps): ReactElement {
         networkMark={props.networkMark}
         narrow={props.narrow}
         selectedKey={open?.key ?? null}
-        onOpen={(entry) => setSelection((current) => current?.entry.key === entry.key ? null : { entry })}
-        onProposeDate={props.intents.saveScheduled ? (entry, proposedDay) => setSelection({ entry, proposedDay }) : undefined}
+        onOpen={(entry) => setSelection((current) => current?.entry.key === entry.key ? null : select(entry))}
+        onProposeDate={props.intents.saveScheduled ? (entry, proposedDay) => setSelection(select(entry, proposedDay)) : undefined}
         historyState={props.historyState}
       />
       {queued || published ? (
@@ -826,8 +838,8 @@ function CalendarTab(props: TabProps): ReactElement {
               onPress={() => setSelection(null)} testID="social.calendar.detail.close" />
           </Row>
           {queued ? <>
-            {props.renderScheduledContext?.(queued)}
-            <QueuedPostDetail key={`${queued.id}:${selection?.proposedDay ?? ''}`} post={queued} clock={props.clock}
+            {published ? null : props.renderScheduledContext?.(queued)}
+            <QueuedPostDetail key={`${queued.id}:${selection?.proposedDay ?? ''}`} post={queued} published={published} clock={props.clock}
               intents={props.intents} mark={props.networkMark} narrow={props.narrow} proposedLocalDay={selection?.proposedDay} />
           </> : (
             <PublishedPostDetail post={published!} clock={props.clock} intents={props.intents} mark={props.networkMark} narrow={props.narrow} />

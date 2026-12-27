@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 
 import { readCloudSocialScheduledPostIds } from '@/app/automations/automationCloudSocialTarget';
-import { canEditFailedScheduledPost, canReconcileScheduledPostOutcome, scheduledPosts } from '@happier-dev/plugins-social/scheduled-posts';
+import { canEditFailedScheduledPost, canReconcileScheduledPostOutcome, scheduledPosts, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/scheduled-posts';
 
 import { ACCOUNT_SCOPED_KV_RESERVED_PREFIX } from '@/app/kv/accountScopedKv';
 import { acquireUserKvRowLockInTx } from '@/app/kv/kvMutate';
@@ -187,6 +187,25 @@ export async function readScheduledSocialPostInTx(tx: Tx, accountId: string, id:
         new Uint8Array(row.value)))), revision: row.version } : null;
 }
 
+async function signalGrowthHistoryChanged(tx: Tx, accountId: string, pluginId: string) {
+    // The Account feed compacts changes by plugin and domain. A full hint
+    // invalidates all of that plugin's placed history reads after catch-up.
+    const hint = { pluginDomain: 'dataKv' as const, pluginId, full: true as const };
+    await markAccountChanged(tx, { accountId, kind: 'pluginDomain',
+        entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
+}
+
+function isSocialPublicationInProgress(outcome: CloudScheduledSocialPost['outcome'] | undefined): boolean {
+    return !!outcome && typeof outcome === 'object' && 'status' in outcome && 'code' in outcome
+        && outcome.status === 'outcome_unknown' && outcome.code === 'publish_in_progress';
+}
+
+function didSocialPublicationSettle(
+    outcome: CloudScheduledSocialPost['outcome'] | undefined, previous: CloudScheduledSocialPost['outcome'] | undefined,
+): boolean {
+    return outcome != null && !isSocialPublicationInProgress(outcome) && !isDeepStrictEqual(outcome, previous);
+}
+
 /** Restore the already published outcome while settling the admitted Cloud Run. */
 export async function repairScheduledSocialPostReceiptInTx(tx: Tx, accountId: string, input: Readonly<{
     id: string; automationId: string; siteId: string; teamId: string | null;
@@ -201,8 +220,7 @@ export async function repairScheduledSocialPostReceiptInTx(tx: Tx, accountId: st
     if (input.triggerRevision !== null && row.approvedDrafts && !selected) return false;
     const prior = selected ? selected.outcome : row.outcome;
     if (isDeepStrictEqual(prior, input.outcome)) return true;
-    if (!prior || typeof prior !== 'object' || !('status' in prior) || !('code' in prior)
-        || prior.status !== 'outcome_unknown' || prior.code !== 'publish_in_progress') return false;
+    if (!isSocialPublicationInProgress(prior)) return false;
     const next = scheduledPosts.schema.parse({ ...row,
         ...(row.activeDraftRevision === undefined || row.activeDraftRevision === input.triggerRevision
             ? { outcome: input.outcome } : {}),
@@ -212,7 +230,9 @@ export async function repairScheduledSocialPostReceiptInTx(tx: Tx, accountId: st
     const key = scheduledSocialKey(input.id);
     const updated = await tx.userKVStore.updateMany({ where: { accountId, key, version: current.revision },
         data: { value: encryptString(keyPath(accountId, key), JSON.stringify(next)), version: { increment: 1 } } });
-    return updated.count === 1;
+    if (updated.count !== 1) return false;
+    await signalGrowthHistoryChanged(tx, accountId, SOCIAL_PLUGIN_ID);
+    return true;
 }
 
 async function readGrowthPlacementInTx(tx: Tx, accountId: string, siteId: string): Promise<PlacementRecord | null> {
@@ -325,8 +345,13 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             const encoded = encodeScheduledSocial(parsed);
             const updated = await tx.userKVStore.updateMany({ where: { accountId, key: encoded.key,
                 version: expectedRevision }, data: { value: encoded.value, version: { increment: 1 } } });
-            return updated.count ? { ok: true, revision: expectedRevision + 1 } as const
-                : { ok: false, error: 'plugin_collection_conflict' } as const;
+            if (!updated.count) return { ok: false, error: 'plugin_collection_conflict' } as const;
+            if (!authoring && (didSocialPublicationSettle(parsed.outcome, current.value.outcome)
+                || parsed.approvedDrafts?.some(draft => didSocialPublicationSettle(draft.outcome,
+                    current.value.approvedDrafts?.find(prior => prior.triggerRevision === draft.triggerRevision)?.outcome)))) {
+                await signalGrowthHistoryChanged(tx, accountId, SOCIAL_PLUGIN_ID);
+            }
+            return { ok: true, revision: expectedRevision + 1 } as const;
         });
 
     function prepareRow(siteId: string, input: GrowthRow) {
@@ -398,14 +423,6 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         });
     }
 
-    async function signalSeoRowsChanged(tx: Tx) {
-        // The Account feed compacts changes by plugin and domain. A full hint
-        // preserves invalidation for every Site whose rows changed before catch-up.
-        const hint = { pluginDomain: 'dataKv' as const, pluginId: SEO_PLUGIN_ID, full: true as const };
-        await markAccountChanged(tx, { accountId, kind: 'pluginDomain',
-            entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
-    }
-
     async function transitionPlacement(tx: Tx, siteId: string,
         current: { revision: number; placement: GrowthPlacement }, placement: GrowthPlacement,
         afterTransition?: (tx: Tx, previous: GrowthPlacement) => Promise<void>,
@@ -416,7 +433,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         });
         if (!updated.count) return conflict;
         await afterTransition?.(tx, current.placement);
-        await signalSeoRowsChanged(tx);
+        await signalGrowthHistoryChanged(tx, accountId, SEO_PLUGIN_ID);
         return { ok: true, placement, revision: current.revision + 1 };
     }
 
@@ -555,7 +572,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         ] } });
         const encoded = rows.map(row => encodeRow(siteId, row));
         await insertRows(tx, encoded);
-        await signalSeoRowsChanged(tx);
+        await signalGrowthHistoryChanged(tx, accountId, SEO_PLUGIN_ID);
         return { ok: true };
     };
 
@@ -708,7 +725,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             });
             if (incoming.size) {
                 await upsertRows(tx, [...incoming.values()].map(encryptRow));
-                await signalSeoRowsChanged(tx);
+                await signalGrowthHistoryChanged(tx, accountId, SEO_PLUGIN_ID);
             }
             return { ok: true };
         }),
@@ -718,7 +735,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return false;
             if (!isDeepStrictEqual(await readSiteRowIn(tx, siteId, next.kind, next.id), expected)) return false;
             await upsertRows(tx, [encodeRow(siteId, next)]);
-            await signalSeoRowsChanged(tx);
+            await signalGrowthHistoryChanged(tx, accountId, SEO_PLUGIN_ID);
             return true;
         },
         readSiteRow: (siteId, kind, id) => readSiteRowIn(db, siteId, kind, id),
@@ -804,7 +821,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 }) } });
             }
             await upsertRows(tx, changed.map(encryptRow));
-            await signalSeoRowsChanged(tx);
+            await signalGrowthHistoryChanged(tx, accountId, SEO_PLUGIN_ID);
             return { ok: true };
         },
         listSiteRows: (siteId, kind, page) => inReadSnapshot(tx => listInTx(tx, historyKindPrefix(siteId, kind), page)),

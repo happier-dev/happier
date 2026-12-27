@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { parseQualifiedPluginActionId, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import { projectPluginActionRejectionV1, usePluginSurfaceActivity } from '@happier-dev/plugin-ui';
+import { projectPluginActionRejectionV1, usePluginSurfaceActivity, usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolArray, defineProtocolNumber, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -9,7 +9,7 @@ import { seoSitesListRef } from '@happier-dev/seo-protocol/v1';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../actionIds.js';
 import { socialComposeLaunchInput, type SocialComposeMedia } from '../composeLaunch.js';
 import { socialDraft } from '../drafts.js';
-import { attachment, closed, text, type ScheduledCalendarRange } from '../postRecords.js';
+import { attachment, closed, scheduledPosts, text, type ScheduledCalendarRange } from '../postRecords.js';
 import { readSitePage, type SocialSeoSite } from '../siteSelection.js';
 import { nativeProviders } from '../providerRegistry.js';
 import type { Replies } from '../providers/contract.js';
@@ -321,19 +321,28 @@ export function useSocialRead<T>(
 ) {
   const { active } = usePluginSurfaceActivity();
   const [revision, setRevision] = useState(0);
-  const [readResult, setReadResult] = useState<{ host: PluginUiHostApi; read: typeof read; result: PromiseSettledResult<T> }>();
+  const [readResult, setReadResult] = useState<{
+    host: PluginUiHostApi; read: typeof read; result: PromiseSettledResult<T>; lastValue: T | undefined;
+  }>();
   const reload = useCallback(() => setRevision(value => value + 1), []);
   useEffect(() => {
     if (!active || !enabled || !read) return;
     const controller = new AbortController();
     const { signal } = controller;
     void read(host, signal).then(
-      value => { if (!signal.aborted) setReadResult({ host, read, result: { status: 'fulfilled', value } }); },
-      reason => { if (!signal.aborted) setReadResult({ host, read, result: { status: 'rejected', reason } }); },
+      value => { if (!signal.aborted) setReadResult({ host, read, result: { status: 'fulfilled', value }, lastValue: value }); },
+      reason => {
+        if (signal.aborted) return;
+        setReadResult(previous => ({
+          host, read, result: { status: 'rejected', reason },
+          lastValue: previous?.host === host && previous.read === read ? previous.lastValue : undefined,
+        }));
+      },
     );
     return () => controller.abort();
   }, [active, enabled, host, read, revision]);
-  return [readResult?.host === host && readResult.read === read ? readResult.result : undefined, reload] as const;
+  const current = readResult?.host === host && readResult.read === read ? readResult : undefined;
+  return [current?.result, reload, current?.lastValue] as const;
 }
 
 /**
@@ -401,7 +410,21 @@ export function useSocialData(host: PluginUiHostApi, historyEnabled: boolean) {
     });
   }, [qualifiedAccounts]);
   const [profilesRead] = useSocialRead(host, readProfiles);
-  const [historyRead, reloadHistory] = useSocialRead(host, readHistory, historyEnabled);
+  const [historyRead, reloadHistory, historyRows] = useSocialRead(host, readHistory, historyEnabled);
+  const { active } = usePluginSurfaceActivity();
+  const dataClient = usePluginUiDataClientOrNull();
+  useEffect(() => {
+    if (!active || !historyEnabled || !dataClient) return;
+    const controller = new AbortController();
+    let watch: Readonly<{ dispose(): void }> | undefined;
+    void dataClient.watchAccountData({ kind: 'kv', key: scheduledPosts.id }, () => {
+      if (!controller.signal.aborted) reloadHistory();
+    }, { signal: controller.signal }).then(opened => {
+      if (controller.signal.aborted) opened.dispose();
+      else watch = opened;
+    }).catch(() => { /* The history read still has its ordinary recovery actions. */ });
+    return () => { controller.abort(); watch?.dispose(); };
+  }, [active, dataClient, historyEnabled, reloadHistory]);
   const namesNeeded = historyRead?.status === 'fulfilled' && historyRead.value.some(row => row.automation?.project?.machineId);
   const [machineNamesRead] = useSocialRead(host, readMachineNames, namesNeeded);
   const retryFailedReads = useCallback(() => {
@@ -411,7 +434,7 @@ export function useSocialData(host: PluginUiHostApi, historyEnabled: boolean) {
   const data = useMemo(() => {
     const accounts = profilesRead?.status === 'fulfilled' && profilesRead.value.accounts === qualifiedAccounts
       ? profilesRead.value.profiles : qualifiedAccounts ?? [];
-    const rows = historyRead?.status === 'fulfilled' ? historyRead.value : [];
+    const rows = historyRows ?? [];
     const machineNames = machineNamesRead?.status === 'fulfilled' ? machineNamesRead.value : undefined;
     const now = Date.now();
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -425,8 +448,9 @@ export function useSocialData(host: PluginUiHostApi, historyEnabled: boolean) {
       };
     }) });
     return { accounts, rows, queue, now, timeZone };
-  }, [qualifiedAccounts, profilesRead, historyRead, machineNamesRead]);
-  return { ...data, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory };
+  }, [qualifiedAccounts, profilesRead, historyRows, machineNamesRead]);
+  return { ...data, accountsRead, historyRead, hasHistorySnapshot: historyRows !== undefined,
+    retryFailedReads, reloadAccounts, reloadHistory };
 }
 
 /** A row's Automation project as `post-schedule` and `social-auto-plug-schedule` take it (no Session placement). */

@@ -112,7 +112,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const [inbox, setInbox] = useState(INITIAL_INBOX_STATE);
   // Happier Design's Send to Social: the Composer opens with the handed-over images.
   const handoff = useComposeHandoff(hostApi, launchInput);
-  const { accounts, rows, queue, now, timeZone, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory } =
+  const { accounts, rows, queue, now, timeZone, accountsRead, historyRead, hasHistorySnapshot,
+    retryFailedReads, reloadAccounts, reloadHistory } =
     useSocialData(hostApi, activeTab !== 'replies' || composerOpen || handoff !== null || inbox.needsHistory);
   const plugins = useOptionalPlugins(hostApi, accounts.length > 0 || composerOpen || handoff !== null);
   const drafts = useSocialDrafts(hostApi, (activeTab ?? 'queue') === 'queue');
@@ -410,7 +411,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const historyState = historyReady ? null
     : historyRecovery ? <Action.Failure execution={historyRecovery} kind="unavailable" />
     : historyFailed
-      ? <ErrorState title={t('plugins.social.readFailed', 'Social posts could not be loaded')} onRetry={retryFailedReads} />
+      ? <ErrorState layout={hasHistorySnapshot ? 'line' : undefined}
+          title={t('plugins.social.readFailed', 'Social posts could not be loaded')} onRetry={retryFailedReads} />
       : <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;
   const result = publish.execution.status === 'success' ? publish.execution.result : null;
   const unconfirmed = result && typeof result === 'object' && 'status' in result && result.status === 'outcome_unknown';
@@ -431,7 +433,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     onTabChange={next => {
       setActiveTab(next);
     }}
-    historyState={historyState}
+    historyState={hasHistorySnapshot ? null : historyState}
     repliesPaging={{ hasMore: inbox.nextCursor !== null,
       loading: inbox.loading || (!inbox.loaded && inbox.error === null) || (inbox.needsHistory && historyRead === undefined),
       loadMore: loadMoreInbox }}
@@ -482,6 +484,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       renderMeasured: (campaign, render) => <CampaignSiteVisits key={campaign.tag} host={hostApi} campaign={campaign}>{render}</CampaignSiteVisits>,
     }}
     feedback={<>
+      {hasHistorySnapshot ? historyState : null}
       {!accountsRead && historyReady ? <LoadingState layout="line" title={t('plugins.social.loadingAccounts', 'Reading connected accounts')} /> : null}
       {drafts.failed && historyReady
         ? <ErrorState layout="line" title={t('plugins.social.drafts.readFailed', 'Drafts could not be loaded')} onRetry={drafts.reload} /> : null}

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { act, useMemo, useState, type ReactNode } from 'react';
+import { act, cloneElement, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import { Text } from 'react-native';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -540,6 +540,81 @@ describe('Social native surfaces', () => {
     expect(calls).toEqual([['scheduled-update', { scheduledPostId: 'draft', account: nativeAccount,
       parts: [{ text: 'Updated draft', media: [{ path: 'new.mp4', sha256 }] }] }]]);
     expect(historyReads - beforeSave, 'Only an applied edit can invalidate history').toBe(extraReads);
+  });
+
+  it.each(['published', 'partial', 'failed'] as const)('refreshes two open Posts clients after Home settles %s and keeps the unsaved copy', async status => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const outcomePost = { id: 'home-post', url: 'https://x.com/alice/status/home-post' };
+    const outcome = status === 'published' ? { status, publishedAt: NOW + 1_000, posts: [outcomePost] }
+      : status === 'partial' ? { status, posts: [outcomePost], failedIndex: 1, cause: { code: 'rate_limited' } }
+      : { status, code: 'rate_limited' };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    onTestFinished(() => { clock.mockRestore(); });
+    const text = 'Waiting for the Home worker';
+    const listeners = new Set<() => void>();
+    const calls: unknown[] = [];
+    let settled = false;
+    let historyUnavailable = false;
+    const mountClient = (view: SocialPostsTab) => mountNative(context => {
+      const entry = surface(context);
+      return cloneElement(entry as ReactElement<{ dataClient?: unknown }>, {
+        dataClient: { watchAccountData: async (_selection: unknown, notify: () => void) => {
+          listeners.add(notify);
+          return { dispose() { listeners.delete(notify); } };
+        } },
+      });
+    }, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === SOCIAL_ACTIONS.scheduledUpdate) {
+          calls.push(input);
+          throw new PluginError({ code: 'scheduled_post_revision_conflict' });
+        }
+        if (id !== SOCIAL_ACTIONS.scheduledList) return null;
+        if (historyUnavailable) throw new PluginError({ code: 'social_history_unavailable' });
+        return { items: [{ id: 'draft', account: nativeAccount, revision: settled ? 2 : 1,
+          scheduledAt: NOW + 86_400_000, parts: [{ text }, { text: 'Remainder' }],
+          automation: { enabled: true }, outcome: settled ? outcome : null }], nextCursor: null };
+      },
+    }, { view });
+    const a = await mountClient('queue');
+    const b = await mountClient(status === 'published' ? 'calendar' : 'queue');
+    for (const client of [a, b]) {
+      const row = (await client.getAllByRole('button')).find(({ name }) => name?.includes(text));
+      if (!row) throw new Error('Scheduled draft is missing');
+      await client.press(row);
+    }
+    await b.press(await b.getByRole('button', { name: 'Edit post…' }));
+    await enterText('Text for part 1', 'Keep my unsaved draft');
+
+    settled = true;
+    const wake = () => act(async () => { for (const notify of listeners) notify(); });
+    if (status === 'partial') {
+      historyUnavailable = true;
+      await wake();
+      expect(await b.getByRole('button', { name: 'Retry' })).toBeDefined();
+      expect.soft(document.querySelector<HTMLTextAreaElement>('[aria-label="Text for part 1"]')?.value)
+        .toBe('Keep my unsaved draft');
+      historyUnavailable = false;
+      await b.press(await b.getByRole('button', { name: 'Retry' }));
+    }
+    await wake();
+
+    if (status === 'published') {
+      expect.soft(document.querySelectorAll('[data-testid="social.published.detail.home-post"]')).toHaveLength(2);
+    } else {
+      const label = status === 'partial' ? 'Partly posted' : 'Didn’t go out';
+      const details = [...document.querySelectorAll('[data-testid="social.post.detail.draft"]')];
+      expect(details).toHaveLength(2);
+      for (const detail of details) expect.soft(detail.textContent).toContain(label);
+    }
+    const field = document.querySelector<HTMLTextAreaElement>('[aria-label="Text for part 1"]');
+    expect(field?.value).toBe('Keep my unsaved draft');
+    await b.press(await b.getByRole('button', { name: 'Save changes' }));
+    expect(calls).toEqual([{ scheduledPostId: 'draft', account: nativeAccount, expectedRevision: 1,
+      parts: [{ text: 'Keep my unsaved draft' }, { text: 'Remainder' }] }]);
+    expect(field?.value).toBe('Keep my unsaved draft');
   });
 
   it.each(['copy', 'time'] as const)('submits the revision displayed when the scheduled %s editor opened, even after a refresh', async mode => {

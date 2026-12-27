@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { growthGscDimensionRowPrefix, growthGscSyncStateRowId } from '@happier-dev/protocol/growth/gscRowsV1';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
@@ -7,7 +8,7 @@ import { inTx } from '@/storage/inTx';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
-import { createHostedGrowthStore } from './growthStore';
+import { createHostedGrowthStore, repairScheduledSocialPostReceiptInTx, type CloudScheduledSocialPost } from './growthStore';
 
 let harness: LightSqliteHarness;
 const sqlStatements: string[] = [];
@@ -94,6 +95,45 @@ it('publishes the SEO Home change when stored Speed rows change, once for an unc
     expect(await change()).toEqual(first);
     expect(await store.writeSiteRows(siteId, 1, [{ ...row, value: { lcp: 3700 } }])).toEqual({ ok: true });
     expect((await change())?.cursor).toBeGreaterThan(first!.cursor);
+});
+
+it.each(['settle', 'settle staged', 'repair'] as const)('publishes the Social Home %s change only to the post Account', async mode => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
+    const other = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const store = createHostedGrowthStore(owner.id);
+    const siteId = randomUUID();
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    const post = { id: randomUUID(), siteId, automationId: randomUUID(), outcome: null,
+        account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'provider-account' },
+        parts: [{ text: 'Queued copy' }], scheduledAt: Date.now(),
+        cloudCredential: { resourceId: randomUUID(), revision: 1 } };
+    const draft = { triggerRevision: 1, parts: post.parts, scheduledAt: post.scheduledAt,
+        cloudCredential: post.cloudCredential };
+    const source = mode === 'settle staged' ? { ...post, activeDraftRevision: 0, approvedDrafts: [draft] } : post;
+    const withOutcome = (outcome: CloudScheduledSocialPost['outcome']) =>
+        mode === 'settle staged' ? { ...source, approvedDrafts: [{ ...draft, outcome }] } : { ...source, outcome };
+    expect(await store.createScheduledSocialPost(source)).toEqual({ ok: true, revision: 1 });
+    const entityId = buildPluginDomainAccountChangeEntityId({ pluginDomain: 'dataKv', pluginId: 'happier.social', full: true });
+    const changes = () => db.accountChange.findMany({ where: { entityId, accountId: { in: [owner.id, other.id] } },
+        select: { accountId: true, cursor: true, hint: true } });
+    expect(await store.putScheduledSocialPost(withOutcome({ status: 'outcome_unknown', code: 'publish_in_progress' }), 1))
+        .toEqual({ ok: true, revision: 2 });
+    expect(await changes()).toEqual([]);
+    const outcome = { status: 'published', posts: [{ id: 'posted', url: 'https://x.com/alice/status/posted' }] };
+    const repair = (receipt: unknown) => inTx(tx => repairScheduledSocialPostReceiptInTx(tx, owner.id, {
+        id: post.id, siteId, automationId: post.automationId, teamId: null, triggerRevision: null, outcome: receipt,
+    }));
+    if (mode === 'repair') expect(await repair(outcome)).toBe(true);
+    else expect(await store.putScheduledSocialPost(withOutcome(outcome), 2)).toEqual({ ok: true, revision: 3 });
+
+    const settled = await store.readScheduledSocialPost(post.id);
+    expect(settled).toMatchObject({ revision: 3, value: mode === 'settle staged' ? { outcome: null, approvedDrafts: [{ outcome }] } : { outcome } });
+    const signaled = await changes();
+    expect(signaled).toEqual([{ accountId: owner.id, cursor: expect.any(Number),
+        hint: { pluginDomain: 'dataKv', pluginId: 'happier.social', full: true } }]);
+    if (mode === 'repair') expect(await repair(settled?.value.outcome)).toBe(true);
+    else expect(await store.putScheduledSocialPost(withOutcome(outcome), 2)).toEqual({ ok: false, error: 'plugin_collection_conflict' });
+    expect(await changes()).toEqual(signaled);
 });
 
 it('writes and signals only changed GSC snapshots with bounded SQL statements', async () => {
