@@ -1,0 +1,146 @@
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+
+import { tokenExpiresSoon } from '@/cloud/decodeJwtPayload';
+import { reloadConfiguration } from '@/configuration';
+import { prepareDaemonHomeIrohTransport, resolveCurrentDaemonHomeProfile } from '@/daemon/peer/iroh/daemonHomeIrohTransport';
+import { acquireDaemonLock, readStoredCredentials, releaseDaemonLock, writeCredentialsTokenOnly } from '@/persistence';
+import { adoptServerProfileHomeConnectionDescriptor, setServerProfileEndpointsById } from '@/server/serverProfiles';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+
+import { prepareDaemonBootstrapContext } from './prepareDaemonBootstrapContext';
+
+const homeId = 'srv_renewing_home';
+const signInUntil = (exp: number) => `e30.${Buffer.from(JSON.stringify({ sub: 'account', sid: 'sign-in', exp,
+  provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+const expired = signInUntil(1);
+const renewed = signInUntil(Math.floor(Date.now() / 1000) + 86_400);
+
+const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL',
+  'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_TOKEN']);
+let homeDir = '';
+let server: Server;
+/** What the Home was asked, in order, and with which sign-in. */
+let asked: string[] = [];
+let renewable = true;
+/** Whether the Home is away, as one that restarts is. */
+let isAway = () => false;
+
+beforeEach(async () => {
+  homeDir = await createTempDir('happier-startup-renewal-');
+  env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+    HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined, HAPPIER_TOKEN: undefined });
+  reloadConfiguration();
+  asked = [];
+  renewable = true;
+  isAway = () => false;
+  server = createServer((request, response) => {
+    const answer = (status: number, body: unknown) => {
+      response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    };
+    if (isAway()) return answer(503, { error: 'starting' });
+    if (request.url === '/v1/features') {
+      if (asked.at(-1) !== 'identity') asked.push('identity');
+      return answer(200, { features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+    }
+    if (request.url === '/v1/auth/refresh-credential') {
+      asked.push('renewal');
+      return renewable ? answer(200, { token: renewed, refreshCredential: 'hpr1.sign-in.next' })
+        : answer(401, { error: 'invalid_refresh_credential' });
+    }
+    const current = request.headers.authorization === `Bearer ${renewed}`;
+    if (request.url === '/v1/auth/ping') asked.push(current ? 'ping with the renewed sign-in' : 'ping with the earlier sign-in');
+    return current ? answer(request.url === '/v1/auth/ping' ? 200 : 404, {}) : answer(401, { error: 'invalid_token' });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+});
+
+afterEach(async () => {
+  server.closeAllConnections();
+  await new Promise(resolve => server.close(resolve));
+  env.restore();
+  reloadConfiguration();
+  await removeTempDir(homeDir);
+});
+
+/** The daemon's own order at startup; only the native Iroh dial and the Home behind HTTP are fixtures. */
+async function startOver(carrier: 'address' | 'iroh', saved = expired) {
+  const origin = `http://localhost:${(server.address() as AddressInfo).port}`;
+  await setServerProfileEndpointsById({ id: 'home', name: 'Home', serverUrl: origin, webappUrl: origin, use: true });
+  await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: 'home', observation: 'exact', descriptor: {
+    v: 1, homeServerIdentityId: homeId, canonicalServerUrl: origin, revision: 1,
+    endpoints: carrier === 'iroh' ? [{ kind: 'iroh', endpointId: 'a'.repeat(64) }] : [{ kind: 'https', url: origin }],
+  } });
+  reloadConfiguration();
+  await writeCredentialsTokenOnly({ token: saved, refreshCredential: 'hpr1.sign-in.first' });
+
+  const lock = await acquireDaemonLock(5, 200);
+  if (!lock) throw new Error('Missing test daemon lock');
+  let transport: Awaited<ReturnType<typeof prepareDaemonHomeIrohTransport>> | undefined;
+  let readiness: string | undefined;
+  try {
+    const bootstrap = await prepareDaemonBootstrapContext({
+      daemonLockHandle: lock,
+      initialMachineMetadata: { host: 'fixture', platform: 'linux', happyCliVersion: '0.0.0',
+        homeDir, happyHomeDir: homeDir, happyLibDir: homeDir },
+      prepareServerTransport: async ({ persistedCredentials }) => {
+        transport = await prepareDaemonHomeIrohTransport({
+          profile: await resolveCurrentDaemonHomeProfile(),
+          applicationCarrierEligibility: 'automatic',
+          runtime: carrier === 'iroh' ? { ensureHomeTunnel: async () => ({
+            runtimeOrigin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, observedPath: 'direct', release: async () => {},
+          }) } as never : null,
+          ...(persistedCredentials ? { token: persistedCredentials.token } : {}),
+        });
+      },
+      verifyServerTransport: async ({ credentials }) => {
+        const verified = await transport!.verifyAuthenticated(credentials.token);
+        readiness = verified.status;
+        if (verified.status !== 'ready') throw new Error(verified.status);
+      },
+    }).catch((error: unknown) => {
+      if (readiness === undefined || readiness === 'ready') throw error;
+      return null;
+    });
+    await bootstrap?.approvalRecovery;
+    return { carrier: transport?.carrier, readiness, token: bootstrap?.credentials.token };
+  } finally {
+    await transport?.release();
+    await releaseDaemonLock(lock);
+  }
+}
+
+it.each([['address', 'standard'], ['iroh', 'iroh']] as const)(
+  'identifies the Home, renews the expired sign-in and only then verifies it (%s)', async (endpoint, carrier) => {
+    await expect(startOver(endpoint)).resolves.toEqual({ carrier, readiness: 'ready', token: renewed });
+
+    expect(asked.slice(0, 2)).toEqual(['identity', 'renewal']);
+    expect(asked).toContain('ping with the renewed sign-in');
+    expect(asked).not.toContain('ping with the earlier sign-in');
+    expect(await readStoredCredentials()).toMatchObject({ token: renewed, refreshCredential: 'hpr1.sign-in.next' });
+  }, 60_000);
+
+it.each(['address', 'iroh'] as const)('stays refused when the Home no longer renews the sign-in (%s)', async (endpoint) => {
+  renewable = false;
+
+  await expect(startOver(endpoint)).resolves.toMatchObject({ readiness: 'auth_failed', token: undefined });
+  expect(asked).toContain('renewal');
+}, 60_000);
+
+it.each(['address', 'iroh'] as const)('renews a sign-in that became due while the Home was away (%s)', async (endpoint) => {
+  // A sign-in is due five minutes before its end: this one 8 s from now, after startup has begun to wait.
+  const saved = signInUntil(Math.floor(Date.now() / 1000) + 5 * 60 + 8);
+  expect(tokenExpiresSoon(saved)).toBe(false);
+  let refusals = 0;
+  isAway = () => {
+    const away = !tokenExpiresSoon(saved);
+    if (away) refusals += 1;
+    return away;
+  };
+
+  await expect(startOver(endpoint, saved)).resolves.toMatchObject({ readiness: 'ready', token: renewed });
+  expect(refusals).toBeGreaterThan(0);
+  expect(asked).not.toContain('ping with the earlier sign-in');
+}, 60_000);

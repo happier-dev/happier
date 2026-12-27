@@ -27,6 +27,7 @@ import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { logger } from '@/ui/logger';
 import { resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile, withCliInvocationHomeEndpoints } from '@/server/homeTarget';
 import { configuration } from '@/configuration';
+import { tokenExpiresSoon } from '@/cloud/decodeJwtPayload';
 import { assertSavedHttpHomeAnswering, forgetSavedHttpHomeAnswer, readSavedHttpHomeIdentityIds, SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 import { assertDaemonHomeCertificateProcessAccess, fetchHomeConnectionObservation, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import {
@@ -425,6 +426,10 @@ async function prepareDaemonHomeIrohTransportOnce(
     }
     return readiness;
   };
+  // Startup renews a sign-in that is due over this route, so its first selection only identifies the Home then;
+  // `verifyAuthenticated` answers for the renewed one. Read per try: a sign-in can become due while the Home is away.
+  const isStartup = options.initialSelection || options.superviseReadiness;
+  const readToken = () => isStartup && input.token && tokenExpiresSoon(input.token) ? undefined : input.token;
   const activateTrustedFallback = async (serverUrl: string): Promise<ActiveDaemonHomeTransport> => {
     if (input.signal?.aborted || input.isCancelled?.()) {
       throw new DaemonHomeReadinessError({ status: 'server_unreachable', errorMessage: 'Home transport is released' });
@@ -460,8 +465,9 @@ async function prepareDaemonHomeIrohTransportOnce(
     if (input.runner && !HomeApplicationOriginV1Schema.safeParse(runtimeOrigin).success) {
       throw new HomeCarrierPolicyError('unavailable', 'Selected Home application origin is unavailable');
     }
-    const standardReadiness = input.token
-      ? await verifyAuthenticatedConnection(runtimeOrigin, input.token)
+    const token = readToken();
+    const standardReadiness = token
+      ? await verifyAuthenticatedConnection(runtimeOrigin, token)
       : await identityProbe({
           serverUrl: runtimeOrigin,
           expectedServerIdentityId: expectedHomeServerIdentityId,
@@ -510,11 +516,11 @@ async function prepareDaemonHomeIrohTransportOnce(
             errorMessage: `Iroh Home verification failed: ${identityReadiness.errorMessage ?? identityReadiness.status}`,
           });
         }
-        if (input.token) {
-          const token = input.token;
-          const authenticatedReadiness = await checkIrohReadiness(
-            async () => await verifyAuthenticatedConnection(nativeLease.runtimeOrigin, token),
-          );
+        if (readToken()) {
+          const authenticatedReadiness = await checkIrohReadiness(async () => {
+            const token = readToken();
+            return token ? await verifyAuthenticatedConnection(nativeLease.runtimeOrigin, token) : identityReadiness;
+          });
           if (authenticatedReadiness.status !== 'ready') {
             throw new DaemonHomeReadinessError({
               ...authenticatedReadiness,
