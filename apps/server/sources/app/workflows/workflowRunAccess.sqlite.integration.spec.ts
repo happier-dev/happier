@@ -1155,6 +1155,39 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         expect((await admitWorkflowRun(chosen))).toMatchObject({ kind: "existing", run: { visibleTeamId: secondTeam.id } });
         await expect(admitWorkflowRun({ ...input, visibleTeamId: f.team.id })).rejects.toMatchObject({ code: "currentness_conflict" });
         expect(await db.workflowRunDataKeyEnvelope.count({ where: { runId: f.runId } })).toBe(0);
+
+        await db.automationRun.delete({ where: { id: f.runId } });
+        await db.team.update({ where: { id: secondTeam.id }, data: {
+            authenticationPolicy: { v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "email_password" }] },
+        } });
+        input.accountCurrentness.version = (await db.account.findUniqueOrThrow({ where: { id: f.owner.id }, select: { seq: true } })).seq;
+        await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app, {
+            verifyPublisher: async () => ({ machineId: f.machine.id, installationId: f.machine.installationId!,
+                requestNonce: crypto.randomUUID(), proofExpiresAt: new Date(Date.now() + 60_000) }),
+        }), async app => {
+            const post = (payload: Record<string, unknown>) => app.inject({
+                method: "POST", url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                headers: { "x-test-user-id": f.owner.id }, payload,
+            });
+            const census = { operation: "run-key.census", runId: f.runId, sourceArtifactId: f.artifact.id };
+            const admission = { operation: "admit", publisherMachineId: f.machine.id, runId: input.runId,
+                machineId: input.machineId, origin: input.origin, sourceArtifactId: input.sourceArtifactId,
+                acceptedEnvelope: input.acceptedEnvelope, accountCurrentness: input.accountCurrentness };
+            for (const payload of [census, admission]) {
+                const omitted = await post(payload);
+                expect(omitted.statusCode, omitted.body).toBe(403);
+                expect(omitted.json()).toMatchObject({ error: "run_access_denied" });
+                const restricted = await post({ ...payload, visibleTeamId: secondTeam.id });
+                expect(restricted.statusCode, restricted.body).toBe(403);
+                expect(restricted.json()).toMatchObject({ error: "run_access_denied" });
+            }
+            const eligible = await post({ ...census, visibleTeamId: f.team.id });
+            expect.soft(eligible.statusCode, eligible.body).toBe(200);
+            expect.soft(eligible.json()).toMatchObject({ visibleTeamId: f.team.id });
+            const started = await post({ ...admission, visibleTeamId: f.team.id });
+            expect(started.statusCode, started.body).toBe(200);
+            expect(started.json()).toMatchObject({ kind: "created", run: { visibleTeamId: f.team.id } });
+        });
     });
 
     it("admission refuses a forged non-member Team despite a direct Artifact grant", async () => {

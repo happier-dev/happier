@@ -643,6 +643,44 @@ describe('workflow composer admission', () => {
         expect(screen.findByTestId('workflow-run-inputs-reason')).toBeNull();
         await screen.unmount();
     });
+    it('offers the eligible Team when another Team requires sign-in', async () => {
+        home.answer(appliedHome.serverId, '/v1/teams/get', { select: input => {
+            const { teamId } = input as { teamId: string };
+            return teamId === 'team-a' ? { body: teamSummaryFixture({ id: teamId, name: 'Builders',
+                viewerRole: 'member', capabilities: teamCapabilitiesFixture({}), policy: teamPolicyFixture({}) }) }
+                : { status: 403, body: { error: 'team_authentication_required' } };
+        } });
+        home.answer(appliedHome.serverId, '/v1/artifacts/saved-workflow/access/grants', { body: ArtifactAccessGrantsListResponseV1Schema.parse({
+            artifactId: 'saved-workflow', ownerAccountId: 'account-a', access: 'owner',
+            grants: ['team-b', 'team-a'].map(teamId => ({ principal: { kind: 'team', teamId }, accessLevel: 'edit',
+                createdByAccountId: 'account-a', createdAt: 1, display: { name: teamId } })),
+        }) });
+        const onRun = vi.fn();
+        const definition = createWorkflowDefinitionFixture({ inputs: [], defaults: STARTABLE_DEFAULTS });
+        function Review({ initial }: { initial?: string }) {
+            const [selected, setSelected] = React.useState(initial);
+            return <WorkflowRunComposer sourceArtifactId="saved-workflow" definition={definition} inputs={[]} values={{}}
+                visibleTeamId={selected} onChangeVisibleTeamId={setSelected}
+                onChangeValues={() => {}} onRun={onRun} onCancel={() => {}} />;
+        }
+        const screen = await renderScreen(<Review />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-visibility-chip')).not.toBeNull());
+        expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
+        await screen.pressByTestIdAsync('workflow-run-inputs-visibility-chip');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { act } = await import('react-test-renderer');
+        const picker = screen.root.findByType(DropdownMenu);
+        expect(picker.props.items.map((item: { id: string }) => item.id)).toEqual(['team-a']);
+        await act(async () => picker.props.onSelect('team-a'));
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        expect(onRun.mock.calls).toEqual([[undefined, [], 'team-a']]);
+
+        await screen.update(<Review key="restricted" initial="team-b" />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true));
+        expect(screen.getTextContent()).toContain('teams.entry.ssoRequiredBody');
+        expect(onRun.mock.calls).toEqual([[undefined, [], 'team-a']]);
+    });
+
     it('excludes an unreadable Team even when the caller can use its Artifact', async () => {
         await offerTeams(['team-a']);
         const artifact = home.artifacts(appliedHome.serverId).read('saved-workflow');

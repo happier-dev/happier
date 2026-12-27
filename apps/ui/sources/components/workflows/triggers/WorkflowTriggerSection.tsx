@@ -60,6 +60,7 @@ import { TriggerCustodyAction, TriggerCustodyItem, TriggerRoleChangeLine, useTri
 import { TriggerRow } from './TriggerRow';
 import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
+import { formatWorkflowVisibilityTeamFailure } from '../presentation/workflowProblemPresentation';
 import { isWorkflowPersonInput } from '../presentation/workflowBuiltinInputPresentation';
 import { WorkflowTriggerRunHistory } from './WorkflowTriggerRunHistory';
 import { resolveTriggerEditorHref } from './triggerEditorDestination';
@@ -899,7 +900,7 @@ function WorkflowTriggerAudienceRow(props: WorkflowTriggerSectionProps): React.R
         onChange: (next) => props.onChangeDraft(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { visibleTeamId: next } })),
     });
     // A saved private audience stays private: the only Team is an offer here, never shown as already chosen.
-    const selectedTeamId = visibleTeamId !== null && visibility.resolution.ok ? visibility.resolution.visibleTeamId : null;
+    const selectedTeamId = visibleTeamId !== null && visibility.resolution?.ok ? visibility.resolution.visibleTeamId : null;
     const selectedTeam = visibility.teams.find(team => team.id === selectedTeamId);
     const visibilityDescription = selectedTeam
         ? t('workflows.triggers.editor.visibleToDescription', { team: selectedTeam.name ?? selectedTeam.id }) : undefined;
@@ -909,9 +910,10 @@ function WorkflowTriggerAudienceRow(props: WorkflowTriggerSectionProps): React.R
             {/* Most workflows are shared with no Team, so the row usually never exists: while the grants load
                 nothing is drawn here rather than a "Loading…" line that leaves (07 §7). */}
             {visibility.status === 'failed' ? <SurfaceFreshnessLine tone="warning"
-                reason={t('workflows.start.visibility.loadFailed')}
-                action={{ label: t('common.retry'), onPress: visibility.retry }} />
-                : visibility.status === 'loading' || visibility.teams.length === 0 ? null
+                reason={formatWorkflowVisibilityTeamFailure(visibility.teamFailure?.error?.code)}
+                action={!visibility.teamFailure || visibility.teamFailure.error?.retryable
+                    ? { label: t('common.retry'), onPress: visibility.retry } : undefined} /> : null}
+            {visibility.status === 'loading' || visibility.teams.length === 0 ? null
                     : visibility.teams.length === 1 && selectedTeam ? <Item title={t('workflows.triggers.editor.visibleTo')}
                         // The sentence wraps whole; the Team name moves beneath on a phone (Item's detail layout), and
                         // stays in the sentence alone on the narrow Starts card.

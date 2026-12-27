@@ -386,7 +386,10 @@ export async function resolveWorkflowRunAdmissionVisibilityInTx(tx: Tx, input: R
     artifactAuthentication?: SessionAccessAuthentication;
 }>): Promise<string | null> {
     const sourceTeams = input.sourceArtifactId && !input.consentFor
-        ? await readArtifactTeamAudiencePairsInTx(tx, { artifactIds: [input.sourceArtifactId] }) : [];
+        ? await readArtifactTeamAudiencePairsInTx(tx, {
+            artifactIds: [input.sourceArtifactId],
+            teamIds: input.visibleTeamId == null ? undefined : [input.visibleTeamId],
+        }) : [];
     const viewableTeamIds = await readQualifiedWorkflowAdmissionTeamsInTx(tx, {
         actorAccountId: input.actorAccountId, teamIds: sourceTeams.map(pair => pair.teamId), authentication: input.authentication,
         nativeTeamIds: new Set(sourceTeams.filter(pair => pair.relationship === 'ownership').map(pair => pair.teamId)),

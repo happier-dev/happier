@@ -1019,7 +1019,9 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
             await db.team.update({ where: { id: restrictedTeamId }, select: { id: true }, data: { authenticationPolicy: {
                 v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "email_password" }],
             } } });
-            await expect(read(selectedTeamId)).rejects.toMatchObject({ code: "run_access_denied" });
+            await expect(read(selectedTeamId)).resolves.toBe(selectedTeamId);
+            await expect(read(restrictedTeamId)).rejects.toMatchObject({ code: "run_access_denied" });
+            await expect(read()).rejects.toMatchObject({ code: "run_access_denied" });
             expect(actorProjectionReads).toBe(1);
         } finally {
             await db.artifactGrant.deleteMany({ where: { artifactId: sourceId } });

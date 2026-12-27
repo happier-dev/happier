@@ -1,7 +1,7 @@
 import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
 import { useWorkflowRunAgentReadiness } from './useWorkflowRunAgentReadiness';
-import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
+import { formatWorkflowVisibilityTeamFailure, resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { View } from 'react-native';
@@ -504,7 +504,7 @@ export function WorkflowRunComposer(
       ? retainedSource.kind === 'catalog' || retainedSource.kind === 'repo'
         ? null
         : (retainedSource.visibleTeamId ?? null)
-      : visibility.resolution.ok
+      : visibility.resolution?.ok
         ? visibility.resolution.visibleTeamId
         : null;
   const selectedTeam = visibility.teams.find(
@@ -638,7 +638,7 @@ export function WorkflowRunComposer(
         definitionIssue !== null ||
         (!acceptedRepeat && roleDraft.status !== 'ready') ||
         visibility.status !== 'ready' ||
-        !visibility.resolution.ok));
+        !visibility.resolution?.ok));
   const hasMainInput = main !== null;
   const [focusRef] = React.useState(() => Symbol('workflow-run-input'));
   const focusRequestRef = React.useRef<(() => void) | null>(null);
@@ -676,7 +676,7 @@ export function WorkflowRunComposer(
   // A Team still to choose is one more thing Start needs: it is said in the one readiness line, as "Team needed to
   // start", beside a missing input ("Request and Team needed to start") or once nothing earlier holds Start.
   const teamUnavailable = retained === null && visibility.selectionUnavailable;
-  const teamMissing = retained === null && visibility.status === 'ready' && !visibility.resolution.ok && !teamUnavailable;
+  const teamMissing = retained === null && visibility.status === 'ready' && !visibility.resolution?.ok && !teamUnavailable;
   const teamTitle = teamMissing ? t('workflows.start.visibility.team') : null;
   const placeTitles = [
     ...(retained === null && props.startNeedsFolder === true ? [t('newSession.wizardSection.folder')] : []),
@@ -740,8 +740,10 @@ export function WorkflowRunComposer(
     retained !== null || visibility.status === 'ready'
       ? undefined
       : visibility.status === 'failed'
-        ? visibilityProblem?.message ?? t('workflows.start.visibility.loadFailed')
+        ? visibilityProblem?.message ?? formatWorkflowVisibilityTeamFailure(visibility.teamFailure?.error?.code)
         : t('common.loading');
+  const canRetryVisibility = visibility.teamFailure
+    ? visibility.teamFailure.error?.retryable === true : !visibilityProblem || visibilityProblem.repair === 'retry';
   const changeText = React.useCallback(
     (name: string, text: string) => {
       // Raw buffers survive intermediate numbers and malformed JSON. Only FIN parses them.
@@ -1403,7 +1405,7 @@ export function WorkflowRunComposer(
                 >
                   {visibilityHint}
                 </Text>
-                {visibility.status === 'failed' && (!visibilityProblem || visibilityProblem.repair === 'retry') ? (
+                {visibility.status === 'failed' && canRetryVisibility ? (
                   <RoundButton
                     testID={`${prefix}-visibility-retry`}
                     size="small"

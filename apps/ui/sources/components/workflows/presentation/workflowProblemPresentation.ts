@@ -1,3 +1,4 @@
+import { isTeamAuthenticationFailureCode, presentTeamAuthenticationFailure, presentTeamEntryUnavailableReason } from '@/components/teams/entry/teamAuthenticationFailure';
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
@@ -755,6 +756,14 @@ export function formatWorkflowRunMissedCause(run: Pick<WorkflowRunSummaryV1, 'st
 /** The same typed refusal is shown for an Action and a persisted invocation failure. */
 export function formatWorkflowConversationProblem(details: WorkflowConversationUnavailableDetailsV1): string {
     return t(`workflows.problem.conversationChecks.${details.reason}`);
+}
+
+export function formatWorkflowVisibilityTeamFailure(code: string | null | undefined): string {
+    if (code === 'team_authentication_required') {
+        return presentTeamEntryUnavailableReason('sso_required')?.body ?? t('session.access.authenticationRequired');
+    }
+    return isTeamAuthenticationFailureCode(code) ? presentTeamAuthenticationFailure(code).body
+        : t('workflows.start.visibility.loadFailed');
 }
 
 /** Convenience for the surfaces that show one sentence rather than a state card. */
