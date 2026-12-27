@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Platform } from 'react-native';
 import { createNativeVoicePcmCaptureHarness } from '@/dev/testkit/harness/nativeVoicePcmCapture';
 import { createDeferred } from '@/dev/testkit';
 
@@ -72,6 +73,30 @@ describe('native WebSocketPcmMedia', () => {
     if (outcome === 'stop') await media.pcm.stop();
     if (outcome === 'abort') controller.abort();
     expect(await drain).toBe('cancelled');
+  });
+
+  describe.each(['ios', 'android'] as const)('%s playback after a confirmed interruption', platform => {
+    it.each([
+      ['active', 1],
+      ['ducked', 0.18],
+      ['suspended', 0],
+    ] as const)('delivers the next PCM at the %s focus gain', async (focus, gain) => {
+      const originalPlatform = Platform.OS;
+      Platform.OS = platform;
+      try {
+        const { media } = await createMedia();
+        await media.pcm.start(new AbortController().signal);
+        expect(media.pcm.setOutputFocusState(focus)).toBe('applied');
+        expect(media.enqueueOutput('AQACAA==')).toBe(true);
+        expect(media.beginOutputInterruptionCandidate()).toBe('ducked');
+        media.resolveOutputInterruptionCandidate('confirmed');
+
+        expect(media.enqueueOutput('AwAEAA==')).toBe(true);
+        expect(native.nativeModule.setPlaybackGain).toHaveBeenLastCalledWith(expect.objectContaining({ gain }));
+      } finally {
+        Platform.OS = originalPlatform;
+      }
+    });
   });
 
   it.each(['completed', 'clear', 'suspended'] as const)('captures the whole native read-back before waiting: %s', async outcome => {

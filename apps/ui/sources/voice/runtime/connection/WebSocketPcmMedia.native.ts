@@ -208,6 +208,14 @@ export function createWebSocketPcmMedia(input: Readonly<{
     return playback.setGain(gain) ? 'applied' : 'unsupported';
   };
 
+  const clearOutput = (): void => {
+    outputClearEpoch += 1;
+    interruptionCandidateActive = false;
+    playbackLease?.clear();
+    applyOutputGain();
+    publishOutputLevel(0);
+  };
+
   const pcm = Object.freeze({
     async start(signal: AbortSignal): Promise<void> {
       if (stopPromise) await stopPromise;
@@ -321,15 +329,12 @@ export function createWebSocketPcmMedia(input: Readonly<{
       return 'ducked';
     },
     resolveOutputInterruptionCandidate(resolution: VoicePlaybackInterruptionResolution): void {
-      const playback = playbackLease;
-      if (!playback || !interruptionCandidateActive) return;
-      interruptionCandidateActive = false;
+      if (!playbackLease || !interruptionCandidateActive) return;
       if (resolution === 'confirmed') {
-        outputClearEpoch += 1;
-        playback.clear();
-        publishOutputLevel(0);
+        clearOutput();
         return;
       }
+      interruptionCandidateActive = false;
       applyOutputGain();
     },
   });
@@ -352,13 +357,7 @@ export function createWebSocketPcmMedia(input: Readonly<{
       if (terminalError || !playbackLease) return false;
       return playbackLease.enqueue(base64Pcm16Le);
     },
-    clearOutput(): void {
-      outputClearEpoch += 1;
-      interruptionCandidateActive = false;
-      playbackLease?.clear();
-      applyOutputGain();
-      publishOutputLevel(0);
-    },
+    clearOutput,
     beginOutputInterruptionCandidate: pcm.beginOutputInterruptionCandidate,
     resolveOutputInterruptionCandidate: pcm.resolveOutputInterruptionCandidate,
     captureOutputPlayback,
