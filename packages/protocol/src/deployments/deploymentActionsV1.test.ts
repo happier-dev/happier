@@ -440,7 +440,7 @@ describe('Create reviewed Deploy child transport', () => {
         reviewedChild: { ...admitted.reviewedChild, inputDigest: reviewedChild.inputDigest } })).toBe(false);
     }
   });
-  it('derives read-only Catalog deployment preparation from the original attempt before its candidate is reviewed', () => {
+  it('derives read-only Catalog deployment preparation from the captured Create key before its candidate is reviewed', () => {
     const rootInput = { serverId: 'home', projectSourceId: 'source', requestKey: 'environment-allocation', name: 'Web',
       protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', definition: {
         from: 'catalogApp', templateRef: { sourceId: 'apps', itemId: 'web', version: '1',
@@ -448,12 +448,23 @@ describe('Create reviewed Deploy child transport', () => {
     const rootPreparationAdmission = projectDeploymentPreparationAdmissionV1('deployments.environments.create', rootInput);
     const child = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'review', actionId: 'deployments.deploy',
       machineId: 'receiver', installationId: 'installed', input: { serverId: 'home', environmentId: 'allocated',
-        targetLinkId: 'runtime', requestKey: 'attempt', expectedRevision: 2, expectedTargetLinkRevision: 1,
+        targetLinkId: 'runtime', requestKey: 'environment-allocation', expectedRevision: 2, expectedTargetLinkRevision: 1,
         contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 } });
     const derivation = { rootActionId: 'deployments.environments.create', rootInput, rootPreparationAdmission,
       rootRequestId: 'attempt', child };
     expect(doesDeploymentChildInputMatchRootV1(derivation)).toBe(true);
-    expect(doesDeploymentChildInputMatchRootV1({ ...derivation, rootRequestId: 'other-attempt' })).toBe(false);
+    for (const requestKey of ['attempt', 'other-environment']) expect(doesDeploymentChildInputMatchRootV1({ ...derivation,
+      child: DeploymentChildRpcV1Schema.parse({ ...child, input: { ...child.input, requestKey } }) })).toBe(false);
+    const unnamed = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'prepare', actionId: 'deployments.deploy',
+      machineId: 'receiver', installationId: 'installed', expectedRevision: 2, expectedTargetLinkRevision: 1,
+      input: { serverId: 'home', environmentId: 'allocated', targetLinkId: 'runtime' } });
+    expect(doesDeploymentChildInputMatchRootV1({ ...derivation, child: unnamed })).toBe(false);
+    // Two missing keys never count as the same attempt.
+    if (rootPreparationAdmission?.operation !== 'create') throw new Error('Expected Create preparation admission');
+    const { catalogApp: _catalogApp, ...uncataloged } = rootPreparationAdmission;
+    expect(doesDeploymentChildInputMatchRootV1({ ...derivation, rootRequestId: undefined, child: unnamed,
+      rootPreparationAdmission: { ...uncataloged, preview: { templateEnvironmentId: 'template', expectedTemplateRevision: 1,
+        pullRequestId: '7', runtimeTargetLinkId: 'runtime' } } })).toBe(false);
   });
 });
 

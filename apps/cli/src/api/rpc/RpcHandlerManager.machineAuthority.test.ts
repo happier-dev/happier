@@ -161,6 +161,42 @@ it.each([{ mode: 'plain' }, { mode: 'e2ee' }, { mode: 'e2ee', switched: true }] 
     } finally { await channel.close(); vi.restoreAllMocks(); }
   });
 
+it.each([['allocate-environment', true], ['private-deployment-request', false], ['another-environment', false]] as const)(
+  'prepares a catalog Create on another person’s builder only for its captured key (%s)', async (requestKey, admitted) => {
+    const channel = await createRequesterCurrentnessSocketHarness();
+    try {
+      const h = await createDeploymentChildRequesterHarness({ encryptionMode: 'e2ee', switchedRoot: true,
+        rootActionId: 'deployments.environments.create',
+        rootInput: { serverId: 'srv_archive_home', projectSourceId: 'source', requestKey: 'allocate-environment',
+          name: 'Catalog app', protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+          definition: { from: 'catalogApp', templateRef: { sourceId: 'catalog', itemId: 'app', version: '1',
+            ref: { kind: 'content', digest: `sha256:${'c'.repeat(64)}` } } } },
+        job: DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'prepare', actionId: 'deployments.deploy', machineId: 'receiver',
+          installationId: 'receiver-installation', expectedRevision: 1, expectedTargetLinkRevision: 1,
+          input: { serverId: 'srv_archive_home', environmentId: 'environment', targetLinkId: 'link', requestKey } }) });
+      // Profile, Settings and currentness are genuine Home boundaries.
+      vi.spyOn(axios, 'get').mockImplementation(async url => {
+        if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
+        if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { content: h.settingsContent, version: 1 } };
+        if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: h.currentness };
+        throw new Error('Unexpected requester HTTP read');
+      });
+      const rpc = new RpcHandlerManager({ scopePrefix: 'receiver', localMachineId: 'receiver', ...h.receiverEncryption, logger: () => {},
+        // The Home has verified the source's signature; the key comparison at the receiver stays real.
+        authorizeRequest: async () => ({ ok: true }), prepareRequesterAccountContext: () => h.prepare() });
+      const ran: unknown[] = [];
+      rpc.registerHandler(RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, input => { ran.push(input); return { ran: true }; });
+      const answer = await rpc.handleRequest({ method: h.packet.method, requestId: 'rpc_independent_home_relay_id', params: h.packet.params,
+        originalActionEnvelope: h.envelope, workspaceSyncSourceExecution: h.packet, callerInputAuthorization: h.sealed, callerAuthority: 'present_user',
+        machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'receiver-owner', machineId: 'receiver',
+          installationId: 'receiver-installation', role: 'use', encryptionMode: 'e2ee' } }, undefined, 'authenticated_home_socket');
+      const response = typeof answer === 'string' ? await socketRpcCodec.decodeResult(h.receiverContent,
+        { ok: true, result: answer }, '71'.repeat(16)) : answer;
+      expect({ ran, response }).toMatchObject(admitted ? { ran: [h.job], response: { ran: true } }
+        : { ran: [], response: { errorCode: RPC_ERROR_CODES.FORBIDDEN } });
+    } finally { await channel.close(); vi.restoreAllMocks(); }
+  });
+
 it('runs a switched foreign Environment Create Deploy child from the exact Home-verified installation', async () => {
   const channel = await createRequesterCurrentnessSocketHarness();
   try {

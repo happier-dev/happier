@@ -314,11 +314,15 @@ export function doesDeploymentChildInputMatchRootV1(input: Readonly<{
             if (input.reviewedChild) return readDeploymentReviewedChildV1(root, input.reviewedChild, child.actionId) !== undefined
                 && input.reviewedChild.inputDigest === computeActionInputApprovalDigestV1(child.actionId, child.input);
             // Read-only preparation precedes the final candidate revision. Home
-            // binds its allocated Environment; the original request names this attempt.
+            // binds its allocated Environment. Catalog Create uses the captured
+            // Environment key for its first Deploy, independently of the Action request ID.
+            // A receiver that cannot open the encrypted root consumes its signed binding.
             const original = DeploymentEnvironmentCreateIntentInputV1Schema.safeParse(input.rootInput);
-            return (child.kind === 'prepare' || child.kind === 'review') && original.success
-                && original.data.serverId === child.input.serverId && input.rootRequestId !== undefined
-                && child.input.requestKey === input.rootRequestId;
+            const serverId = input.rootInput === undefined ? input.rootBinding?.serverIdentityId : original.data?.serverId;
+            const admission = input.rootPreparationAdmission;
+            const requestKey = admission?.operation === 'create' && admission.catalogApp ? admission.requestKey : input.rootRequestId;
+            return (child.kind === 'prepare' || child.kind === 'review') && serverId === child.input.serverId
+                && requestKey !== undefined && child.input.requestKey === requestKey;
         }
         const reviewed = input.reviewedChild;
         if (!reviewed || child.actionId !== 'deployments.domains.add'

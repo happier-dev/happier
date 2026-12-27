@@ -1434,13 +1434,12 @@ export class RpcHandlerManager {
                         })) return await deny('caller_input_authorization');
                     const binding = callerInputAuthorization.binding;
                     if (binding.actionId === 'deployments.environments.create' && deploymentChild.actionId === 'deployments.deploy') {
-                        const derived = execution.reviewedChild ? doesDeploymentChildInputMatchRootV1({
+                        const derived = doesDeploymentChildInputMatchRootV1({
                             rootActionId: binding.actionId, rootInput: undefined, child: deploymentChild, rootBinding: binding,
+                            rootRequestId: binding.requestId,
                             rootReviewedChildPlan: binding.deploymentReviewedChildPlan, rootPreparationAdmission: binding.deploymentPreparationAdmission,
                             reviewedChild: execution.reviewedChild,
-                        }) : (deploymentChild.kind === 'prepare' || deploymentChild.kind === 'review')
-                            && deploymentChild.input.serverId === binding.serverIdentityId
-                            && deploymentChild.input.requestKey === binding.requestId;
+                        });
                         if (!derived) return await deny('caller_input_authorization');
                     }
                     homeVerifiedDeploymentChild = deploymentChild;
