@@ -337,17 +337,25 @@ describe('createExternalSessionFollowHostOperation', () => {
         }
     });
 
-    it('keeps the first replay cutoff when the source appends while older pages are read', async () => {
+    it.each(['benign', 'required'] as const)('handles a %s transcript diagnostic on an older replay page', async severity => {
         const order: string[] = [];
         const release = vi.fn(async () => undefined);
         const pageTranscript = vi.fn(async (request: Readonly<{ cursor?: string }>) => {
             order.push('replay');
             return {
-                items: [],
+                items: [{
+                    id: request.cursor ? 'older-item' : 'newer-item',
+                    raw: { role: 'user', content: { type: 'text', text: 'Readable transcript' } },
+                }],
                 nextCursor: request.cursor ? null : 'older-page',
                 tailCursor: request.cursor ? 'appended-tail' : 'captured-tail',
                 hasMore: !request.cursor,
                 truncated: false,
+                ...(request.cursor ? { diagnostics: [{
+                    code: severity === 'required' ? 'malformed_record_skipped' : 'unsupported_record_skipped',
+                    severity,
+                    count: 1,
+                }] } : {}),
             };
         });
         mocks.resolveOccurrenceBoundExternalSessionFollowSurface.mockResolvedValue({
@@ -375,6 +383,7 @@ describe('createExternalSessionFollowHostOperation', () => {
             } as never,
         });
 
+        const listener = vi.fn(async (_event: HostExternalTranscriptFollowEvent) => {});
         const result = await operation.execute({
             pluginId: 'synthetic.non-bundled',
             contributionId: 'codex',
@@ -384,13 +393,25 @@ describe('createExternalSessionFollowHostOperation', () => {
             ref,
             source,
             options: { initialReplay: true, admissionDeadlineAtMs: Date.now() + 30_000 },
-            listener: async () => undefined,
+            listener,
             isCurrent: () => true,
         });
 
-        expect(result).toMatchObject({ status: 'following', startingCursor: 'captured-tail' });
-        expect(order).toEqual(['attach', 'replay', 'replay']);
-        if (result.status === 'following') await result.subscription.dispose();
+        try {
+            expect(order).toEqual(['attach', 'replay', 'replay']);
+            if (severity === 'required') {
+                expect(listener).not.toHaveBeenCalled();
+                expect(result).toMatchObject({ status: 'unavailable', code: 'plugin_external_follow_resync_required', retryable: false });
+            } else {
+                expect(result).toMatchObject({ status: 'following', startingCursor: 'captured-tail' });
+                expect(listener.mock.calls.map(([event]) => event)).toMatchObject([
+                    { kind: 'data', items: [{ id: 'older-item' }], nextCursor: 'older-page' },
+                    { kind: 'data', items: [{ id: 'newer-item' }], nextCursor: 'captured-tail' },
+                ]);
+            }
+        } finally {
+            if (result.status === 'following') await result.subscription.dispose();
+        }
         expect(release).toHaveBeenCalledOnce();
     });
 

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import type { HostExternalTranscriptFollowEvent } from './privateContract';
 import type { ExternalSessionTranscriptInvalidationV1 } from '@happier-dev/protocol';
@@ -46,10 +47,11 @@ function createBufferedNativeTranscript() {
   };
 }
 
-it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_terminal_pending_followup', 'runner_http_fresh_terminal_catalog_refresh', 'runner_transport', 'runner_transport_fresh_terminal_refusal', 'runner_transport_observer_refused', 'runner_transport_admission_failure', 'runner_transport_retired_acquisition', 'runner_http', 'runner_http_fresh', 'runner_http_fresh_publisher', 'runner_http_fresh_terminal_service', 'runner_http_fresh_terminal_e2ee', 'runner_http_fresh_terminal_concurrent_commit', 'runner_http_cancelled_acquisition', 'runner_http_retired_acquisition', 'thinking_text', 'cold_history', 'oversized_native_row', 'admission_failure', 'observer_retired', 'runner_retired', 'listener_failure', 'observer_refused', 'viewer_invalidation'] as const)('admits a runner-carried Claude codec through real observation and scoped follow (%s)', async kind => {
+it.each(['runner_http_fresh_terminal_resync', 'runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_terminal_pending_followup', 'runner_http_fresh_terminal_catalog_refresh', 'runner_transport', 'runner_transport_fresh_terminal_refusal', 'runner_transport_observer_refused', 'runner_transport_admission_failure', 'runner_transport_retired_acquisition', 'runner_http', 'runner_http_fresh', 'runner_http_fresh_publisher', 'runner_http_fresh_terminal_service', 'runner_http_fresh_terminal_e2ee', 'runner_http_fresh_terminal_concurrent_commit', 'runner_http_cancelled_acquisition', 'runner_http_retired_acquisition', 'thinking_text', 'cold_history', 'oversized_native_row', 'admission_failure', 'observer_retired', 'runner_retired', 'listener_failure', 'observer_refused', 'viewer_invalidation'] as const)('admits a runner-carried Claude codec through real observation and scoped follow (%s)', async kind => {
   const interruptRecovery = kind === 'runner_http_fresh_terminal_interrupt_recovery';
   const pendingFollowup = kind === 'runner_http_fresh_terminal_pending_followup';
-  const liveAppend = interruptRecovery || pendingFollowup || kind === 'runner_http_fresh_terminal_catalog_refresh' || kind === 'runner_http_fresh_terminal_inventory_refresh';
+  const resync = kind === 'runner_http_fresh_terminal_resync';
+  const liveAppend = resync || interruptRecovery || pendingFollowup || kind === 'runner_http_fresh_terminal_catalog_refresh' || kind === 'runner_http_fresh_terminal_inventory_refresh';
   const replayStages = { rawLines: 0, target: 0, identityAck: 0, bind: 0, readAfter: 0, cursor: 0,
     sourceItems: 0, displayItems: 0, durableAck: 0, durableLongAck: 0, durableRecoveryAck: 0 };
   const replay = liveAppend ? createBufferedNativeTranscript() : null;
@@ -346,6 +348,7 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
       let terminalPublish: Parameters<typeof import('@/agent/runtime/session/terminal/transcriptFollow').createHostTerminalTranscriptFollowService>[0]['publish'] | undefined;
       let nativePublisher: import('@/api/session/sessionClient').ApiSessionClient | undefined;
       let replayNativeHook: ((payload: Readonly<Record<string, unknown>>) => Promise<void>) | undefined;
+      let waitForTurnCompletion: (() => Promise<void>) | undefined;
       let interruptAndRecover: (() => Promise<void>) | undefined;
       let enqueueFollowup: (() => Promise<void>) | undefined;
       let publishPending: (() => void) | undefined;
@@ -774,6 +777,7 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
               await identitySubscription.waitForProviderSessionIdPublication(id, signal);
             },
           });
+          if (resync) waitForTurnCompletion = () => created.operations.waitForTurnCompletion({ timeoutMs: null });
           identitySubscription = subscribeSessionRuntimePublicationToMetadata({ session: publisher, sessionState: bridge.engine,
             runtime: created.operations, providerSessionMetadataKey: 'claudeSessionId' });
           // The host runtime feeds this observer from its canonical event watch (publishHostRuntimeEvent).
@@ -1139,7 +1143,33 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
             .not.toBe(firstCursor), { timeout: 10000 });
         }
         await vi.waitFor(() => expect(replayStages.rawLines).toBeGreaterThanOrEqual(3), { timeout: 10000 });
-        await replayNativeHook!({ hook_event_name: 'Stop', stop_hook_active: false });
+        await replayNativeHook!({
+          hook_event_name: 'Stop',
+          stop_hook_active: false,
+          ...(resync ? { last_assistant_message: replay.longText } : {}),
+        });
+        if (resync) {
+          let outcome: { status: 'completed' } | { status: 'failed'; error: unknown } | undefined;
+          void waitForTurnCompletion!().then(
+            () => { outcome = { status: 'completed' }; },
+            (error: unknown) => { outcome = { status: 'failed', error }; },
+          );
+          // Claude's read-after classifies malformed native JSON as required
+          // source loss. Let the real watcher and runner carry the resync.
+          await appendFile(nativePath, '{"type":\n');
+          await vi.waitFor(() => expect(events).toContainEqual({
+            kind: 'resyncRequired', reason: 'cursorDiscontinuity',
+            cursor: expect.any(String),
+          }), { timeout: 10000 });
+          await vi.waitFor(() => {
+            expect(outcome?.status).toBe('failed');
+            const failure = readRuntimeTurnFailureAlreadySurfacedEvent(outcome?.status === 'failed' ? outcome.error : undefined);
+            expect(failure?.diagnostic.details).toMatchObject({
+              failureCause: { code: 'plugin_external_follow_resync_required' },
+            });
+          }, { timeout: 3000 });
+          return;
+        }
         await appendFile(nativePath, replay.completion);
         await vi.waitFor(() => expect(replayStages.rawLines).toBe(followupReopenedNative ? 8 : 6), { timeout: 10000 });
         await vi.waitFor(() => expect(events.flatMap(event => event.kind === 'data' ? event.items : [])

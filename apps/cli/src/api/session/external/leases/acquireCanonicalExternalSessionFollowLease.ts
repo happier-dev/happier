@@ -21,7 +21,18 @@ import type { StoredCredentials } from '@/persistence';
 import {
     ExternalSessionFollowFailureError,
 } from '@/session/external/externalSessionFollowFailure';
-import type { ExternalSessionExecutionSurface, ExternalSessionTranscriptReadAfter } from '@/session/external/providerOps';
+import type {
+    ExternalSessionExecutionSurface,
+    ExternalSessionTranscriptPage,
+    ExternalSessionTranscriptReadAfter,
+} from '@/session/external/providerOps';
+
+export function isIncompleteExternalSessionFollowPage(
+    page: Partial<Pick<ExternalSessionTranscriptPage, 'truncated' | 'diagnostics'>>,
+): boolean {
+    return page.truncated === true
+        || page.diagnostics?.some(diagnostic => diagnostic.severity === 'required') === true;
+}
 
 function accumulateObservedProgress(
     previous: ExternalSessionObservedProgress | null,
@@ -56,8 +67,7 @@ export async function drainCanonicalExternalSessionTranscriptReadAfter(params: R
                 ? { outcome: 'advanced' }
                 : result;
         }
-        if (seenCursors.has(result.nextCursor)
-            || result.diagnostics?.some(diagnostic => diagnostic.severity === 'required')) {
+        if (seenCursors.has(result.nextCursor) || isIncompleteExternalSessionFollowPage(result)) {
             return { outcome: 'gap_or_cursor_expired' };
         }
         await params.apply(result, cursor);
@@ -340,8 +350,7 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
                         });
                         if (!isActive()) return;
                         capturedTail ??= page.tailCursor;
-                        if (!capturedTail || page.truncated
-                            || page.diagnostics?.some(diagnostic => diagnostic.severity === 'required')) {
+                        if (!capturedTail || isIncompleteExternalSessionFollowPage(page)) {
                             return { outcome: 'resync_required' } as const;
                         }
                         observedProgress = accumulateObservedProgress(observedProgress, page.items);

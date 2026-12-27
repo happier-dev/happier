@@ -40,6 +40,7 @@ import { createExternalSessionTerminalFollowProjector } from './terminalFollowPr
 import { projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { mapPluginExternalTerminalSourceItem } from './pluginExternalSessionsAdapter';
 import { PLUGIN_MANIFEST as CLAUDE_PLUGIN_MANIFEST } from '@happier-dev/plugins-claude/manifest';
+import { PLUGIN_MANIFEST as AUGGIE_PLUGIN_MANIFEST } from '@happier-dev/plugins-auggie/manifest';
 import { PLUGIN_MANIFEST as CODEX_PLUGIN_MANIFEST } from '@happier-dev/plugins-codex/manifest';
 import { PLUGIN_MANIFEST as OPENCODE_PLUGIN_MANIFEST } from '@happier-dev/plugins-opencode/manifest';
 import { PLUGIN_MANIFEST as PI_PLUGIN_MANIFEST } from '@happier-dev/plugins-pi/manifest';
@@ -4370,6 +4371,83 @@ describe('configured external-session source materializer', () => {
       lifecycle.dispose();
     }
   });
+
+  it.each(['connected Codex profile', 'Auggie home'] as const)(
+    'continues a Codex list while the %s is unavailable and retries on a fresh list',
+    async unavailableSource => withTemporaryActiveServerDir(async root => {
+      const connected = unavailableSource === 'connected Codex profile';
+      const profile = await connectedCodexSource(root, 'work');
+      const codex = agent(readManifestAgentContribution(CODEX_PLUGIN_MANIFEST, 'codex'));
+      const auggie = agent(readManifestAgentContribution(AUGGIE_PLUGIN_MANIFEST, 'auggie'), AUGGIE_PLUGIN_MANIFEST.id);
+      const codexHome = join(root, 'codex');
+      const augmentHome = join(root, '.augment');
+      await mkdir(join(codexHome, 'sessions'), { recursive: true });
+      const codexOps = providerOpsFromRealContribution(await loadCodexExternalSessionsContribution({
+        env: { HOME: root, USERPROFILE: root, CODEX_HOME: codexHome },
+      }));
+      const auggiePath = '../../../../../packages/plugins/auggie/src/agent/surfaces/sessions/external/contribution.js';
+      const { createAuggieExternalSessionsContribution } = await import(auggiePath) as Readonly<{
+        createAuggieExternalSessionsContribution(env: NodeJS.ProcessEnv): AgentExternalSessionsContribution;
+      }>;
+      const auggieOps = providerOpsFromRealContribution(
+        createAuggieExternalSessionsContribution({ HOME: root, USERPROFILE: root }),
+        { pluginId: AUGGIE_PLUGIN_MANIFEST.id, agentId: auggie.id },
+      );
+      const lifecycle = await createLiveConfiguredPluginExternalSessionsAdapter({
+        agents: connected ? [codex] : [codex, auggie],
+        activeServerDir: root,
+        readAccount: async () => ({
+          connectedServicesV2: connected ? [{
+            serviceId: 'openai-codex',
+            profiles: [{
+              profileId: 'work', status: 'connected', kind: 'oauth', providerEmail: null,
+              providerAccountId: null, expiresAt: null, lastUsedAt: null, health: null,
+            }],
+            groups: [],
+          }] : [],
+        }),
+        readAccountRevision: () => 'settings:1',
+        subscribeAccountRevision: () => () => {},
+        isCurrent: () => true,
+        resolveProviderOps: async agentId => agentId === auggie.id ? auggieOps : {
+          ...codexOps,
+          // Model two pages at the native candidate-read boundary while using
+          // the real providers to resolve and recover the missing sources.
+          listCandidates: async ({ cursor }) => ({
+            candidates: [cursor
+              ? { remoteSessionId: 'oldest', updatedAtMs: 1 }
+              : { remoteSessionId: 'newest', updatedAtMs: 2 }],
+            nextCursor: cursor ? null : 'native:2',
+          }),
+        },
+      });
+      try {
+        expect((await lifecycle.authorService.capabilities()).list).toEqual({ status: 'available' });
+        expect(lifecycle.sourceRefusals).toEqual([expect.objectContaining({
+          agentId: connected ? codex.id : auggie.id,
+          providerCode: 'unavailable',
+          retryable: true,
+        })]);
+        const query = { agentId: codex.id, limit: 1 };
+        const first = await lifecycle.authorService.list(query);
+        expect(first.items).toMatchObject([{ ref: { remoteSessionId: 'newest' } }]);
+        expect(first.nextCursor).toMatch(/^plugin_external_sessions_v1_/);
+        const continuation = { ...query, cursor: first.nextCursor! };
+        await expect(lifecycle.authorService.list(continuation)).resolves.toMatchObject({
+          items: [{ ref: { remoteSessionId: 'oldest' } }], nextCursor: null,
+        });
+        await expect(lifecycle.authorService.list(continuation)).rejects.toMatchObject({
+          code: 'plugin_external_cursor_invalid',
+        });
+
+        await mkdir(join(connected ? profile.source.homePath : augmentHome, 'sessions'), { recursive: true });
+        await lifecycle.authorService.list(query);
+        expect(lifecycle.sourceRefusals).toEqual([]);
+      } finally {
+        await lifecycle.dispose();
+      }
+    }),
+  );
 
   it('asks the provider again on the next demand after a retryable startup refusal, without an Account revision', async () => {
     let isolationReady = false;

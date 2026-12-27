@@ -551,7 +551,7 @@ export function createRunnerAgentDaemonFacetService(input: Readonly<{
           let binding: BindingState | null = null;
           const port = input.externalSessionHostOperationOwner.bind({
             pluginId: retainedAgent.pluginId,
-            agentId: retainedAgent.localAgentId,
+            agentId: retainedAgent.agentId,
             occurrenceId: randomUUID(),
             sessionId,
             machineId: input.machineId,

@@ -272,7 +272,12 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
                             reportFailure(error);
                             throw error;
                         }
-                        if (
+                        if (event.kind === 'resyncRequired') {
+                            reportFailure(terminalFollowFailure(
+                                'plugin_external_follow_resync_required',
+                                'External Session transcript follow requires resync',
+                            ));
+                        } else if (
                             event.kind === 'terminated'
                             && (
                                 event.reason === 'providerFailure'

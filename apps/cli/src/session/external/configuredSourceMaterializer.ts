@@ -1875,7 +1875,7 @@ export async function createLiveConfiguredPluginExternalSessionsAdapter(params: 
     },
     list: async (query: AuthorListQuery, options: AuthorListOptions) => {
       synchronizeRevision();
-      if (hasRetryableRefusal()) await rebuildRetryableRefusals();
+      if (!query?.cursor && hasRetryableRefusal()) await rebuildRetryableRefusals();
       return await currentBound().list(query, options);
     },
     closeList: async (cursor: string, options?: PluginCancellationOptions) => {

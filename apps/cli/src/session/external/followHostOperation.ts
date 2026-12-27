@@ -5,6 +5,7 @@ import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/erro
 import {
     acquireCanonicalExternalSessionFollowLease,
     drainCanonicalExternalSessionTranscriptReadAfter,
+    isIncompleteExternalSessionFollowPage,
 } from '@/api/session/external/leases/acquireCanonicalExternalSessionFollowLease';
 import type {
     createExternalSessionFollowLeaseManager,
@@ -270,7 +271,7 @@ export function createExternalSessionFollowHostOperation(params: Readonly<{
                     });
                     replayFailure = undefined;
                     if (!fresh && historicalCutoff === null) historicalCutoff = page.tailCursor;
-                    if (page.truncated) {
+                    if (isIncompleteExternalSessionFollowPage(page)) {
                         throw terminalAdmissionFailure(
                             'plugin_external_follow_resync_required',
                             'External Session initial replay page was incomplete',
