@@ -58,9 +58,9 @@ installNewSessionComponentsCommonModuleMocks({
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         return createTextModuleMock({ translate: (key) => key });
     },
-    storage: async () => {
-        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-        return createStorageModuleStub({
+    storage: async (importOriginal) => {
+        const { createPartialStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
+        return createPartialStorageModuleMock(importOriginal, {
             useWorkspaceRefsSelector: <T,>(select: (refs: readonly []) => T): T => select([]),
             useWorkspaceReviewCommentsDrafts: (scope: { rootPath?: string } | null | undefined) => (
                 scope?.rootPath ? (workspaceReviewDraftsState.draftsByRootPath.get(scope.rootPath) ?? []) : []
