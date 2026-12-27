@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { buildMemoryRecallGuidanceBlockV1 } from '@happier-dev/protocol/prompts/memoryRecallGuidanceV1';
+import { projectActionSpecSchemaSections } from '@happier-dev/protocol/actions/actionSpecSections';
 import { describeActionForVoiceTool } from '@happier-dev/protocol/actions/actionVoiceToolSummary';
 import { getActionDefinitionForCatalogSurface, resolveActionCatalogSurfaceProjection } from '@happier-dev/protocol/actions/actionCatalog';
 import { describe, expect, it } from 'vitest';
@@ -151,6 +152,24 @@ describe('voiceAgentPrompt', () => {
     expect(prompt).not.toContain('Call with sendSessionMessage');
     expect(buildVoiceClientToolAgentPrompt({ ...input, availableToolNames: ['readCurrentUiContext'] }))
       .not.toContain('action_execute');
+  });
+  it('lets every prompt read each section that getActionSpec returns, also what a waiting call finally returns', () => {
+    const definition = getActionDefinitionForCatalogSurface({ id: 'review.start', surface: 'voice' });
+    if (!definition) throw new Error('review.start is not offered to Voice');
+    const returned = projectActionSpecSchemaSections(definition).schemaSections.map(section => section.path);
+    expect(returned).toContain('/completion/terminalOutputSchema');
+    for (const prompt of [
+      buildVoiceClientToolAgentPrompt({ actionSpecs: listVoiceToolActionSpecs(), availableToolNames: ['searchActionSpecs', 'getActionSpec', 'action_execute'] }),
+      buildLocalVoiceAgentSystemPrompt(),
+      buildLocalVoiceAgentSystemPrompt({ actionTransport: 'mcp' }),
+    ]) {
+      const rule = prompt.split('\n').find(line => line.includes('schemaPath is only a returned schemaSections path'));
+      expect(rule).toBeDefined();
+      // A rule that names some kinds of path forbids the others.
+      const named = [...rule!.matchAll(/\/(inputSchema|outputSchema|completion)\b/gu)].map(match => match[1]);
+      const forbidden = returned.filter(path => named.length > 0 && !named.includes(path.split('/')[1]!));
+      expect(forbidden).toEqual([]);
+    }
   });
   it('takes "this" for the bound Session or the open one, and asks when there is neither', () => {
     const specs = listVoiceToolActionSpecs();
