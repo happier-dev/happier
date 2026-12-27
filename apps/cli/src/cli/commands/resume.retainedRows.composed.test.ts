@@ -243,7 +243,10 @@ describe('Sessions written before two recovery-key replacements, listed, picked 
       const { id, recoveryHolder } = await t.readReleasedLegacyRow();
       expect.soft(await t.list(false, recoveryHolder)).toEqual({ value: [[id, 'Released legacy Session']], historyReads: 1 });
       expect(await t.list(true, recoveryHolder)).toEqual({ value: [], historyReads: 1 });
-      expect(await t.resume(id, recoveryHolder)).toEqual({ error: new Error('Session encryption material is unavailable.'), historyReads: 1 });
+      expect(await t.resume(id, recoveryHolder)).toMatchObject({
+        error: { message: expect.stringContaining('Start a new Session') },
+        historyReads: 1,
+      });
       expect(t.launches).toEqual([]);
     });
   });

@@ -21,7 +21,7 @@ import {
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { openEncryptedSessionForWrite } from '@/session/services/resolveSessionTransportContext';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
-import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
+import { ACCOUNT_KEY_NOT_HERE, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { encodeBase64 } from '@/api/encryption';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resolveSessionStartAccountSettingsContext } from '@/settings/accountSettings/resolveSessionStartAccountSettingsContext';
@@ -346,13 +346,15 @@ export async function handleResumeCommand(
 
     const vendorResume = rowModel.vendorResume;
     if (!vendorResume.eligible) {
-      if (vendorResume.reasonCode === 'encryption_material_unavailable') throw new Error('Session encryption material is unavailable.');
+      if (vendorResume.reasonCode === 'encryption_material_unavailable') {
+        throw new Error('This Session still uses an earlier encryption key, so it can be read but not continued. Start a new Session to go on.');
+      }
       throw new Error(`Session is not vendor-resumable (${vendorResume.reasonCode}).`);
     }
 
     const prepared = await prepareWrite();
     const ctx = prepared.ctx;
-    if (rowModel.encryptionMode === 'e2ee' && !ctx) throw new Error('Session encryption material is unavailable.');
+    if (rowModel.encryptionMode === 'e2ee' && !ctx) throw new Error(ACCOUNT_KEY_NOT_HERE.error);
     const payload = ctx ? { v: 2 as const, encryptionMode: 'e2ee' as const,
       encryptionKeyBase64: encodeBase64(ctx.encryptionKey, 'base64'), encryptionVariant: ctx.encryptionVariant }
       : { v: 2 as const, encryptionMode: 'plain' as const };
