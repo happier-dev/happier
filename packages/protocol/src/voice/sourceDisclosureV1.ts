@@ -1,3 +1,5 @@
+import { readRawVoicePreferenceV1 } from './settings/voiceSettingsPersistence.js';
+
 /**
  * The one Account-owned decision about what a Followed Session may disclose to a
  * Voice provider.
@@ -51,8 +53,7 @@ export function resolveVoiceSessionUpdatePolicyV1(params: Readonly<{
   includeInVoice?: boolean;
   isCurrentAttemptTarget?: boolean;
 }>): VoiceSessionUpdatePolicyV1 {
-  const voice = readRecord(readRecord(params.accountSettings)?.voice);
-  const updates = readRecord(readRecord(voice?.ui)?.updates) ?? {};
+  const updates = readRecord(readRawVoicePreferenceV1(params.accountSettings, 'ui')?.updates) ?? {};
   const activeLevel = normalizeUpdateLevel(updates.activeSession, 'summaries');
   const otherLevel = normalizeUpdateLevel(updates.otherSessions, 'activity');
   const otherSnippetsMode = String(updates.otherSessionsSnippetsMode ?? 'on_demand_only');
@@ -80,7 +81,7 @@ export function readVoiceContentDisclosureV1(accountSettings: unknown): Readonly
   shareSessionSummary: boolean;
   shareRecentMessages: boolean;
 }> {
-  const privacy = readRecord(readRecord(readRecord(accountSettings)?.voice)?.privacy);
+  const privacy = readRawVoicePreferenceV1(accountSettings, 'privacy');
   return {
     shareSessionSummary: privacy?.shareSessionSummary === true,
     shareRecentMessages: privacy?.shareRecentMessages === true,

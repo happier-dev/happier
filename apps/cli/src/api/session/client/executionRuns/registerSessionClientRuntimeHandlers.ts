@@ -357,7 +357,7 @@ export function registerSessionClientRuntimeHandlers(
                 // exactly as it bounds the foreground Voice path: content switches,
                 // update level (`none` discloses nothing), the user-message filter
                 // and the snippet count, all from the same Protocol owners.
-                const disclosure = resolveAccountVoiceFollowDisclosure(await resolveOwnerAccountSettings());
+                const disclosure = resolveAccountVoiceFollowDisclosure((await resolveOwnerAccountSettingsSnapshot())?.rawSettings);
                 return await createSessionFollowSourceHydrator({
                     session: parentSessionForTools,
                     credentials,

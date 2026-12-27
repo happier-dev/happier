@@ -18,6 +18,27 @@ import { BUILT_IN_SETTINGS_METADATA_V1 } from '../../actions/settings/builtInSet
 describe('shared Voice settings owner', () => {
   const owner = createVoiceSettingsOwner({ bundledContributions: [] });
 
+  it.each(['local_direct', 'local_conversation'] as const)('reopens the exact current Hear preferences in %s', providerId => {
+    const voice = owner.voiceSettingsParse({ providerId });
+    const read = providerId === 'local_direct' ? owner.readLocalDirectVoiceSettings : owner.readLocalConversationVoiceSettings;
+    for (const endpointing of [{ silenceMs: 450, minSpeechMs: 120 }, { silenceMs: 451, minSpeechMs: 119 }]) {
+      const handsFree = { enabled: true, endpointing };
+      const saved = providerId === 'local_direct'
+        ? owner.writeLocalDirectVoiceSettings(voice, { ...owner.readLocalDirectVoiceSettings(voice), handsFree })
+        : owner.writeLocalConversationVoiceSettings(voice, { ...owner.readLocalConversationVoiceSettings(voice), handsFree });
+      expect(read(owner.voiceSettingsParse(JSON.parse(JSON.stringify(saved)))).handsFree).toEqual(handsFree);
+    }
+  });
+
+  it.each(['local_direct', 'local_conversation'] as const)('migrates only the released default Hear preferences in %s', providerId => {
+    const read = providerId === 'local_direct' ? owner.readLocalDirectVoiceSettings : owner.readLocalConversationVoiceSettings;
+    const reopen = (silenceMs: number, minSpeechMs: number) => read(owner.voiceSettingsParse({
+      providerId, adapters: { [providerId]: { handsFree: { enabled: true, endpointing: { silenceMs, minSpeechMs } } } },
+    })).handsFree.endpointing;
+    expect(reopen(450, 120)).toEqual({ silenceMs: 5000, minSpeechMs: 1000 });
+    expect(reopen(451, 119)).toEqual({ silenceMs: 451, minSpeechMs: 119 });
+  });
+
   it('defaults visual settings for fresh Voice and Voice settings saved before visual preferences', () => {
     const defaults = { summonShare: 'none', defaultAccess: 'see', observationMode: 'auto' };
     expect(owner.CanonicalVoiceSettingsSchema.parse({}).visual).toEqual(defaults);

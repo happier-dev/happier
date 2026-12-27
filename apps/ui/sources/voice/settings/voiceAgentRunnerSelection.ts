@@ -132,11 +132,7 @@ export function applyVoiceAgentRunnerChange(
     if (key !== currentKey || cfg.agent.agentSource !== 'agent') {
       const entry = deps.resolveCatalogEntry(key);
       if (!entry) return null;
-      const fixed = writeLocalConversationVoiceSettings(voice, {
-        ...cfg,
-        agent: { ...cfg.agent, agentSource: 'agent' },
-      });
-      next = applyVoiceAgentSelection(fixed, { kind: 'catalog', entry });
+      next = applyVoiceAgentSelection(voice, { kind: 'catalog', entry });
       base = { agentTarget: patch.agentTarget };
       modelTouched = true;
     }

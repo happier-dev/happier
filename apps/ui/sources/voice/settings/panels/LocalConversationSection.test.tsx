@@ -13,6 +13,7 @@ import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceS
 import {
   readLocalConversationVoiceSettings,
   voiceSettingsDefaults,
+  voiceSettingsParse,
   writeLocalConversationVoiceSettings,
   type VoiceLocalConversationSettings,
   type VoiceSettings,
@@ -779,8 +780,13 @@ describe('LocalConversationSection', () => {
     const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
     const silence = screen.findAll((node) => node.props.fieldTestID === 'settings.voice.local.handsFree.silenceMs.field')[0]!;
     expect(silence.props.value).toBe('0.8');
-    act(() => silence.props.onCommit('1.2'));
-    expect(readLocalConversationVoiceSettings(setVoice.mock.calls[0]![0]).handsFree.endpointing).toEqual({ silenceMs: 1200, minSpeechMs: 300 });
+    act(() => silence.props.onCommit('0.45'));
+    const withSilence = voiceSettingsParse(JSON.parse(JSON.stringify(setVoice.mock.calls[0]![0])));
+    await screen.update(<LocalConversationSection voice={withSilence} setVoice={setVoice} />);
+    const minimum = screen.findAll((node) => node.props.fieldTestID === 'settings.voice.local.handsFree.minSpeechMs.field')[0]!;
+    act(() => minimum.props.onCommit('0.12'));
+    const reopened = voiceSettingsParse(JSON.parse(JSON.stringify(setVoice.mock.calls[1]![0])));
+    expect(readLocalConversationVoiceSettings(reopened).handsFree.endpointing).toEqual({ silenceMs: 450, minSpeechMs: 120 });
   });
 
   it('offers hands-free for every endpoint-driven recognizer and keeps it visible, locked, for a batch recognizer', async () => {

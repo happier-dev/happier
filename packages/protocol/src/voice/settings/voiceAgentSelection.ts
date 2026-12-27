@@ -56,13 +56,18 @@ export function applyVoiceAgentSelectionV1(voice: VoiceSettings, choice: VoiceAg
             !== readBackendTargetKeyV2(entry.backendTargetKey ?? { kind: 'backend', backendId: entry.agentId });
         const agent = changed ? resetVoiceAgentScopedChoices(config.agent) : config.agent;
         return owner.writeLocalConversationVoiceSettings(voice, { ...config, agent: { ...agent,
+            agentSource: 'agent',
             agentId: entry.agentId, agentTargetKey: entry.backendTargetKey,
             agentIdentity: entry.isBuiltIn ? null : entry.identity,
         } });
     }
     const agentId = choice.agentId.trim();
-    if (!agentId || agentId === config.agent.agentId.trim()) return voice;
+    if (!agentId) return voice;
+    if (agentId === config.agent.agentId.trim()) {
+        return config.agent.agentSource === 'agent' ? voice
+            : owner.writeLocalConversationVoiceSettings(voice, { ...config, agent: { ...config.agent, agentSource: 'agent' } });
+    }
     return owner.writeLocalConversationVoiceSettings(voice, { ...config, agent: { ...resetVoiceAgentScopedChoices(config.agent),
-        agentId, agentTargetKey: null, agentIdentity: null,
+        agentSource: 'agent', agentId, agentTargetKey: null, agentIdentity: null,
     } });
 }

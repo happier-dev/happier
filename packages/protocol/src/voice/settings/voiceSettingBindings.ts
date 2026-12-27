@@ -347,7 +347,14 @@ function updateVoiceRoleModelChoice(voice: VoiceSettings, role: 'chat' | 'commit
     if (!parsed.success || !canReplaceLocalConversationAgent(voice)) return null;
     const cfg = readLocalConversationVoiceSettings(voice);
     const { source, model } = parsed.data;
+    const otherRole = role === 'chat' ? 'commit' : 'chat';
+    const imported = cfg.agent.providerChat?.status === 'configured' ? cfg.agent.providerChat[otherRole] : null;
     return writeLocalConversationVoiceSettings(voice, { ...cfg, agent: { ...cfg.agent,
+        ...(imported ? {
+            [`${otherRole}ModelSource`]: 'custom',
+            [`${otherRole}ModelId`]: imported.modelId,
+            [`${otherRole}ModelSelection`]: imported,
+        } : {}),
         [`${role}ModelSource`]: source,
         [`${role}ModelId`]: typeof model === 'string' ? model : model?.modelId ?? 'default',
         [`${role}ModelSelection`]: typeof model === 'string' ? null : model,

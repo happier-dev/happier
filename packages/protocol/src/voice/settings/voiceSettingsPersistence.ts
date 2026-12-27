@@ -34,6 +34,41 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+function hasOwn(record: object, key: PropertyKey): boolean {
+    return Object.prototype.hasOwnProperty.call(record, key);
+}
+
+function hasCurrentWriterMarker(rawVoice: unknown): boolean {
+    return isRecord(rawVoice) && rawVoice[VOICE_SETTINGS_CURRENT_WRITER_MARKER] === true;
+}
+
+type VoicePreferenceFamily = 'privacy' | 'ui';
+
+function readPredecessorVoiceWrite(rawVoice: unknown): Readonly<Record<string, unknown>> | null {
+    return isRecord(rawVoice) && !hasCurrentWriterMarker(rawVoice) ? rawVoice : null;
+}
+
+function predecessorOwnsPreference(
+    predecessor: Readonly<Record<string, unknown>> | null,
+    family: VoicePreferenceFamily,
+): boolean {
+    return predecessor !== null && hasOwn(predecessor, family);
+}
+
+/** Select the saved family before defaults or malformed-value recovery can affect disclosure. */
+export function readRawVoicePreferenceV1(
+    account: unknown,
+    family: VoicePreferenceFamily,
+): Readonly<Record<string, unknown>> | null {
+    if (!isRecord(account)) return null;
+    const voice = hasOwn(account, 'voice') ? account.voice : undefined;
+    const canonical = hasOwn(account, VOICE_SETTINGS_ACCOUNT_SETTING_KEY) ? account[VOICE_SETTINGS_ACCOUNT_SETTING_KEY] : undefined;
+    const source = canonical === undefined || predecessorOwnsPreference(readPredecessorVoiceWrite(voice), family)
+        ? voice : canonical;
+    const preference = isRecord(source) ? source[family] : undefined;
+    return isRecord(preference) ? preference : null;
+}
+
 /** 0.2 reset boundary: read-only seed when the transcript-memory row is absent. */
 export function readLegacyVoiceTranscriptEpoch(account: unknown): number {
     if (!isRecord(account) || !isRecord(account.voice) || !isRecord(account.voice.adapters)) return 0;
@@ -120,10 +155,6 @@ export function createVoiceSettingsPersistenceOwner(options: Readonly<{
     voiceOwner: VoiceSettingsOwner;
 }>) {
     const { voiceSettingsDefaults, voiceSettingsParse, getCanonicalVoiceProviderSettingsOwner, isReservedVoiceSettingsRootKey } = options.voiceOwner;
-
-function hasOwn(record: object, key: PropertyKey): boolean {
-    return Object.prototype.hasOwnProperty.call(record, key);
-}
 
 function projectPredecessorVoicePrivacy(
     privacy: VoiceSettings['privacy'],
@@ -284,10 +315,6 @@ function withDiagnostics(
         credentialBindings: [],
         diagnostics,
     };
-}
-
-function hasCurrentWriterMarker(rawVoice: unknown): boolean {
-    return isRecord(rawVoice) && rawVoice[VOICE_SETTINGS_CURRENT_WRITER_MARKER] === true;
 }
 
 /**
@@ -595,8 +622,8 @@ function mergePredecessorVoiceWrite(
         executionMachine: predecessorOwnsExecutionMachine
             ? predecessor.executionMachine
             : canonical.executionMachine,
-        ui: hasOwn(rawPredecessor, 'ui') ? predecessor.ui : canonical.ui,
-        privacy: hasOwn(rawPredecessor, 'privacy')
+        ui: predecessorOwnsPreference(rawPredecessor, 'ui') ? predecessor.ui : canonical.ui,
+        privacy: predecessorOwnsPreference(rawPredecessor, 'privacy')
             ? {
                 ...predecessor.privacy,
                 // The released predecessor schema cannot represent this
@@ -699,16 +726,12 @@ function readCanonicalVoiceFromProjection(params: Readonly<{
                 ],
             }, isRecord(params.raw.voice) ? params.raw.voice : {});
         })();
-    const runtimeProjectionPresent = hasOwn(params.raw, 'voice');
-    if (!rootPresent
-        || !runtimeProjectionPresent
-        || !isRecord(params.raw.voice)
-        || hasCurrentWriterMarker(params.raw.voice)) return canonical;
+    const rawPredecessor = readPredecessorVoiceWrite(hasOwn(params.raw, 'voice') ? params.raw.voice : undefined);
+    if (!rootPresent || !rawPredecessor) return canonical;
 
     // A predecessor whole-object Voice write strips the marker. Only the
     // predecessor-owned families are merged; current-only providers and
     // bounded future root namespaces remain owned by voiceSettingsV1.
-    const rawPredecessor = params.raw.voice;
     const canonicalRoot = projectedRootPresent ? projectedRoot : rawRoot;
     const merged = mergePredecessorVoiceWrite(
         canonical,

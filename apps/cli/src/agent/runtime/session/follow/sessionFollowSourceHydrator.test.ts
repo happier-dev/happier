@@ -6,6 +6,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import { VOICE_SETTINGS_CURRENT_WRITER_MARKER } from '@happier-dev/protocol/voice/settings/voiceSettingsPersistence';
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -1443,22 +1445,32 @@ describe('Account Voice Follow disclosure, through the real reconciler and hydra
     }));
   });
 
-  it('quotes the user\'s own messages when the Account explicitly shares them in snippets', async () => {
-    const fixture = createAccountVoiceFixture({
-      voice: {
-        privacy: { shareSessionSummary: true, shareRecentMessages: true },
-        ui: { updates: { activeSession: 'snippets', includeUserMessagesInSnippets: true, snippetsMaxMessages: 10 } },
-      },
+  it.each(['predecessor', 'canonical', 'marked', 'off', 'malformed'] as const)(
+    'applies %s Account choices to source excerpts in the next prompt', async carrier => {
+    const shared = carrier !== 'off' && carrier !== 'malformed';
+    const settings = {
+      privacy: { shareSessionSummary: true, shareRecentMessages: carrier === 'malformed' ? 'yes' : shared },
+      ui: { updates: { activeSession: 'snippets', includeUserMessagesInSnippets: true, snippetsMaxMessages: 10 } },
+    };
+    const fixture = createAccountVoiceFixture(carrier === 'predecessor' ? { voice: settings } : {
+      voiceSettingsV1: settings,
+      ...(carrier === 'marked' ? { voice: { [VOICE_SETTINGS_CURRENT_WRITER_MARKER]: true,
+        privacy: { shareRecentMessages: false }, ui: { updates: { activeSession: 'none' } },
+      } } : {}),
     });
 
     const prepared = await fixture.prepare();
 
-    expect(prepared?.updates[0]?.recentMessages.map((message) => message.text)).toEqual([
+    expect(prepared?.updates[0]?.recentMessages.map((message) => message.text)).toEqual(shared ? [
       'human private words',
       'assistant one',
       'assistant two',
       'assistant three',
-    ]);
+    ] : []);
+    const prompt = renderSessionInputContextPromptV1({ sessionFollowUpdates: prepared?.updates ?? [],
+      transformedUserText: 'Continue the conversation' });
+    expect(prompt.includes('human private words')).toBe(shared);
+    expect(prompt.includes('assistant three')).toBe(shared);
   });
 
   it('produces no source update at all when the Account Voice update level is none', async () => {
