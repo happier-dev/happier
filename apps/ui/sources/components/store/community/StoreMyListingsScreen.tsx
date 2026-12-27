@@ -175,7 +175,7 @@ function useMyListings(destinations: readonly StorePublishDestination[], slug: s
       loading: true,
     }));
     void Promise.all(destinations.map(async destination => ({
-      destination, result: await readMyCommunityListings(destination, { slug, signal: request.signal }),
+      destination, result: await readMyCommunityListings(destination, { slug, includeGallery: true, signal: request.signal }),
     }))).then(results => {
       if (request.signal.aborted) return;
       setState(current => {
@@ -597,8 +597,15 @@ function ListingDetail(
   const listingTarget = usePublishedListingTarget(live && current ? {
     destination, slug: listing.slug, version: current.version, listingKind: listing.kind,
   } : null);
-  const storedImageUrl = live ? (key: string) => storeListingGalleryImageUrl(destination, listing.slug, key) : undefined;
-  const coverUri = listing.cover ? storedImageUrl?.(listing.cover) : undefined;
+  const restrictedGallery = React.useMemo(() => new Map(listing.restrictedGallery?.map(media => [media.key, media])),
+    [listing.restrictedGallery]);
+  const storedImageUrl = (key: string) => {
+    if (live) return storeListingGalleryImageUrl(destination, listing.slug, key);
+    const media = restrictedGallery.get(key);
+    return media && `data:${media.mediaType};base64,${media.contentBase64}`;
+  };
+  const galleryUnavailable = listing.status === 'restricted' && listing.galleryKeys.some(key => !restrictedGallery.has(key));
+  const coverUri = listing.cover ? storedImageUrl(listing.cover) : undefined;
   const rowEditProps = (field: ListingDetailEdit) => ({ field, editable, expanded: edit === field, toggle: toggleEdit });
   const draftTags = readStoreListingTags(draft.tags);
   const textField = (field: 'title' | 'summary' | 'tags' | 'category', summary?: React.ReactNode) => {
@@ -652,6 +659,10 @@ function ListingDetail(
       ...(patch.category === undefined ? {} : { category: patch.category }),
       ...(patch.cover === undefined ? {} : { cover: patch.cover }),
       ...(patch.galleryKeys === undefined ? {} : { galleryKeys: patch.galleryKeys }),
+      ...(held.status !== 'restricted' || patch.galleryKeys === undefined ? {} : {
+        restrictedGallery: [...(held.restrictedGallery ?? []), ...(patch.galleryMedia ?? [])]
+          .filter(media => patch.galleryKeys?.includes(media.key)),
+      }),
       ...(patch.license === undefined ? {} : { license: patch.license }),
       ...(patch.publisherByline === undefined
         ? {}
@@ -761,8 +772,10 @@ function ListingDetail(
                 } />
               ) : null}
             </ListingDetailField>
-            <ListingDetailField {...rowEditProps('gallery')} title={t('capabilities.store.community.publish.galleryLabel')}>
-              {(edit === 'gallery' || draft.gallery?.items.length) ? (
+            <ListingDetailField {...rowEditProps('gallery')} editable={editable && !galleryUnavailable}
+              title={t('capabilities.store.community.publish.galleryLabel')}
+              summary={galleryUnavailable ? t('capabilities.store.community.publish.errors.not_found') : undefined}>
+              {!galleryUnavailable && (edit === 'gallery' || draft.gallery?.items.length) ? (
                 <Item title={null} showChevron={false} accessoryLayout="stacked" rightElement={
                   <StoreListingGalleryField
                     unlabelled

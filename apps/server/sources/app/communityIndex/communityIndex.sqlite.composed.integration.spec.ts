@@ -985,7 +985,7 @@ describe('Community Index through the server API', () => {
         const path = `/v1/community-index/listings/${slug}`;
         const listing = {
             slug, kind: 'designSystem', title: 'Calm design', summary: 'A calm style', markdownDescription: 'Calm.',
-            galleryKeys: [], tags: ['calm'], cover: null, category: null, license: 'CC0-1.0', publisherByline: 'First name',
+            galleryKeys: [], tags: ['calm'], cover: null, category: 'Brand sets', license: 'CC0-1.0', publisherByline: 'First name',
             version: '1.0.0', payload: { kind: 'designSystem', state: 'published', version: '1.0.0',
                 contentBase64: Buffer.from(JSON.stringify({ v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1,
                     designMarkdown: 'Use calm colors.', tokenModes: [], provenance: [], specimens: [], assets: [] })).toString('base64') },
@@ -1010,9 +1010,19 @@ describe('Community Index through the server API', () => {
             expect(refusedEdit.json()).toEqual({ error: 'unknown_gallery_key' });
             expect(await stored()).toEqual({ verified: true, publisherByline: 'First name', license: 'CC0-1.0' });
 
+            const expectPublicCategory = async (category: string) => {
+                const catalog = await app.inject(catalogPath);
+                expect(catalog.statusCode).toBe(200);
+                expect(catalog.json().items).toContainEqual({ summary: expect.objectContaining({ itemId: slug, version: '1.0.0', category }) });
+                const detail = await app.inject(path);
+                expect(detail.statusCode).toBe(200);
+                expect(detail.json().summary).toMatchObject({ version: '1.0.0', category });
+            };
+            await expectPublicCategory('Brand sets');
             // The accepted edit shows another name, which nobody reviewed yet.
-            expect((await send('PATCH', path, { publisherByline: 'Second name', galleryKeys: [] })).statusCode).toBe(200);
+            expect((await send('PATCH', path, { publisherByline: 'Second name', galleryKeys: [], category: 'Design systems' })).statusCode).toBe(200);
             expect(await stored()).toEqual({ verified: false, publisherByline: 'Second name', license: 'CC0-1.0' });
+            await expectPublicCategory('Design systems');
         }, { authentication: 'real' });
     });
 

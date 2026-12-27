@@ -93,7 +93,8 @@ const RegistryBrowserExtensionListingV1Schema = lazyZodSchema(() => z.strictObje
 
 export const RegistryItemSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   sourceId: z.string().check(z.minLength(1)), kind: RegistryKindV1Schema, itemId: z.string(), title: z.string().check(z.minLength(1)),
-  description: z.optional(z.string()), version: z.optional(z.string().check(z.minLength(1))), iconUrl: z.optional(z.string()),
+  description: z.optional(z.string()), category: z.optional(z.string()),
+  version: z.optional(z.string().check(z.minLength(1))), iconUrl: z.optional(z.string()),
   iconDarkUrl: z.optional(z.string()),
   /** The format declares its icons single-colour (`currentColor`): hosts draw them in theme ink. */
   iconMonochrome: z.optional(z.literal(true)),

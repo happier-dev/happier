@@ -188,9 +188,10 @@ async function readFromPublisherIndex<T>(...request: Parameters<typeof executePu
 /** Without a slug each listing carries only its current version; one listing by slug carries its history. */
 export function readMyCommunityListings(
   destination: StorePublishDestination,
-  { slug, signal }: Readonly<{ slug?: string | null; signal?: AbortSignal }> = {},
+  { slug, includeGallery, signal }: Readonly<{ slug?: string | null; includeGallery?: boolean; signal?: AbortSignal }> = {},
 ) {
-  return readFromPublisherIndex(destination, COMMUNITY_INDEX_ACTION_IDS_V1.mine, slug == null ? {} : { slug },
+  return readFromPublisherIndex(destination, COMMUNITY_INDEX_ACTION_IDS_V1.mine,
+    slug == null ? {} : { slug, ...(includeGallery ? { gallery: '1' } : {}) },
     CommunityIndexMineV1Schema, signal);
 }
 

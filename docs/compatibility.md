@@ -20746,6 +20746,11 @@ matching Home and Protocol sources to read the new response. The read is
 uncached. Creation and metadata updates still validate the byline at the Index
 when they write.
 
+Community listing summaries and catalog files carry the publisher's category
+when set. My listings requests `gallery=1` through the uncached, selected
+owner read to show restricted gallery previews. Public gallery reads require
+a live listing.
+
 For a Workflow listing with a numeric current version, the publisher preview
 can include `expectedWorkflowVersion`. Passing that value when publishing a
 version lets the Index assign the next numeric label, including when a member

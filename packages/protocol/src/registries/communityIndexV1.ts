@@ -56,6 +56,9 @@ const listingMetadata = {
 const communityIndexListingStatus = z.enum(['live', 'restricted', 'withdrawn']);
 
 export const CommunityIndexPublisherPreviewQueryV1Schema = z.strictObject({ slug: z.optional(CommunityIndexSlugV1Schema) });
+export const CommunityIndexMineQueryV1Schema = lazyZodSchema(() => z.object({
+  ...CommunityIndexPublisherPreviewQueryV1Schema.shape, gallery: z.optional(z.literal('1')),
+}));
 export const CommunityIndexPublisherPreviewV1Schema = z.union([
   z.strictObject({ publicByline: z.nullable(z.string()) }),
   z.strictObject({ listing: z.strictObject({
@@ -139,6 +142,7 @@ export const CommunityIndexPublisherListingV1Schema = lazyZodSchema(() => z.stri
   status: communityIndexListingStatus, restrictionReason: z.nullable(z.string()),
   ...listingMetadata,
   versions: z.array(CommunityIndexVersionSummaryV1Schema), reportCount: count,
+  restrictedGallery: z.optional(z.array(CommunityIndexGalleryMediaV1Schema)),
 }));
 export const CommunityIndexMineV1Schema = lazyZodSchema(() => z.strictObject({ listings: z.array(CommunityIndexPublisherListingV1Schema) }));
 

@@ -1,4 +1,5 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { encodeBase64 } from 'privacy-kit';
 import { decodePublishedDesignContentV1 } from '@happier-dev/plugins-design/published-content';
 import { freezeWave2StoreArtifactContentV1, isStorePublishAllowedRegistryKindV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
@@ -346,7 +347,7 @@ export async function deleteCommunityIndexListing(accountId: string, slug: strin
     });
 }
 
-export async function readOwnedCommunityIndexListings(accountId: string, slug?: string) {
+export async function readOwnedCommunityIndexListings(accountId: string, slug?: string, includeGallery = false) {
     return inReadSnapshot(async tx => {
         const listings = await tx.communityIndexListing.findMany({
             where: { publisherAccountId: accountId, ...(slug === undefined ? {} : { slug }) },
@@ -360,9 +361,19 @@ export async function readOwnedCommunityIndexListings(accountId: string, slug?: 
                 _count: { select: { reports: true } },
             },
         });
-        return CommunityIndexMineV1Schema.parse({ listings: listings.map(({ _count, versions, galleryKeys, cover, media, ...listing }) => ({
+        const rows = listings.map(({ _count, versions, galleryKeys, cover, media, ...listing }) => ({
             ...listing, ...readListingGallerySelection({ galleryKeys, cover, media }), reportCount: _count.reports,
             versions: versions.map(version => ({ ...version, createdAt: version.createdAt.getTime() })),
-        })) });
+        }));
+        // A selected owner can edit the restricted listing. Load its selected bytes inside the same ownership snapshot.
+        const selected = slug !== undefined && includeGallery ? rows[0] : undefined;
+        if (!selected || selected.status !== 'restricted') return CommunityIndexMineV1Schema.parse({ listings: rows });
+        const gallery = selected.galleryKeys.length === 0 ? [] : await tx.communityIndexListingMedia.findMany({
+            where: { listingId: selected.id, key: { in: selected.galleryKeys } },
+            select: { key: true, mediaType: true, contentBytes: true },
+        });
+        return CommunityIndexMineV1Schema.parse({ listings: [{ ...selected, restrictedGallery: gallery.map(media => ({
+            key: media.key, mediaType: media.mediaType, contentBase64: encodeBase64(media.contentBytes),
+        })) }] });
     });
 }

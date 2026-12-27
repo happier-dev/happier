@@ -445,7 +445,7 @@ describe('Store → My listings', () => {
     }
   });
 
-  it('reopens the saved cover through the real Index and fetches its stored image bytes', async () => {
+  it('reopens and edits a restricted gallery through the real Index without restoring public media', async () => {
     const { registerCommunityIndexRoutes } = await import('../../../../../server/sources/app/api/routes/communityIndex/registerCommunityIndexRoutes');
     const { withAuthenticatedTestApp } = await import('../../../../../server/sources/app/api/testkit/sqliteFastify');
     const { db } = await import('../../../../../server/sources/storage/db');
@@ -512,6 +512,15 @@ describe('Store → My listings', () => {
           await screen.unmount();
           await disposeServedHome();
         }
+        const operatorPath = '/v1/community-index/operator/listings/warm-paper';
+        const changeModeration = (operation: 'restrict' | 'restore') => app.inject({
+          method: 'POST', url: `${operatorPath}/${operation}`, headers, payload: { reason: 'Gallery review' },
+        });
+        expect((await changeModeration('restrict')).statusCode).toBe(200);
+        const firstPath = `${path}/assets/${first}`;
+        const secondPath = `${path}/assets/${second}`;
+        for (const mediaPath of [firstPath, secondPath]) expect((await app.inject(mediaPath)).statusCode).toBe(404);
+
         const { screen: reopened, writes } = await open('warm-paper', false, undefined, LISTINGS, index);
         try {
           const secondImageId = `store.gallery.image.${second}`;
@@ -522,17 +531,35 @@ describe('Store → My listings', () => {
           expect(reopened.findByTestId('store.mine.details.save')?.props.disabled).toBe(true);
           expect(writes).toEqual([]);
 
-          const source = reopened.findByTestId(secondImageId)?.props.source;
-          const preview = new URL(source.uri);
-          const image = await app.inject(preview.pathname);
-          expect(image.statusCode, image.body).toBe(200);
-          expect(image.headers['content-type']).toBe('image/png');
-          expect(image.rawPayload).toEqual(secondImage);
+          expect(reopened.findByTestId(secondImageId)?.props.source.uri).toBe(`data:image/png;base64,${secondImage.toString('base64')}`);
+          expect(reopened.findByTestId(`store.gallery.image.${first}`)?.props.source.uri).toBe(`data:image/png;base64,${firstImage.toString('base64')}`);
+          const otherPublisher = await db.account.create({ data: { publicKey: 'mounted-other-gallery-publisher' } });
+          const otherToken = await createAccountTokenForTests(otherPublisher.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+          const foreignRead = await app.inject({ url: '/v1/community-index/mine?slug=warm-paper&gallery=1',
+            headers: { authorization: `Bearer ${otherToken}` } });
+          expect(foreignRead.json()).toEqual({ listings: [] });
+          await reopened.pressByTestIdAsync('store.mine.details.edit.gallery');
+          await chooseGalleryImageAction(reopened, first, 'remove');
+          await reopened.pressByTestIdAsync('store.mine.details.save');
+          await vi.waitFor(() => expect(reopened.findByTestId('store.mine.details.saved')).not.toBeNull());
+          expect(galleryOrder(reopened)).toEqual([second]);
+          expect((await app.inject(secondPath)).statusCode).toBe(404);
           expect(collections).toEqual([['warm-paper'], ['warm-paper']]);
         } finally {
           await reopened.unmount();
           await disposeServedHome();
         }
+        const { screen: saved } = await open('warm-paper', false, undefined, LISTINGS, index);
+        try {
+          await vi.waitFor(() => expect(galleryOrder(saved)).toEqual([second]));
+          expect(galleryCoverState(saved, second).chosen).toBe(true);
+        } finally {
+          await saved.unmount();
+          await disposeServedHome();
+        }
+        expect((await changeModeration('restore')).statusCode).toBe(200);
+        expect((await app.inject(firstPath)).statusCode).toBe(404);
+        expect((await app.inject(secondPath)).rawPayload).toEqual(secondImage);
       }, { authentication: 'real' });
     } finally {
       await database.close();

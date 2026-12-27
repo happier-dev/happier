@@ -27,7 +27,7 @@ function projectCommunitySummary(summary, extra = {}) {
     ...summary,
     slug: communityStoreItemSlug(itemId),
     sourceId: HAPPIER_COMMUNITY_SOURCE_ID,
-    category: summary.appMetadata?.category ?? 'Community',
+    category: summary.category ?? summary.appMetadata?.category ?? 'Community',
     updatedAt: summary.updatedAt === undefined ? undefined : new Date(summary.updatedAt).toISOString().slice(0, 10),
     ref: { type: 'registryItem', kind, sourceId: HAPPIER_COMMUNITY_SOURCE_ID, itemId },
     ...extra,

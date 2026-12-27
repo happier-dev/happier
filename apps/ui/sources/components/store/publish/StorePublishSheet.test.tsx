@@ -625,6 +625,7 @@ describe('Publish to Store', () => {
       expect(screen.findByTestId('store.publish.notice')).toBeNull();
       expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
       screen.changeTextByTestId('store.publish.summary', 'Twelve calm line icons.');
+      screen.changeTextByTestId('store.publish.category', 'Shapes & icons');
       screen.changeTextByTestId('store.publish.byline', 'Mika Tanaka');
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
       await screen.pressByTestIdAsync('store.publish.primary');
@@ -637,7 +638,7 @@ describe('Publish to Store', () => {
       expect(fileName).toBe('line-icons.catalog.json');
       const catalog = parseHappierCatalogV1(JSON.parse(new TextDecoder().decode(bytes)));
       expect(readInlineHappierCatalogItemV1(catalog, { sourceId: 'team-catalog', kind: 'asset', itemId: 'line-icons', fetchedAt: 1 }))
-        .toMatchObject({ summary: { sourceId: 'team-catalog', title: 'Line icons', description: 'Twelve calm line icons.',
+        .toMatchObject({ summary: { sourceId: 'team-catalog', title: 'Line icons', description: 'Twelve calm line icons.', category: 'Shapes & icons',
           publisher: { name: 'Mika Tanaka' }, license: 'CC BY 4.0', version: '3', assetPackMetadata: { itemType: 'icon', itemCount: 1 } },
         payload: pack });
       expect(posts).toEqual([]);
@@ -773,8 +774,10 @@ describe('Publish to Store', () => {
         expect(screen.getTextContent()).not.toContain(t('capabilities.store.community.publish.visibilityValue'));
         expect(screen.getTextContent()).not.toContain(t('capabilities.store.community.publish.removedNothing'));
         if (restricted) {
-          expect(screen.findByTestId('store.publish.notice')?.props.children)
-            .toBe(t('capabilities.store.community.listing.restrictedFallback'));
+          const notice = screen.getTextContent(screen.findByTestId('store.publish.notice')!);
+          expect(notice).toContain('not encrypted');
+          expect(notice).toContain('restricted');
+          expect(notice).toContain('can become public');
           expect(screen.getTextContent()).toContain(t('capabilities.store.community.mine.status.restricted'));
         } else if (status === 'withdrawn') {
           expect(screen.findByTestId('store.publish.notice')?.props.children)

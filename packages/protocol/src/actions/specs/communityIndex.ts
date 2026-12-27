@@ -28,7 +28,7 @@ import {
   CommunityIndexPublishInputV1Schema,
   CommunityIndexPublishReceiptV1Schema,
     CommunityIndexRepublishReceiptV1Schema,
-  CommunityIndexPublisherPreviewQueryV1Schema,
+  CommunityIndexMineQueryV1Schema, CommunityIndexPublisherPreviewQueryV1Schema,
   CommunityIndexPublisherPreviewV1Schema,
   CommunityIndexSlugParamsV1Schema,
   CommunityIndexRepublishInputV1Schema,
@@ -37,7 +37,7 @@ import {
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import type { ActionSurfaces } from '../metadata.js';
 import {
-  CommunityIndexAppealActionInputV1Schema, CommunityIndexPublisherReadActionInputV1Schema,
+  CommunityIndexAppealActionInputV1Schema, CommunityIndexMineActionInputV1Schema, CommunityIndexPublisherReadActionInputV1Schema,
   CommunityIndexMetadataActionInputV1Schema,
   CommunityIndexPublishActionInputV1Schema,
   CommunityIndexRepublishActionInputV1Schema,
@@ -162,8 +162,8 @@ export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.
     description: 'Read your published listings, each with its current status and version. Name one slug to read its full version history.',
     cliPath: ['store', 'listing', 'mine'],
     approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read', mcp: true,
-    method: 'GET', path: `${root}/mine`, inputSchema: CommunityIndexPublisherPreviewQueryV1Schema,
-    outputSchema: CommunityIndexMineV1Schema }), CommunityIndexPublisherReadActionInputV1Schema),
+    method: 'GET', path: `${root}/mine`, inputSchema: CommunityIndexMineQueryV1Schema,
+    outputSchema: CommunityIndexMineV1Schema }), CommunityIndexMineActionInputV1Schema),
   publisherActionRow(homeDomainActionRow({ id: ids.publisherPreview, title: 'Read Store publisher preview',
     description: 'Read your public byline for a new listing or preview an exact listing you own.',
     cliPath: ['store', 'listing', 'publisher-preview'],

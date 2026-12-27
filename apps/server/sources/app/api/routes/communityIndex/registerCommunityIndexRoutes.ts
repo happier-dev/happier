@@ -18,6 +18,7 @@ import {
     CommunityIndexListingUpdatesInputV1Schema,
     CommunityIndexListingUpdatesV1Schema,
     CommunityIndexMetadataPatchV1Schema,
+    CommunityIndexMineQueryV1Schema,
     CommunityIndexMineV1Schema,
     CommunityIndexModerateInputV1Schema,
     CommunityIndexModerationReceiptV1Schema,
@@ -166,11 +167,11 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         sendResult(reply, await deleteCommunityIndexListing(request.userId, request.params.slug)));
     app.get(homeDomainActionPathForMethod(action.mine, 'GET'), { ...publisherAction(action.mine),
         schema: {
-            querystring: z.object(CommunityIndexPublisherPreviewQueryV1Schema.shape),
+            querystring: CommunityIndexMineQueryV1Schema,
             response: { 200: CommunityIndexMineV1Schema },
         },
     }, async (request, reply) =>
-        reply.header('Cache-Control', 'no-store').send(await readOwnedCommunityIndexListings(request.userId, request.query.slug)));
+        reply.header('Cache-Control', 'no-store').send(await readOwnedCommunityIndexListings(request.userId, request.query.slug, request.query.gallery === '1')));
     app.get(homeDomainActionPathForMethod(action.publisherPreview, 'GET'), { ...publisherAction(action.publisherPreview),
         schema: {
             querystring: CommunityIndexPublisherPreviewQueryV1Schema,

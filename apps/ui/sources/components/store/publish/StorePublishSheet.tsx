@@ -279,7 +279,7 @@ export function StorePublishSheet(
   const listingStatus = existingListing?.status;
   const publicDraft = !publishedAs || listingStatus === 'live';
   const versionNotice = listingStatus === 'restricted'
-    ? t('capabilities.store.community.listing.restrictedFallback')
+    ? t('capabilities.store.community.publish.restrictedVersionNotice')
     : listingStatus === 'withdrawn' ? t('capabilities.store.community.publish.errors.listing_unavailable')
     : listingStatus === 'live' ? t('capabilities.store.community.publish.newVersionNotice', { name: title }) : null;
   React.useEffect(() => {

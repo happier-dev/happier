@@ -141,11 +141,11 @@ export function buildStorePublishInput(
 
 /** The same listing as a catalog of one, for a static host. The catalog format has no place for images, tags or a long description. */
 export function buildStoreCatalogFile(listing: CommunityIndexPublishInputV1): HappierCatalogV1 {
-  const { slug, kind, title, summary, license, publisherByline, version, payload } = listing;
+  const { slug, kind, title, summary, category, license, publisherByline, version, payload } = listing;
   return { v: 1, kind: 'happier-catalog', items: [{
     // A reader binds the source id of the catalog it opened.
     summary: { sourceId: 'catalog', kind, itemId: slug, title, ...(summary ? { description: summary } : {}), version,
-      publisher: { name: publisherByline }, license,
+      ...(category ? { category } : {}), publisher: { name: publisherByline }, license,
       ...(payload.kind === 'asset' ? { assetPackMetadata: projectRegistryAssetPackListingV1(payload) } : {}) },
     payload,
   }] };
