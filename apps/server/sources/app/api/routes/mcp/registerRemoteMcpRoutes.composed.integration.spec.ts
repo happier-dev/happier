@@ -12,6 +12,7 @@ import { ACCOUNT_PLAN_GET_ACTION_ID, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WO
 import { DISCUSSION_HTTP_PATHS_V1 } from "@happier-dev/protocol/discussions/api";
 import { APPROVAL_ARTIFACT_KINDS_V1 } from "@happier-dev/protocol/approvals/approvalArtifactKindV1";
 import { ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { normalizeAccountFollowNotificationChoiceV1 } from "@happier-dev/protocol/sessions/follow/accountFollow";
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, PluginAvailabilityActionHttpPathsV1 } from "@happier-dev/protocol/plugins/availability/actions";
 import { getActionSpec, listActionSpecMcpToolBindings, PublicActionIdSchema } from "@happier-dev/protocol/actions/actionSpecs";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
@@ -1170,12 +1171,32 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             const guestConsented = await oauthToken(guest.accountId, API_TOKEN_FULL_GRANT_V1, "via_home");
             expect(await listArtifacts(guestConsented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
             expect(received).toHaveLength(9);
+            // Home answers a Follow change itself, but can't read in these saved settings whether the person wants to be
+            // asked: their own Machine takes it.
+            await db.account.updateMany({ where: { id: { in: [accountId, guest.accountId] } }, data: { settings: "opaque-encrypted-settings" } });
+            const followed = await db.session.create({ data: { accountId, tag: crypto.randomUUID(), metadata: "opaque", encryptionMode: "e2ee" } });
+            const follow = (bearer: string) => call(bearer, false, { actionId: "follow.set", input: {
+                receiver: { kind: "account" }, source: { kind: "session", sessionId: followed.id },
+                policy: normalizeAccountFollowNotificationChoiceV1({ notificationLevel: "important", includeInVoice: false }),
+            } });
+            expect(await follow(consented)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
+            expect(received).toHaveLength(10);
+            expect(received.at(-1)).toMatchObject({ actionId: "follow.set", executionAuthorization: { binding: {
+                accountId, custodianAccountId: accountId, machineId: machine.id, homeMcp: true,
+            } } });
+            // A connection limited to another Machine doesn't reach Home either.
+            expect.soft(await follow(elsewhere)).toMatchObject({ isError: true, payload: { errorCode: "credential_scope_denied" } });
+            for (const bearer of [guestConsented, await oauthToken(accountId)]) {
+                expect.soft(await follow(bearer)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            }
+            expect(received).toHaveLength(10);
             daemon.disconnect();
             await disconnected;
             await db.machine.update({ where: { id: machine.id }, data: { active: false } });
             expect(await call(token)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
             expect(await listArtifacts(consented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
-            expect(received).toHaveLength(9);
+            expect(await follow(consented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            expect(received).toHaveLength(10);
         } finally {
             daemon?.disconnect();
             await new Promise<void>(resolve => io.close(() => resolve()));

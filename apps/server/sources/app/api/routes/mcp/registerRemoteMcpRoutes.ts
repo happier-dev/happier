@@ -445,6 +445,8 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     const grantedMachineIds = grant?.targets?.machines;
     // Home can't serve an encrypted Account's content. With the person's consent, one of their own
     // online Machines answers; a token limited to exactly one Machine runs there. Never guess.
+    const findOwnMachineId = () => findOwnOnlineExternalActionMachineId({ accountId: principal.accountId,
+        ...(grantedMachineIds ? { withinMachineIds: grantedMachineIds } : {}) });
     let ownMachineId: string | undefined;
     let accountState: HeadlessActionAccountState | null | undefined;
     if (accountPlaced && !homeDomain && !workflowRunCancel && !inputTarget && accountRead?.content !== "clear"
@@ -452,10 +454,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         accountState = await readHeadlessActionAccountState(principal.accountId);
         const mode = accountState ? resolveEffectiveAccountEncryptionModeFromAccountRow(accountState) : null;
         if (mode?.status === "ready" && mode.mode === "e2ee") {
-            const selected = consented
-                ? await findOwnOnlineExternalActionMachineId({ accountId: principal.accountId,
-                    ...(grantedMachineIds ? { withinMachineIds: grantedMachineIds } : {}) })
-                : grantedMachineIds?.[0];
+            const selected = consented ? await findOwnMachineId() : grantedMachineIds?.[0];
             if (!selected) return formatMcpToolError("e2ee_machine_required", OWN_MACHINE_REQUIRED);
             ownMachineId = selected;
         }
@@ -491,6 +490,10 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     if (!admission.ok) {
         if (admission.errorCode === "approval_required") {
             if (admission.encryptionMode !== "plain") {
+                // Home answers this Action itself but can't ask about it. The person's own Machine can.
+                const askingMachineId = consented && homeDomain && machineSelectable && target === undefined
+                    ? await findOwnMachineId() : null;
+                if (askingMachineId) return await executeRemoteMcpToolCall({ ...params, machineId: askingMachineId });
                 return formatMcpToolError("e2ee_machine_required", {
                     ...OWN_CONFIRMATION_REQUIRED,
                     ...(machineSelectable && target === undefined ? { retryWith: "machineId" } : {}),
