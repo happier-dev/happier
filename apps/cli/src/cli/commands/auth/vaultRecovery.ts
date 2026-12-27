@@ -1,3 +1,4 @@
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { readStoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -17,7 +18,7 @@ export async function handleVaultRecoveryCommand(args: readonly string[], signal
   const verifyRepository = async (password: string) => {
     const { verifyVaultRecoveryRepository } = await import('@/deployments/backups/vaultRecoveryRepository');
     return await verifyVaultRecoveryRepository({ accountId, token: credentials.token,
-      serverHttpBaseUrl: configuration.serverUrl, password, signal: signal ?? new AbortController().signal });
+      serverHttpBaseUrl: resolveServerHttpBaseUrl(), password, signal: signal ?? new AbortController().signal });
   };
   if (args[0] === 'export') {
     const recovery = await custody.exportRecovery(accountId, verifyRepository);

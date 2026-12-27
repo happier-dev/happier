@@ -17,12 +17,12 @@ vi.mock('@/terminal/prompts/promptInput', async original => ({
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-it('exports no phrase that opens nothing, and imports one for an empty Vault', async () => {
+it('uses the selected Home for recovery, exports no unusable phrase, and imports for an empty Vault', async () => {
   await withTempDir('happier-vault-recovery-command-', async home => {
-    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL']);
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL']);
     try {
       env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: 'fixture-server',
-        HAPPIER_SERVER_URL: 'https://home.example.test' });
+        HAPPIER_SERVER_URL: 'https://home.example.test', HAPPIER_LOCAL_SERVER_URL: 'http://127.0.0.1:53288' });
       reloadConfiguration();
       await writeCredentialsTokenOnly({ token });
       const custody = createVaultRepositoryPasswordCustody({ homeDir: configuration.happyHomeDir,
@@ -36,9 +36,11 @@ it('exports no phrase that opens nothing, and imports one for an empty Vault', a
       expect(log).not.toHaveBeenCalled();
 
       const phrase = `happier-vault-v1:${await custody.readOrCreate(accountId)}`;
+      let refused = false;
       vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
-        expect(String(url)).toBe('https://home.example.test/v1/account/backup-vault/credentials');
+        expect(String(url)).toBe('http://127.0.0.1:53288/v1/account/backup-vault/credentials');
         expect(JSON.parse(String(init?.body))).toEqual({ requestedBytes: 0, operation: 'recover' });
+        if (refused) return Response.json({ error: 'vault_entitlement_required' }, { status: 403 });
         return Response.json({ endpoint: 'https://s3.us-east-005.backblazeb2.com',
           region: 'us-east-005', bucket: 'vault-fixture', prefix: `accounts/${accountId}/vault`,
           accessKeyId: 'recovery-id', secretAccessKey: 'secret', expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
@@ -50,6 +52,12 @@ it('exports no phrase that opens nothing, and imports one for an empty Vault', a
       expect(log).not.toHaveBeenCalled();
       expect(await custody.readRecoveryState(accountId)).toBe('notSaved');
 
+      refused = true;
+      prompt.mockResolvedValueOnce(phrase);
+      await expect(handleAuthCommand(['vault-recovery', 'import'])).rejects.toMatchObject({ code: 'vault_entitlement_required' });
+      expect(await custody.readRecoveryState(accountId)).toBe('notSaved');
+
+      refused = false;
       prompt.mockResolvedValueOnce(phrase);
       await handleAuthCommand(['vault-recovery', 'import']);
       expect(`happier-vault-v1:${await custody.read(accountId)}`).toBe(phrase);
