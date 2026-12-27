@@ -334,14 +334,22 @@ export const PluginDeclarativeNodeV2Schema: z.ZodMiniType<PluginDeclarativeNodeV
  * Static roots go through the same iterative document preflight as Resource
  * documents before this recursive grammar descends into their children.
  */
-const PluginDeclarativeRendererRootV2Schema: z.ZodMiniType<PluginDeclarativeNodeV2> = lazyZodSchema(() => z.pipe(z.unknown().check(z.superRefine((root, context) => {
+const PluginDeclarativeRendererRootV2Schema: z.ZodMiniType<PluginDeclarativeNodeV2> = lazyZodSchema(() => {
+  const schema = z.pipe(z.unknown().check(z.superRefine((root, context) => {
     const preflight = preflightPluginDeclarativeDocumentV1({ version: 1, root });
     if (preflight.ok) return;
     context.addIssue({
       code: "custom",
       message: preflight.message,
     });
-  })), PluginDeclarativeNodeV2Schema));
+  })), PluginDeclarativeNodeV2Schema);
+  // The published schema describes the node grammar, not the preflight's open input.
+  schema._zod.processJSONSchema = (context, _json, params) => {
+    z.core.process(PluginDeclarativeNodeV2Schema, context, params);
+    context.seen.get(schema)!.ref = PluginDeclarativeNodeV2Schema;
+  };
+  return schema;
+});
 // The sole initial tuple contains only producer-backed methods, so a renderer
 // can require exactly the same vocabulary every adapter negotiates.
 const RequiredMethodsSchema = lazyZodSchema(() => z.optional(z.array(PluginUiHostMethodV1Schema)));

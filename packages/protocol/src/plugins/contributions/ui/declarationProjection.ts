@@ -3,6 +3,7 @@ import {
   normalizePluginUiDestinationBindingV1,
   normalizePluginUiInlineSurfaceBindingV1,
   isPluginUiAuthoredViewInlineSurfaceRoleV1,
+  isPluginUiOpenableContentViewerSlotV1,
   normalizePluginUiSettingsPageBindingV1,
   PluginUiDestinationBindingV1Schema,
   selectPluginUiDestinationBindingRendererV1,
@@ -825,8 +826,7 @@ function isProjectedOpenableContentDestination(
     if (!binding.success) return false;
     return binding.data.destination.pluginId === pluginId
         && binding.data.destination.localId === destinationId
-        && binding.data.container === 'detailsTab'
-        && (binding.data.target.kind === 'session' || binding.data.target.kind === 'project');
+        && isPluginUiOpenableContentViewerSlotV1(binding.data);
 }
 
 function projectOpenableContentViewers(

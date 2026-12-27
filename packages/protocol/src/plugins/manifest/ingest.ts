@@ -27,6 +27,7 @@ import { createPluginEventAutomationSetupResultV1JsonSchema } from '../../automa
 import { normalizeStrictJsonValue } from '../../json/strictJsonValue.js';
 import { isPortableRelativePath } from '../../filesystem/portablePathSegment.js';
 import type { core } from '../../zodRuntimePolicy.js';
+import { isPluginUiOpenableContentViewerSlotV1 } from '../contributions/ui/surfaceRegistry.js';
 import { normalizeStoredPluginContributionFamilies, skipInvalidPluginContributions } from './contributionAdmission.js';
 
 /** An upstream source exclusion, safe to project without authored values or credentials. */
@@ -787,11 +788,15 @@ function readOpenableContentViewerDestinationDiagnostics(
     if (!destination) return;
     // `instancePolicy` is the canonical parsed-union discriminant: inline
     // views deliberately omit all destination-only metadata.
-    if ('instancePolicy' in destination && destination.instancePolicy === 'singleton') return;
+    if ('instancePolicy' in destination && isPluginUiOpenableContentViewerSlotV1({
+      container: destination.container,
+      targetKind: destination.target.kind,
+      instancePolicy: destination.instancePolicy,
+    })) return;
     diagnostics.push({
       code: 'plugin_manifest_invalid',
       path: ['contributes', 'openableContentViewers', viewerIndex, 'destination'],
-      message: 'Openable-content viewer destinations must use singleton instance policy.',
+      message: 'Openable-content viewer destinations must be a singleton details tab of a Session or Project.',
     });
   });
   return diagnostics;

@@ -2236,6 +2236,20 @@ describe('canonical plugin manifest ingestion', () => {
       })],
     });
 
+    // A file opens beside a Session or a Project, never as a page of the App.
+    expect(ingestPluginManifestV2(manifest({
+      contributes: {
+        ui: { renderers: [renderer], views: [{ ...view, container: 'appPage', target: { kind: 'app' } }] },
+        openableContentViewers: [viewer],
+      },
+    }))).toEqual({
+      ok: false,
+      diagnostics: [expect.objectContaining({
+        code: 'plugin_manifest_invalid',
+        path: ['contributes', 'openableContentViewers', 0, 'destination'],
+      })],
+    });
+
     expect(ingestPluginManifestV2(manifest({
       contributes: {
         ui: { renderers: [renderer], views: [view] },
