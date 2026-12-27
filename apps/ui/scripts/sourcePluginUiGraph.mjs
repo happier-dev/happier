@@ -38,7 +38,8 @@ export async function readSourcePluginUiGraph({ repoDir, compiler, pluginDirecto
     const result = await build({
       absWorkingDir: repoDir, entryPoints: entries, outdir: resolve(repoDir, '.source-plugin-ui-graph'),
       bundle: true, write: false, metafile: true, platform: 'node', format: 'esm',
-      packages: 'external', conditions: options.exportConditions, logLevel: 'silent',
+      // Inventory consumes the scan's inputs, so its entries can share linked chunks.
+      splitting: inventory, packages: 'external', conditions: options.exportConditions, logLevel: 'silent',
       plugins: [{ name: 'source-plugin-ui-inputs', setup(builder) {
         builder.onLoad({ filter: /.*/ }, async ({ path }) => {
           inputs.add(path);

@@ -39,9 +39,12 @@ test('source inventory discovers every watched input with one compiler graph in 
     await write(join(root, 'packages/plugins', name, 'package.json'), JSON.stringify({
       name: `@happier-dev/plugins-${name}`, exports: {
         './happier-plugin-ui/main': { 'happier-source': './src/ui.ts' },
+        './happier-plugin-ui/second': { 'happier-source': './src/second.ts' },
       },
     }));
-    await write(join(root, 'packages/plugins', name, 'src/ui.ts'), 'export const view = 1;');
+    await write(join(root, 'packages/plugins', name, 'src/ui.ts'), 'export { shared as view } from "./shared";');
+    await write(join(root, 'packages/plugins', name, 'src/second.ts'), 'export { shared as second } from "./shared";');
+    await write(join(root, 'packages/plugins', name, 'src/shared.ts'), 'export const shared = "shared-screen-payload";');
   }
   let active = 0;
   let peak = 0;
@@ -52,12 +55,17 @@ test('source inventory discovers every watched input with one compiler graph in 
   // Keep the watcher, resolver, graph projection and esbuild compilation real.
   const esbuild = await import('esbuild');
   const graphInputs = new Set();
+  const sharedPayloadCopies = [];
   const build = async options => {
     active += 1;
     peak = Math.max(peak, active);
     try {
       const result = await esbuild.build(options);
       for (const path of Object.keys(result.metafile.inputs)) graphInputs.add(resolve(options.absWorkingDir, path));
+      if (options.entryPoints.length > 1) {
+        sharedPayloadCopies.push(result.outputFiles
+          .flatMap(file => file.text.match(/shared-screen-payload/gu) ?? []).length);
+      }
       return result;
     } finally {
       active -= 1;
@@ -80,9 +88,11 @@ test('source inventory discovers every watched input with one compiler graph in 
   await discovered;
   assert.equal(completed, 3, 'compiler and both plugin graphs contribute their watched inputs');
   for (const path of ['apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs',
-    'packages/plugins/alpha/src/ui.ts', 'packages/plugins/beta/src/ui.ts']) {
+    'packages/plugins/alpha/src/ui.ts', 'packages/plugins/alpha/src/second.ts',
+    'packages/plugins/alpha/src/shared.ts', 'packages/plugins/beta/src/ui.ts']) {
     assert.ok(graphInputs.has(join(root, path)), `real compiler graph includes ${path}`);
   }
+  assert.deepEqual(sharedPayloadCopies, [1, 1], 'each watched plugin graph links its shared module once');
   const { readSourcePluginUiBuildInputs } = await import('../../stack/scripts/utils/fs/workspaceBuildInputs.mjs');
   await write(join(root, 'packages/plugins/alpha/src/ui.ts'), 'export { view } from "./detail";');
   await write(join(root, 'packages/plugins/alpha/src/detail.ts'), 'export const view = 2;');
