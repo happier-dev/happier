@@ -11,11 +11,12 @@ type SelectorModule = typeof import('./SessionActionSelector') & {
   resolveSessionActionSelectorDisabledGroupLabel?: (actionVerb: string) => string;
   resolveSessionActionSelectorViewport?: (
     params: Readonly<{
-      rowCount: number;
+      rowLines: readonly number[];
       selectedIndex: number;
-      terminalRows: number | null | undefined;
+      availableLines: number;
+      pageIndicatorLines: number;
     }>,
-  ) => Readonly<{ startIndex: number; endIndex: number; visibleCount: number }>;
+  ) => Readonly<{ startIndex: number; endIndex: number }>;
   resolveSessionActionSelectorIndicator?: (params: Readonly<{
     disabled?: boolean;
     isSelected: boolean;
@@ -70,10 +71,11 @@ describe('SessionActionSelector model helpers', () => {
 
     expect(typeof mod.resolveSessionActionSelectorViewport).toBe('function');
     expect(mod.resolveSessionActionSelectorViewport?.({
-      rowCount: 50,
-      selectedIndex: 25,
-      terminalRows: 18,
-    })).toEqual({ startIndex: 16, endIndex: 26, visibleCount: 10 });
+      rowLines: [1, 3, 2, 1, 3],
+      selectedIndex: 3,
+      availableLines: 5,
+      pageIndicatorLines: 1,
+    })).toEqual({ startIndex: 2, endIndex: 4 });
   });
 
   it('shows the selector marker on selected disabled rows', async () => {
