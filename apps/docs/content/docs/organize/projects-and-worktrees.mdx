@@ -878,7 +878,8 @@ a Devcontainer does not turn host commands into container commands automatically
 
 Choose Docker container on a computer you control to start from a container image,
 optionally with a setup script. Docker or Podman is needed on
-that computer. The workspace folder is optional: without a host folder the child
+that computer. Code steps in a Workflow need Node in the image, for example
+`node:24`. The workspace folder is optional: without a host folder the child
 uses a container-owned volume. A Dev Container file or inline configuration is
 available for advanced setups. Presets, Team presets, pools and retention use the
 existing managed Machine flows.

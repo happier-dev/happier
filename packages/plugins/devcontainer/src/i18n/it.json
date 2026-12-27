@@ -28,7 +28,7 @@
   "plugins.devcontainer.text.deleteThisPreparedContainerImageQuestion": "Eliminare questa immagine container preparata?",
   "plugins.devcontainer.text.installTheContainerRuntimeOnThisComputerQuestion": "Installare il runtime dei container su questo computer?",
   "plugins.devcontainer.text.installDevContainersCliOnThisComputerQuestion": "Installare Dev Containers CLI su questo computer?",
-  "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "Qualsiasi immagine che questo computer può scaricare, per esempio ubuntu:24.04.",
+  "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "Qualsiasi immagine che questo computer può scaricare, per esempio node:24. I passaggi di codice di un Workflow richiedono Node nell’immagine.",
   "plugins.devcontainer.text.thisComputerCouldntGetThisImage": "Questo computer non è riuscito a scaricare questa immagine. Controlla nome e tag, che Docker o Podman sia in esecuzione e, per un’immagine privata, l’accesso al registro.",
   "plugins.devcontainer.text.runsInsideTheContainerWhenItIs": "Viene eseguito nel container alla sua creazione, prima che Happier si colleghi.",
   "plugins.devcontainer.text.containerRuntime": "Runtime del container",

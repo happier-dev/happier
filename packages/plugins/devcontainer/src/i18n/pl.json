@@ -28,7 +28,7 @@
   "plugins.devcontainer.text.deleteThisPreparedContainerImageQuestion": "Usunąć ten przygotowany obraz kontenera?",
   "plugins.devcontainer.text.installTheContainerRuntimeOnThisComputerQuestion": "Zainstalować środowisko uruchomieniowe kontenerów na tym komputerze?",
   "plugins.devcontainer.text.installDevContainersCliOnThisComputerQuestion": "Zainstalować Dev Containers CLI na tym komputerze?",
-  "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "Dowolny obraz, który ten komputer może pobrać, na przykład ubuntu:24.04.",
+  "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "Dowolny obraz, który ten komputer może pobrać, na przykład node:24. Kroki kodu w Workflow wymagają Node w obrazie.",
   "plugins.devcontainer.text.thisComputerCouldntGetThisImage": "Ten komputer nie mógł pobrać tego obrazu. Sprawdź nazwę i tag, czy działa tam Docker lub Podman, a przy prywatnym obrazie także logowanie do rejestru.",
   "plugins.devcontainer.text.runsInsideTheContainerWhenItIs": "Uruchamia się w kontenerze po jego utworzeniu, zanim dołączy Happier.",
   "plugins.devcontainer.text.containerRuntime": "Środowisko kontenera",

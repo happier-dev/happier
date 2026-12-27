@@ -186,7 +186,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
       inputSchema: DevcontainerReviewQuerySchema, resultSchema: MachineProvisionerOptionsResultV1Schema,
       inputHints: { fields: [
         // The image is the one thing the form asks; everything else keeps a default and sits under Advanced.
-        { path: 'configuration.image', title: { key: 'plugins.devcontainer.text.containerImage', fallback: 'Container image' }, widget: 'text', role: 'image', description: { key: 'plugins.devcontainer.text.anyImageThisComputerCanPullFor', fallback: 'Any image this computer can pull, for example ubuntu:24.04.' },
+        { path: 'configuration.image', title: { key: 'plugins.devcontainer.text.containerImage', fallback: 'Container image' }, widget: 'text', role: 'image', description: { key: 'plugins.devcontainer.text.anyImageThisComputerCanPullFor', fallback: 'Any image this computer can pull, for example node:24. Code steps in a Workflow need Node in the image.' },
           visibleWhen: { op: 'eq', path: 'configuration.kind', value: 'image' }, requiredWhen: { op: 'eq', path: 'configuration.kind', value: 'image' } },
         { path: 'configuration.setupScript', title: { key: 'plugins.devcontainer.text.containerScript', fallback: 'Container script' }, widget: 'textarea',
           description: { key: 'plugins.devcontainer.text.runsInsideTheContainerWhenItIs', fallback: 'Runs inside the container when it is created, before Happier joins.' }, visibleWhen: { op: 'eq', path: 'configuration.kind', value: 'image' } },
