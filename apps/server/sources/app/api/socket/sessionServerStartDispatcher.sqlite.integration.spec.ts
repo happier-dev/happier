@@ -1,10 +1,14 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 
 import {
+    admitAccountWritePolicy,
     AutomationRunCauseSchema,
+    createAccountScopedCryptoMaterialSnapshotV1,
     deriveAutomationOccurrenceKeyV1,
     deriveSessionCreationTagV1,
+    sealAccountScopedBlobCiphertext,
     serializeAutomationRunExecutionRecipeV1,
+    type AutomationRunExecutionRecipeV1,
     type SessionServerStartDispatchRequestV1,
 } from "@happier-dev/protocol";
 import type { Server } from "socket.io";
@@ -17,6 +21,8 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 
 import {
     createSessionServerStartAutomationIngress,
@@ -24,11 +30,14 @@ import {
 } from "./sessionServerStartDispatcher";
 import type { RpcAckResponseEmitter, RpcForwardTargetGuard } from "./rpc/_types";
 
-function sessionStartRecipe(targetMachineId: string): string {
+function sessionStartRecipe(
+    targetMachineId: string,
+    template: AutomationRunExecutionRecipeV1["template"] = { t: "plain", v: { v: 1, prompt: "Start the Automation Session." } },
+): string {
     const serialized = serializeAutomationRunExecutionRecipeV1({
         v: 1,
         templateVersion: 1,
-        template: { t: "plain", v: { v: 1, prompt: "Start the Automation Session." } },
+        template,
         triggerEvidence: null,
         target: {
             kind: "newSession",
@@ -327,12 +336,77 @@ describe("Session server-start Automation ingress on SQLite", () => {
         }));
     });
 
+    it("stamps the admitted E2EE envelope and refuses plain or wrong-purpose input at ingress", async () => {
+        const seeded = await seedCrossMachineRun();
+        const binding = createSignedAccountContentBinding();
+        const material = createAccountScopedCryptoMaterialSnapshotV1({
+            accountEncryptionMode: "e2ee",
+            material: { type: "legacy", secret: new Uint8Array(32).fill(31) },
+        });
+        const writePolicy = admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null });
+        await db.account.update({
+            where: { id: seeded.account.id },
+            data: { encryptionMode: "e2ee", ...binding },
+        });
+        await db.automationRun.update({
+            where: { id: seeded.run.id },
+            data: {
+                executionInputEnvelope: sessionStartRecipe(seeded.targetMachineId, {
+                    t: "encrypted",
+                    c: sealAccountScopedBlobCiphertext({
+                        writePolicy, kind: "automation_template_payload", material: material.material,
+                        payload: { v: 1, prompt: "Start an encrypted Session." },
+                        randomBytes,
+                    }),
+                }),
+            },
+        });
+        const forward = vi.fn(async (_dispatch: unknown) => ({
+            type: "error", code: "target_unavailable", retryable: true,
+        } as const));
+        const ingress = createSessionServerStartAutomationIngress({ forward });
+        const submit = (requestEnvelope: SessionServerStartDispatchRequestV1["start"]["requestEnvelope"]) => ingress({
+            accountId: seeded.account.id,
+            sourceMachineId: seeded.sourceMachineId,
+            request: { ...ingressRequest(seeded.run.id), requestEnvelope },
+        });
+        const encryptedEnvelope = (kind: "automation_session_start_request" | "automation_trigger_definition") => ({
+            t: "encrypted" as const,
+            c: sealAccountScopedBlobCiphertext({ writePolicy, kind, material: material.material, payload: { opaqueToServer: true }, randomBytes }),
+        });
+        const envelope = encryptedEnvelope("automation_session_start_request");
+        await submit(envelope);
+        expect(forward).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            target: {
+                accountId: seeded.account.id,
+                machineId: seeded.targetMachineId,
+                machineInstallationId: seeded.targetMachineInstallationId,
+            },
+            start: expect.objectContaining({
+                automationId: seeded.automation.id,
+                runId: seeded.run.id,
+                attempt: 1,
+                claimedByMachineId: seeded.sourceMachineId,
+                cause: seeded.cause,
+                accountCurrentness: expect.objectContaining({ mode: "e2ee", contentKeyFingerprint: expect.any(String) }),
+                requestEnvelope: envelope,
+            }),
+        }), undefined);
+
+        forward.mockClear();
+        for (const invalidEnvelope of [
+            ingressRequest(seeded.run.id).requestEnvelope,
+            encryptedEnvelope("automation_trigger_definition"),
+        ]) {
+            await expect(submit(invalidEnvelope)).resolves.toMatchObject({
+                result: { type: "error", code: "target_unavailable", retryable: true },
+            });
+        }
+        expect(forward).not.toHaveBeenCalled();
+    });
+
     it.each([
         {
-            // Cancellation publishes an Automation change, so it also advances
-            // `Account.seq` and trips the incumbent Account-currentness arm.
-            // The three facts below move no Account state and are what
-            // discriminate the Run-claim arm of the pre-submit guard.
             name: "the user cancels the Run",
             moveRun: async (seeded: Awaited<ReturnType<typeof seedCrossMachineRun>>) => {
                 // A running Run settles outcome-uncertain under canonical
@@ -403,6 +477,14 @@ describe("Session server-start Automation ingress on SQLite", () => {
             retryable: true,
         });
         expect(operation).not.toHaveBeenCalled();
+        const forward = vi.fn();
+        const ingress = createSessionServerStartAutomationIngress({ forward });
+        await expect(ingress({
+            accountId: seeded.account.id,
+            sourceMachineId: seeded.sourceMachineId,
+            request: ingressRequest(seeded.run.id),
+        })).resolves.toMatchObject({ result: { code: "target_unavailable" } });
+        expect(forward).not.toHaveBeenCalled();
         await expect(db.automationRun.findUniqueOrThrow({
             where: { id: seeded.run.id },
             select: { producedSessionId: true },
@@ -436,10 +518,19 @@ describe("Session server-start Automation ingress on SQLite", () => {
             forwardRpc: forwardRpc as never,
         });
 
-        await expect(dispatcher(request)).resolves.toEqual(
-            sessionStartSuccess("session-current", seeded.targetMachineId),
-        );
-        expect(operation).toHaveBeenCalledTimes(1);
+        let accountReads = 0;
+        const stopObserving = observeSqliteRequests({ before: query => {
+            if (query.model === 'Account' && query.action === 'findUnique') accountReads += 1;
+        } });
+        try {
+            await expect(dispatcher(request)).resolves.toEqual(
+                sessionStartSuccess("session-current", seeded.targetMachineId),
+            );
+            expect(operation).toHaveBeenCalledTimes(1);
+            expect(accountReads).toBe(0);
+        } finally {
+            stopObserving();
+        }
     });
 
     it("does not submit when the exact target withdraws sessionSpawn after ingress derivation", async () => {

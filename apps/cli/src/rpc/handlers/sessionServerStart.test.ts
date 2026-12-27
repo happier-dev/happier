@@ -252,7 +252,7 @@ describe("registerSessionServerStartRpcHandler", () => {
         expect(executeSessionStart).toHaveBeenCalledTimes(1);
     });
 
-    it("opens the byte-21 E2EE envelope only at the exact target after material/currentness admission", async () => {
+    it("opens the byte-21 E2EE envelope only while the stamped Account identity is current", async () => {
         const material = createAccountScopedCryptoMaterialSnapshotV1({
             accountEncryptionMode: 'e2ee',
             material: { type: 'legacy', secret: new Uint8Array(32).fill(33) },
@@ -301,6 +301,15 @@ describe("registerSessionServerStartRpcHandler", () => {
                 actionCaller: expect.objectContaining({ kind: 'automationRun' }),
             }),
         );
+        for (const currentnessReads of [[plainCurrentness], [currentness, plainCurrentness]]) {
+            const changed = createRegistration({ currentness: currentnessReads, material });
+            await expect(changed.handler(encryptedRequest)).resolves.toEqual({
+                type: 'error',
+                code: 'target_unavailable',
+                retryable: true,
+            });
+            expect(changed.executeSessionStart).not.toHaveBeenCalled();
+        }
     });
 
     it("refuses E2EE Session creation before local dispatch when current Account material is absent", async () => {

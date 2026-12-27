@@ -4,7 +4,6 @@ import {
     AutomationRunCauseSchema,
     SESSION_SERVER_START_DAEMON_RPC_METHOD_V1,
     sealAccountScopedBlobCiphertext,
-    serializeAutomationRunExecutionRecipeV1,
     type AutomationRunCause,
     type SessionServerStartDispatchRequestV1,
 } from "@happier-dev/protocol";
@@ -18,13 +17,12 @@ import { describe, expect, it, vi } from "vitest";
 import {
     createSessionServerStartAutomationIngress,
     createSessionServerStartDaemonDispatcher,
-    deriveSessionServerStartDispatchFromIngress,
 } from "./sessionServerStartDispatcher";
 import type { RpcAckResponseEmitter, RpcForwardTargetGuard } from "./rpc/_types";
 
 /** Both stamped facts still hold. */
 const CURRENT = { target: true, runClaim: true } as const;
-/** The exact target Machine or Account currentness moved. */
+/** The exact target Machine moved. */
 const TARGET_LOST = { target: false, runClaim: true } as const;
 /** The Run was cancelled, reclaimed, retried, or lost its lease. */
 const RUN_CLAIM_LOST = { target: true, runClaim: false } as const;
@@ -109,141 +107,13 @@ const ingressRequest = {
     requestEnvelope: { t: "plain", v: { opaqueToServer: true } },
 } as const;
 
-const ingressCurrentness = {
-    mode: "plain" as const,
-    version: 7,
-    contentKeyFingerprint: null,
+const crossMachineDispatch: SessionServerStartDispatchRequestV1 = {
+    ...request,
+    target: { ...request.target, machineId: "machine-2", machineInstallationId: "installation-2" },
+    start: { ...request.start, claimedByMachineId: "machine-1" },
 };
 
-const e2eeIngressCurrentness = {
-    mode: 'e2ee' as const,
-    version: 8,
-    contentKeyFingerprint: 'content-key-8',
-};
-
-const e2eeIngressRequest = {
-    v: 1,
-    kind: 'session.serverStart.ingress',
-    runId: 'run-1',
-    attempt: 3,
-    requestEnvelope: e2eeRequest.start.requestEnvelope,
-} as const;
-
-function ingressRecipe(machineId = "machine-2"): string {
-    const serialized = serializeAutomationRunExecutionRecipeV1({
-        v: 1,
-        templateVersion: 1,
-        template: { t: "plain", v: { v: 1, prompt: "start" } },
-        triggerEvidence: null,
-        target: {
-            kind: "newSession",
-            spawn: {
-                executionTarget: { serverId: "server-1", machineId },
-                directory: { kind: "path", path: "/workspace" },
-                agentTarget: {
-                    kind: "agent",
-                    identity: { pluginId: "happier.agent.codex", localId: "codex" },
-                },
-            },
-        },
-        assignmentMachineIds: [machineId],
-    });
-    if (serialized.kind !== "available") throw new Error("expected strict ingress recipe");
-    return serialized.serialized;
-}
-
-function e2eeIngressRecipe(machineId = 'machine-2'): string {
-    const serialized = serializeAutomationRunExecutionRecipeV1({
-        v: 1,
-        templateVersion: 1,
-        template: {
-            t: 'encrypted',
-            c: sealAccountScopedBlobCiphertext({
-                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                kind: 'automation_template_payload',
-                material: e2eeMaterial.material,
-                payload: { v: 1, prompt: 'start encrypted' },
-                randomBytes: (length) => new Uint8Array(length).fill(37),
-            }),
-        },
-        triggerEvidence: null,
-        target: {
-            kind: 'newSession',
-            spawn: {
-                executionTarget: { serverId: 'server-1', machineId },
-                directory: { kind: 'path', path: '/workspace' },
-                agentTarget: {
-                    kind: 'agent',
-                    identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
-                },
-            },
-        },
-        assignmentMachineIds: [machineId],
-    });
-    if (serialized.kind !== 'available') throw new Error('expected strict E2EE ingress recipe');
-    return serialized.serialized;
-}
-
-function validIngressDerivation(overrides?: Readonly<{
-    run?: Partial<Parameters<typeof deriveSessionServerStartDispatchFromIngress>[0]["run"] & {}>;
-    targetMachine?: Partial<NonNullable<Parameters<typeof deriveSessionServerStartDispatchFromIngress>[0]["targetMachine"]>>;
-    request?: unknown;
-    accountCurrentness?: Parameters<typeof deriveSessionServerStartDispatchFromIngress>[0]['accountCurrentness'];
-    sourceMachineId?: string;
-}>): Parameters<typeof deriveSessionServerStartDispatchFromIngress>[0] {
-    const run = {
-        originKind: "automation" as const,
-        automationId: "automation-1",
-        state: "running",
-        claimedByMachineId: "machine-1",
-        attempt: 3,
-        leaseExpiresAt: new Date("2026-01-01T00:05:00.000Z"),
-        triggerId: RUN_CAUSE.triggerId,
-        causeKind: "trigger" as const,
-        causeTriggerKind: RUN_CAUSE.triggerKind,
-        causeTriggerRevision: RUN_CAUSE.triggerRevision,
-        causeOccurredAt: new Date(RUN_CAUSE.occurredAt),
-        causeEventPluginId: RUN_CAUSE.evidence.eventRef.pluginId,
-        causeEventLocalId: RUN_CAUSE.evidence.eventRef.localId,
-        causeScheduledFor: null,
-        causeSessionLifecycleEvent: null,
-        causeSourceSessionId: null,
-        causeSourceTurnId: null,
-        causeSourceProjectId: null,
-        causeRunLifecycleEvidenceJson: null,
-        causeActionEvidenceJson: null,
-        causeOriginRunId: null,
-        causeSessionLifecycleRequestId: null,
-        causeSessionLifecycleRequestKind: null,
-        causeSessionLifecycleAttentionKind: null,
-        causeSessionLifecyclePolicyKind: null,
-        causeSessionLifecycleConfiguredCount: null,
-        occurrenceKey: RUN_CAUSE.occurrenceKey,
-        causeSourceSelectorId: RUN_CAUSE.evidence.sourceSelectorId,
-        createdAt: new Date(RUN_CAUSE.occurredAt),
-        executionInputEnvelope: ingressRecipe(),
-        ...(overrides?.run ?? {}),
-    };
-    const targetMachine = {
-        id: "machine-2",
-        accountId: "account-1",
-        installationId: "installation-2",
-        revokedAt: null,
-        replacedByMachineId: null,
-        operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1] } },
-        operationProtocolCapabilitiesRevision: 1,
-        ...(overrides?.targetMachine ?? {}),
-    };
-    return {
-        accountId: "account-1",
-        sourceMachineId: overrides?.sourceMachineId ?? "machine-1",
-        request: overrides?.request ?? ingressRequest,
-        now: new Date("2026-01-01T00:00:00.000Z"),
-        accountCurrentness: overrides?.accountCurrentness ?? ingressCurrentness,
-        run,
-        targetMachine,
-    };
-}
+const resolveCrossMachineDispatch = async () => ({ kind: "available" as const, dispatch: crossMachineDispatch });
 
 describe("createSessionServerStartDaemonDispatcher", () => {
     it("forwards one opaque plain request only to the exact current machine daemon", async () => {
@@ -682,95 +552,6 @@ describe("createSessionServerStartDaemonDispatcher", () => {
 });
 
 describe("Session server-start Automation ingress", () => {
-    it("rederives Run claimant, attempt, target installation, and capability before producing a server stamp", () => {
-        const stamped = deriveSessionServerStartDispatchFromIngress(validIngressDerivation());
-        expect(stamped).toEqual(expect.objectContaining({
-            target: {
-                accountId: "account-1",
-                machineId: "machine-2",
-                machineInstallationId: "installation-2",
-            },
-            start: expect.objectContaining({
-                automationId: "automation-1",
-                runId: "run-1",
-                // The stamped claim carries the exact correspondence the
-                // pre-submit guard revalidates against the canonical Run.
-                attempt: 3,
-                claimedByMachineId: "machine-1",
-                cause: RUN_CAUSE,
-                accountCurrentness: ingressCurrentness,
-                requestEnvelope: ingressRequest.requestEnvelope,
-            }),
-        }));
-        expect(deriveSessionServerStartDispatchFromIngress(validIngressDerivation({
-            run: { claimedByMachineId: "machine-9" },
-        }))).toBeNull();
-        expect(deriveSessionServerStartDispatchFromIngress(validIngressDerivation({
-            run: { attempt: 4 },
-        }))).toBeNull();
-        expect(deriveSessionServerStartDispatchFromIngress(validIngressDerivation({
-            targetMachine: { id: "machine-9" },
-        }))).toBeNull();
-        expect(deriveSessionServerStartDispatchFromIngress(validIngressDerivation({
-            targetMachine: { installationId: null },
-        }))).toBeNull();
-        expect(deriveSessionServerStartDispatchFromIngress(validIngressDerivation({
-            targetMachine: { operationProtocolCapabilities: {} },
-        }))).toBeNull();
-    });
-
-    it("rejects direct and nullable-Automation origins before legacy Session stamping", () => {
-        expect(deriveSessionServerStartDispatchFromIngress(validIngressDerivation({
-            run: {
-                originKind: "direct",
-                automationId: null,
-                causeKind: null,
-            },
-        }))).toBeNull();
-        expect(deriveSessionServerStartDispatchFromIngress(validIngressDerivation({
-            run: { automationId: null },
-        }))).toBeNull();
-    });
-
-    it('routes E2EE outer bytes without opening V2 and rejects mismatched mode or purpose', () => {
-        const encrypted = deriveSessionServerStartDispatchFromIngress(validIngressDerivation({
-            request: e2eeIngressRequest,
-            accountCurrentness: e2eeIngressCurrentness,
-            run: { executionInputEnvelope: e2eeIngressRecipe() },
-        }));
-        expect(encrypted).toEqual(expect.objectContaining({
-            start: expect.objectContaining({
-                accountCurrentness: e2eeIngressCurrentness,
-                requestEnvelope: e2eeIngressRequest.requestEnvelope,
-            }),
-        }));
-
-        expect(deriveSessionServerStartDispatchFromIngress(validIngressDerivation({
-            request: ingressRequest,
-            accountCurrentness: e2eeIngressCurrentness,
-            run: { executionInputEnvelope: e2eeIngressRecipe() },
-        }))).toBeNull();
-        for (const kind of ['automation_trigger_evidence', 'automation_trigger_definition'] as const) {
-            expect(deriveSessionServerStartDispatchFromIngress(validIngressDerivation({
-                accountCurrentness: e2eeIngressCurrentness,
-                run: { executionInputEnvelope: e2eeIngressRecipe() },
-                request: {
-                    ...e2eeIngressRequest,
-                    requestEnvelope: {
-                        t: 'encrypted',
-                        c: sealAccountScopedBlobCiphertext({
-                            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                            kind,
-                            material: e2eeMaterial.material,
-                            payload: { opaqueToServer: true },
-                            randomBytes: (length) => new Uint8Array(length).fill(38),
-                        }),
-                    },
-                },
-            }))).toBeNull();
-        }
-    });
-
     it("routes source-machine starts through the closed Socket bridge before Run retention", async () => {
         const forward = vi.fn(async () => ({
             type: "error" as const,
@@ -778,14 +559,9 @@ describe("Session server-start Automation ingress", () => {
             retryable: true,
         }));
         const retainProducedSession = vi.fn(async () => ({ retained: true }));
-        const resolveDispatch = vi.fn(async () => {
-            const dispatch = deriveSessionServerStartDispatchFromIngress(validIngressDerivation());
-            if (dispatch === null) return { kind: 'unavailable' as const };
-            return { kind: 'available' as const, dispatch };
-        });
         const ingress = createSessionServerStartAutomationIngress({
             forward,
-            resolveDispatch,
+            resolveDispatch: resolveCrossMachineDispatch,
             retainProducedSession,
         });
 
@@ -801,13 +577,9 @@ describe("Session server-start Automation ingress", () => {
         expect(forward).toHaveBeenCalledOnce();
         expect(retainProducedSession).not.toHaveBeenCalled();
 
-        const localResolve = vi.fn(async () => {
-            const dispatch = deriveSessionServerStartDispatchFromIngress(validIngressDerivation({
-                run: { executionInputEnvelope: ingressRecipe("machine-1") },
-                targetMachine: { id: "machine-1", installationId: "installation-1" },
-            }));
-            if (dispatch === null) return { kind: 'unavailable' as const };
-            return { kind: 'available' as const, dispatch };
+        const localResolve = async () => ({
+            kind: "available" as const,
+            dispatch: { ...crossMachineDispatch, target: request.target },
         });
         const localForward = vi.fn(async () => ({
             type: "success" as const,
@@ -856,11 +628,7 @@ describe("Session server-start Automation ingress", () => {
         }));
         const ingress = createSessionServerStartAutomationIngress({
             forward,
-            resolveDispatch: async () => {
-                const dispatch = deriveSessionServerStartDispatchFromIngress(validIngressDerivation());
-                if (dispatch === null) return { kind: "unavailable" as const };
-                return { kind: "available" as const, dispatch };
-            },
+            resolveDispatch: resolveCrossMachineDispatch,
             retainProducedSession,
         });
 
@@ -909,11 +677,7 @@ describe("Session server-start Automation ingress", () => {
                 organizationPlacement: { folderId: null, tagIds: [] },
                 initialInput: { status: "notRequested" as const },
             }),
-            resolveDispatch: async () => {
-                const dispatch = deriveSessionServerStartDispatchFromIngress(validIngressDerivation());
-                if (dispatch === null) return { kind: "unavailable" as const };
-                return { kind: "available" as const, dispatch };
-            },
+            resolveDispatch: resolveCrossMachineDispatch,
             retainProducedSession,
         });
 
@@ -938,11 +702,7 @@ describe("Session server-start Automation ingress", () => {
         }));
         const ingress = createSessionServerStartAutomationIngress({
             forward,
-            resolveDispatch: async () => {
-                const dispatch = deriveSessionServerStartDispatchFromIngress(validIngressDerivation());
-                if (dispatch === null) return { kind: "unavailable" as const };
-                return { kind: "available" as const, dispatch };
-            },
+            resolveDispatch: resolveCrossMachineDispatch,
             retainProducedSession,
         });
 

@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 
 import { SESSION_SERVER_START_DAEMON_RPC_METHOD_V1, SessionServerStartIngressRequestV1Schema, SessionServerStartDispatchRequestV1Schema, SessionServerStartDispatchResultV1Schema, type SessionServerStartDispatchRequestV1, type SessionServerStartDispatchResultV1, type SessionServerStartIngressResponseV1 } from '@happier-dev/protocol/sessions/creation/sessionServerStartV1';
 import { parseAutomationRunExecutionRecipeV1, validateAutomationRunExecutionRecipeOuterV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
-import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { validateAutomationSessionStartRequestEnvelopeOuterForModeV1 } from '@happier-dev/protocol/automations/automationSessionStartRequestEnvelopeV1';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/socketRpc';
@@ -15,7 +14,6 @@ import {
     decodeAutomationRunCause,
     isAutomationCauseRow,
     type AutomationCauseRow,
-    type CauseRow,
 } from "@/app/automations/automationRunCauseCodec";
 import { retainAutomationRunProducedSession } from "@/app/automations/automationRunService";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
@@ -36,7 +34,7 @@ export type SessionServerStartForwardRpcCall = typeof forwardRpcCall;
  * committed Session identity is still returned to its Run owner.
  */
 type SessionServerStartCurrentness = Readonly<{
-    /** Exact target Machine availability, capability, and Account currentness. */
+    /** Exact target Machine availability and capability. The receiving daemon verifies Account content identity. */
     target: boolean;
     /** Canonical Run state, claim, attempt, and lease correspondence. */
     runClaim: boolean;
@@ -107,16 +105,6 @@ async function resolveCurrentTargetFromServer(
         if (!machineCurrent) {
             return { target: false, runClaim: false };
         }
-        const currentness = await fetchAutomationAccountCurrentnessWitnessTx(tx, request.target.accountId);
-        if (
-            currentness === null
-            || !sameAutomationAccountContentIdentityV1(
-                request.start.accountCurrentness,
-                currentness,
-            )
-        ) {
-            return { target: false, runClaim: false };
-        }
         const now = new Date();
         const runClaim = await tx.automationRun.findFirst({
             where: currentAutomationRunClaimWhere({
@@ -143,7 +131,7 @@ async function resolveCurrentTargetFromServer(
 export function createSessionServerStartDaemonDispatcher(params: Readonly<{
     io: Server;
     forwardRpc?: SessionServerStartForwardRpcCall;
-    /** Test boundary; production reads the canonical Account and Machine owners. */
+    /** Test boundary; production reads the canonical Machine and Run owners. */
     resolveCurrentTarget?: ResolveCurrentTarget;
     /** Test boundary; production wakes parked managed targets through managedWake. */
     wakeManagedTarget?: (request: SessionServerStartDispatchRequestV1) => Promise<void>;
@@ -246,16 +234,6 @@ export function createSessionServerStartDaemonDispatcher(params: Readonly<{
     };
 }
 
-/** The ingress Run read: the complete immutable cause plus its claim facts. */
-type SessionServerStartIngressRun = CauseRow & Readonly<{
-    automationId: string | null;
-    state: string;
-    claimedByMachineId: string | null;
-    attempt: number;
-    leaseExpiresAt: Date | null;
-    executionInputEnvelope: string | null;
-}>;
-
 type SessionServerStartIngressTargetMachine = Readonly<{
     id: string;
     accountId: string;
@@ -283,85 +261,6 @@ function requiresProducedSessionRetention(result: SessionServerStartDispatchResu
     return result.type === "success";
 }
 
-/**
- * Reconstructs the only server-stamped daemon request from authenticated socket
- * identity plus the active durable Run. In particular, no field from the
- * inbound ingress request supplies Account, Automation, origin, target,
- * installation, or Account-currentness authority.
- */
-export function deriveSessionServerStartDispatchFromIngress(params: Readonly<{
-    accountId: string;
-    sourceMachineId: string;
-    request: unknown;
-    now: Date;
-    accountCurrentness: Awaited<ReturnType<typeof fetchAutomationAccountCurrentnessWitnessTx>>;
-    run: SessionServerStartIngressRun | null;
-    targetMachine: SessionServerStartIngressTargetMachine | null;
-}>): SessionServerStartDispatchRequestV1 | null {
-    const request = SessionServerStartIngressRequestV1Schema.safeParse(params.request);
-    if (!request.success || params.accountCurrentness === null) return null;
-    const requestEnvelope = validateAutomationSessionStartRequestEnvelopeOuterForModeV1({
-        mode: params.accountCurrentness.mode,
-        envelope: request.data.requestEnvelope,
-    });
-    if (requestEnvelope.kind !== "available") return null;
-    const run = params.run;
-    if (
-        run === null
-        || !isAutomationCauseRow(run)
-        || run.state !== "running"
-        || run.claimedByMachineId !== params.sourceMachineId
-        || run.attempt !== request.data.attempt
-        || run.leaseExpiresAt === null
-        || run.leaseExpiresAt.getTime() <= params.now.getTime()
-    ) return null;
-
-    const parsedRecipe = parseAutomationRunExecutionRecipeV1(run.executionInputEnvelope);
-    if (parsedRecipe.kind !== "available") return null;
-    const outer = validateAutomationRunExecutionRecipeOuterV1({
-        recipe: parsedRecipe.recipe,
-        accountCurrentness: params.accountCurrentness,
-    });
-    if (outer.kind !== "available" || outer.recipe.target.kind !== "newSession") return null;
-
-    const automationCauseRow: AutomationCauseRow = run;
-    const cause = decodeAutomationRunCause(automationCauseRow);
-    const targetMachine = params.targetMachine;
-    const installationId = targetMachine?.installationId?.trim() ?? "";
-    if (
-        targetMachine === null
-        || targetMachine.accountId !== params.accountId
-        || targetMachine.id !== outer.recipe.target.spawn.executionTarget.machineId
-        || !installationId
-        || classifyMachineAvailabilityState(targetMachine) !== "available"
-        || typeof targetMachine.operationProtocolCapabilitiesRevision !== "number"
-        || targetMachine.operationProtocolCapabilitiesRevision < 1
-        || !supportsMachineOperationProtocolCapabilityV1(
-            targetMachine.operationProtocolCapabilities,
-            "sessionSpawn",
-        )
-    ) return null;
-
-    return {
-        v: 1,
-        kind: "session.serverStart.dispatch",
-        target: {
-            accountId: params.accountId,
-            machineId: targetMachine.id,
-            machineInstallationId: installationId,
-        },
-        start: {
-            automationId: run.automationId,
-            runId: request.data.runId,
-            attempt: run.attempt,
-            claimedByMachineId: params.sourceMachineId,
-            cause,
-            accountCurrentness: params.accountCurrentness,
-            requestEnvelope: requestEnvelope.envelope,
-        },
-    };
-}
-
 function isIncompatibleSessionServerStartTarget(params: Readonly<{
     accountId: string;
     expectedMachineId: string;
@@ -384,6 +283,7 @@ function isIncompatibleSessionServerStartTarget(params: Readonly<{
         );
 }
 
+// Only authenticated socket identity and the active Run supply stamp authority.
 async function resolveSessionServerStartDispatchFromServer(params: Readonly<{
     accountId: string;
     sourceMachineId: string;
