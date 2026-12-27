@@ -179,6 +179,18 @@ describe('useAuthEntryOptions', () => {
         });
     });
 
+    it('names what the Home still deletes before sign-in while its automatic deletion is off', async () => {
+        retention = () => Response.json(ServerRetentionPolicyV2Schema.parse({ version: 2, enabled: false, complete: true,
+            domains: [{ id: 'publicShareAccessLogs', policy: { mode: 'delete_older_than', days: 90 } }] }));
+        const hook = await mount();
+        await settle();
+        expect(hook.getCurrent().serverAvailability).toBe('ready');
+        expect(hook.getCurrent().retentionDisclosure).toMatchObject({
+            kind: 'summary',
+            summary: expect.stringContaining('public share access logs after 90 days'),
+        });
+    });
+
     it('keeps the delayed anonymous enrollment policy and its retry across a same-Home auth-entry retry', async () => {
         const home = await adoptPersonalHomeProfileAndComplete({
             source: 'desktop-personal-home',

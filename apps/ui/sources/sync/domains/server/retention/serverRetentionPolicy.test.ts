@@ -83,6 +83,14 @@ describe('formatServerRetentionDisclosure', () => {
         );
     });
 
+    it('claims no cleanup from an older Home whose automatic deletion is off', () => {
+        expect(formatServerRetentionDisclosure({
+            policyVersion: 1,
+            enabled: false,
+            sessions: { mode: 'delete_inactive', inactivityDays: 30, requires: ['updatedAt', 'lastActiveAt'] },
+        } as unknown as ServerRetentionPolicy)).toBeNull();
+    });
+
     it('lists multiple cleanup policies in one comma-separated sentence', () => {
         const policy = normalizeServerRetentionPolicyV2({
             version: 2,
