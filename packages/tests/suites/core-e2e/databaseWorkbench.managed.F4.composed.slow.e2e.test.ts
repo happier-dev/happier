@@ -363,7 +363,13 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
           operation: 'statement.run', mode: 'read', target, statement: { sql, parameters: [] },
         });
         const person = await executeDatabase(DATABASE_STATEMENT_RUN_ACTION_ID_V1, input, 'person');
-        expect(person).toMatchObject({ ok: true, result: selected });
+        if (!selected.ok || selected.operation !== 'statement.run') throw new Error('Expected the managed read to return rows');
+        // Each read measures its own query duration.
+        const expectedRead = { ok: true, result: {
+          ...selected,
+          results: selected.results.map(({ durationMs: _durationMs, ...result }) => result),
+        } };
+        expect(person).toMatchObject(expectedRead);
 
         if (!requesterVendor) throw new Error('F4 native Session vendor fixture is missing');
         const nativeFixture = fixture;
@@ -386,7 +392,7 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
           await setAgentAccess('none');
           expect(await runRead()).toMatchObject({ ok: false, errorCode: 'database_agent_access_none' });
           await setAgentAccess('read');
-          expect(await runRead()).toMatchObject({ ok: true, result: selected });
+          expect(await runRead()).toMatchObject(expectedRead);
         } finally {
           await account.executeAsPerson('session.stop', { sessionId: ownerSession.sessionId });
         }
