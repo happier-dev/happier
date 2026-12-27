@@ -8,6 +8,7 @@ import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrie
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { deriveWorkspaceSyncConflictAsidePaths, deriveWorkspaceSyncConflictOperationId } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { validateWorkspaceSyncRelationship, validateWorkspaceSyncRelationships } from './workspaceSyncSettings';
+import { WorkspaceSyncNativeSessionStartRefusal } from './transport/workspaceSyncBroker';
 import { deriveWorkspaceSyncEndpointId } from './transport/workspaceSyncBrokerProtocol';
 import {
   connectWorkspaceSyncMachineTunnel,
@@ -100,6 +101,11 @@ export type WorkspaceSyncLocalAgentStreamOpen = (input: Readonly<{
   canonicalRoot: string;
   signal?: AbortSignal;
 }>) => Promise<WorkspaceSyncOwnedLocalAgent>;
+export type WorkspaceSyncRehydratedSession = WorkspaceSyncStatusV1 | Readonly<{
+  relationshipId: string;
+  startRefusal: WorkspaceSyncNativeSessionStartRefusal;
+}>;
+
 export interface WorkspaceSyncMutagenAdapter {
   discoverCopyOnceRecoveries(signal?: AbortSignal): Promise<readonly WorkspaceSyncCopyOnceV1[]>;
   rehydrate(
@@ -107,7 +113,7 @@ export interface WorkspaceSyncMutagenAdapter {
     signal?: AbortSignal,
     holdPausedRelationshipIds?: ReadonlySet<string>,
     activeCopyOnceIds?: ReadonlySet<string>,
-  ): Promise<readonly WorkspaceSyncStatusV1[]>;
+  ): Promise<readonly WorkspaceSyncRehydratedSession[]>;
   ensure(definition: WorkspaceSyncRelationshipV1, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1>;
   copyOnce(input: WorkspaceSyncCopyOnceV1, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1>;
   waitForChange(previousStateIndex: string, signal: AbortSignal): Promise<string>;
@@ -3043,9 +3049,13 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
           }
         }
         // A link that can't start now keeps its native session, paused. Without it, files deleted meanwhile would come back.
-        existing = new Map((await this.adapter.rehydrate([...desired.values()], undefined,
-          new Set([...holdPausedRelationshipIds, ...failedPreparations.keys()]), this.activeCopyOnceIds))
-          .map((item) => [item.relationshipId, item]));
+        const hydrated = await this.adapter.rehydrate([...desired.values()], undefined,
+          new Set([...holdPausedRelationshipIds, ...failedPreparations.keys()]), this.activeCopyOnceIds);
+        existing = new Map();
+        for (const item of hydrated) {
+          if ('startRefusal' in item) failedPreparations.set(item.relationshipId, item.startRefusal.code);
+          else existing.set(item.relationshipId, item);
+        }
       } catch (error) {
         await rollbackStaged();
         throw error;
@@ -3096,12 +3106,21 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
           ...(opts?.errorCode ? { errorCode: opts.errorCode } : {}),
         });
       };
+      const publishStartFailure = async (relationship: WorkspaceSyncRelationshipV1, errorCode: string): Promise<WorkspaceSyncStatusV1> => {
+        const id = relationship.relationshipId;
+        if (this.fences.has(id)) {
+          await this.closeActiveIngress(id)
+            .then(() => this.releaseRelationshipOwnership(id))
+            .catch(cleanup => reportRootCleanup(cleanup, id));
+        }
+        this.definitions.set(id, relationship);
+        return await publishFallback(relationship, 'error', { errorCode, operationId: id });
+      };
       const statuses: WorkspaceSyncStatusV1[] = [];
       for (const relationship of enabledRelationships) {
         const preparationError = failedPreparations.get(relationship.relationshipId);
         if (preparationError) {
-          this.definitions.set(relationship.relationshipId, relationship);
-          statuses.push(await publishFallback(relationship, 'error', { errorCode: preparationError, operationId: relationship.relationshipId }));
+          statuses.push(await publishStartFailure(relationship, preparationError));
           continue;
         }
         const adopted = existing.get(relationship.relationshipId);
@@ -3127,6 +3146,10 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
           if (recoveringOwnership) this.ownershipLost.delete(relationship.relationshipId);
           statuses.push(this.publish(status));
         } catch (error) {
+          if (error instanceof WorkspaceSyncNativeSessionStartRefusal) {
+            statuses.push(await publishStartFailure(relationship, error.code));
+            continue;
+          }
           if (pendingFences.has(relationship.relationshipId)) {
             await this.releaseRelationshipOwnership(relationship.relationshipId);
             this.definitions.delete(relationship.relationshipId);

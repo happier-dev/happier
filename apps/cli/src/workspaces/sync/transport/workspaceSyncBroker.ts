@@ -68,6 +68,12 @@ export interface WorkspaceSyncBrokerConfig {
   createEndpoint?: (endpointPath: string) => WorkspaceSyncBrokerEndpoint;
 }
 
+/** The native process replied to a session start command. Inventory and transport failures have no session verdict. */
+export class WorkspaceSyncNativeSessionStartRefusal extends Error {
+  constructor(readonly code: string, cause: Error) {
+    super(cause.message, { cause });
+  }
+}
 
 export const WORKSPACE_SYNC_BROKER_HANDSHAKE_DEADLINE_MS = 15_000;
 export const MAX_PREAUTHENTICATED_CONTROL_CONNECTIONS = 8;
@@ -754,9 +760,15 @@ export class WorkspaceSyncBroker {
     if (error) {
       // SendResult's generic code came from a responding native process.
       // Keep the broker-owned endpoint refusal when one exists, else its native message.
-      command.reject(error.code === 'engine_unavailable'
-        ? command.endpointFailure ?? Object.assign(new Error(error.message, { cause: error }), { code: 'workspace_sync_unavailable' })
-        : error);
+      if (error.code !== 'engine_unavailable') {
+        command.reject(error);
+        return;
+      }
+      const cause = command.endpointFailure ?? error;
+      const code = command.endpointFailure?.code ?? 'workspace_sync_unavailable';
+      command.reject(command.type === 'create' || command.type === 'resume'
+        ? new WorkspaceSyncNativeSessionStartRefusal(code, cause)
+        : command.endpointFailure ?? Object.assign(new Error(error.message, { cause: error }), { code }));
     } else command.resolve(result);
   }
 

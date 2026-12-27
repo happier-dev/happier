@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { areWorkspaceSyncRelationshipDefinitionsEqual, WorkspaceSyncConflictPageRequestV1Schema, WorkspaceSyncConflictV1Schema, WorkspaceSyncCopyOnceV1Schema, WorkspaceSyncPathSelectionV1Schema, WorkspaceSyncSelectionDiagnoseV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { WorkspaceSyncPathSelectionV1, WorkspaceSyncSelectionDiagnoseV1 } from '@happier-dev/protocol';
 
-import type { WorkspaceSyncMutagenAdapter, WorkspaceSyncResolvedRef } from './workspaceSyncController';
+import type { WorkspaceSyncMutagenAdapter, WorkspaceSyncRehydratedSession, WorkspaceSyncResolvedRef } from './workspaceSyncController';
+import { WorkspaceSyncNativeSessionStartRefusal } from './transport/workspaceSyncBroker';
 import {
   deriveWorkspaceSyncEndpointId,
   parseMutagenStateIndex,
@@ -595,11 +596,11 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
     signal?: AbortSignal,
     holdPausedRelationshipIds: ReadonlySet<string> = new Set(),
     activeCopyOnceIds: ReadonlySet<string> = new Set(),
-  ): Promise<readonly WorkspaceSyncStatusV1[]> {
+  ): Promise<readonly WorkspaceSyncRehydratedSession[]> {
     this.replaceDefinitions(definitions);
     const value = await this.listAllSessions(signal);
     this.waitingSessionIds.clear();
-    const results: WorkspaceSyncStatusV1[] = [];
+    const results: WorkspaceSyncRehydratedSession[] = [];
     for (const item of value) {
       const generic = item.generic;
       const id = generic.labels['external.relationship_id'];
@@ -644,6 +645,10 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
         }
         results.push(await this.reconcileRelationshipState(item.raw, definition, signal));
       } catch (error) {
+        if (error instanceof WorkspaceSyncNativeSessionStartRefusal) {
+          results.push({ relationshipId: id, startRefusal: error });
+          continue;
+        }
         if (!(error instanceof Error) || (error as Error & { code?: string }).code !== 'relationship_definition_conflict') {
           throw error;
         }

@@ -3,7 +3,7 @@ import { WorkspaceSyncController } from './workspaceSyncController';
 import { createWorkspaceSyncRelationshipOwner } from './workspaceSyncRelationshipOwner';
 import { deriveWorkspaceSyncConflictAsidePaths } from '@happier-dev/protocol';
 import { computeWorkspaceSyncPolicyDigest, type WorkspaceSyncRelationshipV1, type WorkspaceSyncStatusV1 } from './workspaceSyncTypes';
-import { deriveWorkspaceSyncEndpointId, type MutagenControlCommandV1, type MutagenSessionSummaryV1 } from './transport/workspaceSyncBrokerProtocol';
+import { BrokerProtocolError, deriveWorkspaceSyncEndpointId, type MutagenControlCommandV1, type MutagenSessionSummaryV1 } from './transport/workspaceSyncBrokerProtocol';
 import { access, mkdir, mkdtemp, open, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import * as fileSystem from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,7 +14,8 @@ import { createServer } from 'node:net';
 import { createHash } from 'node:crypto';
 import { createWorkspaceRootOwnershipManager } from './workspaceSyncRootOwnership';
 import { createWorkspaceSyncMutagenAdapter } from './workspaceSyncMutagenAdapter';
-import { createMutagenChangeWaitBoundary } from './transport/workspaceSyncBrokerClient.testkit';
+import { createMutagenChangeWaitBoundary, WorkspaceSyncBrokerClient } from './transport/workspaceSyncBrokerClient.testkit';
+import { listenWorkspaceSyncBroker } from './transport/workspaceSyncBroker';
 import { logger } from '@/ui/logger';
 import { writeTransferPayloadSourceToFile } from '@/machines/transfer/transferPayloadFileSink';
 import { createWorkspaceSyncTargetAuthority } from './workspaceSyncTargetAuthority';
@@ -4058,6 +4059,90 @@ describe('WorkspaceSyncController', () => {
     await new Promise((resolve) => setTimeout(resolve, 1_100));
     expect(list).toHaveBeenCalledTimes(callsAfterAbort);
     await controller.shutdown();
+  });
+
+  it.each(['resume', 'create', 'list'] as const)('isolates a native session refusal during %s and preserves engine-wide failure', async (refusedCommand) => {
+    const directory = await mkdtemp(join(tmpdir(), 'sync-refusal-'));
+    const socketPath = join(directory, 'b.sock');
+    const launchSecret = Buffer.alloc(32, 1);
+    const broker = await listenWorkspaceSyncBroker({ socketPath, launchSecret, openExternalStream: async () => {
+      throw new Error('Unexpected native stream');
+    } });
+    const client = new WorkspaceSyncBrokerClient({ endpointPath: socketPath, brokerInstanceId: broker.brokerInstanceId,
+      launchNonce: broker.launchNonce, launchSecret, sidecarPid: process.pid });
+    const second = { ...definition, relationshipId: 'r2', alphaWorkspaceRefId: 'a2', betaWorkspaceRefId: 'b2' };
+    const paused: MutagenSessionSummaryV1 = {
+      identifier: 'native-r1', name: 'r1',
+      labels: {
+        'external.owner': 'happier-workspace-sync', 'external.relationship_id': 'r1', 'external.schema': 'workspace-sync-v1',
+        'external.endpoint_role': 'alpha|beta', 'external.policy_digest': definition.contentPolicy.policyDigest,
+        'external.alpha_workspace_ref_id': 'a', 'external.beta_workspace_ref_id': 'b', 'external.controller_machine_id': 'm1',
+        'external.operation_kind': 'relationship', 'external.policy_selection': 'all_files',
+      },
+      alpha: { protocol: 'external', host: deriveWorkspaceSyncEndpointId('r1', 'alpha'), path: '', state: status.endpointStates.alpha },
+      beta: { protocol: 'external', host: deriveWorkspaceSyncEndpointId('r1', 'beta'), path: '', state: status.endpointStates.beta },
+      mode: 'one-way-safe', paused: true, status: 'disconnected', successfulCycles: 1, conflictCount: 0,
+    };
+    const sessions = new Map(refusedCommand === 'resume' ? [['native-r1', paused]] : []);
+    let lists = 0;
+    let refuse = true;
+    client.onCommand(command => {
+      const decline = () => { throw new BrokerProtocolError('engine_unavailable', 'Native command refused'); };
+      if (command.t === 'list') {
+        // Discovery and adoption succeeded. Refuse the next inventory read during the final start.
+        lists += 1;
+        if (refusedCommand === 'list' && lists === 3) decline();
+        return { sessions: [...sessions.values()], nextCursor: null };
+      }
+      if (command.t === 'get') return sessions.get(command.sessionIdentifier) ?? null;
+      if (command.t === 'resume') {
+        if (refuse && refusedCommand === 'resume') decline();
+        const running: MutagenSessionSummaryV1 = { ...paused, paused: false, status: 'watching' };
+        sessions.set(running.identifier, running);
+        return running;
+      }
+      if (command.t === 'create') {
+        const id = command.session.labels['external.relationship_id'];
+        if (!id) throw new Error('Missing relationship identity on native create');
+        if (refuse && refusedCommand === 'create' && id === 'r1') decline();
+        const running = {
+          ...paused, identifier: `native-${id}`, name: command.session.name, labels: command.session.labels,
+          alpha: { ...paused.alpha, host: deriveWorkspaceSyncEndpointId(id, 'alpha') },
+          beta: { ...paused.beta, host: deriveWorkspaceSyncEndpointId(id, 'beta') },
+          paused: false, status: 'watching',
+        };
+        sessions.set(running.identifier, running);
+        return running;
+      }
+      throw new Error(`Unexpected native command: ${command.t}`);
+    });
+    const controller = new WorkspaceSyncController({
+      adapter: createWorkspaceSyncMutagenAdapter({ resolveWorkspaceRef: fixtureWorkspaceRef,
+        send: (command, signal, operationId) => broker.command(command, { signal, operationId }) }),
+      lifecycle: lifecycle(), rootOwnershipManager: rootOwnership(), localMachineId: 'm1', resolveWorkspaceRef: fixtureWorkspaceRef,
+    });
+    try {
+      await client.connectControl();
+      const rehydrate = controller.rehydrateFromSettings([definition, second]);
+      if (refusedCommand === 'list') {
+        await expect(rehydrate).rejects.toMatchObject({ code: 'workspace_sync_unavailable' });
+        expect(sessions.size).toBe(0);
+        return;
+      }
+      await expect(rehydrate).resolves.toMatchObject([
+        { relationshipId: 'r1', state: 'error', errorCode: 'workspace_sync_unavailable' },
+        { relationshipId: 'r2', state: 'watching' },
+      ]);
+      await expect(controller.get('r1')).resolves.toMatchObject({ state: 'error', errorCode: 'workspace_sync_unavailable' });
+      await expect(controller.get('r2')).resolves.toMatchObject({ state: 'watching' });
+      refuse = false;
+      await expect(controller.resume('r1')).resolves.toMatchObject({ state: 'watching' });
+    } finally {
+      await controller.shutdown();
+      await client.close();
+      await broker.close();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it('shares one native observer and bulk read across relationships, applying each cursor before rearming', async () => {
