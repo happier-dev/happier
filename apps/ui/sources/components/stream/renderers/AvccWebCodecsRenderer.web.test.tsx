@@ -135,6 +135,44 @@ describe('AvccWebCodecsRenderer web', () => {
         expect(adapter.decode).not.toHaveBeenCalled();
     });
 
+    it('reports a configure rejection to the stream failure channel', async () => {
+        const { AvccWebCodecsRenderer } = await import('./AvccWebCodecsRenderer.web');
+        const onFailure = vi.fn();
+        const adapter = {
+            isSupported: () => ({ ok: true as const }),
+            configure: async () => { throw new Error('private decoder details'); },
+            decode: vi.fn(),
+            close: vi.fn(),
+        };
+        await renderScreen(<AvccWebCodecsRenderer adapter={adapter}
+            chunks={[avccEnvelope(0x01, [1, 0x64, 0, 0x28]), avccEnvelope(0x02, [0x65])]}
+            onFailure={onFailure} testID="avcc" />);
+        expect(onFailure).toHaveBeenCalledExactlyOnceWith({ reasonCode: 'webcodecs_configure_failed' });
+        expect(adapter.decode).not.toHaveBeenCalled();
+    });
+
+    it('reports a terminal browser decoder event to the stream failure channel', async () => {
+        const { AvccWebCodecsRenderer } = await import('./AvccWebCodecsRenderer.web');
+        let fail!: () => void;
+        class Decoder {
+            constructor({ error }: { error: () => void }) { fail = error; }
+            configure() {}
+            decode() {}
+            close() {}
+        }
+        vi.stubGlobal('VideoDecoder', Decoder);
+        vi.stubGlobal('EncodedVideoChunk', class {});
+        try {
+            const onFailure = vi.fn();
+            await renderScreen(<AvccWebCodecsRenderer onFailure={onFailure}
+                chunks={[avccEnvelope(0x01, [1, 0x64, 0, 0x28]), avccEnvelope(0x02, [0x65])]} testID="avcc" />);
+            await act(async () => fail());
+            expect(onFailure).toHaveBeenCalledExactlyOnceWith({ reasonCode: 'webcodecs_decoder_error' });
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('reports an actual decoder rejection through the sanitized boundary', async () => {
         const mod = await import('./AvccWebCodecsRenderer.web').catch((error: unknown) => ({ importError: error }));
 

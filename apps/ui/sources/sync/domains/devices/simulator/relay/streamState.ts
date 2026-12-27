@@ -45,9 +45,9 @@ export type SimulatorRelayIngestionEvent =
         capabilities: LiveStreamViewerCapabilities;
         preferredCodec?: MachineLiveStreamCodecIdV1;
     }>
-    | Readonly<{ type: 'frame'; frame: MachineLiveStreamFrameV1 }>
+    | Readonly<{ type: 'frame'; frame: MachineLiveStreamFrameV1; avccChunks?: readonly Uint8Array[] }>
     | Readonly<{ type: 'frame_decoded'; streamId: string }>
-    | Readonly<{ type: 'reconnecting'; reasonCode: string; streamId?: string }>
+    | Readonly<{ type: 'reconnecting'; reasonCode: string; streamId?: string; discardAvcc?: boolean }>
     | Extract<LiveStreamPlayerEvent, { type: 'error' }>
     | Readonly<{ type: 'stopped'; reasonCode?: string }>;
 
@@ -91,7 +91,7 @@ export function reduceSimulatorRelayStreamState(
             const streamId = event.frame.streamId;
             if (codecId === 'h264.avcc') {
                 if (state.player.selectedCodec !== codecId || state.player.activeRenderer !== 'webcodecs') return state;
-                const chunks = frameToAvccChunks(event.frame);
+                const chunks = event.avccChunks ?? frameToAvccChunks(event.frame);
                 if (!chunks || chunks.length === 0) {
                     return {
                         ...state,
@@ -149,11 +149,13 @@ export function reduceSimulatorRelayStreamState(
             return {
                 ...state,
                 ...(event.streamId ? { streamId: event.streamId } : {}),
+                ...(event.discardAvcc ? { avccChunks: undefined } : {}),
                 player: reduceLiveStreamPlayerState(state.player, { type: 'reconnecting', reasonCode: event.reasonCode }),
             };
         case 'error':
             return {
                 ...state,
+                avccChunks: undefined,
                 player: reduceLiveStreamPlayerState(state.player, event),
             };
         case 'stopped':

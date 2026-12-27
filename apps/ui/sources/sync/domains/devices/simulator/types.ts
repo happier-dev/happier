@@ -89,6 +89,7 @@ export type SimulatorPreviewStreamState = Pick<
     streamId?: string;
     avccChunks?: readonly Uint8Array[];
     onFrameDecoded?: () => void;
+    onAvccConsumed?: (chunks: readonly Uint8Array[]) => void;
     onDecoderRecoveryRequired?: () => void;
     onDecoderFailure?: (diagnostic: LiveStreamPlayerDiagnostic) => void;
 }>;

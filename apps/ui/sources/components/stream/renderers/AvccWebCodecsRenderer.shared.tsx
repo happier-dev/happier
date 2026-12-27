@@ -21,6 +21,8 @@ export type AvccWebCodecsRendererProps = Readonly<{
     adapter?: LiveStreamWebCodecsAdapter;
     onDiagnostic?: (diagnostic: LiveStreamPlayerDiagnostic) => void;
     onDecoded?: () => void;
+    /** Release the relay credit for a fully processed carrier batch. */
+    onConsumed?: (chunks: readonly Uint8Array[]) => void;
     onReconfigured?: (event: LiveStreamPlayerRenderEvent) => void;
     /** Reopen the existing stream after the embedded decoder process is lost. */
     onRecoveryRequired?: () => void;
@@ -62,6 +64,8 @@ export function AvccWebCodecsRenderer(props: AvccWebCodecsRendererProps): React.
         chunks,
         onDiagnostic,
         onDecoded,
+        onConsumed,
+        onFailure,
         onReconfigured,
         style,
         surface,
@@ -125,7 +129,12 @@ export function AvccWebCodecsRenderer(props: AvccWebCodecsRendererProps): React.
                                 ...(reconfiguration.orientation ? { orientation: reconfiguration.orientation } : {}),
                             });
                         } catch {
-                            if (lifetime.active) onDiagnostic?.(sanitizedDiagnostic('webcodecs_configure_failed'));
+                            if (lifetime.active) {
+                                const diagnostic = sanitizedDiagnostic('webcodecs_configure_failed');
+                                onDiagnostic?.(diagnostic);
+                                onFailure?.(diagnostic);
+                            }
+                            return;
                         }
                         continue;
                     }
@@ -143,10 +152,11 @@ export function AvccWebCodecsRenderer(props: AvccWebCodecsRendererProps): React.
                     }
                 }
             }
+            if (lifetime.active) onConsumed?.(chunks);
         };
 
         void processChunks();
-    }, [adapter, chunks, lifetime, onDiagnostic, onDecoded, onReconfigured]);
+    }, [adapter, chunks, lifetime, onDiagnostic, onDecoded, onConsumed, onFailure, onReconfigured]);
 
     return (
         <View style={style} testID={`${testID}-webcodecs-surface`}>
