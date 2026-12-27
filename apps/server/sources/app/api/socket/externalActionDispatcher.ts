@@ -838,7 +838,8 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 const access = await resolveEffectiveSessionAccess(db, {
                     accountId: principal.accountId,
                     sessionId: target.sessionId,
-                    authentication: { apiTokenGrant: principal.grant },
+                    authentication: { env: process.env, authority: principal.authority,
+                        authenticationEvidence: principal.authenticationEvidence, apiTokenGrant: principal.grant },
                 });
                 if (!access || access.level === 'owner') return null;
                 return findOwnOnlineExternalActionMachineId({
