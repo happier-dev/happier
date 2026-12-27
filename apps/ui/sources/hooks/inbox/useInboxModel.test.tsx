@@ -2402,6 +2402,27 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         await screen.unmount();
     });
 
+    it('keeps the page a notice opened after its cause withdraws the notice, and says nothing of one that never showed', async () => {
+        const { InboxItemDetail } = await import('@/components/inbox/detail/InboxItemDetail');
+        const artifact = createAccountNoticeArtifactFixture();
+        const other = createAccountNoticeArtifactFixture({ id: 'notice-other' });
+        seedArtifacts({ [artifact.id]: artifact, [other.id]: other });
+        const focus = (id: string): InboxItemFocus => ({ kind: 'notice', id, serverId: appliedSnapshot().serverId });
+        const detail = (id: string) => <InboxModelProvider><InboxItemDetail focus={focus(id)} onClose={() => {}} /></InboxModelProvider>;
+        const screen = await renderScreen(detail(artifact.id));
+        // The fixture's plugin page isn't installed here, so its fallback stands for the page.
+        const page = 'plugin-app-page-unavailable';
+        await vi.waitFor(() => expect(screen.findByTestId(page)).not.toBeNull());
+        await act(async () => storage.getState().deleteArtifact(artifact.id));
+        await vi.waitFor(() => expect(model === null || !model.accountNotices.some(entry => entry.artifact.id === artifact.id)).toBe(true));
+        expect(screen.findByTestId(page)).not.toBeNull();
+        expect(screen.findByTestId('inbox.detail.open')).not.toBeNull();
+        await screen.update(detail('notice-gone'));
+        expect(screen.findByTestId(page)).toBeNull();
+        expect(screen.getTextContent()).toContain(t('common.unavailable'));
+        await screen.unmount();
+    });
+
     it('retains a resolved notice’s detail and offers Next item through the Inbox route owner', async () => {
         const { InboxItemDetail } = await import('@/components/inbox/detail/InboxItemDetail');
         const { router } = await import('expo-router');

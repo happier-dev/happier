@@ -55,7 +55,7 @@ import { buildSettingHref } from '@/components/settings/catalog/settingDeclarati
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { t } from '@/text';
 
-import { INBOX_ITEM_DETAIL_REGISTRY, createInboxItemRoute, readInboxView, resolveInboxItemPageRoute, resolveInboxNoticeOwnPageRoute, resolveInboxNoticeSubjectRoute, type InboxItemFocus } from '../inboxItemFocus';
+import { INBOX_ITEM_DETAIL_REGISTRY, createInboxItemRoute, readInboxView, resolveInboxItemPageRoute, resolveInboxNoticeOwnPageRoute, resolveInboxNoticeSubjectRoute, type InboxItemDetailContext, type InboxItemFocus } from '../inboxItemFocus';
 
 function describeOpenPage(focus: InboxItemFocus): string {
   return t(INBOX_ITEM_DETAIL_REGISTRY[focus.kind].openLabel);
@@ -91,9 +91,13 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
   const resolved = props.resolvedReceipt !== false && positivelyResolved && selected?.view !== view;
   const next = resolved && model ? moveInboxItem(selectInboxItemsForView(model.items, view), selected?.key ?? null, 1) : null;
   const scopeKey = `inbox-detail:${React.useId()}`;
-  const notice = focus.kind === 'notice'
+  const listedNotice = focus.kind === 'notice'
     ? model?.accountNotices.find(entry => entry.artifact.id === focus.id)?.header
       ?? model?.openUsageNotices.find(entry => entry.artifact.id === focus.id)?.header : null;
+  // An answer on the notice's page can withdraw the notice (pausing the check it reports): the open page stays and says so.
+  const openedNotice = React.useRef<Readonly<{ id: string; header: NonNullable<InboxItemDetailContext['notice']> }> | null>(null);
+  if (listedNotice) openedNotice.current = { id: focus.id, header: listedNotice };
+  const notice = listedNotice ?? (focus.kind === 'notice' && openedNotice.current?.id === focus.id ? openedNotice.current.header : null);
   const pageRoute = resolveInboxItemPageRoute(focus, { notice, discussionAnchor: selected?.discussion?.anchor });
   // A notice that points nowhere is its own content: the pane is its page, so there is nothing to open.
   const hasOwnPage = focus.kind !== 'notice' || resolveInboxNoticeOwnPageRoute(notice, focus.serverId) !== null;
@@ -144,6 +148,7 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
           key={focusKey}
           focus={focus}
           pageRoute={pageRoute}
+          notice={notice}
           onClose={onClose}
         />
         </View>
@@ -155,6 +160,8 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
 type DetailBodyProps = Readonly<{
     focus: InboxItemFocus;
     pageRoute: string;
+    /** The selected notice, also after it was withdrawn while open here. */
+    notice: InboxItemDetailContext['notice'];
     onClose: () => void;
 }>;
 
@@ -218,8 +225,9 @@ function NoticeDetailAdapter(props: DetailBodyProps) {
     entry && model?.noticeInvestigation.isEligible(entry) ? entry : null);
   const recovery = React.useMemo(() => entry && model ? { entry, binding: model.noticeInvestigation } : null,
     [model?.noticeInvestigation, entry]);
-  const ownPage = resolveInboxNoticeOwnPageRoute(entry?.header
-    ?? model?.openUsageNotices.find(candidate => candidate.artifact.id === props.focus.id)?.header, props.focus.serverId);
+  const ownPage = resolveInboxNoticeOwnPageRoute(props.notice, props.focus.serverId);
+  const noticePlugin = props.notice?.kind === 'account_notice.v1' && props.notice.source.kind === 'plugin' ? props.notice.source.pluginId : null;
+  if (!entry && ownPage) return <PageDetailAdapter {...props} plugin={noticePlugin ? { id: noticePlugin, name: noticePlugin } : undefined} />;
   // Its page is this Inbox item: while the notices load, wait; a notice that is gone says so.
   if (!entry || !model) return model?.isLoading || body.pending ? <PaneLoadingFallback /> : <SurfaceStateCard kind="unavailable" title={t('common.unavailable')} />;
   const routeKey = createInboxItemRoute(props.focus).params.item;
