@@ -217,6 +217,7 @@ export type RestoreQrViewProps = Readonly<{
         leading?: readonly StepWay[],
         onOpenTerminalLink?: () => void,
         approvalVisible?: boolean,
+        pairingCertificateRepairProfileId?: string,
     ) => React.ReactNode;
     onOpenScanQr?: () => void;
     onOpenPairingLinkEntry?: () => void;
@@ -555,7 +556,13 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                                 } satisfies StepWay] : []),
                             ];
                             return props.renderAdditionalSignInWays
-                                ? props.renderAdditionalSignInWays(() => { void reversePairing.cancel(); }, leading, props.onOpenTerminalLink, approvalVisible)
+                                ? props.renderAdditionalSignInWays(
+                                    () => { void reversePairing.cancel(); },
+                                    leading,
+                                    props.onOpenTerminalLink,
+                                    approvalVisible,
+                                    certificateButton ? targetProfile?.id : undefined,
+                                )
                                 : <StepWaysRow ways={leading} />;
                         })()}
                     </View>

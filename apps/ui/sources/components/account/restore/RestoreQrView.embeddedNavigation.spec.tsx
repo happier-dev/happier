@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { Dimensions } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import type { IModal } from '@/modal';
@@ -30,6 +31,16 @@ const boundary = vi.hoisted(() => ({
     alertAsync: vi.fn<IModal['alertAsync']>(async () => {}),
     holdTiming: false,
     heldTiming: [] as Array<(finished: boolean) => void>,
+}));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    HomeClientCertificatePasswordInput: () => null,
+    homeClientCertificateNative: {
+        async prepareBinding() { return { status: 'unbound' }; },
+        async startEndpoint() { throw new Error('No certificate is installed'); },
+        async stopEndpoint() {},
+        async isEndpointListening() { return false; },
+        async readBinding() { return null; },
+    },
 }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router'))
     .createExpoRouterMock({ params: {}, router: { replace: boundary.replace } }).module);
@@ -370,7 +381,24 @@ describe('RestoreQrView known-target requester QR', () => {
         expect(way?.props.accessibilityState?.disabled).not.toBe(true);
     });
 
-    it("names the certificate when the Home's gateway turned this device away, and makes the code once it lets it in", async () => {
+    it.each([
+        { embedded: true, width: 390 },
+        { embedded: true, width: 1440 },
+        { embedded: false, width: 390 },
+        { embedded: false, width: 1440 },
+    ])('offers one certificate repair for a rejected pairing (embedded: $embedded, width: $width)', async ({ embedded, width }) => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, scale: 1, fontScale: 1 });
+        const { WelcomeDecisionPanel } = await import('@/components/onboarding/preAuth/WelcomeDecisionPanel');
+        const target = { kind: 'saved_profile', profileRef: profileId } as const;
+        const options: AuthEntryOptions = {
+            homeTarget: target, requestedHomeTarget: target, serverUrlForCopy: descriptor.canonicalServerUrl,
+            authEntryUnavailable: true, serverAvailability: 'unavailable', showAuthActions: false, authenticationActions: [],
+            retryServerCheck: () => {},
+            certificateFailure: {
+                failure: { code: 'client_certificate_rejected' }, locked: false,
+                repairTarget: { profileId, address: descriptor.canonicalServerUrl },
+            },
+        };
         let admitted = false;
         setRuntimeFetch((input, init) => {
             const url = new URL(input instanceof Request ? input.url : String(input));
@@ -379,10 +407,16 @@ describe('RestoreQrView known-target requester QR', () => {
                 : pairingFetch(input, init);
         });
         const screen = await renderScreen(<AuthProvider initialCredentials={null}>
-            <RestoreQrView embedded entryIntent="enter_home" targetProfileId={profileId} />
+            <RestoreQrView embedded={embedded} entryIntent="enter_home" targetProfileId={profileId}
+                renderAdditionalSignInWays={(onLeave, leading, onOpenTerminalLink, approvalVisible, pairingCertificateRepairProfileId) =>
+                    <WelcomeDecisionPanel showGreeting={false} restoreWays restoreApprovalVisible={approvalVisible} waysLeading={leading}
+                        onLeaveRestore={onLeave} onOpenTerminalLink={onOpenTerminalLink}
+                        pairingCertificateRepairProfileId={pairingCertificateRepairProfileId} authEntryOptions={options} onOpenRestore={() => {}} onChangeRelay={() => {}} />}
+            />
         </AuthProvider>);
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.rejectedTitle')));
-        expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.rejectedInstallBody'));
+        await vi.waitFor(() => expect(screen.findHostByTestId('restore-requester-retry')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.rejectedTitle'));
+        expect(screen.findAllHostsByTestId('home-unreachable-certificate')).toHaveLength(1);
         admitted = true;
         await screen.pressByTestIdAsync('restore-requester-retry');
         await vi.waitFor(() => expect(screen.findHostByTestId('restore-requester-qr')).toBeTruthy());

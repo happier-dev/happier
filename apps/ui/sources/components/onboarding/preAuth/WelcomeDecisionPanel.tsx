@@ -44,6 +44,8 @@ export type WelcomeDecisionPanelProps = Readonly<{
     restoreWays?: boolean;
     /** Keep the last waiting presentation inert while the requester adopts credentials. */
     restoreApprovalVisible?: boolean;
+    /** The pairing step already presents certificate repair for this Home. */
+    pairingCertificateRepairProfileId?: string;
     onLeaveRestore?: () => void;
     onOpenTerminalLink?: () => void;
     /** Marks Approve puts first on the ways row (Back on a computer, the recovery key). */
@@ -244,11 +246,9 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
         blockedVerdict.current = null;
     }
     const retrying = options.serverAvailability === 'loading' && blockedVerdict.current !== null;
-    const homeCertificateProblem = useHomeEntryCertificateProblem(
-        options.homeTarget?.kind === 'saved_profile' ? getServerProfileById(options.homeTarget.profileRef) : null,
-        options.certificateFailure,
-        options.retryServerCheck,
-    );
+    const certificateProfile = options.homeTarget?.kind === 'saved_profile' ? getServerProfileById(options.homeTarget.profileRef) : null;
+    const homeCertificateProblem = useHomeEntryCertificateProblem(certificateProfile, options.certificateFailure, options.retryServerCheck);
+    const pairingShowsCertificateRepair = certificateProfile != null && certificateProfile.id === props.pairingCertificateRepairProfileId;
     const composedView = composedModel ? projectWelcomeEntryViewModel(composedModel, {
         options: retrying && blockedVerdict.current ? blockedVerdict.current.options : options,
         retrying,
@@ -328,7 +328,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
         getActionId: (index) => model.actions[index]?.id,
         onAction,
         onNoticeAction,
-        certificateRepair: homeCertificateProblem?.action,
+        certificateRepair: pairingShowsCertificateRepair ? undefined : homeCertificateProblem?.action,
         onSelfHosting: props.onChangeRelay,
         onRetryRetention: options.retentionDisclosure?.kind === 'unreadable' ? options.retentionDisclosure.retry : undefined,
         policySupportUrl: policyLock?.supportUrl,

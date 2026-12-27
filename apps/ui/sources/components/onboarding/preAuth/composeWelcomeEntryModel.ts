@@ -239,7 +239,11 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         && (input.target.kind !== 'none' || input.serviceCatalogState.kind === 'not_offered' || sameServer);
     if (!showHomeStatus) input = { ...input, homeMethods: [], observedHomeServerIdentityId: undefined };
     const homeProvision = input.homeMethods.filter((row) => row.action.id === 'provision');
-    const homeDirect = preferCatalogSignIn(input.homeMethods.filter((row) => row.action.id !== 'provision'), input.preferredSignInMethods?.home);
+    // Certificate linking belongs to the signed-in Account Security flow.
+    const homeDirect = preferCatalogSignIn(
+        input.homeMethods.filter(({ action, execution }) => action.id !== 'provision' && !(action.id === 'connect' && execution.kind === 'mtls')),
+        input.preferredSignInMethods?.home,
+    );
     const serviceMethods = preferCatalogSignIn(withoutSameServerDuplicates(input), input.preferredSignInMethods?.accountService);
     const actions: WelcomeAction[] = [];
     const isRestore = input.context.kind === 'restore';
