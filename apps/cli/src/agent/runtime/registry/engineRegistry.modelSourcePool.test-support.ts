@@ -41,7 +41,7 @@ async function openNativeSession(agent: 'claude' | 'pi', sessionId: string, cwd:
       { kind: 'resume', sessionId, cwd, providerSessionId }, context);
     return {
       session, context,
-      countPrompts: () => exec.written.filter(row => isJsonObject(row) && row.type === 'user').length,
+      countPrompts: () => exec.written.filter(row => (row as { type?: unknown } | null)?.type === 'user').length,
       async refuse(response: { status: number; body: string; resetAtMs: number | null }) {
         await exec.emit({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: providerSessionId,
           errors: [response.resetAtMs === null ? `${response.status} ${response.body}`

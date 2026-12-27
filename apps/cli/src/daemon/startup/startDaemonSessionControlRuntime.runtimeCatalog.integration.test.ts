@@ -8692,7 +8692,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     closeDirect = async () => { lease.dispose(); await projection.retire(); await projection.cleanup(); };
                     control.post('/v1/messages', async (_request, reply) => {
                         const result = await projection.access.request({ method: 'POST', pathAndQuery: '/messages' });
-                        return await reply.code(result.status).type('application/json').send(await new Response(result.body).text());
+                        return await reply.code(result.status).type('application/json').send(await new Response(result.body as unknown as BodyInit | null).text());
                     });
                 } else control.post('/v1/messages', async (_request, reply) => {
                     const response = vendorRefusal;
