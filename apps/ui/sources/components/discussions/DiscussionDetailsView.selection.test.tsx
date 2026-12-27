@@ -2793,7 +2793,7 @@ describe('DiscussionDetailsView selection', () => {
     expect(repositoryRetry).toHaveBeenCalledWith('post-local-unknown');
   });
 
-  it('keeps retained messages and draft visible offline while disabling mutation controls', async () => {
+  it('keeps messages visible and takes a reply offline while disabling rename and archive', async () => {
     snapshot.threads['discussion-a'].status = 'offline';
     snapshot.threads['discussion-a'].errorCode = 'offline';
 
@@ -2814,7 +2814,8 @@ describe('DiscussionDetailsView selection', () => {
     expect(screen.getTextContent()).toContain(
       'You’re offline. Reconnect to continue.',
     );
-    expect(composerProps.current?.disabled).toBe(true);
+    // A reply written now waits and is sent once the Home answers again.
+    expect(composerProps.current?.disabled).toBe(false);
     expect(dropdownProps.current?.items).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: 'rename', disabled: true }),
