@@ -10637,6 +10637,9 @@ the command, through its shared background-server launch path. Launch-only passt
 values remain in the process environment rather than the one-shot launch-spec file.
 Claude's existing spawn owner disables prompt suggestions through that environment;
 the readiness parser continues to protect genuine user drafts.
+A new server accepts commands before it lists panes, so the adapter waits for its launched
+command within the start limit. Plugin and terminal panes are numbered separately; a pane is
+matched as a terminal pane with the launched command, and Stop asks again until that pane is gone.
 In 0.3 development, Claude's ordinary queued prompts and turn-neutral inputs retain
 the terminal host's quiet-period guard without predeclaring `user_typing`.
 That deferral reason describes an observed blocker, not a permanent input policy;

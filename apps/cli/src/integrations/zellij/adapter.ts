@@ -36,6 +36,7 @@ import {
 } from '../terminalHost/promptSubmitVerification';
 
 const DEFAULT_STARTUP_ACTION_TIMEOUT_MS = 60_000;
+const PANE_POLL_INTERVAL_MS = 250;
 const MAX_LIVENESS_SCREEN_DUMP_CHARS = 2_000;
 function wait(delayMs: number): Promise<void> {
   return delayMs <= 0 ? Promise.resolve() : new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -54,8 +55,9 @@ function paneIdFromPane(pane: ZellijPane): string | null {
   return value === undefined || value === null ? null : normalizePaneId(String(value));
 }
 
+/** Zellij numbers plugin panes separately, so plugin 0 and terminal 0 stand in the same list. */
 function paneMatches(pane: ZellijPane, paneId: string): boolean {
-  return paneIdFromPane(pane) === normalizePaneId(paneId);
+  return pane.is_plugin !== true && paneIdFromPane(pane) === normalizePaneId(paneId);
 }
 
 function isLiveTerminalPane(pane: ZellijPane): boolean {
@@ -246,14 +248,17 @@ function failedInjectionResult(params: Readonly<{
 function resolveLivePaneId(params: Readonly<{
   paneIdFromRun: string | null;
   panes: readonly ZellijPane[];
+  expectedCommandFragments: readonly string[];
 }>): string | null {
   const paneIdFromRun = params.paneIdFromRun;
   if (paneIdFromRun) {
     const matchingPane = params.panes.find((pane) => paneMatches(pane, paneIdFromRun));
     if (matchingPane && isLiveTerminalPane(matchingPane)) return normalizePaneId(paneIdFromRun);
   }
-  const livePanes = params.panes.filter(isLiveTerminalPane);
-  return livePanes.length === 1 ? paneIdFromPane(livePanes[0]) : null;
+  // Zellij opens a shell pane of its own beside the launched command, so the command names the pane.
+  const launchedPanes = params.panes.filter(pane => isLiveTerminalPane(pane)
+    && paneCommandIsCompatibleWithExpectedFragments(pane, params.expectedCommandFragments));
+  return launchedPanes.length === 1 ? paneIdFromPane(launchedPanes[0]) : null;
 }
 
 export function createZellijTerminalHostAdapter(params: Readonly<{
@@ -336,6 +341,22 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
     });
   }
 
+  /** A new Zellij server accepts the command before it lists any pane, a second or more on a busy computer. */
+  async function discoverLaunchedPane(sessionName: string, paneIdFromRun: string | null, expectedCommandFragments: readonly string[]) {
+    const deadline = createTerminalHostDeadline(startupActionTimeoutMs);
+    let timeoutMs = startupActionTimeoutMs;
+    for (;;) {
+      const panes = await listSessionPanes(sessionName, timeoutMs);
+      const paneId = resolveLivePaneId({ paneIdFromRun, panes, expectedCommandFragments });
+      const ended = panes.some(pane => pane.is_plugin !== true && !isLiveTerminalPane(pane)
+        && paneCommandIsCompatibleWithExpectedFragments(pane, expectedCommandFragments));
+      const remainingMs = remainingTerminalHostDeadlineMs(deadline) ?? 0;
+      if (paneId !== null || ended || remainingMs <= PANE_POLL_INTERVAL_MS) return { panes, paneId };
+      await waitFn(PANE_POLL_INTERVAL_MS);
+      timeoutMs = Math.max(1, remainingMs - PANE_POLL_INTERVAL_MS);
+    }
+  }
+
   function createPaneDiscoveryStartupError(sessionName: string): TerminalHostStartupError {
     return new TerminalHostStartupError({
       hostKind: 'zellij',
@@ -379,7 +400,7 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
       paneId: trackedPaneId,
       expectedCommandFragments: readExpectedCommandFragments(handle),
     });
-    const exactPane = panes.find((candidate) => !candidate.is_plugin && paneMatches(candidate, trackedPaneId));
+    const exactPane = panes.find((candidate) => paneMatches(candidate, trackedPaneId));
     const pane = target?.pane ?? exactPane;
     const paneAlive = Boolean(pane && isLiveTerminalPane(pane));
     const liveness: {
@@ -505,13 +526,10 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
         if (runResult.exitCode !== 0) {
           throw new Error(`zellij run failed: ${runResult.stderr || runResult.stdout}`);
         }
-        const panes = await listSessionPanes(opts.sessionName, startupActionTimeoutMs);
-        const paneId = resolveLivePaneId({
-          paneIdFromRun: resolvePaneFromRunOutput(runResult.stdout),
-          panes,
-        });
-        if (paneId === null) throw createPaneDiscoveryStartupError(opts.sessionName);
         const expectedCommandFragments = buildExpectedCommandFragments(opts.spawnArgv);
+        const { panes, paneId } = await discoverLaunchedPane(
+          opts.sessionName, resolvePaneFromRunOutput(runResult.stdout), expectedCommandFragments);
+        if (paneId === null) throw createPaneDiscoveryStartupError(opts.sessionName);
         const hasUnprovenLivePanes = panes.some((pane) =>
           isLiveTerminalPane(pane) && !paneMatches(pane, paneId),
         );
@@ -729,19 +747,25 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
     captureInputState,
     createControlPort,
     async dispose(handle): Promise<void> {
-      if (!handle.paneId || await socketProvesSessionGone(handle.sessionName)) return;
-      const target = resolveRuntimePaneTarget({
-        panes: await listSessionPanes(handle.sessionName),
-        paneId: handle.paneId,
-        expectedCommandFragments: readExpectedCommandFragments(handle),
-      });
-      if (!target) return;
-      await actions.closePane({
-        zellijBinary: params.zellijBinary,
-        env: baseEnv(params.socketDir, handle.sessionName),
-        paneId: target.paneId,
-        timeoutMs: actionTimeoutMs,
-      });
+      if (!handle.paneId) return;
+      const deadline = createTerminalHostDeadline(actionTimeoutMs);
+      // A server that is still starting answers close-pane with success and leaves the pane open.
+      while (!await socketProvesSessionGone(handle.sessionName)) {
+        const target = resolveRuntimePaneTarget({
+          panes: await listSessionPanes(handle.sessionName),
+          paneId: handle.paneId,
+          expectedCommandFragments: readExpectedCommandFragments(handle),
+        });
+        if (!target) return;
+        if (remainingTerminalHostDeadlineMs(deadline) === 0) throw new Error('zellij left the pane open after close-pane');
+        await actions.closePane({
+          zellijBinary: params.zellijBinary,
+          env: baseEnv(params.socketDir, handle.sessionName),
+          paneId: target.paneId,
+          timeoutMs: actionTimeoutMs,
+        });
+        await waitFn(PANE_POLL_INTERVAL_MS);
+      }
     },
   };
 }

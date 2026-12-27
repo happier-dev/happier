@@ -1273,6 +1273,39 @@ describe('createZellijTerminalHostAdapter', () => {
     }));
   });
 
+  it('waits until a new server lists the launched pane and leaves the shell beside it alone', async () => {
+    const answers = [
+      [],
+      [{ id: 1, is_plugin: false, terminal_command: null }],
+      [{ id: 0, is_plugin: false, terminal_command: '/managed/node claude_local_launcher.cjs' }, { id: 1, is_plugin: false, terminal_command: null }],
+    ];
+    const actions = createActions({
+      runCommand: vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' })),
+      listPanes: vi.fn(async () => answers.shift()!),
+    });
+    const adapter = createTestZellijAdapter({ zellijBinary: '/tools/zellij', socketDir: '/tmp/zellij-sock', actions, wait: async () => {} });
+
+    await expect(adapter.createOrAttachHost({
+      sessionName: 'session-a', workingDirectory: '/workspace/project',
+      spawnArgv: ['/managed/node', 'claude_local_launcher.cjs'], spawnEnv: {}, isolatedEnv: true,
+    })).resolves.toMatchObject({ paneId: 'terminal_0' });
+    expect(actions.killSession).not.toHaveBeenCalled();
+  });
+
+  it('reports a command that ended at once without waiting for the start limit', async () => {
+    const actions = createActions({
+      runCommand: vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' })),
+      listPanes: vi.fn(async () => [{ id: 0, is_plugin: false, is_held: true, exited: true, terminal_command: '/managed/node claude_local_launcher.cjs' }]),
+    });
+    const adapter = createTestZellijAdapter({ zellijBinary: '/tools/zellij', socketDir: '/tmp/zellij-sock', actions, wait: async () => {} });
+
+    await expect(adapter.createOrAttachHost({
+      sessionName: 'session-a', workingDirectory: '/workspace/project',
+      spawnArgv: ['/managed/node', 'claude_local_launcher.cjs'], spawnEnv: {}, isolatedEnv: true,
+    })).rejects.toThrow(/no terminal target pane/);
+    expect(actions.listPanes).toHaveBeenCalledTimes(1);
+  });
+
   it('kills the managed session when pane targeting is ambiguous', async () => {
     const actions = createActions({
       runCommand: vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' })),
@@ -1285,6 +1318,7 @@ describe('createZellijTerminalHostAdapter', () => {
       zellijBinary: '/tools/zellij',
       socketDir: '/tmp/zellij-sock',
       actions,
+      actionTimeoutMs: 123,
     });
 
     await expect(adapter.createOrAttachHost({
@@ -1708,11 +1742,39 @@ describe('createZellijTerminalHostAdapter', () => {
     await expect(adapter.dispose(handle)).rejects.toBe(observationError);
     expect(actions.closePane).not.toHaveBeenCalled();
 
-    vi.mocked(actions.listPanes).mockResolvedValue([
-      { id: 42, is_plugin: false, terminal_command: '/managed/node', is_held: true },
-    ]);
+    // A server that is still starting answers close-pane with success and does nothing.
+    let answers = 0;
+    vi.mocked(actions.closePane).mockImplementation(async () => { answers++; });
+    vi.mocked(actions.listPanes).mockImplementation(async () => answers < 2
+      ? [{ id: 42, is_plugin: false, terminal_command: '/managed/node', is_held: true }] : []);
+    await adapter.dispose(handle);
+    expect(actions.closePane).toHaveBeenCalledTimes(2);
+    expect(actions.closePane).toHaveBeenLastCalledWith(expect.objectContaining({ paneId: 'terminal_42' }));
+  });
+
+  it('types into and closes its own pane when a plugin pane has the same number', async () => {
+    let closed = false;
+    const plugin = { id: 42, is_plugin: true, terminal_command: null };
+    const actions = createActions({
+      listPanes: vi.fn(async () => closed ? [plugin] : [plugin, { id: 42, is_plugin: false, terminal_command: '/managed/node' }]),
+      closePane: vi.fn(async () => { closed = true; }),
+    });
+    const adapter = createTestZellijAdapter({ zellijBinary: '/tools/zellij', socketDir: '/tmp/zellij-sock', actions, wait: async () => {} });
+    const handle = await adapter.createOrAttachHost({ sessionName: 'session-a', workingDirectory: '/workspace/project',
+      spawnArgv: ['/managed/node'], spawnEnv: {}, isolatedEnv: true });
+
+    await adapter.interruptTurn(handle);
+    expect(actions.sendEscape).toHaveBeenCalledWith(expect.objectContaining({ paneId: 'terminal_42' }));
     await adapter.dispose(handle);
     expect(actions.closePane).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ paneId: 'terminal_42' }));
+  });
+
+  it('reports a pane that stays open instead of a finished stop', async () => {
+    const actions = createActions();
+    const adapter = createTestZellijAdapter({ zellijBinary: '/tools/zellij', socketDir: '/tmp/zellij-sock', actions, actionTimeoutMs: 50, wait: async () => {} });
+    const handle = await adapter.createOrAttachHost({ sessionName: 'session-a', workingDirectory: '/workspace/project',
+      spawnArgv: ['/managed/node'], spawnEnv: {}, isolatedEnv: true });
+    await expect(adapter.dispose(handle)).rejects.toThrow('left the pane open');
   });
 
   it('surfaces shared topology instead of closing leftover live panes', async () => {

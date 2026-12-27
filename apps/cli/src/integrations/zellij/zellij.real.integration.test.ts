@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { createTerminalLaunchSpec, type TerminalLaunchSpec } from '@/terminal/host/launchSpec';
 import type { TerminalHostHandle } from '@happier-dev/agents';
 import { createZellijTerminalHostAdapter } from './adapter';
+import { isPidAlive } from '@/testkit/process/spawn';
 import { defaultZellijActions } from './actions';
 import { BUNDLED_ZELLIJ_VERSION } from './runtimeBinary';
 import { resolveZellijBinary } from './resolveZellijBinary';
@@ -30,7 +31,7 @@ describe.skipIf(process.env.HAPPIER_CLI_ZELLIJ_INTEGRATION !== '1' || process.pl
     const specs: TerminalLaunchSpec[] = [];
     try {
       const child = join(home, 'observe-env.cjs');
-      await writeFile(child, `require('node:fs').writeFileSync(process.argv[2], JSON.stringify({ suggestion: process.env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION, value: process.env.HAPPIER_TEST_LAUNCH_VALUE })); process.stdin.resume();`);
+      await writeFile(child, `require('node:fs').writeFileSync(process.argv[2], JSON.stringify({ suggestion: process.env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION, value: process.env.HAPPIER_TEST_LAUNCH_VALUE, pid: process.pid })); process.stdin.resume();`);
       for (const value of ['first value with spaces and $literal', 'second value "quoted"']) {
         const result = join(home, `observed-${handles.length}.json`);
         const spec = await createTerminalLaunchSpec({
@@ -56,8 +57,13 @@ describe.skipIf(process.env.HAPPIER_CLI_ZELLIJ_INTEGRATION !== '1' || process.pl
             if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return null;
             throw error;
           }
-        }).toEqual({ suggestion: 'false', value });
+        }).toEqual({ suggestion: 'false', value, pid: expect.any(Number) });
         await expect(adapter.evaluateLiveness(handle)).resolves.toMatchObject({ paneAlive: true, paneDead: false });
+        // Stop ends the command; the server and its own shell are the test's to end below. A server
+        // with an empty cache is busy with its plugins first and hangs up a good quarter minute later.
+        const { pid } = JSON.parse(await readFile(result, 'utf8')) as { pid: number };
+        await adapter.dispose(handle);
+        await expect.poll(() => isPidAlive(pid), { timeout: 60_000 }).toBe(false);
       }
     } finally {
       for (const handle of handles) {
@@ -70,5 +76,5 @@ describe.skipIf(process.env.HAPPIER_CLI_ZELLIJ_INTEGRATION !== '1' || process.pl
       for (const spec of specs) await spec.discard();
       await rm(home, { recursive: true, force: true });
     }
-  });
+  }, 240_000);
 });
