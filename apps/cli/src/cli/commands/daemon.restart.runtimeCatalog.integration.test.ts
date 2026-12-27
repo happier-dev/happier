@@ -5,6 +5,7 @@ import { readSettings } from '@/persistence';
 import { delimiter, dirname, join } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { renderSystemdServiceUnit } from '@happier-dev/cli-common/service';
+import { RestartAllSessionRunnersResultV1Schema, RestartSessionRunnerResultV1Schema } from '@happier-dev/protocol';
 
 import type { DaemonRunningInspection } from '@/daemon/controlClient';
 import { captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
@@ -458,6 +459,62 @@ describe('handleDaemonCliCommand: daemon restart', () => {
             recoveryCommand: expect.stringContaining('daemon start'),
         }));
         expect(exitSpy).toHaveBeenCalledWith(1);
+    });
+
+    it.each([
+        { kind: 'single', json: false, failed: true },
+        { kind: 'single', json: true, failed: true },
+        { kind: 'bulk', json: false, failed: true },
+        { kind: 'bulk', json: true, failed: true },
+        { kind: 'single', json: false, failed: false },
+        { kind: 'single', json: true, failed: false },
+    ])('reports direct runner restart outcome %j', async ({ kind, json, failed }) => {
+        const refused = RestartSessionRunnerResultV1Schema.parse({
+            ok: false, status: 'spawn_failed', sessionId: 'sess-1', reasonCode: 'missing_credentials',
+        });
+        const dryRun = RestartSessionRunnerResultV1Schema.parse({
+            ok: true, status: 'dry_run_restartable', sessionId: 'sess-1',
+        });
+        const bulk = RestartAllSessionRunnersResultV1Schema.parse({
+            ok: false, mode: 'if_stale', requestedCount: 2, restartedCount: 1, skippedCount: 0, failedCount: 1,
+            results: [{ ok: true, status: 'restarted', sessionId: 'sess-2' }, refused],
+        });
+        restartSessionRunnerMock.mockResolvedValue(failed ? refused : dryRun);
+        restartAllSessionRunnersMock.mockResolvedValue(bulk);
+        const output = captureConsoleLogAndMuteStdout();
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const exit = vi.spyOn(process, 'exit').mockImplementation((code) => {
+            throw new Error(`exit:${code}`);
+        });
+
+        try {
+            await expect(handleDaemonCliCommand({
+                args: [
+                    'daemon', 'restart-session-runners',
+                    ...(kind === 'single' ? ['--session-id', 'sess-1'] : []),
+                    ...(failed ? [] : ['--dry-run']),
+                    ...(json ? ['--json'] : []),
+                ],
+                rawArgv: [], terminalRuntime: null,
+            })).rejects.toThrow(failed ? 'exit:1' : 'exit:0');
+            const stdout = output.logs.join('');
+            const stderr = consoleError.mock.calls.map((args) => args.join(' ')).join('\n');
+            if (json) {
+                expect(JSON.parse(stdout)).toEqual({ kind, result: kind === 'bulk' ? bulk : failed ? refused : dryRun });
+                expect(stderr).toBe('');
+            } else if (failed) {
+                expect(stderr).toContain('sess-1: spawn_failed (missing_credentials)');
+                if (kind === 'bulk') expect(stderr).toContain('1 restarted, 0 skipped, 1 failed');
+                expect(stdout).toBe('');
+            } else {
+                expect(stdout).toContain('dry_run_restartable');
+                expect(stderr).toBe('');
+            }
+        } finally {
+            exit.mockRestore();
+            consoleError.mockRestore();
+            output.restore();
+        }
     });
 
     it('runs bulk session-runner restart command with dry-run JSON', async () => {

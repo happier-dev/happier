@@ -67,8 +67,8 @@ function formatSessionRunnerRestartResultLine(result: RestartSessionRunnerResult
   return `${result.sessionId}: ${result.status}${reason ? ` (${reason})` : ''}`;
 }
 
-function printRestartAllSessionRunnersFailureAfterDaemonRestart(result: RestartAllDaemonSessionRunnersResult): void {
-  console.error(errorFrame('Session runner restart failed after daemon restart', [
+function printRestartAllSessionRunnersFailure(result: RestartAllDaemonSessionRunnersResult, message: string): void {
+  console.error(errorFrame(message, [
     `${kv('Session runners:', `${result.restartedCount} restarted, ` +
       `${result.skippedCount} skipped, ${result.failedCount} failed`)}`,
     ...result.results.map(formatSessionRunnerRestartResultLine),
@@ -591,6 +591,8 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     }
     const sessionId = sessionIdOption.kind === 'present' ? sessionIdOption.sessionId : null;
 
+    const failureMessage = 'Failed to restart session runners';
+    let succeeded: boolean;
     try {
       const { requestDaemonSessionRunnerRestart, restartAllDaemonSessionRunners } = await import('@/daemon/controlClient');
       if (sessionId) {
@@ -600,10 +602,13 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
           dryRun,
           reason: 'daemon_restart_session_runners_command',
         }, { signal: context.signal });
+        succeeded = result.ok;
         if (jsonRequested) {
           await printDaemonJson({ kind: 'single', result });
-        } else {
+        } else if (result.ok) {
           console.log(ok(`Session runner restart request completed (${result.status})`));
+        } else {
+          console.error(errorFrame(failureMessage, [formatSessionRunnerRestartResultLine(result)]));
         }
       } else {
         const result = await restartAllDaemonSessionRunners({
@@ -611,22 +616,25 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
           dryRun,
           reason: 'daemon_restart_session_runners_command',
         }, { signal: context.signal });
+        succeeded = result.ok;
         if (jsonRequested) {
           await printDaemonJson({ kind: 'bulk', result });
-        } else {
+        } else if (result.ok) {
           printRestartAllSessionRunnersText(result);
+        } else {
+          printRestartAllSessionRunnersFailure(result, failureMessage);
         }
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to restart session runners';
+      const message = error instanceof Error ? error.message : failureMessage;
       if (jsonRequested) {
         await printDaemonJson({ ok: false, error: 'restart_session_runners_failed', message });
       } else {
-        console.error(errorFrame('Failed to restart session runners', [message]));
+        console.error(errorFrame(failureMessage, [message]));
       }
       process.exit(1);
     }
-    process.exit(0);
+    process.exit(succeeded ? 0 : 1);
   }
 
   if (daemonSubcommand === 'restart') {
@@ -830,7 +838,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       });
     } else {
       if (sessionRunnerRestart) {
-        printRestartAllSessionRunnersFailureAfterDaemonRestart(sessionRunnerRestart);
+        printRestartAllSessionRunnersFailure(sessionRunnerRestart, 'Session runner restart failed after daemon restart');
       } else {
         console.error(errorFrame(failureMessage, failureDetail
           ? [
