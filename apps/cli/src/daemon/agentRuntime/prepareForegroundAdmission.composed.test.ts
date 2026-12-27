@@ -20,6 +20,7 @@ import { composeProviderBindingMaterialization, createProviderBindingLaunchMater
 import { FX_STATE_SHARING } from '../../../../../packages/plugins/fx/src/agent/auth/connectedAccount';
 import { withForegroundProviderFixture } from './prepareForegroundAdmission.providers.testkit';
 import { withRealForegroundAdmissionFixture } from './foregroundAdmission.testkit';
+import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { bindRawSpawnStartCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { resolveSessionMessageModel } from '@/session/services/resolveSessionMessageModel';
@@ -763,6 +764,37 @@ describe('foreground admission composed real Provider authorization seam', () =>
       })).resolves.toMatchObject({ ok: true, environment: { PROFILE_SECRET: 'shared-profile-plaintext' } });
       await admitted.prepared.cleanup();
     });
+  });
+
+  it('claims a template-looking Saved Secret as the literal executable override', async () => {
+    const fileName = process.platform === 'win32' ? 'claude.cmd' : 'claude';
+    const literalFolder = '${FOREGROUND_EXECUTABLE_FOLDER}';
+    const secretValue = './' + literalFolder + '/' + fileName;
+    vi.stubEnv('FOREGROUND_EXECUTABLE_FOLDER', 'other-folder');
+    try {
+      await withForegroundProviderFixture({ agentId: 'claude', profileSecretValue: secretValue }, async (fixture) => {
+        const directory = join(fixture.directory, literalFolder);
+        await mkdir(directory);
+        await writeExecutableShim({ dir: directory, fileName,
+          contents: process.platform === 'win32' ? '@echo off\r\necho 2.1.0\r\n' : '#!/bin/sh\necho 2.1.0\n' });
+        const key = 'HAPPIER_CLAUDE_PATH';
+        fixture.publishProfileRecord(ProfileRecordV1Schema.parse({ v: 1, id: 'profile-1', enabled: true,
+          definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'profile-1', name: 'Profile',
+            createdAt: 1, updatedAt: 1, envVarRequirements: [{ name: key, kind: 'secret', required: true }] } },
+          promptStack: [], secretBindings: { [key]: fixture.ownProfileSecretReference },
+        }), 1);
+        const credentials = await readStoredCredentials();
+        if (!credentials) throw new Error('Physical foreground credentials unavailable');
+        expect(await refreshActiveProfileCatalog({ credentials })).toMatchObject({ status: 'ready', source: 'destination' });
+        const admitted = await fixture.prepare({ selection: undefined, profileRecordRevision: 1 });
+        if (!admitted.ok) throw new Error(admitted.error.code);
+        await expect(admitted.prepared.claim({ canonicalSessionId: 'canonical-session-literal-override', httpPort: 40123,
+          foregroundSatisfiedProfileSecretRequirementNames: [],
+        })).resolves.toMatchObject({ ok: true, environment: { [key]: secretValue } });
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it.each([

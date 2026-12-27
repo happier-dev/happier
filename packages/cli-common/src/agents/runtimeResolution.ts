@@ -13,6 +13,7 @@ import type {
 } from '@happier-dev/agents/cli/runtime';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 
+import { absolutePathFromWorkingDirectory } from '../path/absolutePathFromWorkingDirectory.js';
 import { expandHomeDirPath, resolveHomeDirFromEnvironment } from '../path/expandHomeDirPath.js';
 import { resolveExecutableCommand } from '../process/resolveExecutableCommand.js';
 import { resolveWindowsCommandPath } from '../../windowsCommandInvocation.mjs';
@@ -189,8 +190,10 @@ export function resolveAgentCliOverrideForRuntime(
     const normalizedOverride = resolveWindowsCommandPath(override, processEnv);
     if (normalizedOverride) return normalizedOverride;
   }
-  if (!isAbsolute(override)) return null;
-  return agentCliCandidatePathExists(runtimeSpec, override) ? override : null;
+  if (isAbsolute(override)) return agentCliCandidatePathExists(runtimeSpec, override) ? override : null;
+  if (!runtimeOptions.cwd || !override.includes('/')) return null;
+  const candidatePath = absolutePathFromWorkingDirectory(override, runtimeOptions.cwd);
+  return agentCliCandidatePathExists(runtimeSpec, candidatePath) ? candidatePath : null;
 }
 
 export function resolveAgentCliManagedCommandPathForRuntime(

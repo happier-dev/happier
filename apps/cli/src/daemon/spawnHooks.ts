@@ -77,11 +77,11 @@ function toDaemonToolSource(source: 'override' | 'system' | 'managed'): Extract<
   return source;
 }
 
-/** The spawn's one executable admission for its own Agent, when it was made as the separated member. */
+/** The executable admitted for the Agent starting this Session. */
 type DaemonSpawnAdmittedAgentCliV1 = Readonly<{
   agentId: string;
   launch: AgentCliLaunchSpec;
-  member: MemberAgentCliLaunchContext;
+  member?: MemberAgentCliLaunchContext;
 }>;
 
 type ResolvedSpawnTool = Extract<DaemonResolvedToolV1, { ok: true }>
@@ -97,8 +97,7 @@ function resolveProviderCliTool(input: Readonly<{
     const runtimeSpec = resolveAgentCliRuntimeSpecForLookupId(input.toolId, {
       catalogSnapshot: input.catalogSnapshot,
     });
-    // A member's Agent lives in the member's private home: reuse the member
-    // admission instead of looking it up on the daemon's own PATH.
+    // Use the executable selected in this Session's directory and launch scope.
     const admitted = input.admittedAgentCli;
     if (admitted && resolveAgentCliRuntimeSpecForLookupId(admitted.agentId, {
       catalogSnapshot: input.catalogSnapshot,

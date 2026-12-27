@@ -737,8 +737,10 @@ One request-scoped exception exists: `AgentCliSourcePolicy` (`packages/cli-commo
 The isolated-member launch path uses the same owner with `sourcePolicy: 'member'`. It ignores endpoint path overrides and inherited `PATH`, then resolves the member's declared user install locations or the managed install. The native member launch boundary qualifies that selected executable before launch, so a vendor-recipe Agent installed for the member can run without allowing an owner-private binary or configuration to substitute.
 
 Configured Agent bin directories such as `PI_CODING_AGENT_DIR` resolve relative
-paths against the resolver's working directory. The launcher receives an
-absolute executable path.
+paths against the resolver's working directory. In 0.3 development source, an
+explicit relative Agent CLI path supplied for a Session resolves from that
+Session's working directory. The launch and its Agent prerequisite checks use
+the admitted absolute executable path.
 
 Model Provider endpoints are not Agent executables. Provider discovery may use only the bounded detector and local-command declarations owned by the Provider contribution and the canonical local-services/runtime abstractions. An adopted local service is observed but never stopped or restarted by Happier. A Provider process started through the managed-local-service path is owned by that path; Provider code must not spawn `node`, package managers, or vendor commands directly. See [Providers](./providers.md#local-discovery-and-process-ownership).
 

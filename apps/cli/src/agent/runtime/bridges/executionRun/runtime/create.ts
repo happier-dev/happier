@@ -64,7 +64,7 @@ import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/run
 import type { DirectManagedProviderEndpointPreparer } from '@/providers/lifecycle/prepareDirectLaunch';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { traceRunPreparationPhase } from '@/providers/diagnostics';
-import { normalizeUnsetEnvKeys, stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
+import { buildScopedProcessEnv, normalizeUnsetEnvKeys, stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
 
 import { withExecutionRunHostRuntimeCleanup } from '../hostRuntime/cleanup';
 import { createLazyExecutionRunHostRuntime } from '../hostRuntime/lazy';
@@ -608,7 +608,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     ? await resolveAgentNativeHomeLaunchEnvironment({
                         agent: credentialResolution.agent.catalogEntry,
                         settings: opts.accountSettings ?? {},
-                        environment: stripUnsetEnvironmentVariables({ ...processEnv, ...values }, unset),
+                        environment: buildScopedProcessEnv({ baseEnv: processEnv, explicitEnv: values, unsetEnvKeys: unset }),
                         directory: opts.cwd,
                         signal,
                     }) : {};

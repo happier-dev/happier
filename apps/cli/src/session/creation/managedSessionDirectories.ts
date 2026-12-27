@@ -253,7 +253,7 @@ export function createManagedSessionDirectories(input: Readonly<{
     }
     return { ...target, created };
   };
-  const materializeForFreshSpawn = async (request: Readonly<{ sessionCreationTag: string }>) => {
+  const materializeForFreshSpawn = async (request: Readonly<{ sessionCreationTag: string; existingSessionId?: string }>) => {
     const prepared = prepareForCreation(request);
     const proposed: ManagedSessionDirectoryRecord = {
       v: 1, origin: 'creation', sessionCreationTag: request.sessionCreationTag, operationId: null, sessionId: null,
@@ -261,7 +261,9 @@ export function createManagedSessionDirectories(input: Readonly<{
     };
     const created = await publishRecord(prepared, proposed);
     const record = created ? proposed : await readRecord(prepared.allocationId);
-    if (!record || record.origin !== 'creation' || record.sessionCreationTag !== request.sessionCreationTag || record.sessionId !== null || record.pendingRemoval || record.inTrash) throw conflict();
+    if (!record || record.origin !== 'creation' || record.sessionCreationTag !== request.sessionCreationTag
+      || (record.sessionId !== null && record.sessionId !== request.existingSessionId)
+      || record.pendingRemoval || record.inTrash) throw conflict();
     if (input.payloadPlacement && (!record.payloadPlacement
       || !canonicalAbsolutePathsEqual(record.payloadPlacement.root, input.payloadPlacement.root)
       || record.payloadPlacement.agentUid !== input.payloadPlacement.agentUid)) throw conflict();
@@ -541,7 +543,7 @@ export function createManagedSessionDirectories(input: Readonly<{
       if (!request.sessionCreationTag) return missing();
       if (request.existingSessionId && (!request.existingSessionCreationTag
         || request.existingSessionCreationTag !== request.sessionCreationTag)) throw conflict();
-      const target = await materializeForFreshSpawn({ sessionCreationTag: request.sessionCreationTag });
+      const target = await materializeForFreshSpawn({ sessionCreationTag: request.sessionCreationTag, existingSessionId: request.existingSessionId });
       // A committed birth already owns this allocation even when the first
       // runner is refused. Only an uncommitted creation may be rolled back.
       if (request.existingSessionId) await bind({ allocationId: target.allocationId, sessionId: request.existingSessionId });

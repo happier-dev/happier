@@ -88,6 +88,7 @@ type ResolveSpawnChildEnvironmentSuccess = {
   providerBindingLaunchHandoff?: ProviderBindingLaunchHandoffV1;
   /** Exact non-secret built-in Agent CLI launch admitted for this spawn. */
   agentCliLaunchSpec?: AgentCliLaunchSpec;
+  admittedAgentCliLaunch?: AdmittedSpawnAgentCliLaunch;
   providerToolPrerequisitesAdmitted?: AdmittedProviderToolPrerequisites;
   cleanupOnFailure: (() => void | Promise<void>) | null;
   cleanupOnExit: (() => void | Promise<void>) | null;
@@ -126,11 +127,13 @@ export function expandSpawnProfileEnvironment(
   profileId: string | undefined,
   processEnv: NodeJS.ProcessEnv,
   allowNativeAccountCredentials = true,
+  literalNames?: ReadonlySet<string>,
 ): Record<string, string> {
   const sessionProfileEnv: Record<string, string> = profileId === undefined ? {} : { HAPPIER_SESSION_PROFILE_ID: profileId };
   return expandEnvironmentVariables(
     { ...profileEnv, ...sessionProfileEnv },
     allowNativeAccountCredentials ? processEnv : {},
+    { literalNames },
   );
 }
 
@@ -145,6 +148,7 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
   processEnv: NodeJS.ProcessEnv;
   happyHomeDir?: string;
   profileEnvironmentVariables?: Readonly<Record<string, string>>;
+  savedSecretEnvironmentNames?: readonly string[];
   allowNativeAccountCredentials?: boolean;
   pluginRuntimeRegistry?: ResolvedExecutablePluginRuntimeRegistry;
   savedSecretOperationContext?: Parameters<typeof resolveAgentCliLaunchSpecForSession>[1]['savedSecretOperationContext'];
@@ -166,6 +170,7 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
     ? expandSpawnProfileEnvironment(
       stripSessionControlEnvOverrides(sanitizeEnvVarRecord(input.profileEnvironmentVariables)),
       input.options.profileId, input.processEnv, input.allowNativeAccountCredentials,
+      input.savedSecretEnvironmentNames ? new Set(input.savedSecretEnvironmentNames) : undefined,
     ) : {};
   const resolutionOptions = {
     processEnv: mergeProcessEnv({ baseEnv: input.processEnv, explicitEnv: {
@@ -306,6 +311,8 @@ export async function resolveSpawnChildEnvironment(params: {
   profileEnvironmentVariables: Record<string, string>;
   /** The names above whose value a Saved Secret filled. */
   savedSecretEnvironmentNames?: readonly string[];
+  /** Literal environment names supplied by a Session grant. */
+  grantedLiteralEnvironmentNames?: readonly string[];
   /** Whether the Agent finds a sign-in outside these values, when this process's own exports don't tell. */
   readsSignInAtStart?: boolean;
   daemonSpawnHooks: DaemonSpawnHooks | null;
@@ -360,6 +367,8 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   profileEnvironmentVariables: Record<string, string>;
   /** The names above whose value a Saved Secret filled. */
   savedSecretEnvironmentNames?: readonly string[];
+  /** Literal environment names supplied by a Session grant. */
+  grantedLiteralEnvironmentNames?: readonly string[];
   /** Whether the Agent finds a sign-in outside these values, when this process's own exports don't tell. */
   readsSignInAtStart?: boolean;
   daemonSpawnHooks: DaemonSpawnHooks | null;
@@ -429,7 +438,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       get processEnv() { return { ...params.processEnv, ...runtimeSelectionEnv }; },
       ...(params.pluginRuntimeRegistry ? { catalogSnapshot: params.pluginRuntimeRegistry.contributes } : {}),
       ...(signal ? { signal } : {}),
-      readAdmittedAgentCli: () => params.memberAgentCliLaunch && resolvedAgentId && agentCliLaunchSpec
+      readAdmittedAgentCli: () => resolvedAgentId && agentCliLaunchSpec
         ? { agentId: resolvedAgentId, launch: agentCliLaunchSpec, member: params.memberAgentCliLaunch } : undefined,
       installablesRegistry: () => resolveSpawnHookInstallablesRegistry(
         params.happyHomeDir,
@@ -635,8 +644,13 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     ...Object.keys(sanitizedAuthEnv),
   ]));
 
+  const literalEnvironmentNames = new Set([
+    ...params.savedSecretEnvironmentNames ?? [],
+    ...params.grantedLiteralEnvironmentNames ?? [],
+  ]);
   const expandedProfileEnv = expandSpawnProfileEnvironment(
     profileEnv, params.options.profileId, params.processEnv, params.allowNativeAccountCredentials,
+    literalEnvironmentNames,
   );
   // Connected Account materialization is producer-authored credential output,
   // not a profile template. Preserve its bytes exactly even when a secret
@@ -771,6 +785,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       unsetEnvKeys: [],
       providerEnvKeys: [],
       ...(agentCliLaunchSpec ? { agentCliLaunchSpec } : {}),
+      ...(agentCliAdmitted ? { admittedAgentCliLaunch: { ok: true, launchSpec: agentCliLaunchSpec } } : {}),
       ...(providerToolPrerequisitesAdmitted ? { providerToolPrerequisitesAdmitted } : {}),
       cleanupOnFailure,
       cleanupOnExit,
@@ -793,7 +808,6 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   // The home a chosen account or Preset names stays; the ordinary one fills a missing or blank value.
   let extraEnvForChild = { ...extraEnv, ...Object.fromEntries(Object.entries(nativeHomeEnvironment)
     .filter(([name]) => !extraEnv[name]?.trim())) };
-  const literalReplacementEnvironmentKeys = new Set<string>();
   delete extraEnvForChild.TMUX_SESSION_NAME;
   delete extraEnvForChild.TMUX_TMPDIR;
   if (params.daemonSpawnHooks?.augmentEnv) {
@@ -822,7 +836,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       augmentedEnvironment,
     );
     for (const name of Object.keys(augmentedEnvironment)) {
-      literalReplacementEnvironmentKeys.add(name);
+      literalEnvironmentNames.add(name);
     }
   }
   const pluginAugmentedEnvironment = stripSessionControlEnvOverrides(
@@ -831,7 +845,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   recordEnvironmentPhase('environment_hooks');
   Object.assign(extraEnvForChild, pluginAugmentedEnvironment);
   for (const name of Object.keys(pluginAugmentedEnvironment)) {
-    literalReplacementEnvironmentKeys.add(name);
+    literalEnvironmentNames.add(name);
   }
   function requesterNativeHomeUnavailable(agentId: string): ResolveSpawnChildEnvironmentResult {
     return {
@@ -890,7 +904,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     if (entry.value === null) providerUnsetEnvKeys.push(entry.name);
     else {
       providerEnv[entry.name] = entry.value;
-      literalReplacementEnvironmentKeys.add(entry.name);
+      literalEnvironmentNames.add(entry.name);
     }
   }
   const providerNativeHome = lateProviderMaterialization?.isolatedNativeHome;
@@ -912,7 +926,6 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     } : { kind: 'own' },
   });
   extraEnvForChild = launch.values;
-  const withheldIdentities = new Set([...launch.providerUnsets, ...launch.withheld].map(name => name.toLowerCase()));
   // Compare after all overlays and unsets. Only a Provider home composed from
   // the admitted requester home may replace it.
   if (requesterNativeHome && extraEnvForChild[requesterNativeHome.homeKey] !== requesterNativeHomeRoot) {
@@ -923,7 +936,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       Object.prototype.hasOwnProperty.call(expandedProfileEnv, name)
       && !Object.prototype.hasOwnProperty.call(literalAuthEnv, name)
       && extraEnvForChild[name] === expandedProfileEnv[name]
-      && !literalReplacementEnvironmentKeys.has(name)
+      && !literalEnvironmentNames.has(name)
     ));
   const missingVarDetails = findUnexpandedAuthEnvironmentReferences(
     extraEnvForChild,
@@ -943,14 +956,11 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       ...(materializationDiagnostics ? { materializationDiagnostics } : {}),
     };
   }
-  const effectiveAgentEnvironment: NodeJS.ProcessEnv = {
-      ...params.processEnv,
-      ...extraEnvForChild,
-      ...(params.happyHomeDir ? { HAPPIER_HOME_DIR: params.happyHomeDir } : {}),
-  };
-  for (const key of Object.keys(effectiveAgentEnvironment)) {
-    if (withheldIdentities.has(key.toLowerCase())) delete effectiveAgentEnvironment[key];
-  }
+  const effectiveAgentEnvironment = buildScopedProcessEnv({
+    baseEnv: params.processEnv,
+    explicitEnv: { ...extraEnvForChild, ...(params.happyHomeDir ? { HAPPIER_HOME_DIR: params.happyHomeDir } : {}) },
+    unsetEnvKeys: launch.unset,
+  });
   if (params.options.handoffStateTransfer === 'existing') {
     try {
       if (!params.existingSessionMetadata || !explicitResumeId) throw new Error('Existing Session metadata is unavailable');

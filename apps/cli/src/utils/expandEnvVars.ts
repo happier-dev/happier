@@ -38,6 +38,8 @@ export function expandEnvironmentVariables(
     sourceEnv: NodeJS.ProcessEnv = process.env,
     options?: {
         warnOnUndefined?: boolean;
+        /** Materialized values are copied verbatim, including when a template references one. */
+        literalNames?: ReadonlySet<string>;
         /** Captures values actually substituted, without inspecting unused environment entries. */
         onResolvedValue?: (value: string) => void;
     }
@@ -51,6 +53,10 @@ export function expandEnvironmentVariables(
 
     function expandEntry(key: string): string {
         if (!Object.hasOwn(expanded, key)) {
+            if (options?.literalNames?.has(key)) {
+                expanded[key] = envVars[key];
+                return expanded[key];
+            }
             expanding.add(key);
             expanded[key] = expandValue(envVars[key], 0, key);
             expanding.delete(key);

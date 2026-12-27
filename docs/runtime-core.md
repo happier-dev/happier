@@ -1686,9 +1686,11 @@ Runs, Workflow steps and reopened Sessions, uses
   the controls of a stopped one; that terminal removes its own exports as well.
   Somebody who may steer the owner's own Session directs an Agent that has them.
 
-Explicit overrides and unsets survive the existing platform-aware environment composer.
-A terminal host starts a launch that brings its whole environment (`isolatedEnv`) with
-that and nothing else. A tmux server was started from some shell and keeps what that
+The Session accepts ordinary Preset templates and preserves materialized Saved
+Secret and Session grant values verbatim through launch preparation. The
+platform-aware composer applies host environment exclusions before overlaying the
+prepared Session or Run environment. A terminal host starts a launch that
+brings its whole environment (`isolatedEnv`) with that and nothing else. A tmux server was started from some shell and keeps what that
 shell exported, so names read elsewhere can't cover it: the window of such a launch
 starts empty. That holds for an Agent's own screen and for a Session somebody else
 starts on the Machine; the owner's own Session in tmux also gets what the tmux server

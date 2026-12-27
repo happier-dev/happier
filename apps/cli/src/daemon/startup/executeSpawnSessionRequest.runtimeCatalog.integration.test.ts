@@ -207,10 +207,6 @@ vi.mock('@/providers/spawn/authorize', async (importOriginal) => {
   };
 });
 
-vi.mock('../spawn/resolveStackProcessKindOverrideForSessionSpawn', () => ({
-  resolveStackProcessKindOverrideForSessionSpawn: vi.fn(),
-}));
-
 vi.mock('../spawn/createSpawnLifecycleCallbacks', () => ({
   createSpawnLifecycleCallbacks: vi.fn(),
 }));
@@ -356,7 +352,7 @@ function homeResponse<T>(data: T): AxiosResponse<T> {
   return { data, status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } };
 }
 
-async function serveSpawnFixtureSecret() {
+async function serveSpawnFixtureSecret(value = 'synthetic-spawn-material') {
   const { sealSavedSecretResourceStoredContentV1 } = await import('@happier-dev/protocol');
   const { SavedSecretResourceMaterialsResponseV1Schema } = await import('@happier-dev/protocol/account/settings/savedSecretCatalogV1');
   const materials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{
@@ -365,7 +361,7 @@ async function serveSpawnFixtureSecret() {
       ownerAccountId: 'owner', name: 'Spawn fixture', kind: 'token', revision: 1, materialStatus: 'ready',
       capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
     storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'spawn-fixture', mode: 'plain',
-      content: { v: 1, name: 'Spawn fixture', kind: 'token', value: 'synthetic-spawn-material' } }),
+      content: { v: 1, name: 'Spawn fixture', kind: 'token', value } }),
   }] });
   const ordinaryGet = vi.mocked(axios.get).getMockImplementation()!;
   vi.mocked(axios.get).mockImplementation(async (url, config) => new URL(String(url)).pathname === '/v1/account/saved-secrets/resources/materials'
@@ -931,6 +927,174 @@ describe('executeSpawnSessionRequest', () => {
       codex: 'happier.agent.codex',
       claude: 'happier.agent.claude',
     }));
+  });
+
+  it('adopts the executable from the prepared managed directory on a Provider start', async () => {
+    const { connectionId } = await configureProviderBoundExistingSessionSpawn();
+    hoisted.resolveSpawnBackendIdentity.mockReset();
+    hoisted.acquireAuthoritativePluginRuntimeRegistryLease.mockReset();
+    const sessionId = 'provider-managed-session';
+    const { input, routeSpawnModeAndWaitForWebhook } = await prepareAdmittedAgentStart('codex', sessionId);
+    await withTempDir('happier-provider-managed-', async (activeServerDir) => {
+      hoisted.activeServerDir = activeServerDir;
+      try {
+        const { createManagedSessionDirectories } = await import('@/session/creation/managedSessionDirectories');
+        const owner = createManagedSessionDirectories({ activeServerDir });
+        const source = await owner.materializeForFreshSpawn({ sessionCreationTag: 'provider-seed-source' });
+        await owner.bind({ allocationId: source.allocationId, sessionId: 'provider-seed-source' });
+        const fileName = process.platform === 'win32' ? 'codex.cmd' : 'codex';
+        await writeExecutableShim({ dir: source.directory, fileName,
+          contents: process.platform === 'win32' ? '@echo off\r\necho codex-cli 1.0.0\r\n' : '#!/bin/sh\necho codex-cli 1.0.0\n' });
+        const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'spawn-test', creationKey: sessionId });
+        const target = owner.prepareForCreation({ sessionCreationTag });
+        const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+        const backendTargets = await import('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+        const actualBackendTargets = await vi.importActual<typeof backendTargets>('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+        await vi.mocked(backendTargets.resolveConcreteBackendTargetRefV2).withImplementation(
+          actualBackendTargets.resolveConcreteBackendTargetRefV2,
+          async () => {
+            const result = await executeSpawnSessionRequest({
+              ...input,
+              processEnv: { ...input.processEnv, HAPPIER_JS_RUNTIME_PATH: process.execPath },
+              resolveProvidersFeatureEnabled: async () => true,
+              options: {
+                ...input.options,
+                directory: target.directory,
+                directoryKind: 'managed',
+                sessionCreationTag,
+                machineId: 'machine-a',
+                environmentVariables: { HAPPIER_CODEX_PATH: './' + fileName },
+                managedDirectorySeed: {
+                  sourceSessionId: 'provider-seed-source',
+                  sourceSessionCreationTag: 'provider-seed-source',
+                  sourcePath: source.directory,
+                },
+                modelSelection: { v: 1, updatedAt: 1, ref: {
+                  agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'model-a',
+                } },
+              },
+            });
+            expect(result, result.type === 'error' ? result.errorMessage : undefined).toMatchObject({ type: 'success', sessionId });
+          },
+        );
+        const invocation = vi.mocked(routeSpawnModeAndWaitForWebhook).mock.calls.at(-1)?.[0].runnerAgentInvocationContext;
+        expect(invocation?.agentCliLaunch?.spec.resolvedPath).toBe(join(target.directory, fileName));
+      } finally {
+        hoisted.activeServerDir = null;
+      }
+    });
+  });
+
+  it('starts a prepared Session in the same managed folder once its Provider key is available', async () => {
+    const connectionId = ProviderConnectionIdSchema.parse('pc_gateway');
+    const missingKey = createProviderErrorV1('provider_secret_missing', { connectionId, machineId: 'machine-a' });
+    hoisted.createRuntimeProviderSpawnAuthorizationAttempt.mockResolvedValueOnce({ ok: false, error: missingKey });
+    await configureProviderBoundExistingSessionSpawn();
+    hoisted.resolveSpawnBackendIdentity.mockReset();
+    hoisted.acquireAuthoritativePluginRuntimeRegistryLease.mockReset();
+    const sessionId = 'prepared-provider-session';
+    const { input, routeSpawnModeAndWaitForWebhook } = await prepareAdmittedAgentStart('codex', sessionId);
+    await withTempDir('happier-prepared-provider-', async (activeServerDir) => {
+      hoisted.activeServerDir = activeServerDir;
+      try {
+        const { createManagedSessionDirectories } = await import('@/session/creation/managedSessionDirectories');
+        const { buildSessionCreationCorrespondence } = await import('@/session/shared/sessionCreationCorrespondence');
+        const correspondence = buildSessionCreationCorrespondence({
+          identity: { callerCreationNamespace: 'spawn-test', creationKey: sessionId },
+          recipe: { execution: { machineId: 'machine-a', directory: { kind: 'managed' } },
+            organization: { folderId: null, tagIds: [] }, agentTarget: input.options.agentTarget },
+        });
+        const { sessionCreationTag } = correspondence;
+        hoisted.resolveSpawnBackendIdentity.mockResolvedValue({
+          ok: true, normalizedExistingSessionId: sessionId, effectiveResume: '',
+          effectiveBackendTargetV2: input.options.backendTarget, catalogAgentId: 'codex',
+          sessionAttachPayload: { v: 2, encryptionMode: 'plain', snapshot: {
+            metadata: { v: 1 }, metadataVersion: 1, agentState: null, agentStateVersion: 1,
+            ownerMetadata: { v: 1, system: { sessionCreationCorrespondenceV1: correspondence } },
+          } },
+        });
+        const owner = createManagedSessionDirectories({ activeServerDir });
+        const target = owner.prepareForCreation({ sessionCreationTag });
+        const executable = await writeExecutableShim({ dir: input.options.directory,
+          fileName: process.platform === 'win32' ? 'codex.cmd' : 'codex',
+          contents: process.platform === 'win32' ? '@echo off\r\necho codex-cli 1.0.0\r\n' : '#!/bin/sh\necho codex-cli 1.0.0\n' });
+        const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+        const backendTargets = await import('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+        const actualBackendTargets = await vi.importActual<typeof backendTargets>('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+        await vi.mocked(backendTargets.resolveConcreteBackendTargetRefV2).withImplementation(
+          actualBackendTargets.resolveConcreteBackendTargetRefV2,
+          async () => {
+            const start = () => executeSpawnSessionRequest({
+              ...input,
+              processEnv: { ...input.processEnv, HAPPIER_JS_RUNTIME_PATH: process.execPath },
+              resolveProvidersFeatureEnabled: async () => true,
+              options: { ...input.options, existingSessionId: sessionId, freshSessionCreation: true,
+                directory: target.directory, directoryKind: 'managed', sessionCreationTag, machineId: 'machine-a',
+                environmentVariables: { HAPPIER_CODEX_PATH: executable },
+                modelSelection: { v: 1, updatedAt: 1, ref: {
+                  agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'model-a',
+                } },
+              },
+            });
+            expect(await start()).toMatchObject({ type: 'error', errorDetail: { providerError: missingKey } });
+            expect(routeSpawnModeAndWaitForWebhook).not.toHaveBeenCalled();
+            const [retained] = await owner.listRecords();
+            expect(retained).toMatchObject({ ...target, sessionId });
+            await access(retained.directory);
+            const started = await start();
+            expect(started, started.type === 'error' ? started.errorMessage : undefined).toMatchObject({ type: 'success', sessionId });
+            expect(vi.mocked(routeSpawnModeAndWaitForWebhook).mock.calls.at(-1)?.[0].directory).toBe(retained.directory);
+            await expect(owner.prepareForSpawn({
+              directory: retained.directory, sessionCreationTag, existingSessionCreationTag: sessionCreationTag,
+              existingSessionId: 'another-session', freshSessionCreation: true,
+            })).rejects.toMatchObject({ code: 'creation_conflict' });
+          },
+        );
+      } finally {
+        hoisted.activeServerDir = null;
+      }
+    });
+  });
+
+  it('uses the requester environment for executable templates at Provider admission', async () => {
+    const { input } = await prepareAdmittedAgentStart('claude', 'requester-provider-session');
+    const runtime = admittedAgentFixture!;
+    const fileName = process.platform === 'win32' ? 'claude.cmd' : 'claude';
+    const hostExecutable = await writeExecutableShim({ dir: join(runtime.happyHomeDir, 'bin'), fileName,
+      contents: process.platform === 'win32' ? '@echo off\r\necho 2.1.0\r\n' : '#!/bin/sh\necho 2.1.0\n' });
+    await access(hostExecutable);
+    hoisted.createRuntimeProviderSpawnAuthorizationAttempt.mockResolvedValueOnce({
+      ok: true,
+      attempt: { deployment: { kind: 'external' }, cleanupOnFailure: vi.fn(),
+        authorization: { support: { authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [] } } } },
+    });
+    const { prepareDaemonProviderLaunch } = await import('../spawn/prepareDaemonProviderLaunch');
+    const { createProviderLaunchResourceScope } = await import('@/providers/lifecycle/resourceScope');
+    const backendTargets = await import('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+    const actualBackendTargets = await vi.importActual<typeof backendTargets>('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+    const launchResourceScope = createProviderLaunchResourceScope();
+    const requesterContext = { allowNativeAccountCredentials: false };
+    await vi.mocked(backendTargets.resolveConcreteBackendTargetRefV2).withImplementation(
+      actualBackendTargets.resolveConcreteBackendTargetRefV2,
+      async () => {
+        const prepared = await prepareDaemonProviderLaunch({
+          ...requesterContext,
+          options: { ...input.options, machineId: 'machine-a' },
+          effectiveBackendTarget: input.options.backendTarget,
+          catalogAgentId: 'claude',
+          modelSelection: { v: 1, updatedAt: 1, ref: {
+            agentTargetKey: 'agent:happier.agent.claude/claude',
+            providerConnectionId: ProviderConnectionIdSchema.parse('pc_gateway'), modelId: 'model-a',
+          } },
+          profileEnvironmentVariables: { HAPPIER_CLAUDE_PATH: '${HOME}/bin/' + fileName },
+          daemonSpawnHooks: null, persistedProviderBinding: null, normalizedExistingSessionId: '',
+          pluginRuntimeLease: { currentRegistry: runtime.registry, acquire: async () => runtime.lease, release: async () => {} },
+          launchResourceScope, resolveProvidersFeatureEnabled: () => true, accountSettingsSnapshot: null,
+          processEnv: { ...input.processEnv, HAPPIER_JS_RUNTIME_PATH: process.execPath },
+        });
+        expect(prepared).toMatchObject({ ok: false, result: { type: 'error', errorMessage: expect.stringContaining('HAPPIER_CLAUDE_PATH') } });
+      },
+    );
   });
 
   it('binds a managed folder to its Session before the launch, so an accepted start needs no later owner write', async () => {
@@ -4048,16 +4212,23 @@ describe('executeSpawnSessionRequest', () => {
     }));
   });
 
-  it('keeps the Agent\'s exported key out of a Session whose Preset takes that key from a Saved Secret', async () => {
+  it.each(['set', 'unset'])('starts with the exact Preset key when its referenced name is %s', async reference => {
     await setAccountSnapshot({ settings: {} });
-    profileRows = [{ id: 'saved-key', revision: 1, content: { t: 'plain', v: { v: 1, id: 'saved-key', enabled: true,
-      promptStack: [], skillSeeds: [], secretBindings: { KIMI_API_KEY: 'happier:shared-secret:v1:spawn-fixture' },
-      definition: { kind: 'legacy', profile: AIBackendProfileSchema.parse({ id: 'saved-key', name: 'Saved key',
-        envVarRequirements: [{ name: 'KIMI_API_KEY', kind: 'secret', required: true }] }) } } } }];
-    await serveSpawnFixtureSecret();
     const { input, routeSpawnModeAndWaitForWebhook } = await prepareAdmittedAgentStart('kimi', 'kimi-session');
-    const cli = await writeExecutableShim({ dir: input.options.directory, fileName: process.platform === 'win32' ? 'kimi.cmd' : 'kimi',
+    const savedKey = await writeExecutableShim({ dir: input.options.directory,
+      fileName: process.platform === 'win32' ? 'kimi-${SPAWN_REFERENCE}.cmd' : 'kimi-${SPAWN_REFERENCE}',
       contents: process.platform === 'win32' ? '@echo off\r\necho 1.0.0\r\n' : "#!/bin/sh\necho '1.0.0'\n" });
+    const secretRef = 'happier:shared-secret:v1:spawn-fixture';
+    profileRows = [{ id: 'saved-key', revision: 1, content: { t: 'plain', v: { v: 1, id: 'saved-key', enabled: true,
+      promptStack: [], skillSeeds: [], secretBindings: { KIMI_API_KEY: secretRef, HAPPIER_KIMI_PATH: secretRef },
+      definition: { kind: 'legacy', profile: AIBackendProfileSchema.parse({ id: 'saved-key', name: 'Saved key',
+        envVarRequirements: [{ name: 'KIMI_API_KEY', kind: 'secret', required: true },
+          { name: 'HAPPIER_KIMI_PATH', kind: 'secret', required: true }] }) } } } }];
+    await serveSpawnFixtureSecret(savedKey);
+    const processEnv = { ...input.processEnv, HAPPIER_JS_RUNTIME_PATH: process.execPath,
+      MOONSHOT_API_KEY: 'synthetic-exported-key',
+      ...(reference === 'set' ? { SPAWN_REFERENCE: 'ambient-reference' } : {}),
+      SPAWN_ORDINARY: 'expanded-value' };
     const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
     const backendTargets = await import('@/session/backendTargets/resolveConcreteBackendTargetRefs');
     const actualBackendTargets = await vi.importActual<typeof backendTargets>('@/session/backendTargets/resolveConcreteBackendTargetRefs');
@@ -4066,17 +4237,24 @@ describe('executeSpawnSessionRequest', () => {
       actualBackendTargets.resolveConcreteBackendTargetRefV2,
       async () => {
         const result = await executeSpawnSessionRequest({ ...input,
-          processEnv: { ...input.processEnv, HAPPIER_KIMI_PATH: cli, HAPPIER_JS_RUNTIME_PATH: process.execPath,
-            MOONSHOT_API_KEY: 'synthetic-exported-key' },
-          options: { ...input.options, profileId: 'saved-key', spawnActionContext: { admittedPresetSecretBindingsV1: {
-            requirements: [{ name: 'KIMI_API_KEY', required: true }],
-            bindings: { KIMI_API_KEY: { ref: 'happier:shared-secret:v1:spawn-fixture' } } } } } });
+          processEnv,
+          options: { ...input.options, profileId: 'saved-key', environmentVariables: { ORDINARY_VALUE: '${SPAWN_ORDINARY}' },
+            spawnActionContext: { admittedPresetSecretBindingsV1: {
+            requirements: [{ name: 'KIMI_API_KEY', required: true }, { name: 'HAPPIER_KIMI_PATH', required: true }],
+            bindings: { KIMI_API_KEY: { ref: secretRef }, HAPPIER_KIMI_PATH: { ref: secretRef } } } } } });
         expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
       },
     );
     const launch = vi.mocked(routeSpawnModeAndWaitForWebhook).mock.calls.at(-1)?.[0];
-    expect(launch?.extraEnvForChildWithMessage.KIMI_API_KEY === 'synthetic-spawn-material').toBe(true);
-    expect(launch?.unsetEnvKeys).toContain('MOONSHOT_API_KEY');
+    const { buildSpawnChildProcessEnv } = await import('../spawn/buildSpawnChildProcessEnv');
+    if (!launch) throw new Error('Expected the Session runner to launch');
+    const runnerEnvironment = buildSpawnChildProcessEnv({
+      processEnv, extraEnv: launch.extraEnvForChildWithMessage, unsetEnvKeys: launch.unsetEnvKeys,
+    });
+    expect(runnerEnvironment).toMatchObject({
+      KIMI_API_KEY: savedKey, HAPPIER_KIMI_PATH: savedKey, ORDINARY_VALUE: 'expanded-value',
+    });
+    expect(runnerEnvironment).not.toHaveProperty('MOONSHOT_API_KEY');
   });
 
   // An Agent's Action, a Workflow and the terminal choose no mode, so the Account's own setting has to decide at the start.

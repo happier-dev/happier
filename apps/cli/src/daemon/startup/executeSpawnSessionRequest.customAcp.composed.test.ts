@@ -5612,6 +5612,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     restricted?: true;
     /** The start's Preset fills this name from a saved secret of the person who starts. */
     presetKeyName?: string;
+    presetKeyValue?: string;
     /** The Off and Ask choices the person's App sealed into the start. */
     actionChoices?: RequesterActionChoicesV1;
     resolveRequesterSessionRuntimeContext?: Parameters<typeof executeSpawnSessionRequest>[0]['resolveRequesterSessionRuntimeContext'];
@@ -5728,7 +5729,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       subject: { v: 1, kind: 'session', sessionId, machineId, installationId: identity.installationId,
         credential: { kind: 'savedSecret', resourceId: presetKey.resourceId, resourceRevision: presetKey.revision } },
       installationXWingPublicKey: decodeBase64(installationXWingPk, 'base64url'),
-      content: { kind: 'savedSecret', value: 'the-preset-own-key' }, randomBytes });
+      content: { kind: 'savedSecret', value: input.presetKeyValue ?? 'the-preset-own-key' }, randomBytes });
     const grantRead = input.grant === 'withheld' ? { ok: true, grants: [], withheld: [{ subject: teamSubject, reason: 'access_removed' }] }
       : { ok: true, grants: input.grant === 'missing' ? [] : [...input.teamModel === 'brokered' ? []
         : [input.teamModel ? teamModelGrant : teamPick ? teamGrant : grant], ...(input.presetKeyName ? [presetGrant] : [])] };
@@ -5952,9 +5953,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
       presetKeyName: 'ANTHROPIC_API_KEY' });
     expect(Object.values(launched ?? {}), JSON.stringify(result)).toContain(memberKey);
     expect(Object.values(launched ?? {})).not.toContain('the-preset-own-key');
-    const other = await launchWithPickedAccount({ grant: 'served', presetKeyName: 'PROJECT_API_KEY' });
-    expect(other.launched?.PROJECT_API_KEY, JSON.stringify(other.result)).toBe('the-preset-own-key');
-    await expectNeverStored(other.launched, 'the-preset-own-key');
+    const presetKeyValue = 'fixture-${SPAWN_REFERENCE:-expanded}';
+    const other = await launchWithPickedAccount({ grant: 'served', presetKeyName: 'PROJECT_API_KEY', presetKeyValue });
+    expect(other.launched?.PROJECT_API_KEY, JSON.stringify(other.result)).toBe(presetKeyValue);
+    await expectNeverStored(other.launched, presetKeyValue);
   });
 
   it("tells another person's Session when the sign-in it was lent ends", async () => {

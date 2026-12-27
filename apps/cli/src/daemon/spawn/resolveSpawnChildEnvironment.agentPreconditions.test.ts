@@ -148,6 +148,53 @@ async function createPinnedSpawnAgentRegistry(): Promise<ResolvedExecutablePlugi
 }
 
 describe('daemon Agent preconditions', () => {
+  it.each(['absolute path', 'Session PATH', 'Session override'])('uses the admitted Claude executable from %s in the prerequisite hook', async (selection) => {
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+    onTestFinished(async () => await fixture.dispose());
+    await fixture.registry.activateContributionsOnDemand([{ pluginId: 'happier.agent.claude', family: 'agents', localId: 'claude' }]);
+    const directory = join(fixture.happyHomeDir, 'workspace');
+    const bin = join(directory, 'fixture-bin');
+    await mkdir(bin, { recursive: true });
+    const fileName = process.platform === 'win32' ? 'claude.cmd' : 'claude';
+    const cli = writeExecutableShimSync({ dir: bin, fileName,
+      contents: process.platform === 'win32' ? '@echo off\r\necho 2.1.0\r\n' : '#!/bin/sh\necho 2.1.0\n' });
+    const executableEnvironment = selection === 'Session PATH' ? { PATH: './fixture-bin' }
+      : { PATH: '', HAPPIER_CLAUDE_PATH: selection === 'Session override' ? './fixture-bin/' + fileName : cli };
+    const result = await resolveSpawnChildEnvironment({
+      happyHomeDir: fixture.happyHomeDir, pluginRuntimeRegistry: fixture.registry, resolvedAgentId: 'claude',
+      options: { directory, backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } },
+      daemonSpawnHooks: null, profileEnvironmentVariables: {}, providerBindingPrerequisitesOnly: true,
+      processEnv: { HOME: fixture.happyHomeDir, USERPROFILE: fixture.happyHomeDir, ...executableEnvironment },
+      logDebug() {}, logInfo() {}, logWarn() {},
+    });
+    expect(result).toMatchObject({ ok: true, agentCliLaunchSpec: { resolvedPath: cli },
+      providerToolPrerequisitesAdmitted: expect.any(Function) });
+  });
+
+  it('uses the Session Path spelling for Windows executable admission', async () => {
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+    onTestFinished(async () => await fixture.dispose());
+    const directory = fixture.happyHomeDir;
+    const hostBin = join(directory, 'host-bin');
+    const sessionBin = join(directory, 'session-bin');
+    await Promise.all([mkdir(hostBin), mkdir(sessionBin)]);
+    writeExecutableShimSync({ dir: hostBin, fileName: 'claude.exe', contents: '' });
+    const executable = writeExecutableShimSync({ dir: sessionBin, fileName: 'claude.exe', contents: '' });
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+      await expect(validateSpawnAgentCliLaunch({
+        agentId: 'claude',
+        options: { directory, backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } },
+        processEnv: { PATH: hostBin, PATHEXT: '.EXE', USERPROFILE: directory },
+        profileEnvironmentVariables: { Path: sessionBin },
+        pluginRuntimeRegistry: fixture.registry,
+      })).resolves.toMatchObject({ ok: true, launchSpec: { resolvedPath: executable } });
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it('uses the takeover folder when Oh My Pi is reopened after changing its default folder', async () => {
     const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
       pluginIds: ['happier.agent.ohmypi'],
@@ -664,12 +711,17 @@ if (process.argv.includes('--version')) {
       }));
       const probe = join(home, 'native-probe.cjs');
       const vendorCalls = join(home, 'vendor-calls.txt');
+      const guestProbeEnvironment = join(home, 'guest-probe-environment.json');
       await writeFile(vendorCalls, '');
       // The native executable is an OS boundary: only this synthetic CLI is replaced.
       // Keep the real manifest, activation, catalog, environment and result parser.
       await writeFile(probe, `const fs = require('node:fs'); const path = require('node:path');
 if (process.argv.includes('--cloud')) { fs.appendFileSync(${JSON.stringify(vendorCalls)}, 'cloud'); process.exit(1); }
 if (process.argv.includes('--version')) { console.log('codex-cli 0.160.0'); process.exit(0); }
+const environment = { ...process.env };
+if (environment.MY_VALUE) fs.writeFileSync(${JSON.stringify(guestProbeEnvironment)}, JSON.stringify({
+  authored: environment.undeclared_tool_key, inherited: environment.UNDECLARED_TOOL_KEY, credential: environment.openai_api_key,
+}));
 try { const auth = JSON.parse(fs.readFileSync(path.join(process.env.CODEX_HOME, 'auth.json'), 'utf8'));
 process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { process.exit(1); }
 `);
@@ -746,10 +798,21 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
         if (!child.ok) throw new Error(child.errorMessage);
         return buildSpawnChildProcessEnv({ processEnv: launch.processEnv, extraEnv: child.extraEnvForChild, unsetEnvKeys: child.unsetEnvKeys });
       };
+      const guestProbeHome = join(home, 'guest-probe-home');
+      await mkdir(guestProbeHome);
+      await writeFile(join(guestProbeHome, 'auth.json'), await readFile(join(connectedHome, 'auth.json')));
       const builtUp = await childEnvironment({ ...requesterParams, processEnv: ownerEnvironment,
-        profileEnvironmentVariables: { undeclared_tool_key: 'mine', MY_VALUE: 'mine' } });
+        connectedServiceAuth: { ...requesterParams.connectedServiceAuth,
+          env: { CODEX_HOME: guestProbeHome }, targetMaterializedRoot: guestProbeHome },
+        profileEnvironmentVariables: { undeclared_tool_key: 'mine', MY_VALUE: 'mine' },
+        daemonSpawnHooks: { augmentEnv: () => ({ openai_api_key: 'synthetic-hook-value' }) },
+      });
       expect(Object.values(builtUp).filter(value => (Object.values(ownerExports) as string[]).includes(value))).toEqual([]);
-      expect(builtUp).toMatchObject({ ...hostFacts, MY_VALUE: 'mine', CODEX_HOME: connectedHome });
+      expect(builtUp).toMatchObject({ ...hostFacts, MY_VALUE: 'mine', CODEX_HOME: guestProbeHome });
+      expect.soft(builtUp).toHaveProperty('undeclared_tool_key', 'mine');
+      expect(builtUp).not.toHaveProperty('UNDECLARED_TOOL_KEY');
+      expect(builtUp).not.toHaveProperty('openai_api_key');
+      expect(JSON.parse(await readFile(guestProbeEnvironment, 'utf8'))).toEqual({ authored: 'mine' });
       // The owner's own start keeps its whole environment.
       expect(await childEnvironment({ ...params, processEnv: ownerEnvironment })).toMatchObject({
         UNDECLARED_TOOL_KEY: 'owner', SOME_TOOL_CONFIG: '/owner/tool' });

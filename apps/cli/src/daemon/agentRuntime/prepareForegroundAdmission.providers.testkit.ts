@@ -99,6 +99,7 @@ type FixtureOptions = Readonly<{
   /** The Account's saved settings of one plugin, by plugin id. */
   accountPluginSettings?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   sharedSecretRevision?: number;
+  profileSecretValue?: string;
   sharedSecretFailure?: SharedFailure;
   sharedSecretHttpStatus?: number;
   providerSecretMode?: 'plain' | 'e2ee';
@@ -212,7 +213,7 @@ function sharedMaterial(options: FixtureOptions, settings: SettingsOptions, acco
       kind: 'apiKey', ownerAccountId: 'owner-account', revision: 1, materialStatus: 'ready',
       capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
     storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'resource-profile', mode: 'plain', content: { v: 1,
-      name: 'Profile secret', kind: 'apiKey', value: 'profile-plaintext' } }),
+      name: 'Profile secret', kind: 'apiKey', value: options.profileSecretValue ?? 'profile-plaintext' } }),
   }, {
     resourceId: 'resource-provider', encryptionMode: providerSecretMode, recipientEnvelope,
     entry: { ref: providerSecretReference, source: 'shared_resource', relationship: 'recipient', name: 'Provider secret',

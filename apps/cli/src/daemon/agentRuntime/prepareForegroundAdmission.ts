@@ -397,6 +397,7 @@ export async function resolveForegroundFinalPluginPrerequisites(params: Readonly
   directory: string;
   backendTarget: ForegroundAgentRuntimeAdmissionOwnerRequestV1['backendTarget'];
   environment: Readonly<Record<string, string>>;
+  savedSecretEnvironmentNames?: readonly string[];
   readsSignInAtStart?: boolean;
   processEnv: NodeJS.ProcessEnv;
 }>): Promise<Awaited<ReturnType<typeof resolveSpawnChildEnvironment>>> {
@@ -415,6 +416,7 @@ export async function resolveForegroundFinalPluginPrerequisites(params: Readonly
       backendTarget: params.backendTarget,
     },
     profileEnvironmentVariables: { ...params.environment },
+    savedSecretEnvironmentNames: params.savedSecretEnvironmentNames,
     readsSignInAtStart: params.readsSignInAtStart,
     daemonSpawnHooks: null,
     processEnv: params.processEnv,
@@ -1887,6 +1889,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
               environment: {
                 ...mergedEnvironment.environment,
               },
+              savedSecretEnvironmentNames: Object.keys(savedProfileEnvironment),
               // The terminal holds the exports and the typed secrets; this daemon may lack them.
               readsSignInAtStart: signInPicked
                 ? picksAgentSignIn([selectedAgent], { secretNames: foregroundSatisfiedProfileSecretRequirementNames })

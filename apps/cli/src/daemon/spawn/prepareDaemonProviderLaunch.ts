@@ -54,6 +54,7 @@ type PreparedDaemonProviderLaunch = Readonly<{
     retainedConnectedServices?: ConnectedServiceBindingsV2;
     agentTargetKey: string | null;
     providerSessionId: string | null;
+    admittedAgentCliLaunch?: AdmittedSpawnAgentCliLaunch;
     providerToolPrerequisitesAdmitted?: AdmittedProviderToolPrerequisites;
 }>;
 
@@ -75,6 +76,8 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     /** Exact offered source row resolved by Session launch composition. Not authentication authority. */
     teamModelRow?: TeamCredentialProviderModelCatalogEntryV1;
     profileEnvironmentVariables: Readonly<Record<string, string>>;
+    savedSecretEnvironmentNames?: readonly string[];
+    allowNativeAccountCredentials?: boolean;
     daemonSpawnHooks: DaemonSpawnHooks | null;
     persistedProviderBinding: SessionProviderBindingMetadataV1 | null;
     normalizedExistingSessionId: string;
@@ -173,6 +176,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         backendTarget: input.effectiveBackendTarget,
     };
     const providerSessionId = input.normalizedExistingSessionId || input.options.scopedSessionReopen?.sessionId || null;
+    let admittedAgentCliLaunch: AdmittedSpawnAgentCliLaunch | undefined;
     let providerToolPrerequisitesAdmitted: AdmittedProviderToolPrerequisites | undefined;
     const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(input.options.connectedServices).data ?? null;
     const prepared = input.preparedManagedPurpose ?? await prepareProviderLaunch<DaemonProviderLaunchRefusal>({
@@ -203,6 +207,8 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
                 resolvedAgentId: input.catalogAgentId,
                 savedSecretOperationContext: input.savedSecretOperationContext,
                 profileEnvironmentVariables: input.profileEnvironmentVariables,
+                savedSecretEnvironmentNames: input.savedSecretEnvironmentNames,
+                allowNativeAccountCredentials: input.allowNativeAccountCredentials,
                 daemonSpawnHooks: input.daemonSpawnHooks,
                 processEnv: input.processEnv,
                 logDebug: (message) => logger.debug(message),
@@ -218,7 +224,10 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
                     onExit: providerPrerequisites.cleanupOnExit ?? (() => {}),
                 });
             }
-            if (providerPrerequisites.ok) providerToolPrerequisitesAdmitted = providerPrerequisites.providerToolPrerequisitesAdmitted;
+            if (providerPrerequisites.ok) {
+                admittedAgentCliLaunch = providerPrerequisites.admittedAgentCliLaunch;
+                providerToolPrerequisitesAdmitted = providerPrerequisites.providerToolPrerequisitesAdmitted;
+            }
             return providerPrerequisites.ok
                 ? { ok: true as const }
                 : {
@@ -333,6 +342,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         attempt: prepared.attempt,
         agentTargetKey: prepared.agentTargetKey,
         providerSessionId,
+        admittedAgentCliLaunch,
         providerToolPrerequisitesAdmitted,
     };
 }

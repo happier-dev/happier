@@ -948,6 +948,7 @@ export async function executeSpawnSessionRequest(
                 .filter(({ name }) => !Object.hasOwn(environmentVariablesValidation.env, name))
                 .map(({ name }) => name);
             let savedSecretEnvironmentNames: readonly string[] = [];
+            let grantedLiteralEnvironmentNames: readonly string[] = [];
             const admittedPresetSecrets = profileResolution.admittedPreset;
             if (scopedSession) {
                 const modelSource = suppliedAccountModel && modelSelection?.v === 2 && modelSelection.ref.source === 'connected_account'
@@ -1044,12 +1045,6 @@ export async function executeSpawnSessionRequest(
                     })!);
                 }
             }
-            // The Provider decision runs before the workspace is created and
-            // before any runner bootstrap material is written or the Agent
-            // runtime contribution is activated. Cleanup can remove a bootstrap
-            // file, but it cannot un-create the workspace or un-activate a
-            // runtime, so every refusal this owner can already establish is
-            // established first.
             const installedAccountIsCurrent = () =>
                 getActiveAccountSettingsSnapshotLifetimeToken() === acpLifetimeToken
                 && getActiveAccountSettingsSnapshot()?.scopeKey === resolveAccountSettingsScopeKey(params.credentials);
@@ -1107,74 +1102,6 @@ export async function executeSpawnSessionRequest(
                 // The Home records it with the new Session. An existing Session is written once this start is admitted.
                 if (poolTeamLaunch && !normalizedExistingSessionId) options = { ...options,
                     teamCredentialBindings: [...options.teamCredentialBindings ?? [], poolTeamLaunch.binding] };
-            }
-            const providerModelSelection = poolTeamLaunch?.modelSelection ?? modelSelection;
-            const providerTeamModelRow = poolTeamLaunch?.teamModelRow ?? teamModelRow;
-            launchPhase = 'provider_authorization';
-            const daemonProviderLaunch = await prepareDaemonProviderLaunch({
-                ...(preparedProviderRestart ? { preparedManagedPurpose: preparedProviderRestart.purpose } : {}),
-                admittedAgentCliLaunch: cloudAgentCliAdmission,
-                agentIsolation: params.agentIsolation,
-                signal: params.signal,
-                // A scoped Session's requester answered with the model they picked; no Account here can.
-                readModelProjection: scopedSession ? undefined : params.readRequesterModelProjection ?? createAccountScopedProviderModelProjectionReader({
-                    serverUrl: requesterRuntime?.bootstrap.savedSecretOperationContext.serverHttpBaseUrl
-                        ?? resolveServerHttpBaseUrl(),
-                    readCredentials: async () => params.credentials,
-                    readAccountSettingsSnapshot: async () => requesterRuntime
-                        ? requesterRuntime.bootstrap.savedSecretOperationContext.readSnapshot()
-                        : readLaunchSettings(),
-                    isCurrent: async () => requesterRuntime
-                        ? await requesterRuntime.isCurrent()
-                        : installedAccountIsCurrent(),
-                    localAdmittedProjection,
-                }),
-                ...(requesterRuntime ? { accountSettingsSnapshot: requesterRuntime.readAccountSettingsSnapshot(),
-                    readAccountSettingsSnapshot: () => requesterRuntime.bootstrap.savedSecretOperationContext.readSnapshot(),
-                    providerRuntimeHomeDir: requesterRuntime.activeServerDir,
-                    savedSecretOperationContext: requesterRuntime.bootstrap.savedSecretOperationContext,
-                } : scopedSession ? { accountSettingsSnapshot: suppliedProviderSnapshot,
-                    ...(suppliedProvider ? { sessionGrantedSecrets: suppliedProviderSecrets } : {}),
-                    ...(suppliedAccountModel ? { suppliedModel: suppliedAccountModel.descriptor,
-                        readSessionAccountPorts: () => {
-                            const owner = sessionGrantConnectedAccounts?.owner;
-                            return owner ? { purposeBindings: owner, connectedAccountRequestAuth: machineRequestAuth,
-                                accountAuthority: managedProviderOperationAuthority ? { readCredentials: async () => null, connectedAccountsOwner: owner,
-                                    operationAuthority: managedProviderOperationAuthority.forPurposeBindingOwner(owner) } : null }
-                                : { accountAuthority: null };
-                        } } : {}) } : {}),
-                options,
-                effectiveBackendTarget: effectiveBackendTargetV2,
-                catalogAgentId,
-                ...(providerModelSelection ? { modelSelection: providerModelSelection } : {}),
-                ...(!preparedProviderRestart && providerTeamModelRow ? { teamModelRow: providerTeamModelRow } : {}),
-                profileEnvironmentVariables: profileLaunchEnvironment,
-                launchProfileArtifacts: readProfileFacts().artifactsById,
-                admittedPresetEnvironment: profileResolution.admittedEnvironment,
-                daemonSpawnHooks,
-                persistedProviderBinding: priorBindingMetadata,
-                normalizedExistingSessionId,
-                pluginRuntimeLease,
-                launchResourceScope,
-                resolveProvidersFeatureEnabled: params.resolveProvidersFeatureEnabled,
-                ...(params.resolveManagedPurposeBindingIntent
-                    ? {
-                        resolveManagedPurposeBindingIntent:
-                            params.resolveManagedPurposeBindingIntent,
-                    }
-                    : {}),
-                ...(params.resolveManagedPurposeBindingIntentSelection ? { resolveManagedPurposeBindingIntentSelection: params.resolveManagedPurposeBindingIntentSelection } : {}),
-                ...(suppliedAccountModel ? { resolveManagedPurposeBindingIntentSelection: createSuppliedConnectedAccountSelection({
-                    connectedServices: ConnectedServicesBindingsIngressSchema.safeParse(prepared.connectedServices).data, credentialKind: suppliedAccountModel.credentialKind }) } : {}),
-                managedProviderAccountAuthority: params.managedProviderAccountAuthority,
-                connectedAccountRequestAuth: params.connectedAccountRequestAuth,
-                purposeBindings: params.activatePurposeBindings ? { activatePurposeBindings: params.activatePurposeBindings } : undefined,
-                observeConnectedAccountSourceModels: requesterRuntime ? undefined : params.observeConnectedAccountSourceModels,
-                processEnv: params.processEnv ?? process.env,
-            });
-            recordPreparationPhase('provider_authorization');
-            if (!daemonProviderLaunch.ok) {
-                return await refuseSpawn(daemonProviderLaunch.result);
             }
             const preparedAgentIsolationIdentity = await prepareDaemonAgentIsolationIdentity({
                 hasAgentRuntime: catalogAgentId !== null, prepareAgentIsolationMember: params.prepareAgentIsolationMember,
@@ -1260,6 +1187,94 @@ export async function executeSpawnSessionRequest(
                     ...(identityChanged ? { attachMetadataIdentityPolicy: 'replace_with_runtime_identity' } : {}),
                 };
             }
+            if (managedDirectory?.ok && options.managedDirectorySeed) {
+                if (normalizedExistingSessionId && !options.freshSessionCreation) {
+                    return await refuseSpawn({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+                        errorMessage: 'Managed directory seeding requires a fresh creation allocation' });
+                }
+                const seeded = await seedManagedSessionDirectory({
+                    activeServerDir: configuration.activeServerDir,
+                    allocationId: managedDirectory.allocationId,
+                    seed: options.managedDirectorySeed,
+                });
+                if (!seeded.ok) {
+                    return await refuseSpawn(projectWorkspaceSpawnFailure(seeded.errorCode, 'workspace_seed_source_missing'));
+                }
+            }
+            // The Provider looks up the Agent executable from the prepared directory.
+            // On a refused first start, an unbound managed folder is rolled back.
+            // A committed Session keeps its managed folder, and a prepared checkout can be reused.
+            const providerModelSelection = poolTeamLaunch?.modelSelection ?? modelSelection;
+            const providerTeamModelRow = poolTeamLaunch?.teamModelRow ?? teamModelRow;
+            launchPhase = 'provider_authorization';
+            const daemonProviderLaunch = await prepareDaemonProviderLaunch({
+                ...(preparedProviderRestart ? { preparedManagedPurpose: preparedProviderRestart.purpose } : {}),
+                admittedAgentCliLaunch: cloudAgentCliAdmission,
+                agentIsolation: params.agentIsolation,
+                signal: params.signal,
+                // A scoped Session's requester answered with the model they picked; no Account here can.
+                readModelProjection: scopedSession ? undefined : params.readRequesterModelProjection ?? createAccountScopedProviderModelProjectionReader({
+                    serverUrl: requesterRuntime?.bootstrap.savedSecretOperationContext.serverHttpBaseUrl
+                        ?? resolveServerHttpBaseUrl(),
+                    readCredentials: async () => params.credentials,
+                    readAccountSettingsSnapshot: async () => requesterRuntime
+                        ? requesterRuntime.bootstrap.savedSecretOperationContext.readSnapshot()
+                        : readLaunchSettings(),
+                    isCurrent: async () => requesterRuntime
+                        ? await requesterRuntime.isCurrent()
+                        : installedAccountIsCurrent(),
+                    localAdmittedProjection,
+                }),
+                ...(requesterRuntime ? { accountSettingsSnapshot: requesterRuntime.readAccountSettingsSnapshot(),
+                    readAccountSettingsSnapshot: () => requesterRuntime.bootstrap.savedSecretOperationContext.readSnapshot(),
+                    providerRuntimeHomeDir: requesterRuntime.activeServerDir,
+                    savedSecretOperationContext: requesterRuntime.bootstrap.savedSecretOperationContext,
+                } : scopedSession ? { accountSettingsSnapshot: suppliedProviderSnapshot,
+                    ...(suppliedProvider ? { sessionGrantedSecrets: suppliedProviderSecrets } : {}),
+                    ...(suppliedAccountModel ? { suppliedModel: suppliedAccountModel.descriptor,
+                        readSessionAccountPorts: () => {
+                            const owner = sessionGrantConnectedAccounts?.owner;
+                            return owner ? { purposeBindings: owner, connectedAccountRequestAuth: machineRequestAuth,
+                                accountAuthority: managedProviderOperationAuthority ? { readCredentials: async () => null, connectedAccountsOwner: owner,
+                                    operationAuthority: managedProviderOperationAuthority.forPurposeBindingOwner(owner) } : null }
+                                : { accountAuthority: null };
+                        } } : {}) } : {}),
+                options: { ...options, directory },
+                effectiveBackendTarget: effectiveBackendTargetV2,
+                catalogAgentId,
+                ...(providerModelSelection ? { modelSelection: providerModelSelection } : {}),
+                ...(!preparedProviderRestart && providerTeamModelRow ? { teamModelRow: providerTeamModelRow } : {}),
+                profileEnvironmentVariables: profileLaunchEnvironment,
+                savedSecretEnvironmentNames,
+                allowNativeAccountCredentials,
+                launchProfileArtifacts: readProfileFacts().artifactsById,
+                admittedPresetEnvironment: profileResolution.admittedEnvironment,
+                daemonSpawnHooks,
+                persistedProviderBinding: priorBindingMetadata,
+                normalizedExistingSessionId,
+                pluginRuntimeLease,
+                launchResourceScope,
+                resolveProvidersFeatureEnabled: params.resolveProvidersFeatureEnabled,
+                ...(params.resolveManagedPurposeBindingIntent
+                    ? {
+                        resolveManagedPurposeBindingIntent:
+                            params.resolveManagedPurposeBindingIntent,
+                    }
+                    : {}),
+                ...(params.resolveManagedPurposeBindingIntentSelection ? { resolveManagedPurposeBindingIntentSelection: params.resolveManagedPurposeBindingIntentSelection } : {}),
+                ...(suppliedAccountModel ? { resolveManagedPurposeBindingIntentSelection: createSuppliedConnectedAccountSelection({
+                    connectedServices: ConnectedServicesBindingsIngressSchema.safeParse(prepared.connectedServices).data, credentialKind: suppliedAccountModel.credentialKind }) } : {}),
+                managedProviderAccountAuthority: params.managedProviderAccountAuthority,
+                connectedAccountRequestAuth: params.connectedAccountRequestAuth,
+                purposeBindings: params.activatePurposeBindings ? { activatePurposeBindings: params.activatePurposeBindings } : undefined,
+                observeConnectedAccountSourceModels: requesterRuntime ? undefined : params.observeConnectedAccountSourceModels,
+                processEnv: params.processEnv ?? process.env,
+            });
+            recordPreparationPhase('provider_authorization');
+            if (!daemonProviderLaunch.ok) {
+                return await refuseSpawn(daemonProviderLaunch.result);
+            }
+            launchPhase = 'workspace';
             const ensuredDirectory = nativeDirectory ? { ok: true as const, directoryCreated: nativeDirectory.directoryCreated } : managedDirectory?.ok
                 ? { ok: true as const, directoryCreated: managedDirectory.directoryCreated === true }
                 : await ensureSessionDirectory({
@@ -1279,20 +1294,6 @@ export async function executeSpawnSessionRequest(
                 return await refuseSpawn(ensuredDirectory.response);
             }
             const directoryCreated = ensuredDirectory.directoryCreated;
-            if (managedDirectory?.ok && options.managedDirectorySeed) {
-                if (normalizedExistingSessionId && !options.freshSessionCreation) {
-                    return await refuseSpawn({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-                        errorMessage: 'Managed directory seeding requires a fresh creation allocation' });
-                }
-                const seeded = await seedManagedSessionDirectory({
-                    activeServerDir: configuration.activeServerDir,
-                    allocationId: managedDirectory.allocationId,
-                    seed: options.managedDirectorySeed,
-                });
-                if (!seeded.ok) {
-                    return await refuseSpawn(projectWorkspaceSpawnFailure(seeded.errorCode, 'workspace_seed_source_missing'));
-                }
-            }
             const { controlPluginDevelopment } = params;
             // The folder's own plugins build beside the start, so a stuck build holds none. A plugin whose first build
             // ends after the Agent's tools are prepared is missing from that Session; the plugin list names one that fails.
@@ -1462,7 +1463,7 @@ export async function executeSpawnSessionRequest(
                     attach: sessionAttachPayload, signal: preparationSignal });
             }
             let launchOptions: SpawnSessionOptions = optionsWithProviderIsolation;
-            let admittedAgentCliLaunch = cloudAgentCliAdmission;
+            let admittedAgentCliLaunch = daemonProviderLaunch.admittedAgentCliLaunch ?? cloudAgentCliAdmission;
             let committedLaunchSession: CommittedDaemonLaunchSession | null = null;
             let scopedRequesterRuntime: RequesterSessionRuntimeContext | null = null;
             // A Restricted birth's picked connected accounts, served only from its own grants.
@@ -1485,6 +1486,7 @@ export async function executeSpawnSessionRequest(
                         happyHomeDir: configuration.happyHomeDir,
                         processEnv: params.processEnv ?? process.env,
                         profileEnvironmentVariables: { ...profileLaunchEnvironment, ...terminalPresentation.environmentOverlay },
+                        savedSecretEnvironmentNames,
                         allowNativeAccountCredentials,
                         pluginRuntimeRegistry: appliedPluginRuntimeLease.registry,
                         savedSecretOperationContext: acpOperationContext,
@@ -1581,6 +1583,7 @@ export async function executeSpawnSessionRequest(
                         }
                     }
                     profileLaunchEnvironment = Object.freeze({ ...profileLaunchEnvironment, ...values });
+                    grantedLiteralEnvironmentNames = Object.keys(values);
                     providerDiagnosticRedactionLease.add(Object.values(values));
                 }
                 if (committed.session.restrictedConnectedServices) lentConnectedAccounts = committed.session.restrictedConnectedServices;
@@ -2060,6 +2063,7 @@ export async function executeSpawnSessionRequest(
                 profileEnvironmentVariables: { ...profileLaunchEnvironment, ...terminalPresentation.environmentOverlay },
                 transientProfileEnvironmentNames,
                 savedSecretEnvironmentNames,
+                grantedLiteralEnvironmentNames,
                 daemonSpawnHooks,
                 pluginRuntimeRegistry: appliedPluginRuntimeLease.registry,
                 processEnv: params.processEnv ?? process.env,

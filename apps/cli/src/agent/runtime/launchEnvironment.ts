@@ -107,10 +107,9 @@ export function prepareAgentLaunchEnvironment(input: Readonly<{
     }) : [];
     const unset = normalizeUnsetEnvKeys([...selectedUnsets, ...withheld]);
     return {
-        values: input.hostSignIn.kind === 'withheld' ? stripUnsetEnvironmentVariables(authored, unset) : authored,
+        values: authored,
         unset,
         providerUnsets,
-        withheld,
     };
 }
 

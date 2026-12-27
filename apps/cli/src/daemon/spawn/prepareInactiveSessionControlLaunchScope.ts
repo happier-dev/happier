@@ -155,7 +155,7 @@ export async function prepareInactiveSessionControlLaunchScope(
       ...admission, accountSettingsSnapshot: snapshot ?? undefined,
       options, effectiveBackendTarget: backendTarget, catalogAgentId: agentId,
       modelSelection: persisted.selection ?? options.modelSelection,
-      profileEnvironmentVariables: profileEnvironment, launchProfileArtifacts: profiles?.artifactsById,
+      profileEnvironmentVariables: profileEnvironment, savedSecretEnvironmentNames, allowNativeAccountCredentials, launchProfileArtifacts: profiles?.artifactsById,
       admittedPresetEnvironment: profile.admittedEnvironment,
       daemonSpawnHooks, persistedProviderBinding: persisted.binding, normalizedExistingSessionId: adapterParams.sessionId,
       // The inactive adapter already retains this exact registry through cleanup.
