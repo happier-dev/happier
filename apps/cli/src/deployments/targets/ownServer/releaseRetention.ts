@@ -94,8 +94,15 @@ export function projectOwnServerDeploymentRetention(input: Readonly<{
     const investigatedIds = new Set([newest(input.receipts), newest(input.receipts.filter(receipt => receipt.deployment.state === 'failed'))]
         .filter(id => id !== undefined));
     const receiptsById = new Map(input.receipts.map(receipt => [receipt.deployment.id, receipt]));
+    const servingRequestedAtMs = input.link.activeDeploymentId === undefined ? undefined
+        : receiptsById.get(input.link.activeDeploymentId)?.deployment.requestedAtMs;
     const missingImageCustody = [...protectedIds].filter(id => {
         const receipt = receiptsById.get(id);
+        // Deploys of one Environment run one after another. Once a later one serves, a deploy whose
+        // outcome stayed unknown builds nothing any more; what it left stays, but it must not stop
+        // image cleanup for good.
+        if (receipt?.deployment.state === 'outcome_unknown' && servingRequestedAtMs !== undefined
+            && receipt.deployment.requestedAtMs < servingRequestedAtMs) return false;
         // A running/unknown build can still hold its initial reviewed images;
         // only settlement makes the operation's published image vector final.
         return !receipt || !isDeploymentSettledV1(receipt.deployment.state) || !receipt.content.images.length;

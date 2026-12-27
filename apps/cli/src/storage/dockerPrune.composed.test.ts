@@ -221,7 +221,7 @@ async function fixture(run: (value: Readonly<{
                     targetLinks: environment.targetLinks.map(value => value.targetLink) }) };
             }
             const current = receipts.map(row => row.deployment.id === 'dangling' && pending
-                ? { ...row, deployment: { ...row.deployment, state: 'outcome_unknown' as const } } : row);
+                ? { ...row, deployment: { ...row.deployment, state: 'outcome_unknown' as const, requestedAtMs: 21 } } : row);
             if (matchesRoute(receiptsRoute)) {
                 headerReads.receipts++;
                 const items = current.map(row => headerReads.receipts > 1 && changeOnRecheck === 'receipt'

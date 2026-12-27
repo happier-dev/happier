@@ -325,6 +325,27 @@ it('protects exact uniform, mixed, retained and unsettled image custody and refu
         .toEqual({ status: 'unavailable', deploymentIds: ['pending'] });
 });
 
+it('stops keeping every image for a deploy whose outcome stayed unknown once a later deploy serves', () => {
+    const { environment, link, receipt } = retentionRecords();
+    environment.content.retainPreviousDeployments = 0;
+    const [unknown, expired] = (['unknown', 'expired'] as const).map((id, index) => {
+        const row = structuredClone(receipt);
+        row.deployment = { ...row.deployment, id, state: id === 'unknown' ? 'outcome_unknown' : 'succeeded',
+            requestedAtMs: receipt.deployment.requestedAtMs - 2 + index };
+        row.content.machineResults = [];
+        if (id === 'unknown') row.content.images = [];
+        return row;
+    });
+    const project = (later: boolean) => projectOwnServerDeploymentRetention({ serverId: 'home', environment, link,
+        receipts: [receipt, expired!, { ...unknown!, deployment: { ...unknown!.deployment,
+            requestedAtMs: receipt.deployment.requestedAtMs + (later ? 1 : -2) } }] });
+    expect(project(false).imageProtection.status).toBe('complete');
+    expect(project(false).expiredImages.map(value => value.deploymentId)).toEqual(['expired']);
+    // What the unknown deploy left behind stays: nobody proved that its container holds no data.
+    expect(project(false).expiredDeploymentIds).toEqual(['expired']);
+    expect(project(true).imageProtection).toEqual({ status: 'unavailable', deploymentIds: ['unknown'] });
+});
+
 it('admits retention once across unrelated edits and refuses a changed active release at acquisition or overlapping native work', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-retention-cost-'));
     const originalHome = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
