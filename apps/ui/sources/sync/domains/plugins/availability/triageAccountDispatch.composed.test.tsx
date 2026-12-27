@@ -903,12 +903,12 @@ async function restoreHomesWithDistinctTasks() {
     const collectionContracts = fullDeclaration.normalizedManifest!.contributes.accountCollections.map(contribution =>
         normalizePluginAccountCollectionContractV1({ pluginId: declaration.pluginId, contribution }));
     const taskId = 'collision-task';
+    const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+        availabilityCursor: 1, hostingCapability: { enabled: false }, release: null, packageAssets: [], uiArtifacts: [],
+        intent: { pluginId: declaration.pluginId, desiredVersion: null, enabled: true,
+            offlineUiHosting: 'disabled', writableCollections: declaration.collectionContracts, revision: 'search-task' },
+    });
     for (const [serverId, accountId, letter] of [[homeA, 'account-a', 'A'], [homeB, 'account-b', 'B']] as const) {
-        const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
-            availabilityCursor: 1, hostingCapability: { enabled: false }, release: null, packageAssets: [], uiArtifacts: [],
-            intent: { pluginId: declaration.pluginId, desiredVersion: null, enabled: true,
-                offlineUiHosting: 'disabled', writableCollections: declaration.collectionContracts, revision: 'search-task' },
-        });
         account.home.answer(serverId, `POST ${paths['account.plugins.availability.intent.read']}`, { body: response });
         account.home.answer(serverId, `POST ${paths['account.plugins.availability.intents.list']}`, {
             body: { availabilityCursor: 1, pluginIds: [declaration.pluginId], failedPluginIds: [],
@@ -944,8 +944,79 @@ async function restoreHomesWithDistinctTasks() {
         account.home.answer(serverId, 'GET /v1/tasks', { body: { tasks: [task] } });
         account.home.answer(serverId, `GET /v1/tasks/${accountId}/${taskId}`, { body: task });
     }
-    return { homeA, homeB, declaration };
+    return { homeA, homeB, declaration, availabilityResponse: response };
 }
+
+it('saves through the focused and cold addressed browser Homes using their own Account storage', async () => {
+    const { homeA, homeB, declaration, availabilityResponse } = await restoreHomesWithDistinctTasks();
+    const { dispatchPluginSurfaceAction } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
+    const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
+        await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const { PluginAccountStorageMutationRequestV1Schema } = await import('@happier-dev/protocol/plugins/data/accountKvV1');
+    const { TRIAGE_ADMINISTER_SAVED_VIEW_ACTION_LOCAL_ID_V1: localId } =
+        await import('../../../../../../../packages/plugins/triage/src/actions/savedViewsProtocol');
+    const { TRIAGE_LIST_NO_FILTERS_V1 } =
+        await import('../../../../../../../packages/plugins/triage/src/projection/listWindow');
+    const path = `/v1/account/plugin-storage/${encodeURIComponent(declaration.pluginId)}`;
+    const mutations = vi.fn();
+    const screen = await renderWithAppProviders(<AppShellPluginUiProjectionProvider><></></AppShellPluginUiProjectionProvider>);
+    try {
+        for (const [serverId, label] of [[homeA, 'Focused browser view'], [homeB, 'Addressed browser view']] as const) {
+            account.home.answer(serverId, `GET ${path}`, { body: { status: 'absent' } });
+            account.home.answer(serverId, `POST ${path}`, { select: value => {
+                const mutation = PluginAccountStorageMutationRequestV1Schema.parse(value);
+                expect(mutation.content?.t).toBe('plain');
+                expect(JSON.stringify(mutation.content)).toContain(label);
+                mutations(serverId);
+                return { body: { status: 'updated', revision: 1 } };
+            } });
+            const credentials = await resolveServerCredentialAccountScope(serverId);
+            if (credentials.kind !== 'bound') throw new Error('Expected the signed-in test Home');
+            const lifetime = captureServerCredentialAccountScopeLifetime(credentials);
+            if (serverId === homeB) {
+                // A side-by-side Home has an Availability census before its executable is needed.
+                replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+                    availabilityCursor: 1, snapshots: [], materializations: [],
+                    intentReads: [{ pluginId: declaration.pluginId, response: availabilityResponse }],
+                } });
+            }
+            const availability = readPluginAccountAvailability(lifetime.scope);
+            expect(await availability.ensureCurrentAccountExecution(declaration.pluginId)).toMatchObject({ kind: 'available' });
+            const identity = { pluginId: declaration.pluginId, localId };
+            const key = `${identity.pluginId}/${localId}`;
+            if (serverId === homeA) {
+                await waitForHomeGovernance(async () => {
+                    await flushHookEffects();
+                    const action = readCurrentAppShellPluginUiProjection()?.actionsById[key];
+                    expect(action && resolvePluginUiClientActionRegistration({ action, platform: 'web' })).toBeTruthy();
+                });
+            }
+            const projection = serverId === homeA ? readCurrentAppShellPluginUiProjection()
+                : availability.readAccountUiProjection();
+            const action = projection?.actionsById[key];
+            expect(action?.execution, `Shipped Action on ${label}`).toMatchObject({ target: 'account' });
+            if (!action) throw new Error('Expected the shipped Account Action declaration');
+            expect(action.execution.target === 'account' && action.execution.invokingUi).not.toBe(true);
+            if (serverId === homeB) {
+                expect(resolvePluginUiClientActionRegistration({ action, platform: 'web' })).toBeNull();
+            }
+            const dispatch = (input: import('@happier-dev/protocol/plugins/ui').PluginUiJsonValueV1) => dispatchPluginSurfaceAction({
+                action: identity, input, invocationSurface: 'ui', clientAction: {}, actionAccountLifetime: lifetime,
+                pluginUiProjection: projection, resolveContributedAction: createPluginUiProjectedActionResolver(projection?.actionsById),
+                requestCurrentIntent: async request => ({ status: 'approved', fingerprint: request.fingerprint }),
+            });
+            expect(await dispatch({ v: 1, kind: 'create' })).toMatchObject({ ok: false, reason: 'plugin_action_input_schema_invalid' });
+            expect(mutations.mock.calls.filter(([home]) => home === serverId)).toHaveLength(0);
+            const saved = await dispatch({ v: 1, kind: 'create', expectedRevision: 'absent', label, query: '',
+                filters: TRIAGE_LIST_NO_FILTERS_V1, order: 'smart', smartPolicy: { v: 1, precedence: ['attention', 'activity'] },
+            });
+            expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true, result: { status: 'applied', views: [{ label }] } });
+        }
+        expect(mutations.mock.calls).toEqual([[homeA], [homeB]]);
+        expect(captureActiveServerAccountScopeLifetime()?.scope.serverId).toBe(homeA);
+        expect(packaged.machineRpc).not.toHaveBeenCalled();
+    } finally { await screen.unmount(); }
+});
 
 it('opens the selected Home’s Task when another Home has the same Task ID', async () => {
     const { UniversalSearchController } = await import('@/components/appShell/search/UniversalSearchController');
@@ -1708,7 +1779,7 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             const action = readCurrentAppShellPluginUiProjection()?.actionsById['happier.triage/sources/read-configured-v1'];
-            expect(action && resolvePluginUiClientActionRegistration({ action, platform: hostControls ? 'ios' : 'web' })).not.toBeNull();
+            expect(action && resolvePluginUiClientActionRegistration({ action, platform: 'web' })).not.toBeNull();
         });
         if (hostControls) return {
             dispose: () => screen.unmount(),
@@ -2260,14 +2331,7 @@ it('carries a bundled Triage header choice through Home persistence into one mou
     } finally { Object.assign(Platform, { OS: previous }); }
 });
 
-it('completes a Triage task through the real mounted inline host control', async () => {
-    const { Platform } = await import('react-native');
-    const previous = Platform.OS;
-    // These artifacts execute in the native host; browser Account Actions need
-    // a receiving Machine, which this Account-only fixture intentionally lacks.
-    Object.assign(Platform, { OS: 'ios' });
-    try {
-        const fixture = await prepareTriageAccountDispatchScenario('personal host controls');
-        try { await fixture.run(); } finally { await fixture.dispose(); }
-    } finally { Object.assign(Platform, { OS: previous }); }
+it('completes a Triage task through the mounted browser inline host control without a Machine', async () => {
+    const fixture = await prepareTriageAccountDispatchScenario('personal host controls');
+    try { await fixture.run(); } finally { await fixture.dispose(); }
 });

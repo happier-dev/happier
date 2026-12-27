@@ -4825,7 +4825,7 @@ describe('Account Action placement through the executable dispatcher', () => {
         ]);
     });
 
-    it.each(['missing', 'unavailable', 'offline', 'none', 'cold', 'explicit', 'explicit-offline', 'guest-read', 'guest-explicit-read', 'guest-write', 'account-projection', 'account-projection-explicit',
+    it.each(['missing', 'unavailable', 'offline', 'none', 'cold', 'lost-answer', 'explicit', 'explicit-offline', 'guest-read', 'guest-explicit-read', 'guest-write', 'account-projection', 'account-projection-explicit',
         'account-projection-chosen', 'account-projection-chosen-unavailable', 'account-projection-use-page', 'account-projection-use-page-write', 'account-projection-manage-page'] as const)('places Account Actions using receiver runtime availability (%s)', async state => {
         const { executeContributedActionAtRuntimeHost } = await import('./accountActionPlacement');
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
@@ -4860,6 +4860,7 @@ describe('Account Action placement through the executable dispatcher', () => {
                 if (state === 'guest-read') expect(request).not.toHaveProperty('expectedContributorOccurrenceId', 'placement-fixture');
                 if (accountProjection) receivedOccurrenceId = ActionInvokeInputSchema.parse(request).expectedContributorOccurrenceId;
                 effects++;
+                if (state === 'lost-answer') throw new Error('Machine response lost after the effect');
                 return { selected: 'usable' };
             } });
         const fixtureBoundary = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://server-client-action',
@@ -4941,6 +4942,7 @@ describe('Account Action placement through the executable dispatcher', () => {
                     && !(request.payload as { sectionRead?: unknown }).sectionRead)).toHaveLength(state === 'account-projection-explicit' ? 0 : 2);
                 return;
             }
+            const local = vi.fn(() => 'local replay');
             const result = executeContributedActionAtRuntimeHost({ accountScope: lifetime.scope, action: identity,
                 execution: { target: 'account', account: { artifactId: 'fixture', exportName: 'activate' } }, input: {},
                 ...(guest ? { sourceMachineId: 'fixture', expectedContributorOccurrenceId: 'placement-fixture',
@@ -4948,7 +4950,7 @@ describe('Account Action placement through the executable dispatcher', () => {
                 context: { serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
                     ...(state === 'explicit' || state === 'explicit-offline' || state === 'guest-explicit-read'
                         ? { externalActionTarget: { kind: 'machine' as const, machineId: state === 'explicit' ? 'usable' : 'fixture' } } : {}) },
-                signal: new AbortController().signal, executeLocal: () => { throw new Error('No local fallback on browser'); } });
+                signal: new AbortController().signal, executeLocal: local });
             if (state === 'none') {
                 const { readSafeFailureDetails } = await import('@/utils/errors/alertActionFailure');
                 const refusal = await Promise.resolve(result).catch((error: unknown) => error);
@@ -4959,7 +4961,9 @@ describe('Account Action placement through the executable dispatcher', () => {
                 });
             } else if (state === 'explicit-offline') await expect(result).rejects.toMatchObject({ code: 'machine_unreachable' });
             else if (state === 'guest-explicit-read' || state === 'guest-write') await expect(result).rejects.toMatchObject({ code: artifactFailure.errorCode });
+            else if (state === 'lost-answer') await expect(result).rejects.toMatchObject({ code: 'outcome_unknown' });
             else await expect(result).resolves.toEqual({ selected: 'usable' });
+            expect(local).not.toHaveBeenCalled();
             expect(effects).toBe(state === 'none' || state === 'explicit-offline' || state === 'guest-explicit-read' || state === 'guest-write' ? 0 : 1);
             if (state === 'cold') {
                 expect(network.requests.filter(request => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
@@ -8152,8 +8156,70 @@ describe('Account Action placement through the executable dispatcher', () => {
         } finally { await activation.composition.unload(); accountLifetime.retire(); }
     });
 
-    it('invokes the separately authored public Account plugin without a Machine', async () => {
+    it('saves a real Triage view once in the browser when the only own Machine is offline', async () => {
+        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/triage/src/manifest');
+        const { TRIAGE_ADMINISTER_SAVED_VIEW_ACTION_LOCAL_ID_V1: localId, TriageAdministerSavedViewInputV1Schema } =
+            await import('../../../../../../packages/plugins/triage/src/actions/savedViewsProtocol');
+        const { TRIAGE_LIST_NO_FILTERS_V1 } = await import('../../../../../../packages/plugins/triage/src/projection/listWindow');
+        const { administerTriageSavedView } = await import('../../../../../../packages/plugins/triage/src/actions/savedViews');
+        const { TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1 } = await import('../../../../../../packages/plugins/triage/src/settings/savedViews');
+        const { createTestkitAccountKv } = await import('../../../../../../packages/plugins/triage/src/settings/testkit/accountKv.test-support');
+        const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         const accountLifetime = clientAccountLifetime();
+        const previous = getStorage().getState();
+        onTestFinished(() => { accountBrowserRelay.enabled = false; getStorage().setState(previous); });
+        accountBrowserRelay.enabled = true;
+        await publishMachineInventoryForTest(accountLifetime.scope, [createHydratedPlainMachineFixture({
+            id: 'my-offline-machine', accountId: accountLifetime.scope.accountId, machine: { active: false, activeAt: 0 },
+        })]);
+        const manifest = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!manifest.ok) throw new Error('Expected the shipped Triage manifest');
+        const declaration = manifest.manifest.contributes.actions.find(action => action.id === localId)!;
+        if (declaration.execution.target !== 'account' || declaration.execution.invokingUi) throw new Error('Expected portable Account placement');
+        const target = declaration.execution.account;
+        const entry = `react-native/${target.artifactId}/entry.cjs.bundle`;
+        const catalog = createTestkitAccountKv().catalog(TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1);
+        const run = vi.fn(input => administerTriageSavedView(TriageAdministerSavedViewInputV1Schema.parse(input), {
+            catalog, mintViewId: () => 'saved-browser-view',
+        }));
+        const activation = createClientActionActivation({ accountPlacement: true, accountLifetime,
+            pluginId: PLUGIN_MANIFEST.id, localId, accountActionDeclaration: declaration,
+            confirmationWhen: declaration.confirmationWhen, inputSchema: declaration.inputSchema, accountHandler: run,
+            artifactGraph: PluginUiArtifactsManifestEntryV2Schema.parse({ ...CLIENT_ACTION_ARTIFACT_GRAPH,
+                artifactId: target.artifactId, entry, executable: { exports: [target.exportName] },
+                files: CLIENT_ACTION_ARTIFACT_GRAPH.files.map(file => ({ ...file, relativePath: entry })),
+            }),
+        });
+        await activation.composition.unload();
+        try {
+            expect((await activation.composition.reconcile([activation.activation])).map(attempt => attempt.result))
+                .toEqual([{ ok: true }]);
+            const dispatch = (input: PluginUiJsonValueV1) => dispatchPluginSurfaceAction({
+                action: { pluginId: PLUGIN_MANIFEST.id, localId }, input, invocationSurface: 'ui', clientAction: {},
+                pluginUiProjection: activation.projection, resolveContributedAction: resolveExactClientAction(activation.action),
+                actionAccountLifetime: accountLifetime, requestCurrentIntent: async request => ({ status: 'approved', fingerprint: request.fingerprint }),
+            });
+            expect(await dispatch({ v: 1, kind: 'create' })).toMatchObject({ ok: false, reason: 'plugin_action_input_schema_invalid' });
+            expect(run).not.toHaveBeenCalled();
+            const saved = await dispatch({ v: 1, kind: 'create', expectedRevision: 'absent', label: 'Browser view',
+                query: '', filters: TRIAGE_LIST_NO_FILTERS_V1, order: 'smart', smartPolicy: { v: 1, precedence: ['attention', 'activity'] },
+            });
+            expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true, result: { status: 'applied', views: [{ label: 'Browser view' }] } });
+            expect(run).toHaveBeenCalledOnce();
+        } finally { await activation.composition.unload(); }
+    });
+
+    it('invokes the separately authored public Account plugin in a browser without a Machine', async () => {
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const accountLifetime = clientAccountLifetime();
+        const previous = getStorage().getState();
+        accountBrowserRelay.enabled = true;
+        await publishMachineInventoryForTest(accountLifetime.scope, []);
+        onTestFinished(() => {
+            accountBrowserRelay.enabled = false;
+            getStorage().setState(previous);
+        });
         const activation = createClientActionActivation({ accountPlacement: true, authoredAccount: true, localId: 'echo',
             accountLifetime, handler: async () => { throw new Error('Author implementation must be used'); } });
         await activation.composition.unload();
@@ -10811,6 +10877,7 @@ describe('plugin-surface action branch selection', () => {
         const declaration = manifest.contributes.actions.find(action => action.id === TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1)!;
         if (declaration.execution.target !== 'account') throw new Error('Expected Account Task Action');
         let relayed = 0;
+        let ranLocally = 0;
         const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://server-client-action',
             serverIdentityId: 'srv_client_action', accountId: lifetime.scope.accountId, machineId: 'granted-task-controller',
             ...(bindingOwner === 'child' ? {} : { custodian: { accountId: 'another-account', displayName: 'Machine owner' }, sharedMachineRole: 'manage' }),
@@ -10841,7 +10908,11 @@ describe('plugin-surface action branch selection', () => {
                 artifactId: declaration.execution.account.artifactId, executable: { exports: [declaration.execution.account.exportName] },
                 entry: `react-native/${declaration.execution.account.artifactId}/entry.cjs.bundle`,
                 files: CLIENT_ACTION_ARTIFACT_GRAPH.files.map(file => ({ ...file, relativePath: `react-native/${declaration.execution.account.artifactId}/entry.cjs.bundle` })) }),
-            accountHandler: () => { throw new Error('The browser must relay the finite Task read'); } });
+            accountHandler: () => {
+                if (bindingOwner !== 'unadmitted') throw new Error('The browser must relay the finite Task read');
+                ranLocally++;
+                return { v: 1, originError: null };
+            } });
         accountBrowserRelay.enabled = true;
         await activation.composition.unload();
         try {
@@ -10862,9 +10933,10 @@ describe('plugin-surface action branch selection', () => {
                     action: { pluginId: manifest.id, localId: declaration.id }, input: { v: 1,
                         entryRef: testkitEntryRef({ kindId: 'task', entryId: 'cold-task' }) },
                 } });
-            expect(outcome).toMatchObject(bindingOwner !== 'unadmitted' ? { v: 1, originError: null }
-                : { code: 'target_unavailable' });
-            expect(relayed).toBe(bindingOwner !== 'unadmitted' ? 1 : 0);
+            expect(outcome).toMatchObject({ v: 1, originError: null });
+            // Without an own or admitted Machine the browser runs it; the shared Machine is never asked.
+            expect({ relayed, ranLocally }).toEqual(bindingOwner !== 'unadmitted'
+                ? { relayed: 1, ranLocally: 0 } : { relayed: 0, ranLocally: 1 });
         } finally {
             accountBrowserRelay.enabled = false;
             await activation.composition.unload(); lifetime.retire(); clearPluginAccountAvailabilityProjection();

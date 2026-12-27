@@ -22,6 +22,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { readRuntimeFetchHost } from '@/utils/system/runtimeFetch';
 import { resumeActionExecutionResult } from '@/components/approvals/actionApprovalContinuation';
+import { isNoOwnComputerReachable } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { readActionFailureDetails } from './actionFailure';
 
 type ContributedActionRuntimePlacement = Readonly<{
@@ -68,6 +69,7 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
     useSelectedHost?: true;
     /** This App's localized Action definition, when a declaration supplied the invocation. */
     definition: ActionDefinitionSummaryV1 | undefined;
+    onRelayAdmitted?(): void;
     executeLocal(): unknown;
 }>): unknown {
     // The managed owner already selected this host for the whole operation.
@@ -89,6 +91,11 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
                 : await resolveUiAccountActionReceiverMachineId(account, { actionId: ACTION_INVOKE_ACTION_ID_V1, input: actionInput,
                     context: { ...params.context, externalActionTarget: pinnedTarget }, signal: params.signal }, params.preferredMachineId);
             if (receiver && typeof receiver === 'object') {
+                if (params.execution.target === 'account' && !params.useSelectedHost && !pinnedTarget
+                    && !params.sourceMachineId && !params.context.executionRunTargetMachineId
+                    && receiver.errorCode === 'target_unavailable' && isNoOwnComputerReachable(receiver.details)) {
+                    return await params.executeLocal();
+                }
                 throw new PluginError({ code: receiver.errorCode, message: receiver.error, details: receiver.details });
             }
             const target = pinnedTarget ?? (receiver ? { kind: 'machine' as const, machineId: receiver } : undefined);
@@ -129,6 +136,7 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
                     actionId: ACTION_INVOKE_ACTION_ID_V1, actionInput: input, requestId: context.actionRequestId ?? undefined,
                     scope: params.accountScope });
             };
+            params.onRelayAdmitted?.();
             const result = await dispatch(context);
             const { definition } = params;
             // Present the receiver's exact review before projecting it into an author error.

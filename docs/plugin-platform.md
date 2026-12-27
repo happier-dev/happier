@@ -3133,6 +3133,9 @@ An invocation about a subject with its own Machine carries that subject's Machin
 in the existing `externalActionTarget`; an Environment uses its controller Machine.
 The placement owner preserves this target. Subject-less invocations retain the
 first reachable own Machine, with no preference list or retry on another Machine.
+When none of the Account's own Machines is reachable, a call without an explicit
+target or source Machine runs in the browser instead. That is decided before the
+call is issued; an issued call never moves or repeats.
 An Account-projected Session read set carries the selected Account custody
 identifier through the Machine relay. The receiving Account Action executor
 matches it against the current Account selection and binds the admitted call

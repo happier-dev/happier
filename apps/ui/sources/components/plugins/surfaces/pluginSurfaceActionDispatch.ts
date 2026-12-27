@@ -1923,6 +1923,7 @@ async function executeClientContributedAction(
     identity: PluginContributionIdentityV1,
     projectedAction: PluginUiActionProjection,
     preparation: PreparedClientContributedAction,
+    localAccountPlacement?: true,
 ): Promise<PluginSurfaceActionDispatchOutcome> {
     const { initial, authority, invocationAuthority, invocation, preparedInput, sharedScopeIdentity } = preparation;
     const environment = await admitActionEnvironment(identity, projectedAction, preparedInput.input, input.hostAction?.context, input.signal);
@@ -2558,7 +2559,7 @@ async function executeClientContributedAction(
             };
             const invokeHandler = (messageAction?: MessageActionAvailableSnapshotV1) => {
                 // Read observations and selected files have custody on this runtime.
-                if (current.action.execution.target !== 'account' || input.readObservation || input.actionFile
+                if (current.action.execution.target !== 'account' || localAccountPlacement || input.readObservation || input.actionFile
                     || preparation.accountReadSetPlacement === 'local') return executeHandler(messageAction);
                 const accountLifetime = current.registration.accountLifetime;
                 if (!accountLifetime) throw new PluginError({ code: 'plugin_surface_account_action_unavailable' });
@@ -3338,6 +3339,7 @@ async function executeContributedAction(
         readOnly: boolean,
         sourceMachineId?: string,
         portableMachinePlacement?: true,
+        runLocally?: (input: DispatchPluginSurfaceActionInput) => Promise<PluginSurfaceActionDispatchOutcome>,
     ): Promise<PluginSurfaceActionDispatchOutcome> => {
         if (action.execution.target !== 'account') return clientActionFailure('plugin_surface_account_action_unavailable');
         const execution = action.execution;
@@ -3346,18 +3348,23 @@ async function executeContributedAction(
                 input.invocation?.kind === 'clientPluginAction' ? input.invocation.clientActionBinding : null, 'action.invoke',
                 undefined, isOwnActivePage(input, identity, input.hostAction?.context));
             const authority = await contributedInvocationAuthority(input, accountScope.serverId);
+            let localInput: DispatchPluginSurfaceActionInput | undefined;
             try {
-                input.onInvocationAdmitted?.();
                 const result = await executeContributedActionAtRuntimeHost({ accountScope, action: identity, execution,
                     definition: projectedActionToDefinition(action, input.pluginUiProjection ?? null),
                     input: value, sourceMachineId, readOnly, preferredMachineId: input.contributedAction?.machineId,
                     activeOwnHostedUi: isActivePressedAction(input, identity, input.hostAction?.context, action),
                     // A portable Account custody id is outside the admitting Machine's occurrence namespace.
                     expectedContributorOccurrenceId: portableMachinePlacement ? undefined : action.occurrenceId,
-                    ...(portableMachinePlacement || sourceMachineId || isActionSessionReadSetV1(action.sessionTarget) ? { useSelectedHost: true as const } : {}),
+                    ...(sourceMachineId || isActionSessionReadSetV1(action.sessionTarget) ? { useSelectedHost: true as const } : {}),
                     signal: input.signal ?? new AbortController().signal,
                     context: contributedRelayContext(context, input.invocationSurface ?? 'ui', authority),
-                    executeLocal: () => { throw new PluginError({ code: 'plugin_surface_account_action_unavailable' }); } });
+                    onRelayAdmitted: input.onInvocationAdmitted,
+                    executeLocal: () => {
+                        if (!runLocally) throw new PluginError({ code: 'plugin_surface_account_action_unavailable' });
+                        localInput = input;
+                    } });
+                if (localInput && runLocally) return runLocally(localInput);
                 const lifetime = input.actionAccountLifetime ?? input.contributedAction?.accountLifetime;
                 if (!readOnly && lifetime?.isCurrent() !== false) {
                     acknowledgeActionWorkspaceFileWrite(accountScope, value, result);
@@ -3393,255 +3400,262 @@ async function executeContributedAction(
             return clientActionFailure('plugin_action_read_only_required');
         }
         return runMachineAccountAction(input, projectedAction, { serverId, accountId }, settlement.input, readOnly,
-            sourceMachineId ?? undefined, accountOrigin ? true : undefined);
+            sourceMachineId ?? undefined, accountOrigin ? true : undefined,
+            localInput => prepareAndRun({ ...localInput, spokenActionRequest: undefined }, projectedAction, true));
     }
-    if (projectedAction.execution.target === 'account' && accountOrigin
-        && areServerAccountScopesEqual(input.actionAccountLifetime?.scope, accountOrigin)
-        && !resolveClientContributedActionSelection(input, identity, projectedAction)) {
-        await activateAddressedAccountExecutables({ accountLifetime: input.actionAccountLifetime!,
-            platform: resolvePluginUiClientExecutablePlatform() });
-    }
-    // Missing confidential operands enter the existing request producer before
-    // either placement's executable schema can reject the value-free input. That
-    // producer asks for secret form fields; `secretInputPaths` only hides values.
-    if (readActionSecretInputAdmission({ inputHints: projectedAction.inputHints }, settlement.input).missingPaths.length > 0) {
-        const targetServerId = projectedAction.execution.target === 'daemon' ? undefined
-            : resolveClientContributedActionSelection(input, identity, projectedAction)?.registration.authority?.serverId;
-        return prepareContributedActionInvocation(input, identity, projectedAction, settlement.input,
-            await contributedInvocationAuthority(input, targetServerId));
-    }
-    let clientPreparation: PreparedClientContributedAction | undefined;
-    let normalizedInput = settlement.input;
-    let daemonPreparedInput: Readonly<{ input: unknown }> | undefined;
-    let invocationAuthority: ActionRequiredAuthority;
-    if (projectedAction.execution.target !== 'daemon') {
-        const prepared = await prepareClientContributedAction(input, identity, projectedAction, settlement.input, accountExecution);
-        if (!('kind' in prepared)) {
-            // The lazy Account declaration can take custody while the Machine
-            // answers its schema read. Only an unbound, unstarted call can move.
-            if (handoffInput && accountLifetime?.isCurrent() && !preflightFailure(handoffInput)
-                && prepared.reason === 'plugin_action_generation_retired' && prepared.actionHandlerInvocation === 'notStarted') {
-                const successor = resolveProjectedContributedAction(handoffInput, identity);
-                const origin = successor?.execution.target === 'client' ? readPluginUiAccountExecutableOrigin(successor) : null;
-                if (successor && origin && areServerAccountScopesEqual(accountLifetime.scope, origin)) {
-                    await handoffInput.settleAcquiredAccountClientAction?.(successor);
-                    const stopped = preflightFailure(handoffInput);
-                    return stopped ?? executeContributedAction(handoffInput, successor);
+    return prepareAndRun(input, projectedAction);
+
+    async function prepareAndRun(
+        input: DispatchPluginSurfaceActionInput, projectedAction: PluginUiActionProjection, localAccountPlacement?: true,
+    ): Promise<PluginSurfaceActionDispatchOutcome> {
+        if (projectedAction.execution.target === 'account' && accountOrigin
+            && areServerAccountScopesEqual(input.actionAccountLifetime?.scope, accountOrigin)
+            && !resolveClientContributedActionSelection(input, identity, projectedAction)) {
+            await activateAddressedAccountExecutables({ accountLifetime: input.actionAccountLifetime!,
+                platform: resolvePluginUiClientExecutablePlatform() });
+        }
+        // Missing confidential operands enter the existing request producer before
+        // either placement's executable schema can reject the value-free input. That
+        // producer asks for secret form fields; `secretInputPaths` only hides values.
+        if (readActionSecretInputAdmission({ inputHints: projectedAction.inputHints }, settlement.input).missingPaths.length > 0) {
+            const targetServerId = projectedAction.execution.target === 'daemon' ? undefined
+                : resolveClientContributedActionSelection(input, identity, projectedAction)?.registration.authority?.serverId;
+            return prepareContributedActionInvocation(input, identity, projectedAction, settlement.input,
+                await contributedInvocationAuthority(input, targetServerId));
+        }
+        let clientPreparation: PreparedClientContributedAction | undefined;
+        let normalizedInput = settlement.input;
+        let daemonPreparedInput: Readonly<{ input: unknown }> | undefined;
+        let invocationAuthority: ActionRequiredAuthority;
+        if (projectedAction.execution.target !== 'daemon') {
+            const prepared = await prepareClientContributedAction(input, identity, projectedAction, settlement.input, accountExecution);
+            if (!('kind' in prepared)) {
+                // The lazy Account declaration can take custody while the Machine
+                // answers its schema read. Only an unbound, unstarted call can move.
+                if (handoffInput && accountLifetime?.isCurrent() && !preflightFailure(handoffInput)
+                    && prepared.reason === 'plugin_action_generation_retired' && prepared.actionHandlerInvocation === 'notStarted') {
+                    const successor = resolveProjectedContributedAction(handoffInput, identity);
+                    const origin = successor?.execution.target === 'client' ? readPluginUiAccountExecutableOrigin(successor) : null;
+                    if (successor && origin && areServerAccountScopesEqual(accountLifetime.scope, origin)) {
+                        await handoffInput.settleAcquiredAccountClientAction?.(successor);
+                        const stopped = preflightFailure(handoffInput);
+                        return stopped ?? executeContributedAction(handoffInput, successor);
+                    }
                 }
+                return prepared;
             }
-            return prepared;
+            clientPreparation = prepared;
+            normalizedInput = prepared.preparedInput.input;
+            invocationAuthority = prepared.invocationAuthority;
+        } else {
+            if (input.isContributedActionAvailable?.() === false) {
+                input.onPreInvocationUnavailable?.();
+                return contributedActionUnavailableFailure('interaction_disabled');
+            }
+            invocationAuthority = await contributedInvocationAuthority(input);
+            const declaration = projectedAction.sessionTarget;
+            if (declaration || input.spokenActionRequest) {
+                const binding = input.contributedAction;
+                if (!binding) return contributedActionUnavailableFailure('binding_missing');
+                const projectionScope = { machineId: binding.machineId, serverId: binding.serverId ?? null };
+                const projectionRevision = getMachineContributionRegistryProjectionRevision(projectionScope);
+                const schemas = await machinePluginActionSchemasRead(binding.machineId, { serverId: binding.serverId ?? null,
+                    expectedOccurrenceId: projectedAction.occurrenceId, qualifiedActionId: buildQualifiedPluginContributionKey(identity),
+                    ...(input.signal ? { signal: input.signal } : {}) });
+                if (!schemas.supported || !schemas.result.ok) return schemas.supported && !schemas.result.ok
+                    ? staleDaemonProjectionFailure(schemas.result.code, projectionScope, projectionRevision, binding.accountLifetime)
+                        ?? clientActionFailure('plugin_surface_action_schemas_unavailable')
+                    : clientActionFailure('plugin_surface_action_schemas_unavailable');
+                const invocation = createPluginActionInvocation({ pluginId: identity.pluginId, localId: identity.localId,
+                    declaration: projectedAction, inputSchema: schemas.result.inputSchema, occurrenceSignal: input.signal ?? new AbortController().signal,
+                    isCurrent: () => input.isCurrent?.() !== false });
+                const prepared = invocation.prepare(normalizedInput);
+                if (prepared.kind === 'settled') return projectDaemonActionPreparationFailure(prepared.result, projectedAction, normalizedInput, binding);
+                normalizedInput = prepared.input;
+                daemonPreparedInput = { input: normalizedInput };
+            }
         }
-        clientPreparation = prepared;
-        normalizedInput = prepared.preparedInput.input;
-        invocationAuthority = prepared.invocationAuthority;
-    } else {
-        if (input.isContributedActionAvailable?.() === false) {
-            input.onPreInvocationUnavailable?.();
-            return contributedActionUnavailableFailure('interaction_disabled');
-        }
-        invocationAuthority = await contributedInvocationAuthority(input);
-        const declaration = projectedAction.sessionTarget;
-        if (declaration || input.spokenActionRequest) {
+        const runPrepared = async (input: DispatchPluginSurfaceActionInput): Promise<PluginSurfaceActionDispatchOutcome> => {
+            const admitted = await admitContributedActionSessionTargets(input, identity, projectedAction, normalizedInput, invocationAuthority,
+                clientPreparation?.accountReadSetPlacement);
+            if (admitted) return admitted;
+            if (clientPreparation?.accountReadSetPlacement === 'machine') {
+                return runMachineAccountAction({ ...input, spokenActionRequest: undefined }, projectedAction,
+                    clientPreparation.initial.registration.accountLifetime!.scope,
+                    normalizedInput, true);
+            }
+            if (projectedAction.execution.target !== 'daemon') {
+                if (settlement.relay) {
+                    // The relay carrier is a daemon-request field. A client placement
+                    // has no channel for it, so the combination is refused at this one
+                    // owner instead of executing with the selection silently dropped.
+                    return failure('unsupported_method', 'plugin_surface_targeted_selection_relay_unsupported');
+                }
+                return executeClientContributedAction(input, identity, projectedAction, clientPreparation!, localAccountPlacement);
+            }
+
+            if (input.isContributedActionAvailable?.() === false) {
+                input.onPreInvocationUnavailable?.();
+                return contributedActionUnavailableFailure('interaction_disabled');
+            }
             const binding = input.contributedAction;
-            if (!binding) return contributedActionUnavailableFailure('binding_missing');
-            const projectionScope = { machineId: binding.machineId, serverId: binding.serverId ?? null };
-            const projectionRevision = getMachineContributionRegistryProjectionRevision(projectionScope);
-            const schemas = await machinePluginActionSchemasRead(binding.machineId, { serverId: binding.serverId ?? null,
-                expectedOccurrenceId: projectedAction.occurrenceId, qualifiedActionId: buildQualifiedPluginContributionKey(identity),
-                ...(input.signal ? { signal: input.signal } : {}) });
-            if (!schemas.supported || !schemas.result.ok) return schemas.supported && !schemas.result.ok
-                ? staleDaemonProjectionFailure(schemas.result.code, projectionScope, projectionRevision, binding.accountLifetime)
-                    ?? clientActionFailure('plugin_surface_action_schemas_unavailable')
-                : clientActionFailure('plugin_surface_action_schemas_unavailable');
-            const invocation = createPluginActionInvocation({ pluginId: identity.pluginId, localId: identity.localId,
-                declaration: projectedAction, inputSchema: schemas.result.inputSchema, occurrenceSignal: input.signal ?? new AbortController().signal,
-                isCurrent: () => input.isCurrent?.() !== false });
-            const prepared = invocation.prepare(normalizedInput);
-            if (prepared.kind === 'settled') return projectDaemonActionPreparationFailure(prepared.result, projectedAction, normalizedInput, binding);
-            normalizedInput = prepared.input;
-            daemonPreparedInput = { input: normalizedInput };
-        }
-    }
-    const runPrepared = async (input: DispatchPluginSurfaceActionInput): Promise<PluginSurfaceActionDispatchOutcome> => {
-    const admitted = await admitContributedActionSessionTargets(input, identity, projectedAction, normalizedInput, invocationAuthority,
-        clientPreparation?.accountReadSetPlacement);
-    if (admitted) return admitted;
-    if (clientPreparation?.accountReadSetPlacement === 'machine') {
-        return runMachineAccountAction({ ...input, spokenActionRequest: undefined }, projectedAction,
-            clientPreparation.initial.registration.accountLifetime!.scope,
-            normalizedInput, true);
-    }
-    if (projectedAction.execution.target !== 'daemon') {
-        if (settlement.relay) {
-            // The relay carrier is a daemon-request field. A client placement
-            // has no channel for it, so the combination is refused at this one
-            // owner instead of executing with the selection silently dropped.
-            return failure('unsupported_method', 'plugin_surface_targeted_selection_relay_unsupported');
-        }
-        return executeClientContributedAction(input, identity, projectedAction, clientPreparation!);
-    }
-
-    if (input.isContributedActionAvailable?.() === false) {
-        input.onPreInvocationUnavailable?.();
-        return contributedActionUnavailableFailure('interaction_disabled');
-    }
-    const binding = input.contributedAction;
-    if (!binding) {
-        input.onPreInvocationUnavailable?.();
-        return contributedActionUnavailableFailure('binding_missing');
-    }
-    if (caller?.materialization && caller.materialization.machineId !== binding.machineId) {
-        return failure('unavailable', 'plugin_mounted_caller_unavailable');
-    }
-
-    if (input.admittedDaemonChild) {
-        const { source, execute } = input.admittedDaemonChild;
-        if (!execute || (source === 'selectedPreparation' && !settlement.direct)) return clientActionFailure('admission_unavailable');
-        // The exact occurrence belongs to the Machine that published the mounted command.
-        // An explicitly selected endpoint must use that binding through the original Session.
-        if (source === 'pinnedCommand' && selectedTarget?.kind === 'machine' && selectedTarget.machineId !== binding.machineId) {
-            return clientActionFailure('plugin_action_generation_retired', { actionHandlerInvocation: 'notStarted' });
-        }
-        const currentFailure = preflightFailure(input);
-        if (currentFailure) return currentFailure;
-        input.onInvocationAdmitted?.();
-        const result = await execute(ACTION_INVOKE_ACTION_ID_V1, {
-            action: identity, input: normalizedInput, expectedContributorOccurrenceId: projectedAction.occurrenceId,
-        }, { signal: input.signal, externalActionTarget: { kind: 'machine', machineId: binding.machineId } });
-        const outcome = result.ok ? { ok: true as const, result: result.result as PluginUiJsonValueV1 }
-            : projectPluginActionFailure({ ...result, code: result.errorCode, message: result.error });
-        return result.automationNotices ? { ...outcome, automationNotices: result.automationNotices } : outcome;
-    }
-    const presentUserIntent = await settleDaemonActionPresentUserIntent(input, identity, projectedAction, normalizedInput, daemonPreparedInput);
-    if (!presentUserIntent.ok) return presentUserIntent;
-    if (input.hostAction?.context?.verifyMachineAdmissionCurrent
-        && !await input.hostAction.context.verifyMachineAdmissionCurrent()) {
-        return clientActionFailure('plugin_action_generation_retired');
-    }
-    const currentFailure = preflightFailure(input);
-    if (currentFailure) return currentFailure;
-    if (input.isContributedActionAvailable?.() === false) {
-        return contributedActionUnavailableFailure('interaction_disabled');
-    }
-    if (binding.accountLifetime !== undefined && binding.accountLifetime?.isCurrent() !== true) {
-        return failure('stale_surface', 'plugin_ui_generation_retired');
-    }
-    const originSurface = readActionOriginSurface(input);
-    if (!originSurface) return failure('unavailable', 'plugin_action_origin_unavailable');
-    const execute = binding.execute ?? machinePluginStructuredMessageActionExecute;
-    input.onInvocationAdmitted?.();
-    // Every invocation retains the host's request identity for diagnostics and
-    // approval custody. Only declared operations establish progress observation.
-    const admittedOperation = input.readObservation ? undefined : projectedAction.operation;
-    const admittedRequestId = input.actionRequestId;
-    if (input.actionFile && (!admittedOperation || input.invocation?.kind !== 'clientPluginAction'
-        || !isSameActionFileSource(input.actionFile, normalizedInput))) {
-        return failure('unavailable', 'filesystem_transfer_custody_required');
-    }
-    if (admittedOperation && admittedRequestId) {
-        input.onDaemonActionOperationAdmitted?.(admittedOperation, admittedRequestId);
-    }
-    const actionInput = normalizedInput;
-    // The private host control preserves the Person who pressed it through Home admission.
-    const presentedByPerson = isPresentedPluginSurfaceActionControl(input);
-    const mountedHostedUiAction = !input.requiredReadOnly && !input.readObservation && !settlement.relay
-        && !binding.messageActionReference && isActivePressedAction(input, identity, input.hostAction?.context, projectedAction);
-    const projectionScope = {
-        machineId: binding.machineId,
-        serverId: binding.accountLifetime?.scope.serverId ?? binding.serverId ?? null,
-    };
-    const projectionRevision = getMachineContributionRegistryProjectionRevision(projectionScope);
-    const options: Parameters<typeof execute>[1] = {
-        serverId: binding.serverId ?? null,
-        ...(binding.accountLifetime === undefined ? {} : { accountLifetime: binding.accountLifetime }),
-        ...(binding.onApprovalPending ? { onApprovalPending: binding.onApprovalPending } : {}),
-        ...(admittedOperation ? { operation: admittedOperation } : {}),
-        ...(input.actionFile ? { actionFile: input.actionFile } : {}),
-        ...(presentedByPerson ? { presentedByPerson: true } : {}),
-        ...(mountedHostedUiAction ? { mountedHostedUiAction: true } : {}),
-        ...(caller && readForeignPluginPage(input.callerPageOrigin, input.actionAccountLifetime?.scope) ? { foreignPage: true } : {}),
-        // Local admission consumes the view's currentness. The finite result
-        // belongs to its Account after this point, even if that view detaches.
-        isCurrent: admittedOperation
-            ? () => binding.accountLifetime === undefined || binding.accountLifetime?.isCurrent() === true
-            : () => input.isCurrent?.() !== false && input.isContributedActionAvailable?.() !== false,
-        ...(projectedAction.unpinnedCarrier ? {} : { expectedContributorOccurrenceId: projectedAction.occurrenceId }),
-        ...(input.requiredReadOnly ? { requiredReadOnly: true } : {}),
-        qualifiedActionId: buildQualifiedPluginContributionKey(identity),
-        ...(admittedRequestId ? { requestId: admittedRequestId } : {}),
-        ...(actionInput === undefined
-            ? {}
-            : {
-                // The SDK makes JSON containers readonly for authors while
-                // Protocol's equivalent recursive JSON type is mutable. The
-                // RPC owner immediately schema-parses this same value.
-                input: actionInput as PluginJsonValueV2,
-            }),
-        // UI-D26: the dispatcher owns this stamp; no caller can omit it.
-        executionSurface: originSurface,
-        // A mounted host supplies the exact producer binding at this one
-        // canonical projection point. Host-presented Composer/Message controls
-        // instead forward their typed current intent; neither can impersonate
-        // the other provenance arm.
-        ...(caller
-            ? {
-                invocation: {
-                    kind: 'mountedPluginSurface' as const,
-                    mountedBinding: caller.mountedBinding,
-                },
+            if (!binding) {
+                input.onPreInvocationUnavailable?.();
+                return contributedActionUnavailableFailure('binding_missing');
             }
-            : input.invocation ? { invocation: input.invocation } : {}),
-        ...(binding.sessionId ? { sessionId: binding.sessionId } : {}),
-        ...(binding.messageActionReference
-            ? { messageActionReference: binding.messageActionReference }
-            : {}),
-        ...(binding.timeoutMs === undefined ? {} : { timeoutMs: binding.timeoutMs }),
-        ...(settlement.relay
-            ? { selectedActionInputCarrier: settlement.relay }
-            : {}),
-        ...(presentUserIntent.presentUserIntent
-            ? { presentUserIntent: presentUserIntent.presentUserIntent }
-            : {}),
-        ...(!admittedOperation && input.signal ? { signal: input.signal } : {}),
-    };
-    let result = input.readObservation
-        ? await observeDaemonActionRead(binding.machineId, options, input.readObservation)
-        : await execute(binding.machineId, options);
-    if (!input.readObservation && !presentUserIntent.presentUserIntent && projectedAction.approvalScope === 'environment'
-        && result.supported && !result.result.ok
-        && result.result.code === 'plugin_action_current_intent_unavailable'
-        && result.result.actionHandlerInvocation === 'notStarted') {
-        const confirmed = await settleDaemonActionPresentUserIntent(input, identity, projectedAction, normalizedInput, daemonPreparedInput, true);
-        if (!confirmed.ok) return confirmed;
-        result = await execute(binding.machineId, { ...options, presentUserIntent: confirmed.presentUserIntent });
-    }
+            if (caller?.materialization && caller.materialization.machineId !== binding.machineId) {
+                return failure('unavailable', 'plugin_mounted_caller_unavailable');
+            }
 
-    if (!result.supported) {
-        if (result.reason === 'outcomeUnknown') {
-            return actionOutcomeUnknownFailure(PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE, projectedAction, actionInput)!;
+            if (input.admittedDaemonChild) {
+                const { source, execute } = input.admittedDaemonChild;
+                if (!execute || (source === 'selectedPreparation' && !settlement.direct)) return clientActionFailure('admission_unavailable');
+                // The exact occurrence belongs to the Machine that published the mounted command.
+                // An explicitly selected endpoint must use that binding through the original Session.
+                if (source === 'pinnedCommand' && selectedTarget?.kind === 'machine' && selectedTarget.machineId !== binding.machineId) {
+                    return clientActionFailure('plugin_action_generation_retired', { actionHandlerInvocation: 'notStarted' });
+                }
+                const currentFailure = preflightFailure(input);
+                if (currentFailure) return currentFailure;
+                input.onInvocationAdmitted?.();
+                const result = await execute(ACTION_INVOKE_ACTION_ID_V1, {
+                    action: identity, input: normalizedInput, expectedContributorOccurrenceId: projectedAction.occurrenceId,
+                }, { signal: input.signal, externalActionTarget: { kind: 'machine', machineId: binding.machineId } });
+                const outcome = result.ok ? { ok: true as const, result: result.result as PluginUiJsonValueV1 }
+                    : projectPluginActionFailure({ ...result, code: result.errorCode, message: result.error });
+                return result.automationNotices ? { ...outcome, automationNotices: result.automationNotices } : outcome;
+            }
+            const presentUserIntent = await settleDaemonActionPresentUserIntent(input, identity, projectedAction, normalizedInput, daemonPreparedInput);
+            if (!presentUserIntent.ok) return presentUserIntent;
+            if (input.hostAction?.context?.verifyMachineAdmissionCurrent
+                && !await input.hostAction.context.verifyMachineAdmissionCurrent()) {
+                return clientActionFailure('plugin_action_generation_retired');
+            }
+            const currentFailure = preflightFailure(input);
+            if (currentFailure) return currentFailure;
+            if (input.isContributedActionAvailable?.() === false) {
+                return contributedActionUnavailableFailure('interaction_disabled');
+            }
+            if (binding.accountLifetime !== undefined && binding.accountLifetime?.isCurrent() !== true) {
+                return failure('stale_surface', 'plugin_ui_generation_retired');
+            }
+            const originSurface = readActionOriginSurface(input);
+            if (!originSurface) return failure('unavailable', 'plugin_action_origin_unavailable');
+            const execute = binding.execute ?? machinePluginStructuredMessageActionExecute;
+            input.onInvocationAdmitted?.();
+            // Every invocation retains the host's request identity for diagnostics and
+            // approval custody. Only declared operations establish progress observation.
+            const admittedOperation = input.readObservation ? undefined : projectedAction.operation;
+            const admittedRequestId = input.actionRequestId;
+            if (input.actionFile && (!admittedOperation || input.invocation?.kind !== 'clientPluginAction'
+                || !isSameActionFileSource(input.actionFile, normalizedInput))) {
+                return failure('unavailable', 'filesystem_transfer_custody_required');
+            }
+            if (admittedOperation && admittedRequestId) {
+                input.onDaemonActionOperationAdmitted?.(admittedOperation, admittedRequestId);
+            }
+            const actionInput = normalizedInput;
+            // The private host control preserves the Person who pressed it through Home admission.
+            const presentedByPerson = isPresentedPluginSurfaceActionControl(input);
+            const mountedHostedUiAction = !input.requiredReadOnly && !input.readObservation && !settlement.relay
+                && !binding.messageActionReference && isActivePressedAction(input, identity, input.hostAction?.context, projectedAction);
+            const projectionScope = {
+                machineId: binding.machineId,
+                serverId: binding.accountLifetime?.scope.serverId ?? binding.serverId ?? null,
+            };
+            const projectionRevision = getMachineContributionRegistryProjectionRevision(projectionScope);
+            const options: Parameters<typeof execute>[1] = {
+                serverId: binding.serverId ?? null,
+                ...(binding.accountLifetime === undefined ? {} : { accountLifetime: binding.accountLifetime }),
+                ...(binding.onApprovalPending ? { onApprovalPending: binding.onApprovalPending } : {}),
+                ...(admittedOperation ? { operation: admittedOperation } : {}),
+                ...(input.actionFile ? { actionFile: input.actionFile } : {}),
+                ...(presentedByPerson ? { presentedByPerson: true } : {}),
+                ...(mountedHostedUiAction ? { mountedHostedUiAction: true } : {}),
+                ...(caller && readForeignPluginPage(input.callerPageOrigin, input.actionAccountLifetime?.scope) ? { foreignPage: true } : {}),
+                // Local admission consumes the view's currentness. The finite result
+                // belongs to its Account after this point, even if that view detaches.
+                isCurrent: admittedOperation
+                    ? () => binding.accountLifetime === undefined || binding.accountLifetime?.isCurrent() === true
+                    : () => input.isCurrent?.() !== false && input.isContributedActionAvailable?.() !== false,
+                ...(projectedAction.unpinnedCarrier ? {} : { expectedContributorOccurrenceId: projectedAction.occurrenceId }),
+                ...(input.requiredReadOnly ? { requiredReadOnly: true } : {}),
+                qualifiedActionId: buildQualifiedPluginContributionKey(identity),
+                ...(admittedRequestId ? { requestId: admittedRequestId } : {}),
+                ...(actionInput === undefined
+                    ? {}
+                    : {
+                        // The SDK makes JSON containers readonly for authors while
+                        // Protocol's equivalent recursive JSON type is mutable. The
+                        // RPC owner immediately schema-parses this same value.
+                        input: actionInput as PluginJsonValueV2,
+                    }),
+                // UI-D26: the dispatcher owns this stamp; no caller can omit it.
+                executionSurface: originSurface,
+                // A mounted host supplies the exact producer binding at this one
+                // canonical projection point. Host-presented Composer/Message controls
+                // instead forward their typed current intent; neither can impersonate
+                // the other provenance arm.
+                ...(caller
+                    ? {
+                        invocation: {
+                            kind: 'mountedPluginSurface' as const,
+                            mountedBinding: caller.mountedBinding,
+                        },
+                    }
+                    : input.invocation ? { invocation: input.invocation } : {}),
+                ...(binding.sessionId ? { sessionId: binding.sessionId } : {}),
+                ...(binding.messageActionReference
+                    ? { messageActionReference: binding.messageActionReference }
+                    : {}),
+                ...(binding.timeoutMs === undefined ? {} : { timeoutMs: binding.timeoutMs }),
+                ...(settlement.relay
+                    ? { selectedActionInputCarrier: settlement.relay }
+                    : {}),
+                ...(presentUserIntent.presentUserIntent
+                    ? { presentUserIntent: presentUserIntent.presentUserIntent }
+                    : {}),
+                ...(!admittedOperation && input.signal ? { signal: input.signal } : {}),
+            };
+            let result = input.readObservation
+                ? await observeDaemonActionRead(binding.machineId, options, input.readObservation)
+                : await execute(binding.machineId, options);
+            if (!input.readObservation && !presentUserIntent.presentUserIntent && projectedAction.approvalScope === 'environment'
+                && result.supported && !result.result.ok
+                && result.result.code === 'plugin_action_current_intent_unavailable'
+                && result.result.actionHandlerInvocation === 'notStarted') {
+                const confirmed = await settleDaemonActionPresentUserIntent(input, identity, projectedAction, normalizedInput, daemonPreparedInput, true);
+                if (!confirmed.ok) return confirmed;
+                result = await execute(binding.machineId, { ...options, presentUserIntent: confirmed.presentUserIntent });
+            }
+
+            if (!result.supported) {
+                if (result.reason === 'outcomeUnknown') {
+                    return actionOutcomeUnknownFailure(PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE, projectedAction, actionInput)!;
+                }
+                return failure('unavailable', 'plugin_ui_action_host_unavailable');
+            }
+            if (result.result.ok) {
+                // The daemon response is the canonical action settlement. Once it reports
+                // success, a later local abort or generation observation must not hide an
+                // outward result already known — that would invite a blind mutation retry.
+                if (binding.accountLifetime?.isCurrent()) {
+                    acknowledgeActionWorkspaceFileWrite(binding.accountLifetime.scope, actionInput, result.result.result, binding.machineId, projectedAction);
+                }
+                return { ok: true, result: result.result.result as PluginUiJsonValueV1 };
+            }
+            const metadata = projectPluginActionFailure({ ...result.result, requestId: result.result.requestId ?? input.actionRequestId });
+            // Refresh a superseded Machine projection even when the daemon supplied a typed refusal.
+            const stale = staleDaemonProjectionFailure(result.result.code, projectionScope, projectionRevision, binding.accountLifetime);
+            return metadata.failureCause ? metadata : actionOutcomeUnknownFailure(result.result.code, projectedAction, actionInput, metadata)
+                ?? stale ?? metadata;
+        };
+        if (input.spokenActionRequest && (input.invocationSurface ?? 'ui') === 'voice') {
+            return executePreparedPluginSurfaceAction({ input, identity, action: projectedAction,
+                normalizedInput, run: runPrepared });
         }
-        return failure('unavailable', 'plugin_ui_action_host_unavailable');
+        return runPrepared(input);
     }
-    if (result.result.ok) {
-        // The daemon response is the canonical action settlement. Once it reports
-        // success, a later local abort or generation observation must not hide an
-        // outward result already known — that would invite a blind mutation retry.
-        if (binding.accountLifetime?.isCurrent()) {
-            acknowledgeActionWorkspaceFileWrite(binding.accountLifetime.scope, actionInput, result.result.result, binding.machineId, projectedAction);
-        }
-        return { ok: true, result: result.result.result as PluginUiJsonValueV1 };
-    }
-    const metadata = projectPluginActionFailure({ ...result.result, requestId: result.result.requestId ?? input.actionRequestId });
-    // Refresh a superseded Machine projection even when the daemon supplied a typed refusal.
-    const stale = staleDaemonProjectionFailure(result.result.code, projectionScope, projectionRevision, binding.accountLifetime);
-    return metadata.failureCause ? metadata : actionOutcomeUnknownFailure(result.result.code, projectedAction, actionInput, metadata)
-        ?? stale ?? metadata;
-    };
-    if (input.spokenActionRequest && (input.invocationSurface ?? 'ui') === 'voice') {
-        return executePreparedPluginSurfaceAction({ input, identity, action: projectedAction,
-            normalizedInput, run: runPrepared });
-    }
-    return runPrepared(input);
 }
 
 export type CreatePluginSurfaceActionDispatchHandlerInput = Readonly<{

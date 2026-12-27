@@ -472,6 +472,10 @@ the typed cause and request ID if the Action is refused. If the host
 loses the create acknowledgement, it skips the Action. Use matching 0.3
 development versions of the SDK and host for this field.
 
+In unreleased 0.3, an Account Action called in the browser runs on one of the person's
+computers when one that offers it is online. If none of their computers is online, it runs in
+the browser, so saving plugin data works without a computer.
+
 In unreleased 0.3, an Account Action with `execution.invokingUi: true` can
 declare an `execution.agentInvokingUi.when` input predicate. A matching
 Session Agent invocation asks the live App on the same Account to run the
