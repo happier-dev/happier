@@ -69,6 +69,7 @@ import { isHomeKnownUnreachable } from '@/sync/runtime/orchestration/serverScope
 import { replayLiveCliApproval } from './liveCliApprovalReplay';
 import { createWidgetInputActionDepsV1 } from './widgetInputActionDeps';
 import { createUiProjectWorkerActionV1 } from './projectWorkerAction';
+import { describeHomeCommunitySource } from '@/registries/homeCommunitySource';
 import { createUiRegistryActionExecuteV1, createUiRegistryHostV1 } from '@/registries/registryHostDeps';
 import { createUiSkillActionExecuteV1, refreshUiSkillActionAcknowledgements } from './skillActionDeps';
 import { readUiPluginSkillV1, readUiSkillLibraryCatalogV1 } from './pluginSkillActionDeps';
@@ -608,7 +609,7 @@ import { publishAcpSessionModeOverrideToMetadata } from '@/sync/state/acpSession
 import { createUiPromptLibraryArtifactStore, withUiPromptLibraryArtifactStore, withUiPromptLibraryArtifactReader } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 import { admitSessionContextIntentV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { installPromptRegistryItemInLibrary, type PromptLibraryArtifactStore } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
-import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
+import { recordStoreCommunityUseV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
 import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { completeSessionForkNavigation } from '@/sync/domains/sessionFork/completeSessionForkNavigation';
 import { readMachineControlTargetForSession, readMachineControlTargetForSessionAuthority } from '@/sync/ops/sessionMachineTarget';
@@ -2292,6 +2293,10 @@ function deferActionPort<T>(create: () => T): () => T {
     : undefined);
   const readCloudSocialPostAction = deferActionPort(() => accountContext
     ? createUiCloudSocialPostAction(accountContext) : undefined);
+  const resolveStoreUseDestination: ActionExecutorDeps['resolveConnectedStoreUseDestination'] = accountContext ? async (source, context) => {
+    const { resolveConnectedStoreUseDestination } = await import('@/sync/api/communityIndex/apiCommunityIndexPublisher');
+    return resolveConnectedStoreUseDestination(accountContext.accountLifetime.scope, source, context.signal);
+  } : undefined;
   const readThemeAction = deferActionPort(() => accountContext ? createThemeActionExecute({
     customCss: {
       read: async () => (await accountContext.readSettings()).customThemeCss,
@@ -2313,6 +2318,10 @@ function deferActionPort<T>(create: () => T): () => T {
     },
     withRegistryLifecycle: (operation, context) => operation(bindThemeRegistryLifecycle({
       expectedScope: accountContext.accountLifetime.scope, signal: context.signal,
+      recordUse: ({ source, item }) => recordStoreCommunityUseV1(
+        source, describeHomeCommunitySource(accountContext.serverId)?.url, item.summary.itemId,
+        { homeDomainAction, resolveConnectedStoreUseDestination: resolveStoreUseDestination }, context,
+      ),
     })),
     withLibrary: (operation, signal) => sync.withThemeProfileLibrary(operation,
       { expectedScope: accountContext.accountLifetime.scope, signal }),
@@ -3124,10 +3133,7 @@ function deferActionPort<T>(create: () => T): () => T {
     get profileActionExecute() { return readProfileAction(); },
     randomUUID,
     get registryActionExecute() { return readRegistryAction(); },
-    resolveConnectedStoreUseDestination: accountContext ? async (source, context) => {
-      const { resolveConnectedStoreUseDestination } = await import('@/sync/api/communityIndex/apiCommunityIndexPublisher');
-      return resolveConnectedStoreUseDestination(accountContext.accountLifetime.scope, source, context.signal);
-    } : undefined,
+    resolveConnectedStoreUseDestination: resolveStoreUseDestination,
     get mcpServerAction() { return readMcpServerAction(); },
     get providerActionExecute() { return readProviderAction(); },
     get remoteHostActionExecute() { return readRemoteHostAction(); },

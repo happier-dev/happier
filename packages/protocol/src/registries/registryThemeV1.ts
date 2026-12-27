@@ -57,4 +57,8 @@ export const RegistryThemeCatalogEntryV1Schema = lazyZodSchema(() => z.strictObj
 }).check(z.refine(value => (value.contentUrl === undefined) !== (value.themes === undefined), 'Theme requires one selected body source')));
 export type RegistryThemeCatalogEntryV1 = z.infer<typeof RegistryThemeCatalogEntryV1Schema>;
 
-export type RegistryThemeAcquisitionV1 = Readonly<{ item: import('./registryItemsV1.js').RegistryItemV1 & Readonly<{ payload: Extract<RegistryThemePayloadV1, { state: 'ready' }> }>; provenance: import('./registryItemsV1.js').RegistryProvenanceV1 }>;
+export type RegistryThemeAcquisitionV1 = Readonly<{
+  source: import('./registrySourcesV1.js').RegistryRemoteSourceDescriptorV1;
+  item: import('./registryItemsV1.js').RegistryItemV1 & Readonly<{ payload: Extract<RegistryThemePayloadV1, { state: 'ready' }> }>;
+  provenance: import('./registryItemsV1.js').RegistryProvenanceV1;
+}>;

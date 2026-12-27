@@ -19,6 +19,12 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import type { RegistryKindV1, RegistrySourceV1 } from '@happier-dev/protocol/registries';
 import type { ActionInputForm } from '@/components/plugins/actions/actionInputForm';
 import type { IModal } from '@/modal';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+
+vi.mock('socket.io-client', async importOriginal =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+installDisconnectedServerSocketBoundary();
 
 installPromptRegistriesCommonModuleMocks({ storage: original => original() });
 vi.mock('expo-router/build/react-navigation/native/index', async () =>
@@ -99,13 +105,13 @@ it('D7 draws curated app marks from one source listing without acquiring app pay
         choices.map(choice => ({ uri: `https://raw.githubusercontent.com/coollabsio/coolify/${commit}/public/${choice.logo}` })));
 });
 
-async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'plugin' | 'app' | 'starter' | 'agent' | 'asset' | 'workflow' | 'botTemplate' | 'crew',
+async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'plugin' | 'app' | 'starter' | 'agent' | 'asset' | 'workflow' | 'botTemplate' | 'crew' | 'theme',
     handleExternalRequest?: (url: string, init?: RequestInit) => Promise<Response | null>, sourceServerUrl?: string,
     alsoKinds: readonly RegistryKindV1[] = [],
-    offersCommunity = kind === 'asset' || kind === 'workflow' || kind === 'botTemplate' || kind === 'crew',
+    offersCommunity = kind === 'asset' || kind === 'workflow' || kind === 'botTemplate' || kind === 'crew' || kind === 'theme',
     offersConnectedCommunity = false) {
     const serverUrl = `https://store-parity-${suffix}.test`;
-    const sourceUrl = `${sourceServerUrl ?? serverUrl}${kind === 'asset' || kind === 'workflow' || kind === 'botTemplate' || kind === 'crew' ? '/v1/community-index' : ''}/catalog.json`;
+    const sourceUrl = `${sourceServerUrl ?? serverUrl}${kind === 'asset' || kind === 'workflow' || kind === 'botTemplate' || kind === 'crew' || kind === 'theme' ? '/v1/community-index' : ''}/catalog.json`;
     const sourceId = deriveMarketplaceSourceId(sourceUrl);
     const source: RegistrySourceV1 = { id: sourceId, title: 'Catalog', url: sourceUrl,
         format: kind === 'mcpServer' ? 'mcp-registry' : kind === 'agent' ? 'acp-registry' : 'happier-catalog', kinds: [kind, ...alsoKinds], enabled: true, addedAt: 1 };
@@ -1943,6 +1949,121 @@ it('opens a Community Workflow detail on its frozen copy with the byline and fac
     expect(text).toContain(t('settingsPlugins.surfaces.listingSource'));
     // A Workflow copy runs with the person's own connections: Use carries the lab's one caution line.
     expect(text).toContain(t('capabilities.store.community.listing.useWorkflowCaution'));
+});
+
+const themeListingPath = '/v1/community-index/listings/aurora';
+const themeListingVersionPath = `${themeListingPath}/versions/2`;
+function communityThemeListing(sourceId: string) {
+    const listing = { includes: [{ key: 'dark', label: 'Dark', mode: 'dark' }] };
+    const raw = { schemaVersion: 1, id: 'aurora', name: 'Aurora', createdAt: '2026-11-17', updatedAt: '2026-11-17',
+        base: { light: 'light', dark: 'dark' }, overrides: { light: {}, dark: { 'background.canvas': '#172033' } }, assetAppearance: 'dark' };
+    return {
+        fetchedAt: 1,
+        summary: { sourceId, kind: 'theme', itemId: 'aurora', title: 'Aurora', version: '2', description: 'Short palette summary',
+            publisher: { name: 'Ana Ruiz', accountId: 'creator-ana' } },
+        payload: { kind: 'theme', state: 'ready', version: '2', listing, ref: { kind: 'version', version: '2' },
+            themes: [{ ...listing.includes[0], document: { raw, profile: raw, compatibility: {} } }] },
+    };
+}
+
+it('opens a Community Theme with the exact rich description, Like, Follow and Report, then reopens it after restriction', async () => {
+    const { serve, sourceId, serverUrl } = await setup('theme-community-detail', 'theme');
+    const details = { markdownDescription: '**Warm highlights** at night', tags: [] };
+    let restricted = false;
+    let liked = false;
+    serve(async (path, init) => {
+        const url = new URL(path, serverUrl);
+        if (url.pathname === themeListingVersionPath) {
+            if (restricted) return Response.json({ status: 'restricted', reason: 'Under review' }, { status: 403 });
+            return Response.json({ ...communityThemeListing(sourceId),
+                ...(url.searchParams.get('listingDetails') === '1' ? { listingDetails: details } : {}) });
+        }
+        if (path === `${themeListingPath}/engagement`) return Response.json({ liked, following: false });
+        if (path === `${themeListingPath}/like`) {
+            liked = JSON.parse(String(init?.body)).liked;
+            return Response.json({ recorded: true });
+        }
+        return null;
+    });
+    const reference = { type: 'registryItem', kind: 'theme', sourceId, itemId: 'aurora', version: '2' } as const;
+    const { withPopoverWebGlobals } = await import('@/dev/testkit/harness/popoverHarness');
+    onTestFinished(withPopoverWebGlobals());
+    const open = () => renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    const screen = await open();
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.follow')).not.toBeNull());
+    expect(screen.getTextContent()).toContain('Short palette summary');
+    expect(screen.findAllByType('EnrichedMarkdownText').map(node => node.props.markdown)).toEqual([details.markdownDescription]);
+    await screen.pressByTestIdAsync('store.listing.like');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(true));
+    await screen.pressByTestIdAsync('store.theme.header.menu.trigger');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.report')).not.toBeNull());
+    await screen.pressByTestIdAsync('store.listing.report');
+    await waitForHomeGovernance(() => expect(dialogs.show).toHaveBeenCalledTimes(1));
+    expect(dialogs.show.mock.calls[0]?.[0]).toMatchObject({ props: { slug: 'aurora', name: 'Aurora' } });
+    await screen.unmount();
+    restricted = true;
+    const reopened = await open();
+    await waitForHomeGovernance(() => expect(reopened.findByTestId('store.listing.restricted')).not.toBeNull());
+    expect(reopened.getTextContent()).toContain('Under review');
+    expect(reopened.findByTestId('store.listing.follow')).toBeNull();
+    expect(reopened.findByTestId('store.listing.like')).toBeNull();
+    expect(reopened.findByTestId('store.theme.header.menu.trigger')).toBeNull();
+});
+
+it.each(['install', 'keep'] as const)('records Community Theme use after a successful %s through its Action', async method => {
+    const { answer, serve, sourceId, fixture } = await setup(`theme-community-${method}`, 'theme');
+    answer(themeListingVersionPath, { body: communityThemeListing(sourceId) });
+    let canSave = false;
+    const recorded: boolean[] = [];
+    const installedAtUse: number[] = [];
+    serve(async (path, init) => {
+        if (path === '/v1/artifacts' && init?.method === 'POST' && !canSave) return Response.json({ error: 'storage_quota_exceeded' }, { status: 413 });
+        if (path !== `${themeListingPath}/use` || init?.method !== 'POST') {
+            return createEmptyAccountBootstrapHttpResponse(new URL(path, 'https://home.test').pathname, init);
+        }
+        installedAtUse.push(fixture.boundary.list().length);
+        const first = recorded.length === 0;
+        recorded.push(first);
+        return Response.json({ recorded: first });
+    });
+    const { THEME_ACTION_IDS } = await import('@happier-dev/protocol/actions/themeActionIdsV1');
+    const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+    const { getThemeTryOnOwner } = await import('@/theme/profiles/themeTryOnRuntime');
+    const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+    const syncBridge = await loadSyncSingletonForTests();
+    onTestFinished(syncBridge.dispose);
+    const { switchConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+    expect(await switchConnectionToActiveServer()).not.toBeNull();
+    onTestFinished(disconnectActiveServerConnection);
+    const owner = getThemeTryOnOwner();
+    onTestFinished(() => { const snapshot = owner.read(); if (snapshot) owner.revert(snapshot.previewRef); });
+    const execute = scopedHomeActionExecutor({ serverId: fixture.home.id, accountId: 'alice' });
+    const context = { surface: 'ui', authority: 'present_user' } as const;
+    const listing = { sourceId, itemId: 'aurora', version: '2' };
+    const prepare = async () => {
+        const opened = await execute(THEME_ACTION_IDS.storeGet, { listing }, context);
+        expect(opened, opened.ok ? undefined : JSON.stringify(opened)).toMatchObject({ ok: true });
+        if (method === 'install') return () => execute(THEME_ACTION_IDS.install, { listing }, context);
+        const tried = await execute(THEME_ACTION_IDS.tryOn, { document: (opened as { result: { faces: unknown[] } }).result.faces[0],
+            origin: { kind: 'store', listing: { sourceId, itemId: listing.itemId } }, mode: 'dark' }, context);
+        expect(tried, tried.ok ? undefined : JSON.stringify(tried)).toMatchObject({ ok: true });
+        const previewRef = owner.read()!.previewRef;
+        return () => execute(THEME_ACTION_IDS.keep, { previewRef }, context);
+    };
+    const fail = await prepare();
+    expect(installedAtUse).toEqual([]);
+    const failed = await fail();
+    expect(failed, JSON.stringify(failed)).toMatchObject({ ok: false, errorCode: 'theme_install_partial' });
+    expect(installedAtUse).toEqual([]);
+    canSave = true;
+    const save = await prepare();
+    const saved = await save();
+    expect(saved, saved.ok ? undefined : JSON.stringify(saved)).toMatchObject({ ok: true });
+    expect(installedAtUse).toEqual([1]);
+    const repeat = await prepare();
+    expect(await repeat()).toMatchObject({ ok: true });
+    expect(installedAtUse).toEqual([1, 1]);
+    expect(recorded).toEqual([true, false]);
 });
 
 it('renders a published Workflow description as formatted Markdown and its tags from the exact version read', async () => {

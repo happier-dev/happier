@@ -56,11 +56,15 @@ function setup(acquisitionGate?: Promise<void>, source?: Pick<RegistryRemoteProv
     const themes = ['light', 'dark'].map(mode => ({ key: mode, label: mode, mode: mode as 'light' | 'dark',
         document: document(`store-${mode}`, mode === 'light' ? '.store-detail { color: red; }' : undefined) }));
     const ref = { kind: 'version' as const, version: '1.0.0' };
+    const provenance: RegistryRemoteProvenanceV1 = { ...listing,
+        ...(source ?? { format: 'git', sourceUrl: 'https://themes.example.test/catalog' }), ref, importedAt: 0 };
     const acquired: RegistryThemeAcquisitionV1 & { provenance: RegistryRemoteProvenanceV1 } = {
+        source: { id: listing.sourceId, title: 'Themes', url: provenance.sourceUrl, format: provenance.format,
+            kinds: ['theme'], enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true },
         item: { summary: { kind: 'theme', ...listing, title: 'Paper', version: '1.0.0' }, fetchedAt: 0,
             payload: { kind: 'theme', state: 'ready', version: '1.0.0', ref, themes,
                 listing: { includes: themes.map(({ key, label, mode }) => ({ key, label, mode })), license: 'LicenseRef-Custom' } } },
-        provenance: { ...listing, ...(source ?? { format: 'git', sourceUrl: 'https://themes.example.test/catalog' }), ref, importedAt: 0 },
+        provenance,
     };
     const reverted: typeof listing[] = [];
     let upstream = acquired;
@@ -77,7 +81,8 @@ function setup(acquisitionGate?: Promise<void>, source?: Pick<RegistryRemoteProv
             const provenance: RegistryRemoteProvenanceV1 = operation.expectedScope?.accountId === 'account-b'
                 ? { ...upstream.provenance, format: 'git', sourceUrl: 'https://themes.example.test/account-b/catalog', sourceId: key.sourceId, itemId: key.itemId }
                 : { ...upstream.provenance, sourceId: key.sourceId, itemId: key.itemId };
-            return { ...upstream, item: { ...upstream.item, summary: { ...upstream.item.summary, ...key } }, provenance };
+            return { ...upstream, source: { ...upstream.source, id: key.sourceId, url: provenance.sourceUrl, format: provenance.format },
+                item: { ...upstream.item, summary: { ...upstream.item.summary, ...key } }, provenance };
         }, revertStorePreview: key => { reverted.push(key); } });
     return { lifecycle, library, rows, listing, options, failed, savedFaces, acquired, selection, reverted,
         failNextAcquisition: (error: Error) => { acquisitionFailure = error; },
@@ -343,6 +348,7 @@ describe('Store lifecycle at the client Action host', () => {
                 get: listing => state.lifecycle.get(listing, state.options),
                 prepareStorePreview: listing => state.lifecycle.prepareStorePreview(listing, state.options),
                 install: input => state.lifecycle.install(input, state.options),
+                keepStore: snapshot => state.lifecycle.keepStore(snapshot, state.options),
                 uninstall: listing => state.lifecycle.uninstall(listing, state.options),
             }),
         }) });

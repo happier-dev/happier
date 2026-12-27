@@ -23,7 +23,9 @@ import { readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/p
 import { Modal } from '@/modal';
 import { readRegistryFailureStatus, type RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 import type { StoreThemeListingViewProps } from './storeThemeViewTypes';
-import { StoreListingByline } from './community/StoreListingByline';
+import { StoreListingByline, StoreListingLikeButton } from './community/StoreListingByline';
+import { storeReportMenuAction } from './community/showStoreReportSheet';
+import { useCommunityReportTarget } from './community/useCommunityReportScope';
 import { useStoreListingEngagement } from './community/useStoreListingEngagement';
 import { useStorePublishDestinations } from './publish/useStorePublishDestinations';
 import { storePublishDestinationForSource } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
@@ -70,7 +72,8 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
     const opened = settled?.listing === listing ? settled.opened : null;
     const { destinations } = useStorePublishDestinations(scope, presented && Boolean(opened));
     const destination = storePublishDestinationForSource(destinations, source);
-    const { follow } = useStoreListingEngagement(destination, opened?.listing.summary);
+    const { follow, like } = useStoreListingEngagement(destination, opened?.listing.summary);
+    const reportTarget = useCommunityReportTarget(sourceId);
     const [failed, setFailed] = React.useState<AcquisitionFailure | null>(null);
     const rejectAcquisition = React.useCallback((failure: ActionExecuteFailure) => {
         const status = readRegistryFailureStatus(failure.details, failure.errorCode);
@@ -164,9 +167,13 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
     return props.children({ kind: 'theme', view: {
         name: opened?.listing.summary.title ?? '', kicker: describeStoreThemeModes(faces?.map(face => face.mode) ?? []),
         byline: opened ? <StoreListingByline summary={opened.listing.summary} creatorProfile={opened.listing.creatorProfile}
-            follow={follow} showLikes /> : undefined,
+            follow={follow} showLikes={!like} /> : undefined,
+        like: opened && like ? <StoreListingLikeButton like={like} likes={opened.listing.summary.adoption?.likes ?? null} /> : undefined,
+        report: opened && reportTarget ? storeReportMenuAction({ target: reportTarget,
+            slug: opened.listing.summary.itemId, name: opened.listing.summary.title }) : undefined,
         meta: opened ? [source?.title, opened.listing.pointer.version].filter(Boolean).join(' · ') : '',
         description: opened?.listing.summary.description ?? null,
+        markdownDescription: opened?.listing.listingDetails?.markdownDescription,
         faces, facesState: opened ? 'ready' : failed ? 'error' : 'loading', facesError: failed?.message ?? null, tryingFaceId,
         preferredFaceId: preferred?.id ?? null, here: t('themeDevices.here'), installed,
         facts: projectStoreThemeListingFacts(opened?.listing.metadata ?? null, coverage ?? null), busy: check.checking ? 'check' : busy, installFailures: failedInstall?.faces ?? [],

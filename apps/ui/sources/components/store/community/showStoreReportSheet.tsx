@@ -1,3 +1,4 @@
+import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
@@ -5,6 +6,11 @@ import {
   StoreReportSheet,
   type StoreReportSheetProps,
 } from './StoreReportSheet';
+
+export function storeReportMenuAction(props: Omit<StoreReportSheetProps, 'onClose' | 'setChrome'>): PageHeaderMenuAction {
+  return { id: 'report', title: t('capabilities.store.community.report.entry'), icon: 'flag',
+    testID: 'store.listing.report', onSelect: () => showStoreReportSheet(props) };
+}
 
 /** Opens Report as the question-headed card over the listing (a bottom sheet on a phone). */
 export function showStoreReportSheet(

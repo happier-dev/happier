@@ -344,15 +344,15 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
   };
   const readRegistryTheme = async (
     pointer: Omit<RegistryItemPointerV1, 'version'> & Partial<Pick<RegistryItemPointerV1, 'version'>>,
-    creatorProfile?: true,
+    options?: Readonly<{ creatorProfile?: true; listingDetails?: true }>,
   ): Promise<RegistryThemeAcquisitionV1> => {
     const source = await sourceById(pointer.sourceId);
-    const response = await fetchRequest({ op: 'read', kind: 'theme', ...pointer, themeContent: true, ...(creatorProfile ? { creatorProfile } : {}) }, source);
+    const response = await fetchRequest({ op: 'read', kind: 'theme', ...pointer, themeContent: true, ...options }, source);
     if (response.op !== 'read' || response.item.payload.kind !== 'theme' || response.item.payload.state !== 'ready' || 'packageContent' in source) {
       throw new RegistryFetchErrorV1(response.op === 'error' && response.status.state !== 'ok' ? response.status : { state: 'invalid_source' });
     }
     if (response.item.payload.ref.kind === 'packageContent') throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-    return { item: { ...response.item, payload: response.item.payload }, provenance: {
+    return { source, item: { ...response.item, payload: response.item.payload }, provenance: {
       sourceId: source.id, sourceUrl: source.url, format: source.format, itemId: response.item.summary.itemId,
       ref: response.item.payload.ref, importedAt: response.item.fetchedAt,
     } };

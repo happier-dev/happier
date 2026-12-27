@@ -10,6 +10,7 @@ import { parseThemeImportJsonLikeText } from '../account/settings/themeProfileEx
 import { RegistryItemPointerV1Schema } from '../registries/registryContentRefV1.js';
 import { RegistryItemSummaryV1Schema, RegistryProvenanceV1Schema } from '../registries/registryItemsV1.js';
 import { CommunityIndexCreatorProfileV1Schema } from '../registries/communityIndexCreatorProfileV1.js';
+import { CommunityIndexListingDetailsV1Schema } from '../registries/communityIndexListingMetadataV1.js';
 import { RegistryThemeListingV1Schema } from '../registries/registryThemeV1.js';
 import { SocketRpcAnsweringClientCandidateV1Schema } from '../rpc/answeringClient.js';
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
@@ -97,6 +98,7 @@ export const ThemeStoreListingViewSchema = lazyZodSchema(() => z.object({
   pointer: RegistryItemPointerV1Schema, summary: RegistryItemSummaryV1Schema,
   metadata: RegistryThemeListingV1Schema, provenance: RegistryProvenanceV1Schema,
   creatorProfile: z.optional(CommunityIndexCreatorProfileV1Schema),
+  listingDetails: z.optional(CommunityIndexListingDetailsV1Schema),
 }));
 export type ThemeStoreListingView = z.infer<typeof ThemeStoreListingViewSchema>;
 export const ThemeStoreFaceCoverageSchema = lazyZodSchema(() => z.strictObject({

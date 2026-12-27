@@ -41,7 +41,7 @@ export interface ThemeTryOnOwner {
     revert(previewRef: PreviewRef): void;
     /** Store navigation ends its active preview; detail controls may release independently. */
     leaveStore(): void;
-    keep(previewRef: PreviewRef): Promise<ThemeLibraryMutationResult>;
+    keep(previewRef: PreviewRef, installStore?: (snapshot: ThemeTryOnSnapshot) => Promise<ThemeLibraryMutationResult>): Promise<ThemeLibraryMutationResult>;
     subscribe(listener: () => void): () => void;
 }
 
@@ -110,7 +110,7 @@ export function createThemeTryOnOwner(deps: Readonly<{
             const snapshot = read();
             if (snapshot?.origin.kind === 'store') revert(snapshot.previewRef);
         },
-        async keep(previewRef) {
+        async keep(previewRef, installStore) {
             const { preview, scope } = requireScopedCurrent(previewRef);
             if (!preview.keeping) {
                 preview.keeping = Promise.resolve().then(() => {
@@ -118,7 +118,7 @@ export function createThemeTryOnOwner(deps: Readonly<{
                     if (snapshot.document === null || snapshot.selection !== undefined) {
                         return deps.select({ reference: snapshot.selection ?? null, mode: snapshot.mode }, scope);
                     }
-                    if (snapshot.origin.kind === 'store') return deps.installStore(snapshot, scope);
+                    if (snapshot.origin.kind === 'store') return installStore ? installStore(snapshot) : deps.installStore(snapshot, scope);
                     return deps.keep({ document: snapshot.document, mode: snapshot.mode }, scope);
                 })
                     .then(result => {

@@ -162,6 +162,8 @@ it('acquires only measured near-viewport packages and reuses them across scroll-
     </StoreThemeListingController>);
     await vi.waitFor(() => expect(listing.findAllByType(StoreThemeListing)[0]?.props.facesState).toBe('ready'));
     expect(listing.findAllByType(StoreThemeListing)[0]?.props.faces).toHaveLength(1);
+    expect(listing.findByTestId('store.listing.like')).toBeNull();
+    expect(listing.findByTestId('store.theme.header.menu.trigger')).toBeNull();
     expect(reads.sort(), 'opening the versioned listing through its Action reuses the card acquisition').toEqual(['icons', 'near-a', 'near-b']);
     await listing.unmount();
     expect(surfaces[2]!.screen.findAllByType(ThemeMiniaturePreview)).toHaveLength(0);

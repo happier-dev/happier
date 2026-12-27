@@ -1,3 +1,5 @@
+import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '../actions/actionIds.js';
+import type { ActionExecutorContext, ActionExecutorDeps } from '../actions/executor/types.js';
 import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
 import { ArtifactActionInputSchemasV1, type ArtifactDocumentV1Schema } from '../artifacts/artifactActionsV1.js';
 import { ASSET_PACK_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
@@ -13,7 +15,29 @@ import { projectRegistryAssetPackListingV1 } from './registryAssetPackV1.js';
 import { RegistryItemPointerV1Schema, type RegistryItemPointerV1 } from './registryContentRefV1.js';
 import { hashRegistryCopyContentV1, type RegistryCopyLineageV1 } from './registryCopyLineageV1.js';
 import { isWave2CommunityPayloadV1 } from './registryItemsV1.js';
-import { WAVE2_COMMUNITY_ARTIFACT_KINDS_V1, type Wave2CommunityArtifactKindV1 } from './registrySourcesV1.js';
+import { findCommunityIndexRegistrySourceV1, WAVE2_COMMUNITY_ARTIFACT_KINDS_V1,
+  type RegistrySourceDescriptorV1, type Wave2CommunityArtifactKindV1 } from './registrySourcesV1.js';
+
+/** Record use only after the installed copy is saved, with the original Action's requester. */
+export async function recordStoreCommunityUseV1(
+  source: RegistrySourceDescriptorV1,
+  homeIndexUrl: string | undefined,
+  slug: string,
+  deps: Pick<ActionExecutorDeps, 'homeDomainAction' | 'resolveConnectedStoreUseDestination'>,
+  context: ActionExecutorContext,
+): Promise<void> {
+  if (!deps.homeDomainAction) return;
+  try {
+    const home = homeIndexUrl !== undefined && findCommunityIndexRegistrySourceV1([source], homeIndexUrl) !== undefined;
+    const destination = home ? undefined : await deps.resolveConnectedStoreUseDestination?.(source, context);
+    if (home || destination) {
+      await deps.homeDomainAction({ actionId: COMMUNITY_INDEX_ACTION_IDS_V1.use,
+        input: { slug, ...(destination ? { destination } : {}) }, context, signal: context.signal });
+    }
+  } catch {
+    // The local copy is already saved. The catalogue signal is ancillary.
+  }
+}
 
 /** A Crew opens as a draft before it is saved, so its listing isn't copied in one step. */
 export type StoreAdoptKindV1 = 'asset' | Exclude<Wave2CommunityArtifactKindV1, 'crew'>;

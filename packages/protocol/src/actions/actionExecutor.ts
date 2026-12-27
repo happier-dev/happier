@@ -2,13 +2,13 @@ import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '../artifacts/artifactKindV1.js';
 import { adoptStoreWorkflow, checkStoreCopyUpdate, readStoreCopyWorkflowVersion, applyStoreCopyWorkflowUpdate, type WorkflowStorePorts } from './executor/workflowStoreActions.js';
 import { readShownProviderAddressChangeV1 } from '../providers/connections/endpointPolicyReviewV1.js';
 import { hashWave2StoreCopyContentV1 } from '../artifacts/artifactSharingV1.js';
-import { materializeStoreItemCopyV1, replaceStoreItemCopyV1, StoreAdoptInputV1Schema } from '../registries/registryStoreCopyV1.js';
+import { materializeStoreItemCopyV1, recordStoreCommunityUseV1, replaceStoreItemCopyV1, StoreAdoptInputV1Schema } from '../registries/registryStoreCopyV1.js';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../registries/registryActionsV1.js';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '../registries/registryActionIdsV1.js';
 import { readStoreArtifactCopyLineageV1 } from '../registries/registryCopyLineageV1.js';
 import { isRegistryVersionUpdateV1 } from '../registries/registryUpstreamV1.js';
-import { findCommunityIndexRegistrySourceV1, resolveLegacyRegistrySourceRefV1 } from '../registries/registrySourcesV1.js';
-import { ACTION_ID_FAMILIES_V1, COMMUNITY_INDEX_ACTION_IDS_V1, STORE_ADOPT_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
+import { resolveLegacyRegistrySourceRefV1 } from '../registries/registrySourcesV1.js';
+import { ACTION_ID_FAMILIES_V1, STORE_ADOPT_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
 import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SERVERS_LIST_ACTION_ID_V1, isCrewRowRunActionV1 } from './actionIds.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
@@ -7443,14 +7443,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           return { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required', effectAttempted: false };
         }
         let useSource: import('../registries/registrySourcesV1.js').RegistrySourceDescriptorV1 | undefined;
-        let countsTowardHomeUse = false;
+        let homeIndexUrl: string | undefined;
         const read = completeActionResult(await deps.registryActionExecute({
           actionId: REGISTRY_ITEMS_READ_ACTION_ID_V1, input: { kind, ...source }, context: ctx,
           onReadSources: replaceArtifactId || !deps.homeDomainAction ? undefined : (sources, home) => {
             const sourceId = resolveLegacyRegistrySourceRefV1(source.sourceId);
             useSource = sources.find(entry => entry.id === sourceId);
-            countsTowardHomeUse = useSource !== undefined && home !== null
-              && findCommunityIndexRegistrySourceV1([useSource], home.url) !== undefined;
+            homeIndexUrl = home?.url;
           },
         }));
         if (!read.ok) return read;
@@ -7501,17 +7500,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (!receipt.success || receipt.data.artifactId !== copy.artifactId) {
           return invalidActionOutputFailure(receipt.success ? undefined : receipt.error);
         }
-        if (useSource && deps.homeDomainAction) {
-          try {
-            const destination = countsTowardHomeUse ? undefined : await deps.resolveConnectedStoreUseDestination?.(useSource, ctx);
-            if (countsTowardHomeUse || destination) {
-              await deps.homeDomainAction({ actionId: COMMUNITY_INDEX_ACTION_IDS_V1.use,
-                input: { slug: source.itemId, ...(destination ? { destination } : {}) }, context: ctx, signal: ctx.signal });
-            }
-          } catch {
-            // The private copy has already been saved. Use is an ancillary catalog signal.
-          }
-        }
+        if (useSource) await recordStoreCommunityUseV1(useSource, homeIndexUrl, source.itemId, deps, ctx);
         return { ok: true, result: { artifactId: receipt.data.artifactId } };
       }
 

@@ -6,7 +6,9 @@ import { Collection, type CollectionAnatomy, useHappierCollection } from '@happi
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { ThemeMiniaturePreview } from '@/components/settings/appearance/ThemeModePreview';
+import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
 import { SelectionTiles, type SelectionTile } from '@/components/ui/forms/SelectionTiles';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -98,6 +100,7 @@ export const StoreThemeListing = React.memo(function StoreThemeListing(
           testID={id('try')}
         />
       )}
+      {props.like}
     </View>
   );
 
@@ -115,6 +118,7 @@ export const StoreThemeListing = React.memo(function StoreThemeListing(
             {props.name}
           </Text>
           {phone ? null : primary}
+          {props.report ? <PageHeaderMenu actions={[props.report]} testID="store.theme.header.menu" /> : null}
         </View>
         <Text variant="meta" style={styles.meta}>
           {props.meta}
@@ -128,6 +132,13 @@ export const StoreThemeListing = React.memo(function StoreThemeListing(
         <Text variant="body" style={styles.description}>
           {props.description}
         </Text>
+      ) : null}
+
+      {props.markdownDescription?.trim() ? (
+        <View>
+          <Text variant="meta">{t('capabilities.store.community.publish.descriptionLabel')}</Text>
+          <MarkdownView markdown={props.markdownDescription} profile="document" />
+        </View>
       ) : null}
 
       {props.faces && props.faces.length > 0 ? (

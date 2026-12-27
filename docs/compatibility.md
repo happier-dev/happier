@@ -20808,7 +20808,14 @@ requests the projection for every kind of Community listing.
 
 The selected representation has its own validator. Editing the description
 or tags refreshes this representation while preserving the frozen version
-and its payload. The Store displays the current description as plain text.
+and its payload. The Store displays the published description as formatted
+Markdown. The Theme Store read forwards optional `listingDetails` from the exact
+Registry version to the listing view. Clients that lack the field still have the
+short summary.
+
+A successful Store Theme Install or Keep sends Use to the listing's Community
+Index after the local save. Both paths use the existing per-listing, per-Account
+counter. A preview or failed install sends no Use.
 
 ## Community Index kinds added after a source (unreleased 0.3)
 

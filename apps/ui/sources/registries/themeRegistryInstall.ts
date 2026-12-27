@@ -13,7 +13,13 @@ export type { ThemeInstallFaceOutcome, ThemeInstallResult, ThemeRegistryItemKey 
 
 export type AcquiredRegistryTheme = RegistryThemeAcquisitionV1;
 export type AcquiredRegistryThemePreview = AcquiredRegistryTheme & Readonly<{ miniatures: readonly ThemeMiniatureData[] }>;
-export type ThemeRegistryOperationOptions = Readonly<{ expectedScope: AccountSettingsScope | null; signal?: AbortSignal; creatorProfile?: true }>;
+export type ThemeRegistryOperationOptions = Readonly<{
+    expectedScope: AccountSettingsScope | null;
+    signal?: AbortSignal;
+    creatorProfile?: true;
+    listingDetails?: true;
+    recordUse?: (acquired: AcquiredRegistryTheme) => Promise<void>;
+}>;
 type CachedRegistryThemeAcquisition = { promise: Promise<AcquiredRegistryThemePreview>; failed: boolean; excluded: boolean; value: AcquiredRegistryThemePreview | null };
 
 /** Registry admission/acquisition and MODEL persistence retain their own authorities. */
@@ -100,7 +106,7 @@ export function createThemeRegistryLifecycle(deps: Readonly<{
     };
     const get = async (listing: ThemeRegistryItemKey & Partial<Pick<RegistryItemPointerV1, 'version'>>, options: ThemeRegistryOperationOptions) => {
         releaseOpened(listing, options);
-        const acquired = await acquireForPreview(listing, { ...options, creatorProfile: true });
+        const acquired = await acquireForPreview(listing, { ...options, creatorProfile: true, listingDetails: true });
         if (!options.signal?.aborted) opened = { acquired, expectedScope: options.expectedScope };
         return acquired;
     };
@@ -110,7 +116,7 @@ export function createThemeRegistryLifecycle(deps: Readonly<{
     const prepareStorePreview = (listing: ThemeRegistryItemKey & Partial<Pick<RegistryItemPointerV1, 'version'>>, options: ThemeRegistryOperationOptions) =>
         opened && areAccountSettingsScopesEqual(opened.expectedScope, options.expectedScope) && matches(opened.acquired, listing)
             ? Promise.resolve(opened.acquired) : acquireForPreview(listing, options);
-    const installFaces = (input: Readonly<{
+    const saveFaces = (input: Readonly<{
         listing: ThemeRegistryItemKey;
         acquired: AcquiredRegistryTheme;
         faceIds?: readonly string[];
@@ -149,6 +155,11 @@ export function createThemeRegistryLifecycle(deps: Readonly<{
         }
         return { faces: outcomes, selection };
     }, options);
+    const installFaces = async (input: Parameters<typeof saveFaces>[0], options: ThemeRegistryOperationOptions) => {
+        const result = await saveFaces(input, options);
+        if (result.selection?.entry) await options.recordUse?.(input.acquired);
+        return result;
+    };
     const install = async (input: Readonly<{ listing: ThemeRegistryItemKey; faceIds?: readonly string[] }>, options: ThemeRegistryOperationOptions): Promise<ThemeInstallResult> =>
         ({ faces: (await installFaces({ ...input, acquired: await acquire(input.listing, options) }, options)).faces });
     const keepStore = async (snapshot: ThemeTryOnSnapshot, options: ThemeRegistryOperationOptions): Promise<ThemeLibraryMutationResult> => {

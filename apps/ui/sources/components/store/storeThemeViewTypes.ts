@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
 import type { HostCatalogMark } from '@/components/ui/media/HappierBrandMark';
 import type {
@@ -57,8 +58,11 @@ export type StoreThemeListingViewProps = Readonly<{
   /** Source and version, plus the publisher for listings without a shared byline. */
   meta: string;
   byline?: ReactNode;
+  like?: ReactNode;
+  report?: PageHeaderMenuAction;
   publisher?: RegistryItemSummaryV1['publisher'];
   description: string | null;
+  markdownDescription?: string;
   faces: readonly StoreThemeListingFace[] | null;
   facesState: 'loading' | 'ready' | 'error';
   facesError?: string | null;

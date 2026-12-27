@@ -51,7 +51,7 @@ import { StoreStarterListing, type StoreStarterListingState } from './StoreStart
 import { StorePayloadPreview } from './catalog/StorePayloadPreviewView';
 import { isStoreArtifactPayload, isStoreExactDocumentPayload, openStoreCrewCopy } from './catalog/storePayloadPreview';
 import { StoreListingFacts, type StoreListingFactRow } from './StoreListingFacts';
-import { showStoreReportSheet } from './community/showStoreReportSheet';
+import { storeReportMenuAction } from './community/showStoreReportSheet';
 import { useCommunityReportTarget } from './community/useCommunityReportScope';
 import { useStorePublishDestinations } from './publish/useStorePublishDestinations';
 import { storePublishDestinationForSource,
@@ -215,9 +215,8 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 facts={{}} testID={`store.${kind}.header`}
                 details={<StoreListingByline summary={item.summary} creatorProfile={item.creatorProfile}
                     follow={engagement.follow} showLikes={!likeInFooter} />}
-                {...(reportTarget ? { menuItems: [{ id: 'report', title: t('capabilities.store.community.report.entry'),
-                    icon: 'flag' as const, testID: 'store.listing.report', onSelect: () => showStoreReportSheet({
-                        target: reportTarget, slug: item.summary.itemId, name: item.summary.title }) }] } : {})} />
+                {...(reportTarget ? { menuItems: [storeReportMenuAction({
+                    target: reportTarget, slug: item.summary.itemId, name: item.summary.title })] } : {})} />
             {recipient && !packAdded && (opensHeldCopy || isAdoptableStoreArtifact(item.payload)) ? <CapabilityAddDetailAction /> : null}
             {packCopy ? <StoreAssetPackInstalled copy={packCopy} title={item.summary.title}
                 {...(packAdded && engagement.like ? { accessory: <StoreListingLikeButton like={engagement.like}

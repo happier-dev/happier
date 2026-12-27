@@ -38,7 +38,7 @@ export interface ThemeActionHost {
     }>;
     clientId(): string;
     readSelection(): Readonly<Record<ThemeProfileMode, ThemeReference | null>>;
-    withRegistryLifecycle?<TResult>(operation: (lifecycle: Pick<BoundThemeRegistryLifecycle, 'get' | 'prepareStorePreview' | 'install' | 'uninstall'>) => Promise<TResult>, context: ActionExecutorContext): Promise<TResult>;
+    withRegistryLifecycle?<TResult>(operation: (lifecycle: Pick<BoundThemeRegistryLifecycle, 'get' | 'prepareStorePreview' | 'install' | 'keepStore' | 'uninstall'>) => Promise<TResult>, context: ActionExecutorContext): Promise<TResult>;
     dispatchClientAction?(request: Extract<ThemeActionRequest, { actionId: typeof THEME_ACTION_IDS.list }>): ReturnType<NonNullable<ActionExecutorDeps['themeAction']>>;
 }
 
@@ -57,9 +57,10 @@ export function createThemeActionExecute(host: ThemeActionHost): NonNullable<Act
                 switch (request.actionId) {
                     case THEME_ACTION_IDS.storeGet: {
                         const acquired = await lifecycle.get(request.input.listing);
-                        const { summary, payload, creatorProfile } = acquired.item;
+                        const { summary, payload, creatorProfile, listingDetails } = acquired.item;
                         return { listing: { pointer: { sourceId: summary.sourceId, itemId: summary.itemId, version: payload.version },
-                            summary, metadata: payload.listing, provenance: acquired.provenance, ...(creatorProfile ? { creatorProfile } : {}) },
+                            summary, metadata: payload.listing, provenance: acquired.provenance,
+                            ...(creatorProfile ? { creatorProfile } : {}), ...(listingDetails ? { listingDetails } : {}) },
                             faces: payload.themes.map(face => face.document),
                             coverage: await Promise.all(payload.themes.map(async face => ({ faceId: face.key,
                                 coverage: (await (await loadPrepareThemeCssModule()).prepareThemeProfileCssAsync(face.document.profile)).coverage }))) };
@@ -147,7 +148,10 @@ export function createThemeActionExecute(host: ThemeActionHost): NonNullable<Act
                 case THEME_ACTION_IDS.keep: {
                     if (!host.runtime) return clientActionUnavailable(request.actionId);
                     const preview = host.runtime.preview.read();
-                    const result = await host.runtime.preview.keep(request.input.previewRef);
+                    const withRegistryLifecycle = host.withRegistryLifecycle;
+                    const result = await host.runtime.preview.keep(request.input.previewRef, withRegistryLifecycle
+                        ? snapshot => withRegistryLifecycle(lifecycle => lifecycle.keepStore(snapshot), request.context)
+                        : undefined);
                     const clientId = host.clientId();
                     return { entry: result.entry, applied: { mode: preview!.mode, ...(clientId ? { clientId } : {}) }, undoHandle: result.undo! };
                 }
