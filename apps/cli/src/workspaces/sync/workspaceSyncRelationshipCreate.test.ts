@@ -105,6 +105,7 @@ function createHarness(options: Readonly<{
       return snapshot;
     },
     ensureRelationship,
+    resumeRelationship: ensureRelationship,
     flushRelationship,
     terminateRelationshipRuntime,
     commitRelationshipTarget,

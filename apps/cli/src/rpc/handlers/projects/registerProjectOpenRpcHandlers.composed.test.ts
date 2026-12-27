@@ -2344,7 +2344,7 @@ describe('Project Open RPC', () => {
       waitForProjectReconciliation: async () => {
         expect((await readSnapshot()).workspaceRefs).toEqual(expect.arrayContaining([expect.objectContaining({ rootPath: targetPath })]));
       }, ensureRelationship: unusedRelationshipOperation,
-      flushRelationship: unusedRelationshipOperation, commitRelationshipTarget: unusedRelationshipOperation,
+      resumeRelationship: unusedRelationshipOperation, flushRelationship: unusedRelationshipOperation, commitRelationshipTarget: unusedRelationshipOperation,
       terminateRelationshipRuntime: unusedRelationshipOperation });
     const handoff = createWorkspaceSyncHandoffAdapter({ sync, relationshipOwner, bootstrap: async input => {
       if (input.action.kind !== 'copy_once' || !input.targetWorkspaceRefId) throw new Error('Copy endpoint unavailable');
@@ -2474,7 +2474,7 @@ describe('Project Open RPC', () => {
     const relationshipOwner = createWorkspaceSyncRelationshipOwner({ localMachineId: 'machine', readProjectSnapshot: readSnapshot,
       mutateProjectSnapshot: createProjectAccountSnapshotMutation(accountRows), waitForProjectReconciliation: async () => undefined,
       ensureRelationship: async relationship => { linked.push(relationship); await mkdir(targetPath, { recursive: true }); return clean(relationship.relationshipId); },
-      flushRelationship: async id => clean(id), commitRelationshipTarget: async () => undefined, terminateRelationshipRuntime: async () => undefined });
+      resumeRelationship: async id => clean(id), flushRelationship: async id => clean(id), commitRelationshipTarget: async () => undefined, terminateRelationshipRuntime: async () => undefined });
     const sync = { ensure: async () => clean('link'), flush: async (id: string) => clean(id), get: async (id: string) => clean(id) };
     const handoff = createWorkspaceSyncHandoffAdapter({ relationshipOwner, bootstrap: async () => ({ release: async () => undefined }),
       sync: sync as unknown as Parameters<typeof createWorkspaceSyncHandoffAdapter>[0]['sync'] });

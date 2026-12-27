@@ -120,7 +120,7 @@ describe('native Workspace Sync handoff', () => {
         return { status: 'applied', snapshot, version: 1 };
       },
       waitForProjectReconciliation: async () => undefined,
-      ensureRelationship: async () => { throw refusal; }, flushRelationship: nativeEffect,
+      ensureRelationship: async () => { throw refusal; }, resumeRelationship: nativeEffect, flushRelationship: nativeEffect,
       terminateRelationshipRuntime: async () => undefined, commitRelationshipTarget: nativeEffect,
     });
     const adapter = createWorkspaceSyncHandoffAdapter({ sync: controller, relationshipOwner: owner,
@@ -262,7 +262,7 @@ describe('native Workspace Sync handoff', () => {
         return { status: 'applied', version: 1, snapshot };
       },
       waitForProjectReconciliation: async () => undefined,
-      ensureRelationship: unusedRelationshipEffect, flushRelationship: unusedRelationshipEffect,
+      ensureRelationship: unusedRelationshipEffect, resumeRelationship: unusedRelationshipEffect, flushRelationship: unusedRelationshipEffect,
       terminateRelationshipRuntime: unusedRelationshipEffect, commitRelationshipTarget: unusedRelationshipEffect,
       createId: () => 'native-target', nowMs: () => 2,
     });

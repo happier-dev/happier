@@ -79,13 +79,14 @@ export type WorkspaceSyncRelationshipOwnerOptions<T extends ProjectAccountSnapsh
   /** Admits proposals against the opened basis before writing their full CAS. */
   mutateProjectSnapshot: ProjectAccountSnapshotMutation<T>;
   /** Reads the latest opened graph and refs through the credentialed row channel. */
-  readProjectSnapshot(): Promise<unknown>;
+  readProjectSnapshot(signal?: AbortSignal): Promise<unknown>;
   ensureRelationship(
     definition: WorkspaceSyncRelationshipV1,
     signal?: AbortSignal,
     preparation?: WorkspaceSyncRelationshipPreparation,
   ): Promise<WorkspaceSyncStatusV1>;
   flushRelationship(relationshipId: string, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1>;
+  resumeRelationship(relationshipId: string, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1>;
   /** Qualifies an admitted requester's TARGET once per creation; undefined keeps today's path. */
   prepareRequesterTarget?(relationship: WorkspaceSyncRelationshipV1, requester: Readonly<{ context: RpcHandlerContext;
     targetBootstrap: PrepareWorkspaceSyncRelationshipInput['targetBootstrap']; signal?: AbortSignal }>): Promise<WorkspaceSyncRequesterTarget | undefined>;
@@ -803,6 +804,16 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
     },
 
     async setEnabled(relationshipId, enabled, signal): Promise<void> {
+      if (enabled) {
+        signal?.throwIfAborted();
+        const relationships = parseRelationships(await options.readProjectSnapshot(signal));
+        const relationship = relationships.find((value) => value.relationshipId === relationshipId);
+        if (!relationship) throw ownerError('relationship_not_ready', 'Workspace relationship is unavailable');
+        if (relationship.enabled) {
+          await options.resumeRelationship(relationshipId, signal);
+          return;
+        }
+      }
       await transitionDesiredRelationship(
         relationshipId,
         (relationship) => ({ ...relationship, enabled, updatedAtMs: nowMs() }),

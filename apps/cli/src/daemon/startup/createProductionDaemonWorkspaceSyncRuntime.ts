@@ -2399,6 +2399,10 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         }
         return await runtime.managedWorkspaceSync.ensure(relationship, signal, preparation);
       },
+      resumeRelationship: async (relationshipId, signal) => {
+        if (!runtime) throw controllerUnavailable();
+        return await runtime.managedWorkspaceSync.resume(relationshipId, signal);
+      },
       flushRelationship: async (relationshipId, signal) => {
         if (!runtime) throw controllerUnavailable();
         return await runtime.managedWorkspaceSync.flush(relationshipId, signal);

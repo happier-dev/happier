@@ -28,7 +28,7 @@ export type WorkspaceSyncDiagnosticTranslation = Readonly<{
         engineState: string;
         errorCode: string;
     }>;
-    error: Readonly<{ updateRequired: string }>;
+    error: Readonly<{ updateRequired: string; conflictRecoveryNeeded: string }>;
     resolve: Readonly<{
         title: string;
         body: (params: Readonly<{ path: string; side: string }>) => string;
@@ -50,7 +50,7 @@ export type WorkspaceSyncLocale = keyof typeof workspaceSyncDiagnosticTranslatio
 
 
 export type WorkspaceSyncTranslationCore = Omit<WorkspaceSyncTranslation, 'availableOn' | 'addMachine' | 'attention' | 'diagnostics' | 'error' | 'resolve' | 'review'> & Readonly<{
-    error: Omit<WorkspaceSyncTranslation['error'], 'updateRequired'>;
+    error: Omit<WorkspaceSyncTranslation['error'], 'updateRequired' | 'conflictRecoveryNeeded'>;
     resolve: Omit<WorkspaceSyncTranslation['resolve'], 'title' | 'body' | 'approvalConsequence' | 'approvalKeepsOther' | 'unverifiedFile'>;
 }>;
 

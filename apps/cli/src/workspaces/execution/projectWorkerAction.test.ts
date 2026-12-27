@@ -263,7 +263,7 @@ describe('exact target worker status Action', () => {
       readProjectSnapshot: () => readProjectAccountRows({ credentials, serverId: 'home',
         selection: { kinds: ['workspace-ref', 'relationship-graph'] } }),
       readRelationshipDependencies: async () => ({ dependencies: admission.dependencies() }),
-      ensureRelationship: unused, flushRelationship: unused, commitRelationshipTarget: unused,
+      ensureRelationship: unused, resumeRelationship: unused, flushRelationship: unused, commitRelationshipTarget: unused,
       terminateRelationshipRuntime: unused, waitForProjectReconciliation: async () => undefined });
     const executor = createCliActionExecutorFromCredentials({ credentials, serverId: 'home', serverApiUrl: 'https://home.invalid', machineId: 'controller',
       pluginActionExecutionOwner: 'current_process', projectWorkerAction: createProjectWorkerAction({
@@ -438,7 +438,7 @@ describe('exact target worker status Action', () => {
       readProjectSnapshot: () => readProjectAccountRows({ credentials, serverId: 'home',
         selection: { kinds: ['workspace-ref', 'relationship-graph'] } }),
       readRelationshipDependencies: async () => ({ dependencies: admission.dependencies() }),
-      ensureRelationship: unused, flushRelationship: unused, commitRelationshipTarget: unused,
+      ensureRelationship: unused, resumeRelationship: unused, flushRelationship: unused, commitRelationshipTarget: unused,
       // The external Sync process has no running handle in this fixture.
       terminateRelationshipRuntime: async () => {},
       waitForProjectReconciliation: async () => {

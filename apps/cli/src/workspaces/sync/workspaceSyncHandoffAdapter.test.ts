@@ -739,7 +739,7 @@ describe('WorkspaceSyncHandoffAdapter', () => {
         return { status: 'applied', version: 1, snapshot: settings };
       },
       waitForProjectReconciliation: async () => undefined,
-      ensureRelationship: unusedRelationshipOperation, flushRelationship: unusedRelationshipOperation,
+      ensureRelationship: unusedRelationshipOperation, resumeRelationship: unusedRelationshipOperation, flushRelationship: unusedRelationshipOperation,
       commitRelationshipTarget: unusedRelationshipOperation, terminateRelationshipRuntime: unusedRelationshipOperation,
     });
     let duringCall: typeof before = [];
@@ -775,6 +775,7 @@ describe('WorkspaceSyncHandoffAdapter', () => {
       },
       waitForProjectReconciliation: async () => undefined,
       ensureRelationship: unusedRelationshipOperation,
+      resumeRelationship: unusedRelationshipOperation,
       flushRelationship: unusedRelationshipOperation,
       commitRelationshipTarget: unusedRelationshipOperation,
       terminateRelationshipRuntime: unusedRelationshipOperation,

@@ -370,6 +370,21 @@ describe('WorkspaceSyncRelationshipRow', () => {
         expect(statusOf(screen)).toMatchObject({ text: 'workspaceSync.error.needsAttention', tone: 'bad', action: 'retry' });
     });
 
+    it('retries a paused link held for conflict recovery through Enable', async () => {
+        mountedExecuteSpy.mockResolvedValueOnce({ ok: true, result: { v: 1, relationshipId: 'relationship-1', enabled: true } });
+        const summary = createSummary(0);
+        if (!summary.status) throw new Error('Expected relationship status');
+        const screen = await renderScreen(<WorkspaceSyncRelationshipRow
+            summary={{ ...summary, status: { ...summary.status, state: 'paused', errorCode: 'workspace_sync_recovery_needed' } }} />);
+
+        await screen.pressByTestIdAsync('workspace-sync-relationship-relationship-1-status-retry');
+        expect(mountedExecuteSpy).toHaveBeenCalledWith('workspace.sync.relationship.enable', {
+            controllerMachineId: 'machine-alpha',
+            relationshipId: 'relationship-1',
+        });
+        expect(statusOf(screen)).toMatchObject({ text: 'workspaceSync.error.conflictRecoveryNeeded', action: 'retry' });
+    });
+
     it('starts a link again on Retry when its server was out of reach', async () => {
         mountedExecuteSpy.mockResolvedValueOnce({ ok: true, result: { v: 1, relationshipId: 'relationship-1', enabled: true } });
         const summary = createSummary(0);

@@ -100,6 +100,7 @@ function createHarness(
       return settings;
     },
     ensureRelationship,
+    resumeRelationship: ensureRelationship,
     flushRelationship,
     terminateRelationshipRuntime,
     commitRelationshipTarget,

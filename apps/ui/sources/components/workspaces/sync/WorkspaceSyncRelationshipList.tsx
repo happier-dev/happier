@@ -259,7 +259,7 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
                     testID={`workspace-sync-relationship-${props.summary.relationshipId}-status`}
                     model={statusLine}
                     onReview={openConflicts}
-                    onRetry={retryStatus}
+                    onRetry={status?.state === 'paused' && status.errorCode ? () => void runAction('enable') : retryStatus}
                 />
             )}
             bottomElementInset="text"

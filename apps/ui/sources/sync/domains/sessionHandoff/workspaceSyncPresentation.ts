@@ -50,6 +50,7 @@ export type WorkspaceSyncErrorTranslationKey =
     | 'workspaceSync.error.gitPreparationFailed'
     | 'workspaceSync.error.authorizationExpired'
     | 'workspaceSync.error.rootNoLongerAuthorized'
+    | 'workspaceSync.error.conflictRecoveryNeeded'
     | 'workspaceSync.error.conflictNeedsAttention'
     | 'workspaceSync.error.updateRequired'
     | 'workspaceSync.error.requesterAccessUnavailable'
@@ -204,6 +205,7 @@ export function resolveWorkspaceSyncErrorTranslationKey(value: unknown): Workspa
         case 'root_changed':
         case 'root_not_authorized':
             return 'workspaceSync.error.rootNoLongerAuthorized';
+        case 'workspace_sync_recovery_needed': return 'workspaceSync.error.conflictRecoveryNeeded';
         case 'conflict_changed':
             return 'workspaceSync.error.conflictNeedsAttention';
         case 'workspace_sync_update_required':

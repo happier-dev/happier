@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { WorkspaceSyncController } from './workspaceSyncController';
+import { createWorkspaceSyncRelationshipOwner } from './workspaceSyncRelationshipOwner';
 import { deriveWorkspaceSyncConflictAsidePaths } from '@happier-dev/protocol';
 import { computeWorkspaceSyncPolicyDigest, type WorkspaceSyncRelationshipV1, type WorkspaceSyncStatusV1 } from './workspaceSyncTypes';
 import { deriveWorkspaceSyncEndpointId, type MutagenControlCommandV1, type MutagenSessionSummaryV1 } from './transport/workspaceSyncBrokerProtocol';
@@ -1243,6 +1244,71 @@ describe('WorkspaceSyncController', () => {
       await rm(fixture, { recursive: true, force: true });
     }
   });
+  it.each(['settled', 'recovery_needed', 'peer_unavailable'] as const)(
+    'retries an enabled recovery-held link through the public Resume route (%s)', async (onRetry) => {
+    const params = { relationshipId: definition.relationshipId };
+    let recovery: typeof onRetry = 'peer_unavailable';
+    let engineStatus: WorkspaceSyncStatusV1 = { ...status, state: 'paused' };
+    const controller = new WorkspaceSyncController({
+      adapter: completeAdapter({
+        rehydrate: async () => [engineStatus],
+        get: async () => engineStatus,
+        resume: async () => { engineStatus = status; return engineStatus; },
+      }),
+      lifecycle: lifecycle(), rootOwnershipManager: rootOwnership(),
+      localMachineId: 'm1', resolveWorkspaceRef: fixtureWorkspaceRef,
+      recoverConflictResolutionAtTarget: async ({ targetMachineId }) => {
+        if (targetMachineId === 'm1' || recovery === 'settled') return { status: 'settled' };
+        if (recovery === 'peer_unavailable') throw new RpcError('Recovery peer is offline', recovery);
+        return { status: 'recovery_needed', recoveryPath: '/safe/displaced' };
+      },
+    });
+    let rows = parseProjectAccountSnapshotV1({
+      relationships: [definition],
+      workspaceRefs: ['a', 'b'].map(id => ({ id, serverId: 'home', createdAtMs: 1, ...fixtureWorkspaceRef(id) })),
+    });
+    const mutateProjectSnapshot = vi.fn<import('@/workspaces/projectAccountRows').ProjectAccountSnapshotMutation<typeof rows>>(
+      async (mutate) => {
+        rows = await mutate(rows);
+        return { status: 'applied', version: 1, snapshot: rows };
+      },
+    );
+    const unused = async (): Promise<never> => { throw new Error('Unexpected unrelated RPC'); };
+    const owner = createWorkspaceSyncRelationshipOwner({
+      resumeRelationship: controller.resume.bind(controller),
+      localMachineId: 'm1', readProjectSnapshot: async () => rows, mutateProjectSnapshot,
+      ensureRelationship: unused, flushRelationship: unused, commitRelationshipTarget: unused,
+      terminateRelationshipRuntime: unused,
+      waitForProjectReconciliation: async () => { await controller.rehydrateFromSettings(rows.relationships); },
+    });
+    const manager = new RpcHandlerManager({ scopePrefix: 'm1', encryptionMode: 'plain', logger: () => {} });
+    registerMachineWorkspaceSyncRpcHandlers({ rpcHandlerManager: manager, service: {
+      controller, relationshipOwner: { ...owner, create: unused },
+      prepareBetween: unused, readFileAtTarget: unused, observeEntryAtTarget: unused,
+      preflightHandoffTargetReplacement: unused, prepareBootstrapAtTarget: unused,
+      releaseBootstrapAtTarget: unused, inspectRetiredState: unused,
+    } });
+    try {
+      await expect(controller.rehydrateFromSettings([definition])).resolves.toMatchObject([
+        { state: 'paused', errorCode: 'peer_unavailable' },
+      ]);
+      recovery = onRetry;
+      const result = await manager.handleRequest({ method: `m1:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_RESUME}`, params });
+      const observed = await manager.handleRequest({ method: `m1:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_GET}`, params });
+      if (onRetry === 'settled') {
+        expect(result).toMatchObject({ ok: true });
+        expect(observed).toMatchObject({ status: { state: 'watching' } });
+      } else {
+        expect(result).toMatchObject({ error: expect.any(String),
+          errorCode: onRetry === 'recovery_needed' ? 'workspace_sync_recovery_needed' : onRetry });
+        expect(observed).toMatchObject({ status: { state: 'paused' } });
+      }
+      expect(mutateProjectSnapshot).not.toHaveBeenCalled();
+    } finally {
+      await controller.shutdown();
+    }
+  });
+
   it('blocks explicit resume while a target still has native replacement recovery', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-resolution-resume-'));
     const sourceRoot = join(fixture, 'source');

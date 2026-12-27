@@ -16408,6 +16408,7 @@ const enWorkspaceSync = {
       'Workspace authorization expired. Start the operation again.',
     rootNoLongerAuthorized:
       'The workspace folder changed and is no longer authorized. Review the link before retrying.',
+    conflictRecoveryNeeded: 'Sync is paused until conflict recovery finishes.',
     conflictNeedsAttention:
       'This conflict changed. Refresh it before choosing a version.',
     updateRequired:
