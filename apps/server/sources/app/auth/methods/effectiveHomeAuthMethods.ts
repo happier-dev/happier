@@ -149,7 +149,7 @@ async function resolveEffectiveHomeAuthMethodsForPolicyInTx(
         admission?: Readonly<{ kind: "team_invitation" | "team_provisioned_identity" | "team_jit_identity" }>;
     }>,
     readCapture: TeamAuthenticationReadCapture | undefined,
-    includePendingGateway: boolean,
+    includePendingRestart: boolean,
 ): Promise<HomeAuthenticationAvailabilityCapture & { loginDecisions: HomeLoginDecisions | null }> {
     if (input.homeAuthenticationPolicy.status === "unreadable") {
         return { effectiveHome: { status: "unavailable" }, providerDescriptors: [], loginDecisions: null };
@@ -167,10 +167,10 @@ async function resolveEffectiveHomeAuthMethodsForPolicyInTx(
         ...(input.admission === undefined ? {} : { admission: input.admission }),
     });
     const running = project(env);
-    if (!includePendingGateway) return { ...running, loginDecisions: null };
+    if (!includePendingRestart) return { ...running, loginDecisions: null };
 
-    const { projectHomeEnvAfterCertificateGatewayRestart } = await import("@/app/home/settings/homeSettings");
-    const afterRestartEnv = projectHomeEnvAfterCertificateGatewayRestart(input.env);
+    const { projectHomeSignInEnvAfterRestart } = await import("@/app/home/settings/homeSettings");
+    const afterRestartEnv = projectHomeSignInEnvAfterRestart(input.env, input.homeAuthenticationPolicy);
     const afterRestart = afterRestartEnv
         ? project(applyHomeAuthenticationPolicyToEnv(afterRestartEnv, input.homeAuthenticationPolicy)).effectiveHome
         : null;
@@ -245,7 +245,7 @@ async function captureHomeAuthenticationStateInTx(
     tx: Tx,
     input: Parameters<typeof resolveEffectiveHomeAuthMethodsInTx>[1],
     readCapture: TeamAuthenticationReadCapture | undefined,
-    includePendingGateway: boolean,
+    includePendingRestart: boolean,
 ) {
     const home = input.homeGovernancePolicy
         ?? (input.homeAuthenticationPolicyOverride === undefined ? await readHomeGovernancePolicyInTx(tx, readCapture) : undefined);
@@ -257,7 +257,7 @@ async function captureHomeAuthenticationStateInTx(
         ...(input.admission === undefined ? {} : { admission: input.admission }),
         homeAuthenticationPolicy: authentication,
         ...(home === undefined ? {} : { homeGovernancePolicy: home }),
-    }, readCapture, includePendingGateway);
+    }, readCapture, includePendingRestart);
 }
 
 /** Resolves the persisted Home policy through the same effective owner. */

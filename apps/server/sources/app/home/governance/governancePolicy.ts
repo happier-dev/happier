@@ -301,11 +301,12 @@ async function assessAuthenticationPolicyChangeInTx(
     const env = origin && settings
         ? (await settings.readHomeConfigEnvAndPolicyInTx(tx, origin.base, storedPolicy)).env
         : requestEnv;
+    const prospective: HomeAuthenticationPolicyReadV1 = policy === null ? { status: "inherited" } : { status: "narrowed", policy };
     const { current, prospective: effective, prospectiveLoginDecisions } = await compareHomeAuthenticationPolicyMethodsInTx(tx, {
         env,
-        afterRestartEnv: settings?.projectHomeEnvAfterCertificateGatewayRestart(env),
+        afterRestartEnv: settings?.projectHomeSignInEnvAfterRestart(env, prospective),
         homeGovernancePolicy: storedPolicy,
-        prospective: policy === null ? { status: "inherited" } : { status: "narrowed", policy },
+        prospective,
         emailDeliveryReady,
     });
     if (effective.status !== "ready" || prospectiveLoginDecisions === null) return { valid: false };

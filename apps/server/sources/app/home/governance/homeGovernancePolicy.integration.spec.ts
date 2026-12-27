@@ -765,6 +765,64 @@ describe("Home governance policy singleton", () => {
         expect(await setHomeGovernancePolicy(policy)).toMatchObject({ status: "applied" });
     });
 
+    it.each(["mtls", "github"] as const)("keeps a member whose only sign-in is %s when encryption becomes required at the next start", async (provider) => {
+        const owner = await createAccount("owner");
+        const deployment = harness.resetEnv({
+            ...POLICY_ENV,
+            HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1",
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: "github",
+            GITHUB_CLIENT_ID: "client",
+            GITHUB_CLIENT_SECRET: "secret",
+            GITHUB_REDIRECT_URL: "https://home.example.test/v1/oauth/github/callback",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: undefined,
+        });
+        const restart = async () => {
+            const startup = await loadStartupHomeEnv({
+                env: { ...deployment }, readStored: readStoredHomeSettingsForStartup, log: () => {},
+            });
+            freezeRuntimeHomeBaseEnv(startup.env);
+        };
+        const enabledMethodIds = ["key_challenge", "mtls", "github"];
+        const savePolicy = async (expectedRevision: number, storagePolicy: "optional" | "required_e2ee", methods = enabledMethodIds) => setHomeGovernancePolicy({
+            actorAccountId: owner,
+            env: await readHomeConfigEnv(),
+            patch: { expectedRevision, authenticationPolicy: { v: 1, enabledMethodIds: methods, storagePolicy } },
+        });
+
+        try {
+            await restart();
+            expect(await savePolicy(0, "optional")).toMatchObject({ status: "applied" });
+            await restart();
+            const createMember = () => db.account.create({ data: {
+                homeRole: "member", encryptionMode: "plain",
+                AccountIdentity: { create: { provider, providerUserId: "member@example.test", eligibilityStatus: "eligible" } },
+            } });
+            const member = await createMember();
+
+            expect(await savePolicy(1, "required_e2ee")).toEqual({ status: "refused", code: "account_would_lose_all_login_routes" });
+            await expect(readHomeGovernancePolicy()).resolves.toMatchObject({
+                revision: 1, authentication: { status: "narrowed", policy: { storagePolicy: "optional" } },
+            });
+
+            await db.account.delete({ where: { id: member.id } });
+            expect(await savePolicy(1, "required_e2ee")).toMatchObject({ status: "applied" });
+
+            // A waiting change that would already lock somebody out can always be taken back.
+            await createMember();
+            expect(await savePolicy(2, "required_e2ee", ["key_challenge", "email_password", "mtls", "github"]))
+                .toEqual({ status: "refused", code: "account_would_lose_all_login_routes" });
+            expect(await savePolicy(2, "optional")).toMatchObject({ status: "applied" });
+        } finally {
+            clearRuntimeHomeBaseEnv();
+            await loadStartupHomeEnv({ env: {}, readStored: async () => ({ values: {}, secrets: {} }), log: () => {} });
+            harness.restoreEnv();
+        }
+    });
+
     it.each(["proxy first", "password first", "proxy awaiting activation"] as const)(
         "preserves a member login with %s across a gateway restart", async (order) => {
             const owner = await createAccount("owner");

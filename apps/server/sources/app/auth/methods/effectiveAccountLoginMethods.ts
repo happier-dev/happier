@@ -379,8 +379,10 @@ export async function checkHomeAuthenticationPolicyRetainsLoginRoutesInTx(
             .filter(decision => decision.actions.some(action => action.id === "login"
                 && action.enabled && matchesAccountLoginActionMode(action, decision.id, mode)))
             .map(decision => decision.id);
-        const prospective = new Set(loginMethods(input.prospectiveDecisions.running));
-        const removed = loginMethods(input.currentDecisions).filter(methodId => !prospective.has(methodId));
+        const { running, afterRestart } = input.prospectiveDecisions;
+        const prospective = (afterRestart === null ? [running] : [running, afterRestart])
+            .map(decisions => new Set(loginMethods(decisions)));
+        const removed = loginMethods(input.currentDecisions).filter(methodId => prospective.some(methods => !methods.has(methodId)));
         if (removed.length === 0) return [];
 
         return [{

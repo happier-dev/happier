@@ -1,6 +1,6 @@
 import * as privacyKit from "privacy-kit";
-import type { HomeMtlsMappingReviewV1, HomeSettingEntryV1, HomeSettingsInvalidErrorV1, HomeSettingsProjectionV1, HomeSettingsSetInputV1 } from '@happier-dev/protocol/home/governance';
-import { HOME_CERTIFICATE_SETTING_KEYS, isHomeGovernanceSettingKey } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
+import type { HomeAuthenticationPolicyReadV1, HomeMtlsMappingReviewV1, HomeSettingEntryV1, HomeSettingsInvalidErrorV1, HomeSettingsProjectionV1, HomeSettingsSetInputV1 } from '@happier-dev/protocol/home/governance';
+import { HOME_CERTIFICATE_SETTING_KEYS, HOME_STORAGE_POLICY_KEY, isHomeGovernanceSettingKey } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { validateHomeSettingsWrite } from '@happier-dev/protocol/serverConfig/homeSettingsWrite';
 import { type ServerConfigEntry, type ServerConfigRegistry, type ServerConfigValue } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
@@ -22,7 +22,7 @@ import {
     type AuthMtlsFeatureEnv,
 } from "@/app/features/catalog/readFeatureEnv";
 import { recordHomeAdministrationEventsBatchInTx, type HomeAdministrationActor } from "@/app/home/audit/homeAdministrationEvents";
-import { homeAuthenticationPolicyConfigValues } from "@/app/home/governance/homeAuthenticationPolicyEnv";
+import { homeAuthenticationPolicyConfigValues, readHomeAuthenticationLockEnv } from "@/app/home/governance/homeAuthenticationPolicyEnv";
 import { findRetentionPolicyEnvProblem, withCloudAdministrationRetentionPolicy } from "@/app/retention/config/readRetentionPolicyFromEnv";
 import { SESSION_RETENTION_MODE_KEY } from "@/app/retention/config/retentionDomains";
 import { acquireHomeGovernanceAdmissionInTx, publishHomeGovernanceChangedInTx } from "@/app/home/governance/governanceChanges";
@@ -114,24 +114,30 @@ export function buildHomeConfigEnvFromRecord(
     }, registry);
 }
 
-/** Project a pending gateway change using the startup overlay, without changing the running view. */
-export function projectHomeEnvAfterCertificateGatewayRestart(
+/**
+ * Project the restart values that decide sign-in (the certificate gateway and the storage policy)
+ * using the startup overlay, without changing the running view. `undefined` when none is pending.
+ */
+export function projectHomeSignInEnvAfterRestart(
     env: ServerConfigEnv,
+    authenticationPolicy: HomeAuthenticationPolicyReadV1,
     registry: ServerConfigRegistry = SERVER_CONFIG_REGISTRY,
 ): ServerConfigEnv | undefined {
     const origin = readHomeConfigEnvOrigin(env);
-    const proxyKey = API_RATE_LIMIT_GLOBAL_SERVER_CONFIG.HAPPIER_SERVER_TRUST_PROXY.key;
-    const proxy = registry[proxyKey];
-    if (!origin || !proxy) return undefined;
-    const gateway = buildStartupHomeEnv({
-        env: readHomeDeploymentEnv(),
-        stored: { values: origin.settingsValues, secrets: {} },
-        registry: { [proxyKey]: proxy },
+    if (!origin) return undefined;
+    const keys = [API_RATE_LIMIT_GLOBAL_SERVER_CONFIG.HAPPIER_SERVER_TRUST_PROXY.key, HOME_STORAGE_POLICY_KEY]
+        .filter((key) => hasOwn(registry, key));
+    const policyValues = homeAuthenticationPolicyConfigValues(authenticationPolicy);
+    const startup = buildStartupHomeEnv({
+        env: readHomeAuthenticationLockEnv(env),
+        stored: { values: { ...origin.settingsValues, ...policyValues }, secrets: {} },
+        registry: Object.fromEntries(keys.map((key) => [key, registry[key]!])),
         now: new Date(),
-    }).env[proxyKey];
-    if (gateway === origin.base[proxyKey]) return undefined;
+    }).env;
+    const pending = Object.fromEntries(keys.filter((key) => startup[key] !== origin.base[key]).map((key) => [key, startup[key]]));
+    if (Object.keys(pending).length === 0) return undefined;
     return composeHomeConfigEnv({
-        ...origin, base: { ...origin.base, [proxyKey]: gateway },
+        ...origin, base: { ...origin.base, ...pending }, policyValues,
     }, { registry, snapshot: true });
 }
 
@@ -594,7 +600,7 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         const base = readRuntimeHomeBaseEnv() ?? process.env;
         const policyValues = homeAuthenticationPolicyConfigValues(homeGovernancePolicy.authentication);
         let currentEnv = buildHomeConfigEnvFromRecord(base, current, registry, policyValues);
-        const currentAfterRestartEnv = projectHomeEnvAfterCertificateGatewayRestart(currentEnv, registry);
+        const currentAfterRestartEnv = projectHomeSignInEnvAfterRestart(currentEnv, homeGovernancePolicy.authentication, registry);
         const proposedEnv = buildHomeConfigEnvFromRecord(base, {
             revision: current.revision, values, sealedSecrets: sealed,
         }, registry, policyValues);
@@ -630,7 +636,7 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         const impact = await planMtlsMappingChangeInTx(tx, {
             currentEnv, proposedEnv, homeGovernancePolicy, revision: current.revision,
             currentAfterRestartEnv,
-            afterRestartEnv: projectHomeEnvAfterCertificateGatewayRestart(proposedEnv, registry),
+            afterRestartEnv: projectHomeSignInEnvAfterRestart(proposedEnv, homeGovernancePolicy.authentication, registry),
             hasOtherLiveSettingsChanges: changes.some(change => !isMtlsMappingSetting(change.key) && registry[change.key]?.apply === "live"),
             ...(admission === undefined ? {} : { accountIds: admission.accountIds }),
             ...(write.mtlsMappingConfirmation === undefined ? {} : { confirmation: write.mtlsMappingConfirmation }),
