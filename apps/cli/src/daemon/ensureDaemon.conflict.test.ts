@@ -144,7 +144,7 @@ describe('ensureDaemonRunningForSessionCommand conflict handling', () => {
                 HAPPIER_HOME_DIR: homeDir,
                 HAPPIER_ACTIVE_SERVER_ID: 'cloud',
                 HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
-                HAPPIER_LOG_LEVEL: 'info',
+                HAPPIER_LOG_LEVEL: 'warn',
             });
             vi.resetModules();
 
@@ -203,7 +203,7 @@ describe('ensureDaemonRunningForSessionCommand conflict handling', () => {
                 HAPPIER_WEBAPP_URL: 'https://app.happier.dev',
                 HAPPIER_PUBLIC_SERVER_URL: 'https://api.happier.dev',
                 HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
-                HAPPIER_LOG_LEVEL: 'info',
+                HAPPIER_LOG_LEVEL: 'warn',
                 HAPPIER_DAEMON_STARTUP_SOURCE: '',
                 HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux',
                 HAPPIER_DAEMON_SERVICE_INSTANCE_ID: 'cloud',
@@ -248,7 +248,6 @@ describe('ensureDaemonRunningForSessionCommand conflict handling', () => {
             const output = captureConsoleText();
             const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response());
             const releaseConsole = muted ? logger.muteConsole('provider terminal') : undefined;
-            fetchMock.mockClear();
             try {
                 await ensureDaemonRunningForSessionCommand();
                 expect(fetchMock).not.toHaveBeenCalled();

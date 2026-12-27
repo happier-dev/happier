@@ -564,13 +564,13 @@ class Logger {
     }
   }
 
-  /** Show a command notice, or retain it locally while the provider owns the console. */
-  notice(message: string): void {
+  /** Show a command warning, or retain it locally while the provider owns the console. */
+  commandWarning(message: string): void {
     if (this.consoleMuteHolders.size === 0) {
       writeConsoleLogBestEffort(message)
       return
     }
-    if (this.infoFileEnabled) this.appendFileLogLine(`[${this.localTimezoneTimestamp()}]`, message, [])
+    if (this.warnFileEnabled) this.appendFileLogLine(`[${this.localTimezoneTimestamp()}]`, `[WARN] ${message}`, [])
   }
 
   /**

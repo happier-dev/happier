@@ -59,9 +59,9 @@ export async function ensureDaemonRunningForSessionCommand(): Promise<void> {
       intent: 'session-autostart',
       owner: ownership.owner,
     });
-    logger.notice(message.title);
+    logger.commandWarning(message.title);
     for (const line of message.lines) {
-      logger.notice(`  ${line}`);
+      logger.commandWarning(`  ${line}`);
     }
     return;
   }
@@ -82,9 +82,9 @@ export async function ensureDaemonRunningForSessionCommand(): Promise<void> {
         action: 'session-autostart',
         services: startupServiceConflict.services,
       });
-      logger.notice(message.title);
+      logger.commandWarning(message.title);
       for (const line of message.lines) {
-        logger.notice(line.startsWith('  ') ? line : `  ${line}`);
+        logger.commandWarning(line.startsWith('  ') ? line : `  ${line}`);
       }
       return;
     }
