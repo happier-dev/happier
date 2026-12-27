@@ -101,7 +101,7 @@ export function readToolPermissionFacts(input: Readonly<{
         ownWork: mcpPolicy?.ownWork, permissionMode: parseAgentPermissionIntentV1Alias(mcpMode?.ok ? mcpMode.effectiveMode : permissionMode) ?? 'default' })
     : null;
   const sessionModeKind = run ? null : input.sessionModeKind ?? (input.currentMode === 'plan' ? 'plan' : null);
-  return { effective, sessionModeKind, mcpContext, mcpTool, managedTransport };
+  return { effective, sessionModeKind, run, mcpContext, mcpTool, managedTransport };
 }
 
 export function denyWithReasonCode(reasonCode: string, detail?: string): PermissionResult {

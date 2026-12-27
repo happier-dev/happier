@@ -970,7 +970,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
           const manualCompactionId = compaction.trigger === 'manual' && !historical ? requestedManualCompactionId : null;
           if (manualCompactionId) requestedManualCompactionId = null;
           await publishSourceFact({ kind: 'context-compaction', sessionId: params.happierSessionId, ...compaction,
-            ...(manualCompactionId ? { compactionId: manualCompactionId, trigger: 'manual' } : {}) }, historical === true, publishHistorical);
+            ...(manualCompactionId ? { compactionId: manualCompactionId, trigger: 'manual' as const } : {}) }, historical === true, publishHistorical);
         }
       }
       if (!observation.historicalReplay) await resumeChoiceStartupHandler?.observeTranscript(row);
