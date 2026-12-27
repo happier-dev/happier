@@ -290,14 +290,14 @@ export function createCliSessionActionTransport(
     if (!machineId || intent !== 'person' && intent !== 'manager' && intent !== 'automatic') return resumed;
     const signal = input.signal ? { signal: input.signal } : {};
     // Nothing answers on a computer that is off, and the Home's words for that differ by whose it is. Its own row says so for both.
-    const { describeOfflineSessionMachine } = await import('@/api/machine/resolveCurrentAccountMachineTarget');
+    const { describeOfflineSessionMachine, formatOfflineSessionResumeMessage } = await import('@/api/machine/resolveCurrentAccountMachineTarget');
     const { credentials } = params;
     const describeOffline = () => describeOfflineSessionMachine({ credentials, machineId,
       serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), ...signal });
     const offline = await describeOffline();
     input.signal?.throwIfAborted();
     if (offline) return { ok: false, code: 'machine_offline', effectAttempted: false,
-      message: `${offline}. Nothing was started. Try again when it is on.` };
+      message: formatOfflineSessionResumeMessage(offline) };
     // Someone else's Machine starts their Session as `session.open` does: with their own sign-in, or, where it runs without
     // one, by a request that waits at the Home.
     if (params.machineActionDirectTargetTransport) return resumed;

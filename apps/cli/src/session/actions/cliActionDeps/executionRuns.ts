@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, ExecutionRunGetRequestSchema, ExecutionRunWaitResultSchema, type ExecutionRunStartTargetUnavailableReason } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { isApiTokenGrantRestrictedV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -714,7 +715,17 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       || machineId === params.machineActionDirectTargetTransport?.machineId) return null;
     const read = await dispatchInactiveRunRead(EXECUTION_RUN_GET_ACTION_ID_V1, transport, { runId }, { ...opts,
       runtimeAccountContext: { ...context, actionRequestId: randomUUID() } });
-    if (!read || !read.ok) return read;
+    if (!read) return read;
+    if (!read.ok) {
+      if (read.errorCode !== 'target_unavailable' || !params.credentials
+        || MachineAvailabilityDiagnosticV1Schema.safeParse(read.details).data?.reason !== 'machine_offline') return read;
+      // The Home already decided availability. The Machine row supplies the name for the message.
+      const { describeOfflineSessionMachine, formatOfflineSessionResumeMessage } = await import('@/api/machine/resolveCurrentAccountMachineTarget');
+      const offline = await describeOfflineSessionMachine({ credentials: params.credentials, machineId,
+        serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), signal: opts?.signal, reportedOffline: true });
+      opts?.signal?.throwIfAborted();
+      return offline ? { ...read, errorCode: 'machine_offline', error: formatOfflineSessionResumeMessage(offline) } : read;
+    }
     const kept = ExecutionRunGetResponseSchema.safeParse(read.result);
     if (!kept.success) return executionRunActionFailure('execution_run_not_found', 'Run not found.');
     if (kept.data.run.lifecycle?.state === 'recoverable_with_input') {

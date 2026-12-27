@@ -1,9 +1,22 @@
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { randomUUID } from 'node:crypto';
 import axios, { AxiosError } from 'axios';
 import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
-import { computeExternalActionRequestEnvelopeDigestV1, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  ExternalActionExecutionAuthorizationRequestV1Schema,
+  ExternalActionExecutionAuthorizationV1Schema,
+  ExternalActionRequestEnvelopeSchema,
+  prepareExternalActionResponseEnvelopeV1,
+} from '@happier-dev/protocol/actions';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
+import { EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { openExternalActionInvocationTransportKeyV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -30,6 +43,88 @@ vi.mock('socket.io-client', async importOriginal => {
 
 afterEach(() => { network.connect = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+const runId = 'guest-run';
+const keptRun = ExecutionRunGetResponseSchema.parse({ run: {
+  runId, callId: 'run-call', sidechainId: 'run-sidechain', intent: 'agent',
+  backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
+  retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', status: 'cancelled',
+  lifecycle: { v: 1, state: 'recoverable' }, startedAtMs: 1, finishedAtMs: 2,
+} });
+const hostAnswer = { ok: false, error: 'test_host_answered', errorCode: 'test_host_answered' } as const;
+
+const keptRunReadPaths = ['/v1/actions/execution.run.get/execution-authorization', '/v1/actions/execution.run.get'];
+const keptRunResumeMintPath = '/v1/actions/execution.run.ensure/execution-authorization';
+const keptRunResumePath = '/v1/actions/execution.run.ensure';
+
+function answerKeptRunAction(params: {
+  pathname: string;
+  body: unknown;
+  sessionId: string;
+  hostUp: boolean;
+  machineOff: boolean;
+  mode: 'plain' | 'e2ee';
+  signIn: 'account' | 'terminal';
+  tokenEpoch: number;
+  custodianAccountId: string;
+  serverIdentityId: string;
+  machineId: string;
+  installationId: string;
+  key: ReturnType<typeof tweetnacl.sign.keyPair>;
+  recordRunResume(): void;
+}) {
+  const { pathname, body, sessionId, hostUp, machineOff, mode, signIn, tokenEpoch, custodianAccountId,
+    serverIdentityId, machineId, installationId, key } = params;
+  if (![...keptRunReadPaths, keptRunResumeMintPath, keptRunResumePath].includes(pathname)) return undefined;
+  const actionId = keptRunReadPaths.includes(pathname) ? EXECUTION_RUN_GET_ACTION_ID_V1 : EXECUTION_RUN_ENSURE_ACTION_ID_V1;
+  const signed = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
+  const envelope = signed.success ? signed.data.envelope : ExternalActionRequestEnvelopeSchema.parse(body);
+  const executionAuthorization = signed.success ? signed.data.executionAuthorization : undefined;
+  if (machineOff) {
+    const diagnostic = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } as const;
+    return pathname.endsWith('/execution-authorization')
+      ? { status: 409, data: { error: 'invalid_request', code: 'target_unavailable', requestId: envelope.requestId, diagnostic } }
+      : { status: 200, data: prepareExternalActionResponseEnvelopeV1({ v: 1, actionId, requestId: envelope.requestId,
+        execution: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', details: diagnostic } }).response };
+  }
+  if (pathname.endsWith('/execution-authorization')) {
+    return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'signed-kept-run-action', installationRecipient: { ...installationRecipientAnswerFixture(key, installationId), accessClass: 'full' },
+      binding: { accountId: 'guest', custodianAccountId, accountEncryptionMode: mode,
+        ...(custodianAccountId === 'guest' ? {} : { admittedMachineRole: 'use' }),
+        authentication: { kind: signIn, tokenEpoch }, serverIdentityId, machineId, installationId, actionId,
+        requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+        ...(actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1 && custodianAccountId !== 'guest' ? { fullRequesterStart: true } : {}),
+      },
+    }) };
+  }
+  const runInput = { sessionId, runId };
+  const execution = actionId === EXECUTION_RUN_GET_ACTION_ID_V1 ? { ok: true, result: keptRun } : hostAnswer;
+  if (actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1) {
+    expect(executionAuthorization?.binding).toMatchObject({ accountId: 'guest', custodianAccountId, actionId });
+  }
+  const input = actionId === EXECUTION_RUN_GET_ACTION_ID_V1 ? runInput : { ...runInput, resume: true };
+  expect(hostUp).toBe(actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1);
+  if (envelope.v === 1) {
+    expect(envelope.input).toMatchObject(input);
+    if (actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1) params.recordRunResume();
+    return { status: 200, data: prepareExternalActionResponseEnvelopeV1({ v: 1, actionId, requestId: envelope.requestId, execution }).response };
+  }
+  if (!executionAuthorization) throw new Error('Expected the Home-authorized Run request');
+  const binding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
+  const recipient = { authorization: executionAuthorization, installationId, machineId, serverIdentityId,
+    installationXWing: installationXWingFixture(key.secretKey) };
+  const material = openManagedControllerActionCodecV1(recipient) ?? openExternalActionInvocationTransportKeyV1(recipient);
+  if (!material) throw new Error('Expected the addressed installation to open the Run request');
+  let refusedPhase: string | undefined;
+  const opened = openExternalActionRequestV2({ envelope, binding, material,
+    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, onFailure: ({ phase }) => { refusedPhase = phase; } });
+  expect(opened?.input, refusedPhase).toMatchObject(input);
+  if (actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1) params.recordRunResume();
+  return { status: 200, data: prepareExternalActionResponseV2({ binding, request: envelope, material,
+    executedMachineId: machineId, execution, randomBytes: tweetnacl.randomBytes }).response };
+}
+
 it.each([
   { mode: 'plain', held: false, scenario: 'reads the reply for a plain Account' },
   { mode: 'e2ee', held: false, scenario: 'reads the reply for an encrypted Account' },
@@ -37,7 +132,8 @@ it.each([
 ] as const)(
   'a paired computer on someone else’s Machine $scenario', async ({ mode, held }) => {
     await withConfiguredDaemonTestHome({ prefix: 'happier-cli-guest-send-' }, async () => {
-      const home = 'https://home.test', serverIdentityId = 'srv_home', machineId = 'owner-machine';
+      const home = 'https://home.test', serverIdentityId = 'srv_home', machineId = 'owner-machine', installationId = 'owner-installation';
+      const key = tweetnacl.sign.keyPair();
       const ownSessionId = 'cmwiqxdcs00r2mcnz01awx7f6';
       const sessionId = 'cmwiqxdcs00r2mcnz01awx7f5', localId = 'guest-input', turnId = 'accepted-turn', answerId = 'answer-message';
       const secret = new Uint8Array(32).fill(1);
@@ -92,13 +188,13 @@ it.each([
         if (pathname === `/v2/sessions/${ownSessionId}`) return { status: 200, data: { session: {
           ...session, id: ownSessionId, active: true } } };
         if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: { mode, version: 1, updatedAt: 1,
-          signingKeyFingerprint: null, contentKeyFingerprint } };
+          signingKeyFingerprint: null, contentKeyFingerprint, ...(mode === 'e2ee' ? { pqEnrollmentAvailable: true } : {}) } };
         if (pathname === '/v2/account/settings') return { status: 200, data: { content: null, version: 1 } };
         if (pathname === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
         if (pathname === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId, active: !machineOff, presenceProtocolVersion: 1, kind: 'persistent',
           storageMode: mode, dataEncryptionKey: machineKey?.mode === 'e2ee' ? machineKey.dataEncryptionKey : null, revokedAt: null,
-          replacedByMachineId: null, managedMachineRef: null, installationId: 'owner-installation',
-          installationPublicKey: Buffer.alloc(32, 9).toString('base64'), accessClass: 'full',
+          replacedByMachineId: null, managedMachineRef: null, installationId,
+          ...machineRowKeysFixture(key, installationId), accessClass: 'full',
           // The Home's answer for a Machine that runs this person's Sessions without their sign-in.
           access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'use', resourceMode: mode, accessState: 'ready',
             ...(startsWithoutSignIn ? { sessionStart: 'scoped' } : {}) } } } };
@@ -121,10 +217,16 @@ it.each([
         unexpected.push(`GET ${pathname}`);
         throw notFound('not found');
       });
-      vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
         const { pathname } = new URL(String(url), home);
+        const otherSignIn = answerOtherComputerSignIn(String(url), body, config as { headers?: unknown });
+        if (otherSignIn) return otherSignIn;
         if (pathname.startsWith('/v1/actions/')) {
           signedActions.push(pathname);
+          const runAction = answerKeptRunAction({ pathname, body, sessionId, hostUp: session.active, machineOff, mode,
+            signIn: 'terminal', tokenEpoch: 4, custodianAccountId: 'owner', serverIdentityId, machineId, installationId, key,
+            recordRunResume: () => routed.push({ method: `${sessionId}:${EXECUTION_RUN_ENSURE_ACTION_ID_V1}`, hostUp: session.active }) });
+          if (runAction) return runAction;
           if (machineOff) return { status: 409, data: { error: 'invalid_request', code: 'target_unavailable', requestId: Reflect.get(Object(Reflect.get(Object(body), 'envelope')), 'requestId'),
             diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } } };
           return { status: 409, data: { ok: false, errorCode: 'project_transport_unavailable', error: 'project_transport_unavailable' } };
@@ -247,7 +349,7 @@ it.each([
         actionCaller: { kind: 'session', sessionId: ownSessionId, starterDepth: 0, turnDepth: 1 },
         causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
         sessionInputSource: { sourceSessionId: ownSessionId, sourceTurnId: 'own-turn', via: 'action' } } as const;
-      const resumeRun = ['execution.run.ensure', { sessionId, runId: 'guest-run', resume: true }] as const;
+      const resumeRun = [EXECUTION_RUN_ENSURE_ACTION_ID_V1, { sessionId, runId, resume: true }] as const;
       const work = [
         ['person resumes a Run', ...resumeRun, person],
         ['Agent resumes a Run', ...resumeRun, agent],
@@ -264,8 +366,9 @@ it.each([
       };
       for (const [name, actionId, input, context] of work) {
         stopSession('starts');
-        const answer = await executor.execute(actionId, input, context);
-        const facts = `${name}: ${JSON.stringify({ answer, routed, unexpected })}`;
+        const answer = await executor.execute(actionId, input, actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1
+          && context.authority === 'present_user' ? { ...context, actionRequestId: randomUUID() } : context);
+        const facts = `${name}: ${JSON.stringify({ answer, routed, unexpected, signedActions })}`;
         expect.soft(waiting.map(readEntry), facts).toEqual([
           expect.objectContaining({ resumeWhenAvailable: true, opened: SESSION_OPEN_REQUEST_V1 })]);
         expect.soft(waiting.map(entry => Reflect.get(Object(entry), 'automatedInput')), facts)
@@ -280,7 +383,7 @@ it.each([
       expect.soft(routed).toEqual([]);
       // A short cut of the connection just as the Session starts is not an answer; the wait goes on after it.
       stopSession('startsDuringCut');
-      const afterCut = await executor.execute(...resumeRun, person);
+      const afterCut = await executor.execute(...resumeRun, { ...person, actionRequestId: randomUUID() });
       expect.soft(routed.filter(call => call.method === `${sessionId}:execution.run.ensure`), JSON.stringify(afterCut)).toEqual([
         { method: `${sessionId}:execution.run.ensure`, hostUp: true }]);
       // Rewind starts the stopped Session the same way and is then asked of the Session.
@@ -293,14 +396,14 @@ it.each([
         { method: `${sessionId}:session.rollback`, hostUp: true }]);
       // A refused start says so, and nothing is asked of a Session that isn't there.
       stopSession('refuses');
-      const refused = await executor.execute(...resumeRun, person);
+      const refused = await executor.execute(...resumeRun, { ...person, actionRequestId: randomUUID() });
       expect.soft(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'resume_failed' });
       expect.soft(routed).toEqual([]);
       if (mode === 'e2ee') {
         // Home keeps the accepted request queued while telling the person what their next step is.
         stopSession('waitingForSignIn');
         const releasing = new AbortController();
-        const held = executor.execute(...resumeRun, { ...person, signal: releasing.signal }).then(value => value, (error: unknown) => error);
+        const held = executor.execute(...resumeRun, { ...person, actionRequestId: randomUUID(), signal: releasing.signal }).then(value => value, (error: unknown) => error);
         try {
           await vi.waitFor(() => expect(heldForSignIn).toBeDefined());
           expect(await Promise.race([held, new Promise(resolve => setTimeout(resolve, 300, 'still waiting'))]))
@@ -316,18 +419,22 @@ it.each([
       // While the owner's computer is away the wait has no end of its own; the person ends it.
       stopSession('away');
       const stopping = new AbortController();
-      const stopped = executor.execute(...resumeRun, { ...person, signal: stopping.signal }).then(value => value, (error: unknown) => error);
+      const stopped = executor.execute(...resumeRun, { ...person, actionRequestId: randomUUID(), signal: stopping.signal }).then(value => value, (error: unknown) => error);
       await vi.waitFor(() => expect(waiting).toHaveLength(1));
       const meanwhile = await Promise.race([stopped, new Promise(resolve => setTimeout(resolve, 200, 'still waiting'))]);
       expect(meanwhile, JSON.stringify(meanwhile)).toBe('still waiting');
       stopping.abort();
       expect(await stopped).not.toMatchObject({ ok: true });
       expect.soft(routed).toEqual([]);
-      expect.soft(signedActions, seen).toEqual([]);
+      const mintResume = [...keptRunReadPaths, keptRunResumeMintPath];
+      const deliverResume = [...mintResume, keptRunResumePath];
+      expect.soft(signedActions, seen).toEqual([
+        ...deliverResume, ...deliverResume, ...mintResume, ...(mode === 'e2ee' ? mintResume : []), ...mintResume,
+      ]);
       // A start in flight settles when its target goes offline, even if Home keeps the queued marker.
       stopSession('away');
       const disconnecting = new AbortController();
-      const awaitingStart = executor.execute(...resumeRun, { ...person, signal: disconnecting.signal })
+      const awaitingStart = executor.execute(...resumeRun, { ...person, actionRequestId: randomUUID(), signal: disconnecting.signal })
         .then(value => value, (error: unknown) => error);
       try {
         await vi.waitFor(() => expect(waiting).toHaveLength(1));
@@ -381,7 +488,16 @@ it.each(['account', 'terminal'] as const)(
         const otherSignIn = answerOtherComputerSignIn(String(url), body, config as { headers?: unknown });
         if (otherSignIn) return otherSignIn;
         if (pathname.endsWith('/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
+        // The signed Run delivery also emits a best-effort Machine sign-in notice.
+        if (pathname === '/v1/kv' && body?.mutations?.[0]?.key === requesterMachineNoticeKey(machineId)) {
+          return { status: 503, data: { error: 'unavailable' } };
+        }
         asked.push(pathname);
+        const runAction = answerKeptRunAction({ pathname, body, sessionId, hostUp: session.active === true,
+          machineOff: computerOff === true, mode: 'plain', signIn, tokenEpoch: 0, custodianAccountId: custodian,
+          serverIdentityId, machineId, installationId, key,
+          recordRunResume: () => routed.push({ method: `${sessionId}:${EXECUTION_RUN_ENSURE_ACTION_ID_V1}`, hostUp: session.active }) });
+        if (runAction) return runAction;
         if (pathname === '/v1/actions/session.open/execution-authorization') {
           const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
           if (mintRefusal) return { status: 409, data: { error: 'invalid_request', requestId: envelope.requestId, ...mintRefusal } };
@@ -433,7 +549,7 @@ it.each(['account', 'terminal'] as const)(
       const work = [
         ['execution.run.start', { sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Look',
           permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' }],
-        ['execution.run.ensure', { sessionId, runId: 'guest-run', resume: true }],
+        [EXECUTION_RUN_ENSURE_ACTION_ID_V1, { sessionId, runId, resume: true }],
       ] as const;
       // Ended by itself, and stopped by this person.
       const hold = buildSessionStopHoldV1({ rawSession: { id: sessionId }, stopIntent: 'explicit_stop', executionAuthority: 'present_user',
@@ -443,9 +559,12 @@ it.each(['account', 'terminal'] as const)(
         for (const [actionId, input] of work) {
           Object.assign(session, { active: false, metadata: JSON.stringify({ ...metadata, ...stopped }) });
           asked.length = 0; routed.length = 0;
-          const answer = await executor.execute(actionId, input, person);
+          const answer = await executor.execute(actionId, input, actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1
+            ? { ...person, actionRequestId: randomUUID() } : person);
           const facts = JSON.stringify({ actionId, stopped, answer, asked });
-          expect.soft(asked, facts).toEqual(['/v1/actions/session.open/execution-authorization', '/v1/actions/session.open']);
+          const startPaths = ['/v1/actions/session.open/execution-authorization', '/v1/actions/session.open'];
+          expect.soft(asked, facts).toEqual(actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1
+            ? [...keptRunReadPaths, keptRunResumeMintPath, ...startPaths, keptRunResumePath] : startPaths);
           expect.soft(routed, facts).toEqual([{ method: `${sessionId}:${actionId}`, hostUp: true }]);
         }
       }
@@ -459,7 +578,8 @@ it.each(['account', 'terminal'] as const)(
             ['session.open', { serverId: serverIdentityId, sessionId, intent: 'resume' }, 'machine_offline']] as const) {
             Object.assign(session, { active: false, metadata: JSON.stringify({ ...metadata, ...stopped }) });
             asked.length = 0; routed.length = 0;
-            const answer = await executor.execute(actionId, input, person);
+            const answer = await executor.execute(actionId, input, actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1
+              ? { ...person, actionRequestId: randomUUID() } : person);
             const facts = JSON.stringify({ owner, actionId, stopped, answer, asked });
             expect.soft(answer, facts).toMatchObject({ ok: false, errorCode: code, error: offline });
             expect.soft({ hostUp: session.active, waiting: asked.filter(path => path.endsWith('/pending')), routed }, facts)
@@ -520,7 +640,7 @@ it.each(['account', 'terminal'] as const)(
       refusal = { ok: false, errorCode: 'agent_signed_out', error: 'Sign in to the Agent on that computer.' };
       Object.assign(session, { active: false, metadata: JSON.stringify(metadata) });
       routed.length = 0;
-      expect.soft(await executor.execute(...work[1], person)).toMatchObject({ ok: false, errorCode: 'agent_signed_out', error: refusal.error });
+      expect.soft(await executor.execute(...work[1], { ...person, actionRequestId: randomUUID() })).toMatchObject({ ok: false, errorCode: 'agent_signed_out', error: refusal.error });
       expect.soft(routed).toEqual([]);
     });
   }, 30_000);

@@ -277,11 +277,16 @@ export async function readCurrentAccountMachinePreparationCleanupHost(params: Re
 
 /** Which computer of a Session the Home reports offline, in words for a person; null when it isn't known to be. */
 export async function describeOfflineSessionMachine(params: Readonly<{ credentials: StoredCredentials; machineId: string;
-  serverHttpBaseUrl?: string; signal?: AbortSignal }>): Promise<string | null> {
-  const { machineId, ...request } = params;
+  serverHttpBaseUrl?: string; signal?: AbortSignal; reportedOffline?: true }>): Promise<string | null> {
+  const { machineId, reportedOffline, ...request } = params;
   const [machine] = await listCurrentAccountMachines({ ...request, token: params.credentials.token, machineIds: [machineId] }).catch(() => []);
-  return machine && isMachineReportedOfflineV1(machine)
-    ? `${machine.label === machine.id ? 'The computer of this Session' : `"${machine.label}"`} is offline` : null;
+  if (!reportedOffline && (!machine || !isMachineReportedOfflineV1(machine))) return null;
+  const name = machine && machine.label !== machine.id ? `"${machine.label}"` : 'The computer of this Session';
+  return `${name} is offline`;
+}
+
+export function formatOfflineSessionResumeMessage(offlineMachine: string): string {
+  return `${offlineMachine}. Nothing was started. Try again when it is on.`;
 }
 
 /**
