@@ -94,7 +94,7 @@ import {
 } from './localVoiceSettings';
 import { isDirectedVoiceVisualStop, resolveDirectedVoicePlaybackControl } from '@/voice/runtime/input/resolveBackchannelDecision';
 import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
-import { prepareVoiceTextTurn, sendVoiceTextTurn as sendVoiceTextTurnImpl } from './sendVoiceTextTurn';
+import { prepareVoiceTextTurn, sendVoiceTextTurn as sendVoiceTextTurnImpl, type VoiceDirectSubmission } from './sendVoiceTextTurn';
 import {
   bindCurrentUiContextVoiceToolPortToAdmission,
   describeVoiceCurrentUi,
@@ -1660,13 +1660,13 @@ export function announceLocalVoiceAgentAssistantText(sessionId: string, text: st
   fireAndForget(announcement, { tag: 'voice.nativeSession.announce' });
 }
 
-export function prepareLocalVoiceTypedTurn(sessionId: string, text: string): (
-  options?: Readonly<{
-    durableDispatch?: Readonly<{ localId: string; deliveryCommand: 'interrupt_and_send' }>;
-    onAccepted?: () => Promise<void>;
-    onDirectSubmitted?: Parameters<typeof sendVoiceTextTurnImpl>[0]['onDirectSubmitted'];
-  }>,
-) => Promise<void> {
+type LocalVoiceTypedTurnOptions = Readonly<{
+  durableDispatch?: Readonly<{ localId: string; deliveryCommand: 'interrupt_and_send' }>;
+  onAccepted?: () => Promise<void>;
+  onDirectSubmitted?: (submission: VoiceDirectSubmission) => void;
+}>;
+
+export function prepareLocalVoiceTypedTurn(sessionId: string, text: string): (options?: LocalVoiceTypedTurnOptions) => Promise<void> {
   const trimmed = text.trim();
   const saved = storage.getState().settings;
   const voice = voiceSettingsParse(saved.voice);
@@ -1675,7 +1675,7 @@ export function prepareLocalVoiceTypedTurn(sessionId: string, text: string): (
   const resolvedSessionId = resolveLocalConversationControlSessionId(settings, sessionId);
   const currentUiContext = readCaptureCurrentUiContext(resolvedSessionId);
   const dispatch = prepareVoiceTextTurn({ sessionId: resolvedSessionId, playbackController, voiceAgentSessions });
-  return async ({ durableDispatch, onAccepted, onDirectSubmitted } = {}) => {
+  return async ({ durableDispatch, onAccepted, onDirectSubmitted }: LocalVoiceTypedTurnOptions = {}) => {
     if (!trimmed) return;
     await runVoiceTurnWithSendFailureHandling(resolvedSessionId, signal => dispatch({
       settings, userText: trimmed,

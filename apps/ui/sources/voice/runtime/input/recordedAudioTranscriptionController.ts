@@ -48,11 +48,12 @@ export function resolveRecordedAudioTranscriptionFailureReason(error: unknown): 
   const machineCode = readMachineRequestReachabilityFailureCodeV1(error);
   if (machineCode) return `stt_${machineCode}`;
   const code = readSafeVoiceRuntimeFailureCode(error);
+  const { failureCause } = readSafeVoiceRuntimeFailureFacts(error);
   if (code && RECORDED_AUDIO_STT_FAILURE_CODES.has(code)) return `stt_${code.toLowerCase()}`;
   if (error instanceof ScopedRpcSocketConnectionTimeoutError
     || (code === RPC_ERROR_CODES.OUTCOME_UNKNOWN && isBrowserOffline())
     || code === SERVER_UNREACHABLE_ERROR_CODE
-    || readSafeVoiceRuntimeFailureFacts(error).failureCause?.errorCode === SERVER_UNREACHABLE_ERROR_CODE) {
+    || (failureCause && 'errorCode' in failureCause && failureCause.errorCode === SERVER_UNREACHABLE_ERROR_CODE)) {
     return SERVER_UNREACHABLE_ERROR_CODE;
   }
   return 'stt_failed';

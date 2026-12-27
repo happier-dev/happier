@@ -318,7 +318,7 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
                 }
             } }).then(
                 () => resolve({ ok: false, reason: 'direct_turn_refused' }),
-                error => resolve({ ok: false, reason: 'direct_turn_refused', errorCode: readSafeVoiceRuntimeFailureCode(error) }),
+                error => resolve({ ok: false, reason: 'direct_turn_refused', errorCode: readSafeVoiceRuntimeFailureCode(error) ?? undefined }),
             );
         });
     }

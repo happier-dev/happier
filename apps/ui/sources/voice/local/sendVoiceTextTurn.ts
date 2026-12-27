@@ -97,7 +97,7 @@ export async function sendVoiceTextTurn(params: {
     deliveryCommand: 'interrupt_and_send';
   }>;
   onUserTranscriptAccepted?: () => Promise<void>;
-  onDirectSubmitted?: (result: SubmitSessionUserMessageResult) => void;
+  onDirectSubmitted?: (result: VoiceDirectSubmission) => void;
   /** Provider-owned current UI port carried by this exact local voice attempt. */
   currentUiContext?: VoiceCurrentUiToolPort;
 }): Promise<void> {
@@ -106,6 +106,9 @@ export async function sendVoiceTextTurn(params: {
 }
 
 type VoiceTextTurnContext = Pick<Parameters<typeof sendVoiceTextTurn>[0], 'sessionId' | 'playbackController' | 'voiceAgentSessions'>;
+
+/** What typing to Voice reads from a message its Session took or refused. A message with a picture has a receipt without `persistence`. */
+export type VoiceDirectSubmission = Partial<Pick<SubmitSessionUserMessageResult, 'persistence' | 'localId' | 'errorCode' | 'details'>>;
 
 /** Capture existing output and attempt ownership before recognition or durable admission. */
 export function prepareVoiceTextTurn(
