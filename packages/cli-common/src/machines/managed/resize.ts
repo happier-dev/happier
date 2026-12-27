@@ -1,6 +1,7 @@
 import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1, MachineProvisionerResizeResultV1Schema, managedMachineResizeRequiresRestartV1,
-    readMachineProvisionerResizeCapabilityV1, type MachineProvisionerSizeV1, type MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+    readMachineProvisionerResizeCapabilityV1, readMachineProvisionerResizeRequirementsV1,
+    type MachineProvisionerSizeV1, type MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ManagedResizeOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ProviderObservationV1Schema, type ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { retainPendingEnrollmentPolicy, type ManagedNativeInvocation, type ManagedNativeInvocationIO } from './reconcile.js';
@@ -42,6 +43,10 @@ export async function executeManagedMachineResize(input: Readonly<{
     if (before && (before.availability !== 'present' || before.storage === 'lost'
         || before.power !== 'running' && before.power !== 'stopped' && before.power !== 'suspended')) {
         return { result: { kind: 'refused', code: 'provider_unavailable' }, observation: before };
+    }
+    if (before?.size) {
+        const requirement = readMachineProvisionerResizeRequirementsV1(input.provisioner, input.size, before.size);
+        if (requirement.kind === 'unsupported') return { result: requirement, observation: before };
     }
     if (before && before.power !== 'stopped') {
         const { result: stopped } = await power('stop');
