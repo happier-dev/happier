@@ -157,6 +157,7 @@ type InventoryRefusal = 'effect_in_progress' | 'repository_password_incorrect';
 
 type Answers = Readonly<{
   history?: unknown;
+  restoreSafetyCopy?: () => boolean;
   bindingRefusal?: string;
   missedSchedule?: boolean;
   inventoryBeforeRead?: (signal: AbortSignal | null | undefined) => Promise<InventoryRefusal | null> | InventoryRefusal | null;
@@ -638,6 +639,11 @@ async function renderDatabase(
               { snapshot: manifest(environmentId, 'f'.repeat(64), '2026-11-06T03:00:00Z').snapshot,
                 source: { sourceId: 'database', kind: 'dump' },
                 verification: { kind: 'verified', backupOperationId: 'nightly', configRevision: 1 } },
+              ...(input.answers?.restoreSafetyCopy?.() ? [{
+                snapshot: manifest(environmentId, '9'.repeat(64), '2026-11-07T10:00:00Z').snapshot,
+                source: { sourceId: 'database', kind: 'dump' },
+                verification: { kind: 'verified', backupOperationId: 'restore-op', configRevision: 1, fromRestore: true },
+              }] : []),
             ] }
             : actionId === 'deployments.backups.run'
             ? {
@@ -3458,6 +3464,7 @@ describe('Environment → Data → Database page (P9)', () => {
   });
 
   it('restores the kept backup from the page and shows each step the running restore pushes', async () => {
+    let safetyCopyKept = false;
     let releaseConfirm!: () => void;
     const confirmGate = new Promise<void>((resolve) => {
       releaseConfirm = resolve;
@@ -3549,6 +3556,7 @@ describe('Environment → Data → Database page (P9)', () => {
           ],
         });
         await confirmGate;
+        safetyCopyKept = true;
         return DeploymentActionOutputSchemasV1[
           'deployments.backups.restore'
         ].parse({
@@ -3557,7 +3565,7 @@ describe('Environment → Data → Database page (P9)', () => {
           nextAction: 'none',
           evidence: {},
           steps: [
-            { id: 'safety', status: 'skipped' },
+            { id: 'safety', status: 'completed' },
             { id: 'stop', status: 'completed' },
             { id: 'restore', status: 'completed' },
             { id: 'start', status: 'completed' },
@@ -3569,11 +3577,18 @@ describe('Environment → Data → Database page (P9)', () => {
     const view = await renderDatabase({
       retainedBackup: true,
       restore: restore as never,
+      answers: { restoreSafetyCopy: () => safetyCopyKept },
     });
     try {
       // Opening reads the backup history; let it settle so no native read outlives this case.
       expect(await view.settle(`${page}.history.empty`)).not.toBeNull();
       expect(await view.settle(`${page}.restore`)).not.toBeNull();
+      await waitForHomeGovernance(() => {
+        const strip = view.screen.findAllByProps({ testID: `${page}.facts.strip` })[0];
+        expect(strip?.props.facts).toEqual(expect.arrayContaining([
+          expect.objectContaining({ key: 'restorePoints', value: '2' }),
+        ]));
+      });
       await view.screen.pressByTestIdAsync(`${page}.restore`);
       // The sheet lists the inventory: the kept pre-migration capture and a scheduled run's snapshot.
       expect(await view.settle(`project-deployments.restore.choice.${snapshotId}`)).not.toBeNull();
@@ -3600,6 +3615,15 @@ describe('Environment → Data → Database page (P9)', () => {
         'prepare',
         'confirm',
       ]);
+      await waitForHomeGovernance(() => {
+        const strip = view.screen.findAllByProps({ testID: `${page}.facts.strip` })[0];
+        expect(strip?.props.facts).toEqual(expect.arrayContaining([
+          expect.objectContaining({ key: 'restorePoints', value: '3' }),
+        ]));
+      });
+      await view.screen.pressByTestIdAsync('project-deployments.restore.done');
+      await view.screen.pressByTestIdAsync(`${page}.restore`);
+      expect(await view.settle(`project-deployments.restore.choice.${'9'.repeat(64)}`)).not.toBeNull();
       // A scheduled snapshot names its exact run on both steps; the same restore Action an agent calls.
       for (const [input] of restore.mock.calls) {
         expect(DeploymentActionInputSchemasV1['deployments.backups.restore'].parse({ ...input, serverId: 'home' })).toMatchObject({

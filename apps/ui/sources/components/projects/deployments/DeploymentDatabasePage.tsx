@@ -520,7 +520,11 @@ export function DeploymentDatabasePage(
       ...(retainedChoice ? { fallbackChoice: retainedChoice } : {}),
       backupsElsewhere: backupCopyLeftBehind || backup.facts?.status === 'ready' && backup.facts.backupsElsewhere === true,
       ...(uploadTarget ? { uploadTarget } : {}),
-      restore: restoreAction,
+      restore: async (input, operation) => {
+        const result = await restoreAction(input, operation);
+        if (result.kind === 'restored') backup.reload();
+        return result;
+      },
       onApproval: props.review.request,
       onRestoreInCopy: (service, snapshotId) => service === backupServiceId && openRestoreDrill ? () => openRestoreDrill(snapshotId) : null,
       ...(props.review.openRecovery ? { onOpenRecovery: props.review.openRecovery } : {}),
