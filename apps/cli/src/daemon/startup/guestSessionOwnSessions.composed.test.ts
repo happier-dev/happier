@@ -1352,10 +1352,11 @@ const startCommentFixtureReview = (home: Home['home'], credentials: StoredCreden
       sourceSessionId, reviewerIds: ['reviewer'], startedAt: 1, initialState: 'completed' });
   });
 
-const addCommentFixture = (home: Home['home'], credentials: StoredCredentials, reviewId: string, sessionId: string, body: string) =>
+const addCommentFixture = (home: Home['home'], credentials: StoredCredentials, reviewId: string | undefined, sessionId: string, body: string) =>
   runWithServerHttpBaseUrl(home.baseUrl, async () => {
     const comments = createCliReviewCommentActionExecutorFromCredentials({ credentials });
-    const created = await comments('reviews.comments.create', { reviewId, sessionId, roundOrdinal: 1,
+    const created = await comments('reviews.comments.create', { sessionId, ...(reviewId ? { reviewId, roundOrdinal: 1 }
+      : { workspace: { machineId: home.machineId, path: '/work' } }),
       anchor: { kind: 'file', filePath: 'calculation.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
       body, authorIntent: 'open', clientMutationId: randomUUID() });
     return ReviewCommentActionOutputSchemasV1['reviews.comments.create'].parse(created).comment;
@@ -1459,6 +1460,11 @@ it.each(['plain', 'e2ee'] as const)('handles a %s Review from its owner’s Sess
     .toContainEqual(expect.objectContaining({ actionId: 'reviews.comments.bulkTransition', accountId: guest.accountId,
       custodianAccountId: home.accountId, authentication: expect.objectContaining({ kind: 'account' }),
       sessionActionOrigin: expect.objectContaining({ caller: expect.objectContaining({ kind: 'session', sessionId }) }) }));
+
+  // A comment of the Session that belongs to no Review.
+  const loose = await addCommentFixture(home, credentials, undefined, sessionId, 'Rename this variable');
+  await expect(runReviewActionAsAgent(home, guestSession, 'reviews.comments.list', { sessionId }))
+    .resolves.toMatchObject({ ok: true, result: { items: [{ id: loose.id }] } });
 
   const otherHost = await addGuest(fixture, 'plain');
   const refusal = { ok: false, errorCode: 'permission_denied', error: expect.stringContaining('Ask the Session owner to send this request') };
