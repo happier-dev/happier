@@ -263,6 +263,8 @@ it('browses the approved Iconify sets and keeps starter art available with the H
             }
             return Response.json({ icons: ['lucide:arrow-left', 'unknown:arrow-left'] });
         }
+        if (url.pathname === '/collection') return Response.json({ prefix: 'lucide', total: 70,
+            uncategorized: Array.from({ length: 70 }, (_, index) => `shape-${index}`) });
         if (url.pathname === '/lucide.json') return Response.json({ prefix: 'lucide', width: 24, height: 24,
             icons: { 'arrow-left': { body: '<path d="M0 0L24 24"/>' } } });
         if (url.pathname === '/lucide/arrow-left.svg') return new Response(svg);
@@ -303,6 +305,13 @@ it('browses the approved Iconify sets and keeps starter art available with the H
         if (lastPage.kind !== 'results') throw new Error('Expected the last search page');
         expect(new Set([...firstPage.items, ...lastPage.items].map(item => item.itemRef)).size).toBe(128);
         expect(lastPage.nextCursor).toBeUndefined();
+        // With no word and no set chosen, the first set opens with its first page and its real size.
+        const opening = await browse({ op: 'search', ...icons, query: '' });
+        if (opening.kind !== 'results') throw new Error('Expected the first set');
+        expect(opening.items).toHaveLength(64);
+        expect(opening.items[0]).toMatchObject({ itemRef: 'lucide:shape-0', collection: 'lucide' });
+        expect(opening.nextCursor).toBe('64');
+        expect(opening.collections?.map(collection => collection.itemCount).filter(Boolean)).toEqual([70]);
         const publicRequests = calls.length;
 
         setHomeEnabled(false);

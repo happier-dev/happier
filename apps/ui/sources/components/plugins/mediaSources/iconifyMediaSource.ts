@@ -67,10 +67,11 @@ export function createIconifyMediaSource(configuredEndpoint?: string) {
     if (!base) return null;
     return {
         source: { sourceId: ICONIFY_SOURCE_ID, kind: 'icon', name: 'Iconify', delivery: 'copied' } as const,
-        async search({ query, collection, cursor }: Search, signal?: AbortSignal): Promise<PluginMediaSourceSearchResultV1> {
-            if (collection && !byId.has(collection)) return { kind: 'refused', code: 'iconify_collection_unavailable' };
+        async search({ query, collection: chosen, cursor }: Search, signal?: AbortSignal): Promise<PluginMediaSourceSearchResultV1> {
+            if (chosen && !byId.has(chosen)) return { kind: 'refused', code: 'iconify_collection_unavailable' };
             const text = query.trim();
-            if (!text && !collection) return { kind: 'results', collections, items: [] };
+            // Nothing chosen and no word yet: the first set opens, so there is something to pick from.
+            const collection = chosen ?? (text ? undefined : collections[0]!.id);
             const http = createUiRegistryHttpV1((input, init) => globalThis.fetch(input, init), signal);
             const offset = cursor && /^[0-9]+$/u.test(cursor) && Number.isSafeInteger(Number(cursor)) ? Number(cursor) : 0;
             const url = new URL(text ? 'search' : 'collection', base);
@@ -110,7 +111,8 @@ export function createIconifyMediaSource(configuredEndpoint?: string) {
                 const previewByPrefix = new Map(previews);
                 const next = offset + page.length;
                 const hasMore = text ? catalog.length > page.length : next < catalog.length;
-                return { kind: 'results', collections, items: items.map(item => {
+                const listed = text ? collections : collections.map(entry => entry.id === collection ? { ...entry, itemCount: catalog.length } : entry);
+                return { kind: 'results', collections: listed, items: items.map(item => {
                     const parsed = identity(item.itemRef)!;
                     const set = previewByPrefix.get(parsed.collection.id);
                     const preview = set?.prefix === parsed.collection.id ? set.readSvg(parsed.name) : null;
