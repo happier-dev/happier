@@ -1,4 +1,9 @@
+import { readFile } from 'node:fs/promises';
+import { parse } from 'yaml';
 import axios from 'axios';
+import { normalizeComposeTemplateV1 } from '@happier-dev/protocol/registries/formats/composeTemplateNormalizationV1';
+import { DeploymentTemplateV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTemplates';
+import { prepareDeploymentTemplateInstantiationV1 } from '@happier-dev/deployments';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps, FeaturesResponseSchema, DeploymentBackupManifestV1Schema, DeploymentBackupRunResultV1Schema,
   DeploymentBackupVerifyResultV1Schema } from '@happier-dev/protocol';
@@ -439,6 +444,75 @@ describe('Project readiness through the public Action', () => {
       expect.objectContaining({ kind: 'secrets', environmentId: 'production', status: 'unavailable', reason: 'secret_scope_projection_unavailable' }),
     ]) } });
     expect(metadataReads()).toBe(1);
+  });
+
+  it('honors saved backup choices and the volume policy of an imported template', async () => {
+    const { credentialedExecutor: executor, detail, receipts, nativeReads } = readinessFixture();
+    const normalized = normalizeComposeTemplateV1({ title: 'Stateful service',
+      document: JSON.stringify({ services: { app: { image: 'alpine:3', volumes: ['app-data:/data'] } },
+        volumes: { 'app-data': {} } }) });
+    if (normalized.state !== 'ready') throw new Error(JSON.stringify(normalized.diagnostics));
+    const definition = detail.content.template!.definition;
+    const templateRef = detail.content.template!.templateRef;
+    const prepare = (template: typeof normalized.app,
+      bindings: Parameters<typeof prepareDeploymentTemplateInstantiationV1>[0]['bindings'] = []) => ({
+      ...prepareDeploymentTemplateInstantiationV1({ template, templateRef,
+        source: parse(template.compose.document), bindings }).template,
+      definition,
+    });
+    const read = async () => await executor.execute('projects.readiness.read', {
+      serverId: 'home', machineId: 'controller', projectId: 'project',
+      environments: [{ environmentId: 'production', expectedRevision: 2 }],
+    }, { surface: 'ui', serverId: 'home', runtimeAccountId: 'account' });
+    const hasBackupFact = (fact: Record<string, unknown> = {}) => ({ ok: true, result: {
+      facts: expect.arrayContaining([expect.objectContaining({ kind: 'backups', environmentId: 'production', ...fact })]),
+    } });
+
+    detail.content.template = prepare(normalized.app);
+    expect.soft(await read()).toMatchObject(hasBackupFact({ status: 'actionNeeded', reason: 'backup_configuration_required' }));
+
+    const deploymentId = 'serving-deployment';
+    const link = createDeploymentTargetLinkHeaderV1({ id: 'runtime-link', environmentId: 'production',
+      activeDeploymentId: deploymentId,
+      machines: ['controller'], members: [{ machineId: 'controller', installationId: 'installation', state: 'active' }] });
+    detail.environment.runtimeTargetLinkId = link.id;
+    detail.targetLinks = [{ targetLink: link, content: {} }];
+    const catalog = JSON.parse(await readFile(new URL(
+      '../../../../../packages/plugins/deployment-templates/resources/registry/apps.json', import.meta.url), 'utf8')) as {
+      apps: Array<{ itemId: string; app: unknown }>;
+    };
+    const collector = DeploymentTemplateV1Schema.parse(catalog.apps.find(item => item.itemId === 'telemetry-collector')?.app);
+    const collectorTemplate = prepare(collector, [{ purpose: 'variable', name: 'HAPPIER_SERVER_URL', phase: 'runtime',
+      source: { kind: 'value', value: 'https://home.example.test' } }]);
+    detail.content.template = collectorTemplate;
+    const receipt = createDeploymentReceiptDetailV1();
+    Object.assign(receipt.deployment, { id: deploymentId, environmentId: 'production', targetLinkId: link.id, state: 'succeeded' });
+    receipt.content.machines = ['controller'];
+    receipt.content.machineResults = [{ machineId: 'controller', installationId: 'installation', steps: [],
+      currentDeploymentId: deploymentId, activation: 'succeeded', health: 'healthy', durableData: 'present' }];
+    receipts.set(receipt.deployment.id, receipt);
+    const optedOut = await read();
+    expect(optedOut).toMatchObject({ ok: true });
+    expect(optedOut).not.toMatchObject(hasBackupFact());
+
+    detail.content.template = { ...collectorTemplate, volumes: undefined };
+    expect.soft(await read()).toMatchObject(hasBackupFact({ status: 'actionNeeded', reason: 'backup_configuration_required' }));
+    detail.content.template = collectorTemplate;
+    detail.content.backup = { notNeeded: true };
+    expect.soft(await read()).toMatchObject(hasBackupFact({ status: 'ready', reason: 'notNeeded' }));
+
+    detail.content.template = prepare(normalized.app);
+    detail.content.backup = { configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 's3' },
+      occurrenceId: 'storage', config: {}, credentialBindings: [],
+      sources: [{ kind: 'volume', sourceId: 'app-data', service: 'app', volume: 'app-data', consistency: 'stopDuringCopy' }],
+      ownership: { environmentId: 'production', prefix: 'production' }, retention: { kind: 'keepEverything' } };
+    expect.soft(await read()).toMatchObject(hasBackupFact({ status: 'actionNeeded', reason: 'no_verified_backup_yet' }));
+
+    delete detail.content.template;
+    detail.targetLinks = [];
+    detail.content.backup = { notNeeded: true };
+    expect.soft(await read()).toMatchObject(hasBackupFact({ status: 'ready', reason: 'notNeeded' }));
+    expect(nativeReads).toEqual([]);
   });
 
   it('omits backups for an owner-confirmed Environment without durable data and rejects cross-Environment selectors', async () => {

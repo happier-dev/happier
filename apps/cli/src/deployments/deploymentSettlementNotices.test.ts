@@ -15,6 +15,7 @@ import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artif
 import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { runDeploymentBackupV1 } from '@happier-dev/deployments';
 import { createActionExecutor } from '@happier-dev/protocol';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createCliInboxReadAction } from '@/session/actions/inboxActions';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { publishBackupFreshnessNotices } from './backups/freshness';
@@ -575,6 +576,24 @@ describe('settlement notice admission and arrival cost', () => {
     const recoveredBackup = await runWithServerHttpBaseUrl(baseUrl,
       () => store.read(missedId, { includeSharedAudience: false }));
     expect(recoveredBackup && readOwnedNoticeArtifactV1(recoveredBackup, 'account-owner')).toMatchObject({ healthPhase: 'recovered' });
+
+    rows.clear();
+    const failure = createActionExecuteFailureError({ ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' });
+    await expect(publishBackupFreshnessNotices({ ...freshnessHost, async readEnvironment({ environmentId }) {
+      if (environmentId === 'removed-environment') throw failure;
+      const detail = await freshnessHost.readEnvironment();
+      return { ...detail, environment: { ...detail.environment, id: environmentId },
+        backupTarget: { ...detail.backupTarget, environmentId } };
+    } }, { ...freshness, backupEnvironments: [{ serverId: host.serverId, environmentId: 'removed-environment' }, ...otherTargets] },
+    { kind: 'available', alerts: { channels: [], phases: ['open', 'recovered'] } })).rejects.toBe(failure);
+    const survivingNotices = await runWithServerHttpBaseUrl(baseUrl, () => Promise.all([...rows.keys()].map(async id => {
+      const artifact = await store.read(id, { includeSharedAudience: false });
+      return artifact && readOwnedNoticeArtifactV1(artifact, 'account-owner');
+    })));
+    expect(survivingNotices).toEqual(otherTargets.map(({ environmentId }) => expect.objectContaining({
+      healthPhase: 'open', source: { kind: 'host', topic: 'service_health',
+        subject: { kind: 'backup', environmentId, check: 'run' } },
+    })));
   });
 
   it.each([true, false])('[DN2]: stops history paging and offers image-only rollback for a failed deploy (different image: %s)', async differentImage => {

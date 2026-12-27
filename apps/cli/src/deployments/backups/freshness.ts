@@ -25,9 +25,9 @@ export async function publishBackupFreshnessNotices(host: BackupFreshnessHost,
     if (!missed.length || signal.aborted) return;
     const publish = createBackupSettlementNotices(host);
     const targets = (observation.backupEnvironments ?? []).filter(target => target.serverId === host.serverId);
-    // Open two same-Home Environment paths at a time. Preserve publication order
-    // and wait for the batch before propagating a read failure.
+    // Open two same-Home Environment paths at a time and preserve publication order.
     const environmentsPerBatch = 2;
+    let firstReadFailure: PromiseRejectedResult | undefined;
     for (let offset = 0; offset < targets.length && !signal.aborted; offset += environmentsPerBatch) {
         const reads = await Promise.allSettled(targets.slice(offset, offset + environmentsPerBatch).map(async target => {
             const environment = await host.readEnvironment({ environmentId: target.environmentId, context: { signal } });
@@ -39,7 +39,10 @@ export async function publishBackupFreshnessNotices(host: BackupFreshnessHost,
             return { environment, history, alertDelivery };
         }));
         for (const read of reads) {
-            if (read.status === 'rejected') throw read.reason;
+            if (read.status === 'rejected') {
+                firstReadFailure ??= read;
+                continue;
+            }
             if (!read.value || signal.aborted) continue;
             const { environment, history, alertDelivery } = read.value;
             const occurrence = missed[0]!;
@@ -55,4 +58,5 @@ export async function publishBackupFreshnessNotices(host: BackupFreshnessHost,
                 delivery: alertDelivery });
         }
     }
+    if (firstReadFailure) throw firstReadFailure.reason;
 }
