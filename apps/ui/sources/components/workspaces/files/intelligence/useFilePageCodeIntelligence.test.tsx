@@ -794,9 +794,11 @@ describe('File-page intelligence composition', () => {
     { width: 390, count: 1, hasMore: true },
     { width: 1440, count: 0, hasMore: false },
     { width: 390, count: 0, hasMore: false },
+    { width: 1440, count: 0, hasMore: false, failed: true },
+    { width: 390, count: 0, hasMore: false, failed: true },
   ])(
-    'preserves semantic reference completeness in the presentation ($width px, $count rows, hasMore=$hasMore)',
-    async ({ width, count, hasMore }) => {
+    'distinguishes semantic reference failures from complete and partial answers ($width px, $count rows, hasMore=$hasMore, failed=$failed)',
+    async ({ width, count, hasMore, failed }) => {
       const { Dimensions } = await import('react-native');
       const dimensions = vi
         .spyOn(Dimensions, 'get')
@@ -815,6 +817,7 @@ describe('File-page intelligence composition', () => {
           acceptsExternalChanges: false,
         },
       });
+      if (failed) machine.query.mockResolvedValueOnce({ status: 'error', errorCode: 'request_failed' });
       machine.query.mockResolvedValue({
         status: 'ok',
         kind: 'references',
@@ -856,6 +859,11 @@ describe('File-page intelligence composition', () => {
             .getCurrent()
             .controller?.references({ line: 0, character: 7 });
         });
+        if (failed) {
+          expect(screen.findHostByTestId('code-references-failed')).not.toBeNull();
+          expect(screen.findAllByType(CodeReferencesList)).toHaveLength(0);
+          await screen.pressByTestIdAsync('code-references-retry');
+        }
         await vi.waitFor(() =>
           expect(screen.findAllByType(CodeReferencesList)).toHaveLength(1),
         );

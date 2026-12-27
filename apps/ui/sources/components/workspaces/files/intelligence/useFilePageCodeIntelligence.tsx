@@ -65,7 +65,7 @@ import {
 import { CodeReferencesPanel } from './CodeReferencesPanel';
 import {
   formatProblemsFact,
-  isCodeReferenceResultPartial,
+  projectCodeReferences,
   readCodeHoverContent,
   readLanguageServerLabel,
   resolveLanguageStateNote,
@@ -1228,25 +1228,7 @@ function FileCodeIntelligenceCardLayer(
     const server = readLanguageServerLabel(snapshot.servers, hover?.serverLabel);
     const references =
       state?.references && snapshot.kind === 'references'
-        ? {
-            rows:
-              snapshot.result && 'locations' in snapshot.result
-                ? snapshot.result.locations.map((location) => ({
-                    path: location.path,
-                    line: location.range.start.line,
-                    startCharacter: location.range.start.character,
-                    endCharacter:
-                      location.range.end.line === location.range.start.line
-                        ? location.range.end.character
-                        : location.range.start.character,
-                    lineText: 'lineText' in location ? location.lineText : '',
-                  }))
-                : [],
-            textMatches: snapshot.mode === 'fallback',
-            partial: isCodeReferenceResultPartial(snapshot.result),
-            searching:
-              snapshot.status === 'searching' || snapshot.status === 'loading',
-          }
+        ? projectCodeReferences(snapshot)
         : null;
     return {
       name: query?.identifier ?? null,
