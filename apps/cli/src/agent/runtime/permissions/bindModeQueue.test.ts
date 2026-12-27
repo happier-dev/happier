@@ -21,6 +21,7 @@ import { formatFileReviewNoteV1 } from '@happier-dev/protocol/messages/structure
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
 import { NON_BYPASSING_SESSION_PERMISSION_MODES } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
+import { renderSessionInputContextPromptV1, SessionInputForgeEvidenceV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import {
   ProviderConnectionIdSchema,
   withParticipantRecipientV1,
@@ -35,6 +36,54 @@ source_kind="legacyUnknown"
 </happier_input_context>`;
 
 describe('registerPermissionModeMessageQueueBinding', () => {
+  it.each(['standalone', 'attachment mirror', 'mixed', 'pre-rendered'] as const)(
+    'dispatches %s forge evidence exactly once from retained input',
+    async (kind) => {
+      const standalone = { source: { kind: 'pullRequest', label: 'PR #42' }, author: { kind: 'bot' },
+        text: 'Standalone review event' } as const;
+      const attached = { ...standalone, text: 'Distinct attached check result' };
+      const withAttachment = kind !== 'standalone';
+      const hasStandalone = kind !== 'attachment mirror';
+      const forgeEvidence = SessionInputForgeEvidenceV1Schema.parse({
+        v: 1, items: hasStandalone ? [standalone] : [attached],
+      });
+      const task = 'Investigate the pull request';
+      const text = kind === 'pre-rendered'
+        ? renderSessionInputContextPromptV1({ transformedUserText: task, forgeEvidence })
+        : task;
+
+      const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
+        batcher: combinePermissionModeQueuedPrompts,
+      });
+      const harness = createSessionHarness();
+      registerPermissionModeMessageQueueBinding({ session: harness.session, queue,
+        getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {} });
+      harness.emit({ role: 'user', localId: 'forge-input', content: { type: 'text', text }, meta: {
+        forgeEvidence,
+        ...(withAttachment ? { happierStructuredInputV1: { v: 1, composerAttachments: [{
+          v: 1, instanceId: 'pr-details', attachment: { pluginId: 'acme.entries', localId: 'entry' },
+          key: 'pr-42', value: { number: 42 }, presentation: { label: 'PR #42', typeLabel: 'Entry' },
+        }] } } : {}),
+      } });
+      const batch = (await queue.waitForMessagesAndGetAsString())!;
+      const prepared = await prepareSessionInputForProviderDispatch({ prompt: batch.message,
+        transformedUserText: batch.message.text, providerNativeCommand: false,
+        signal: new AbortController().signal, localId: batch.message.localId ?? null,
+        services: { sessionId: 'receiver',
+          resolveComposerAttachmentForDispatch: async ({ request }) => ({
+            attachments: request.attachments.map(({ instanceId }) => ({
+              instanceId, status: 'ready',
+              forgeEvidence: { v: 1, items: kind === 'pre-rendered' ? [standalone, attached] : [attached] },
+            })),
+          }),
+        },
+      });
+      expect(prepared.requiredPrompt).toContain(task);
+      expect(prepared.requiredPrompt.split(standalone.text)).toHaveLength(hasStandalone ? 2 : 1);
+      expect(prepared.requiredPrompt.split(attached.text)).toHaveLength(withAttachment ? 2 : 1);
+    },
+  );
+
   it('keeps the sealed Git name of a message with that message alone', async () => {
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
       batcher: combinePermissionModeQueuedPrompts,

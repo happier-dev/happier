@@ -10,7 +10,7 @@ import { INPUT_STOPPED_BEFORE_READ, STEER_REQUIRES_OWN_TURN, isConditionalPendin
 import { normalizePendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputCausalPermissionAuthorityV1, readSessionMessageProvenance, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import { readSessionInputForgeEvidenceV1, resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { readSessionMessageChoices, type SessionMessageChoices } from '@happier-dev/agents/session/state/metadataWriters';
 import { fitHappierReplaySeedWithinTotalBudget } from '@happier-dev/agents/sessions/replay/happierReplayPrompt';
 import { areConnectedAccountSessionModelRefsEqual } from '@happier-dev/protocol/providers/selection/v2';
@@ -450,6 +450,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       ...(returnedAnswer ? { returnedAnswer } : {}),
     };
     const attachments = readSessionAttachmentDescriptorsV1(message.meta);
+    const forgeEvidence = readSessionInputForgeEvidenceV1(message.meta);
     const queuedPrompt: PermissionModeQueuedPrompt = {
       ...(discussionAddressing ? { discussionAddressing } : {}),
       ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
@@ -461,6 +462,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
       ...queuedPromptIdentityFields,
       ...(structuredInput ? { structuredInput } : {}),
+      ...(forgeEvidence ? { forgeEvidence } : {}),
       ...(attachments.length ? { attachments } : {}),
       ...(admittedSessionMedia.status === 'admitted'
         ? { sessionMedia: admittedSessionMedia.media }
@@ -510,7 +512,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         }
         // The loop owns the words for an Agent that can't compact.
         if (status === 'unsupported') opts.queue.pushIsolate(queuedPrompt, queueMode);
-      } else if (structuredInput || attachments.length) {
+      } else if (structuredInput || forgeEvidence || attachments.length) {
         opts.queue.pushIsolate(queuedPrompt, queueMode);
       } else {
         pushMessageToQueueWithSpecialCommands({

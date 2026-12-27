@@ -188,6 +188,7 @@ export function renderSessionInputProviderPrompt(input: SessionInputProviderProm
     inputProvenance: input.prompt.inputProvenance,
     returnedAnswer: input.prompt.returnedAnswer,
     ...context.promptContext,
+    ...(input.prompt.forgeEvidence ? { forgeEvidence: input.prompt.forgeEvidence } : {}),
     ...optionalContext,
     returnedAnswers: [...input.prompt.returnedAnswerContext ?? [],
       ...(input.prompt.returnedAnswer ? [{ reply: input.prompt.returnedAnswer,

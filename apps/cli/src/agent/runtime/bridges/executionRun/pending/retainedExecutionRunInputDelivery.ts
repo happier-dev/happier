@@ -4,7 +4,7 @@ import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runt
 import { isConditionalPendingSteerClaim } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { readSessionInputCausalPermissionAuthorityV1, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import { readSessionInputForgeEvidenceV1, resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { ExecutionRunError, ExecutionRunResultContractV1, SessionRunPromptContextV1 } from '@happier-dev/protocol';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 
@@ -528,6 +528,7 @@ export function createRetainedExecutionRunInputDelivery(
                 returnedAnswer,
                 provenanceBlock: renderSessionInputContextBlockV1({ provenance, returnedAnswer }),
                 ...resolved.promptContext,
+                forgeEvidence: readSessionInputForgeEvidenceV1(input.meta) ?? undefined,
                 ...(sessionRunContext ? { sessionRunContext } : {}),
                 ...(profileContext ? { profileContext } : {}),
                 transformedUserText: firstInput?.render(input.content.text) ?? input.content.text,

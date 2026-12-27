@@ -16,7 +16,7 @@ const TEST_BACKEND_ID = `${'test'}.${'agent'}` as never;
 describe('ExecutionRunHostBridge retained structured input', () => {
     it('uses incumbent catalogs and resolvers with the exact Pending input identity', async () => {
         const runtimeLifetime = new AbortController();
-        const delivered = vi.fn(async () => ({ status: 'admitted' as const }));
+        const delivered = vi.fn(async (_runtimeId: string, _input: { text: string }) => ({ status: 'admitted' as const }));
         const controller = {
             kind: 'backend',
             controllerOccurrenceId: 'pending-structured-occurrence-1',
@@ -62,6 +62,10 @@ describe('ExecutionRunHostBridge retained structured input', () => {
             pendingProviderAction: 'send',
             actionRequestAttributionV1: contributor,
             meta: {
+                forgeEvidence: { v: 1, items: [{
+                    source: { kind: 'pullRequest', label: 'PR #42' },
+                    author: { kind: 'bot' }, text: 'Retained standalone review evidence',
+                }] },
                 happierStructuredInputV1: {
                     v: 1,
                     mentions: [
@@ -172,6 +176,9 @@ describe('ExecutionRunHostBridge retained structured input', () => {
         }).attachRetainedRunSessionInput({ runId: 'run-1', sidechainId: 'sidechain-1', controller });
         await vi.waitFor(() => expect(delivered).toHaveBeenCalledOnce());
 
+        const prompt = delivered.mock.lastCall?.[1].text ?? '';
+        expect(prompt.split('Retained standalone review evidence')).toHaveLength(2);
+        expect(prompt).toContain('Current attachment context.');
         expect(release).not.toBeNull();
         expect(consume).not.toBeNull();
         expect(materializeCalls).toBeGreaterThan(0);

@@ -16,6 +16,7 @@ import type { WorkflowStepWithdrawal } from '@/agent/runtime/session/contextOnly
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { SessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceV1';
 import type { DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/participants';
 import type { FileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import type { SessionAttachmentDescriptorV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
@@ -69,6 +70,7 @@ export type PermissionModeQueuedPrompt = Readonly<{
   localId: string | null;
   localIds?: readonly string[];
   structuredInput?: HappierStructuredInputV1;
+  forgeEvidence?: SessionInputForgeEvidenceV1;
   /** Upload descriptors from this message's canonical attachments.v1 metadata. */
   attachments?: readonly SessionAttachmentDescriptorV1[];
   /** Exact durable items matched to the admitted Composer SessionMedia refs. */
@@ -141,7 +143,7 @@ export function combinePermissionModeQueuedPrompts(
   if (prompts.some((prompt) => prompt.hostContextOnly)) {
     throw new Error('Host context-only prompts cannot be queued or batched');
   }
-  if (prompts.length > 1 && prompts.some((prompt) => prompt.structuredInput || prompt.attachments?.length)) {
+  if (prompts.length > 1 && prompts.some((prompt) => prompt.structuredInput || prompt.forgeEvidence || prompt.attachments?.length)) {
     // Structured input carries one message's fresh dispatch-time context. Queue insertion must
     // isolate it, so reaching the prose batcher would either merge incompatible context or drop
     // a later structured entry.
@@ -174,6 +176,7 @@ export function combinePermissionModeQueuedPrompts(
     ...(first?.actionRequestAttributionV1 ? { actionRequestAttributionV1: first.actionRequestAttributionV1 } : {}),
     ...(prompts.length > 0 && prompts.every(prompt => prompt.nobodyTyped) ? { nobodyTyped: true as const } : {}),
     ...(first?.structuredInput ? { structuredInput: first.structuredInput } : {}),
+    ...(first?.forgeEvidence ? { forgeEvidence: first.forgeEvidence } : {}),
     ...(first?.attachments ? { attachments: first.attachments } : {}),
     ...(first?.sessionMedia ? { sessionMedia: first.sessionMedia } : {}),
     ...(localIds.length === 0 ? {} : { localIds }),
