@@ -703,12 +703,12 @@ function readCanonicalVoiceFromProjection(params: Readonly<{
         && isRecord(projectedRoot)
         && Object.keys(projectedRoot).length > 0;
     const rootPresent = rawRootPresent || projectedRootPresent;
-    const parsedCanonical = parseVoiceSettingsPersistenceV1(params.parsed.voice);
     const canonical = projectedRootPresent
         ? parseVoiceSettingsPersistenceV1(projectedRoot)
         : rawRootPresent
             ? parseVoiceSettingsPersistenceV1(rawRoot)
         : (() => {
+            const parsedCanonical = parseVoiceSettingsPersistenceV1(params.parsed.voice);
             const rawCanonical = parseVoiceSettingsPersistenceV1(params.raw.voice);
             const explicitBindings = new Map(rawCanonical.credentialBindings.map(
                 (binding) => [credentialBindingIdentity(binding), binding] as const,
@@ -1243,26 +1243,6 @@ function omitLegacyNestedDiagnostics(rawVoice: unknown): Record<string, unknown>
     return out;
 }
 
-function projectVoiceDiagnosticsIntoRuntimeSettings<T extends object>(params: {
-    parsed: T;
-    raw: Readonly<object>;
-}): T {
-    const parsedRecord = params.parsed as Record<string, unknown>;
-    const rawRecord = params.raw as Readonly<Record<string, unknown>>;
-    const diagnostics = readDiagnosticsFromAccountSettings(rawRecord);
-    const voice = voiceSettingsParse(parsedRecord.voice, {
-        allowLegacyCredentialRecoveryCarrier: true,
-    });
-    return {
-        ...parsedRecord,
-        [VOICE_DIAGNOSTICS_ACCOUNT_SETTING_KEY]: diagnostics,
-        voice: {
-            ...voice,
-            diagnostics,
-        } satisfies VoiceSettings,
-    } as T;
-}
-
 /**
  * Projects the account-root persistence owner into the sole runtime Voice view.
  *
@@ -1284,20 +1264,13 @@ function projectVoiceSettingsIntoRuntimeSettings(params: {
 }): object {
     // The account compatibility migration can add predecessor credential
     // bindings to the parsed Voice value before this projection runs. Read the
-    // canonical owner from that unmodified migration output: the diagnostics
-    // projection intentionally reparses Voice and would otherwise discard the
-    // predecessor carrier before it can be context-qualified.
-    const parsedInputRecord = stripMigratedSessionOrganizationSettings(
+    // canonical owner from that unmodified migration output.
+    const parsedRecord = stripMigratedSessionOrganizationSettings(
         params.parsed as Record<string, unknown>,
     );
-    const projectedDiagnostics = projectVoiceDiagnosticsIntoRuntimeSettings({
-        parsed: parsedInputRecord,
-        raw: params.raw,
-    });
-    const parsedRecord = projectedDiagnostics as Record<string, unknown>;
     const rawRecord = params.raw as Readonly<Record<string, unknown>>;
-    const diagnostics = parseCanonicalDiagnostics(parsedRecord[VOICE_DIAGNOSTICS_ACCOUNT_SETTING_KEY]);
-    const canonical = readCanonicalVoiceFromProjection({ parsed: parsedInputRecord, raw: rawRecord });
+    const diagnostics = readDiagnosticsFromAccountSettings(rawRecord);
+    const canonical = readCanonicalVoiceFromProjection({ parsed: parsedRecord, raw: rawRecord });
     const secrets = removeGeneratedMatchingPredecessorInlineCredentialSecrets({
         parsedSecrets: parsedRecord.secrets,
         raw: rawRecord,
@@ -1306,6 +1279,7 @@ function projectVoiceSettingsIntoRuntimeSettings(params: {
     const projected = {
         ...parsedRecord,
         secrets,
+        [VOICE_DIAGNOSTICS_ACCOUNT_SETTING_KEY]: diagnostics,
         [VOICE_SETTINGS_ACCOUNT_SETTING_KEY]: canonical,
         voice: withDiagnostics(canonical, diagnostics),
     };
@@ -1578,7 +1552,7 @@ function normalizeVoiceSettingsServerDelta<T extends object>(
     return projectVoiceSettingsServerDelta(delta, current, providerSettings).delta;
 }
 
-return Object.freeze({ parseVoiceSettingsPersistenceV1, VoiceSettingsPersistenceV1Schema, voiceSettingsPersistenceV1Defaults, isCurrentWriterPredecessorVoiceProjection, parseCurrentWriterPredecessorVoiceProjection, projectVoiceDiagnosticsIntoRuntimeSettings, projectVoiceSettingsIntoRuntimeSettings, normalizeVoiceDiagnosticsLocalDelta, normalizeVoiceDiagnosticsServerDelta, normalizeVoiceSettingsLocalDelta, completeLegacyVoiceSettings, normalizeVoiceSettingsServerDelta, projectVoiceSettingsServerDelta });
+return Object.freeze({ parseVoiceSettingsPersistenceV1, VoiceSettingsPersistenceV1Schema, voiceSettingsPersistenceV1Defaults, isCurrentWriterPredecessorVoiceProjection, parseCurrentWriterPredecessorVoiceProjection, projectVoiceSettingsIntoRuntimeSettings, normalizeVoiceDiagnosticsLocalDelta, normalizeVoiceDiagnosticsServerDelta, normalizeVoiceSettingsLocalDelta, completeLegacyVoiceSettings, normalizeVoiceSettingsServerDelta, projectVoiceSettingsServerDelta });
 }
 
 export type VoiceSettingsPersistenceOwner = ReturnType<typeof createVoiceSettingsPersistenceOwner>;

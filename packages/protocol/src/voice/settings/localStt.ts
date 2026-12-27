@@ -2,10 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { LocalNeuralExecutionSchema } from '../../daemon/voiceInference.js';
 import { getDefaultModelPackId } from '../../modelPacks/catalog.js';
 
-import {
-  migrateLegacyGoogleSttSettings,
-  normalizeLegacySpeechProviderSelection,
-} from './migrations/speechProviders.js';
+import { normalizeLegacySpeechProviderSelection } from './migrations/speechProviders.js';
 import { VoiceLocalSpeechProviderIdSchema } from './speechProvider.js';
 
 export const VoiceLocalSttProviderSchema = VoiceLocalSpeechProviderIdSchema;
@@ -36,7 +33,7 @@ function migrateLegacyLocalStt(input: Record<string, unknown>): VoiceLocalSttV3 
 
 export const VoiceLocalSttSchema = (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((raw) => {
   if (!raw || typeof raw !== 'object') return raw;
-  const obj = migrateLegacyGoogleSttSettings(raw as Record<string, unknown>);
+  const obj = raw as Record<string, unknown>;
 
   // Released predecessor rows may still carry inline provider configuration.
   // Current role settings retain only selection and local-neural/device fields;

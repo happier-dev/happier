@@ -685,9 +685,6 @@ function voiceSettingsParse(
     if (!legacyRootMigrations.has(providerId)) legacyRootMigrations.set(providerId, migration);
   }
   migratePredecessorSpeechProviderSettings(raw, base);
-  for (const [providerId, migration] of reclaimLegacyProviderEnvelopes(base.providers)) {
-    if (!legacyRootMigrations.has(providerId)) legacyRootMigrations.set(providerId, migration);
-  }
 
   if (!canonicalWelcome.success) {
     const selectedWelcome = base.providerId === null
@@ -856,8 +853,6 @@ function projectVoiceSettingsAnalytics(rawValue: unknown): Record<string, boolea
     welcomeEnabled: value.welcome.enabled,
     welcomeMode: value.welcome.mode,
     welcomeTemplateConfigured: hasVoiceAnalyticsString(value.welcome.templateId),
-
-    ...providerSettingsCatalog.projectAnalytics(value.providers),
 
     localDirectNetworkTimeoutBucket: bucketVoiceAnalyticsTimeout(localDirect.networkTimeoutMs),
     localDirectHandsFreeEnabled: localDirect.handsFree.enabled,
