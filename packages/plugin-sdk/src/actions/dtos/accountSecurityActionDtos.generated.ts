@@ -38,7 +38,7 @@ export type AccountSecurityActionInputById = {
             kdf: ActionDtoShape_b6eb7fb3c8dedd90;
             authVerifier: ActionDtoShape_7ce93e0e929e70e0;
         };
-        reauthentication: {
+        reauthentication: ActionDtoShape_c962fd78f9452ed5 | {
             provider: string;
             pending: string;
             proof: string;
