@@ -2946,7 +2946,7 @@ describe('production workflow coordinator', () => {
     expect(deliveries).toHaveLength(1);
   });
 
-  it.each(['removed', 'hidden'] as const)('presents the persisted refusal for a %s continuation Machine', async visibility => {
+  it.each(['removed', 'hidden', 'offline'] as const)('presents the persisted refusal for a %s continuation Machine', async visibility => {
     const continuationMachineId = 'continuation-machine';
     const sessionId = 'continued-session';
     const definition: WorkflowDefinitionV1 = {
@@ -2974,7 +2974,8 @@ describe('production workflow coordinator', () => {
         headers: {}, config: { headers: new axios.AxiosHeaders() },
       });
       return { status: 200, data: { machine: {
-        ...createAvailableSessionSpawnMachineSnapshot(continuationMachineId), storageMode: 'plain', revokedAt: 1,
+        ...createAvailableSessionSpawnMachineSnapshot(continuationMachineId), storageMode: 'plain',
+        ...(visibility === 'offline' ? { active: false, presenceProtocolVersion: 1 } : { revokedAt: 1 }),
       } } };
     });
     vi.mocked(axios.get).mockImplementation(async url => {
@@ -3018,6 +3019,9 @@ describe('production workflow coordinator', () => {
         code: 'machine_target_not_current', message: 'machine_revoked_or_replaced',
       });
       expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', headline: removed });
+    } else if (visibility === 'offline') {
+      expect(opened.content.reason).toMatchObject({ code: 'machine_offline' });
+      expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', headline: t('session.machineOfflineCannotResume') });
     } else {
       expect(opened.content.reason).toEqual({ code: 'resume_failed' });
       expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code: 'resume_failed' });

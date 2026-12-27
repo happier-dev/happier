@@ -362,6 +362,9 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             ?? describeRecordedTransportFailure(params.progress.reason.code)
             // A classified cause keeps the transport failure under its outer disposition (for example a reset Start).
             ?? describeRecordedTransportFailure(params.progress.reason.failureCause?.errorCode ?? '')
+            // The continued Session may live on another Machine than the Run's, so this names neither.
+            ?? (execution?.kind !== 'action' && params.progress.blockKind === 'step' && params.progress.reason.code === 'machine_offline'
+                ? t('session.machineOfflineCannotResume') : null)
             // A refused conversation names the setting that does not match.
             ?? (reason?.details ? formatWorkflowConversationProblem(reason.details) : null)
             ?? contributedRemedy

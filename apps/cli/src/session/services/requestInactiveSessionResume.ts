@@ -194,10 +194,11 @@ export function buildMachineResumeRequest(
 function resolveThrownResumeFailureCode(
   error: unknown,
   code: unknown,
-): 'unsupported' | 'resume_failed' | 'timeout' | 'machine_target_not_current' | 'authority_unavailable' {
+): 'unsupported' | 'resume_failed' | 'timeout' | 'machine_target_not_current' | 'machine_offline' | 'authority_unavailable' {
   if (code === RPC_ERROR_CODES.FORBIDDEN) return 'authority_unavailable';
   if (code === 'MACHINE_RPC_TIMEOUT') return 'timeout';
   if (code === 'machine_target_not_current') return 'machine_target_not_current';
+  if (code === 'machine_offline') return 'machine_offline';
   if (isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error)) return 'unsupported';
   return 'resume_failed';
 }

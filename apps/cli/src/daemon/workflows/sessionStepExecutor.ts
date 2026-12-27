@@ -1572,7 +1572,7 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
             executionAuthority: 'account_automation',
             incomingOptions: workflowSessionResumeOptions(params.execution), waitForReady: true,
             machineRpcTransport: async (method, request, options) => await callExactMachineRpc({
-              credentials, machineId: prepared.existing!.machineId, requireCurrentMachine: true,
+              credentials, machineId: prepared.existing!.machineId, requireCurrentMachine: true, requireOnlineIfKnown: true,
               authorityCeiling: 'account_automation', method, request, ...options,
             }),
             ...(params.signal ? { signal: params.signal } : {}) });
