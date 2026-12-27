@@ -7,6 +7,7 @@ import { computeSha256HexDigest, type JsonValue } from '@happier-dev/plugin-sdk'
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, isExternalActionResultWithinResponseEnvelopeLimitV1, type ActionExecutionOptions, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout';
@@ -106,8 +107,8 @@ async function checkout(rootPath = root, signal?: AbortSignal) {
         beforeWrite(effect: typeof beforeWrite) { beforeWrite = effect; } };
 }
 
-async function seed(port: DesignRepoCheckout) {
-    await copyDesignWorkToRepo(port, { ref, title: 'Launch', work, media: { assets: [image] } });
+async function seed(port: DesignRepoCheckout, initial = work) {
+    await copyDesignWorkToRepo(port, { ref, title: 'Launch', work: initial, media: { assets: [image] } });
     return decodeDesignRepoManifest(await readFile(join(root, ref.path))).value;
 }
 
@@ -154,13 +155,15 @@ it('opens a populated Work in two reads, then saves consecutive frame edits with
     expect(reopened.media?.assets.get(image.assetId)?.bytes).toEqual(Buffer.from(image.bytes));
 });
 
-it('admits one checkout to save a UI frame edit and preserves the exact stale basis refusal', async () => {
+it.each([false, true])('admits one checkout to save a UI frame edit and preserves the exact stale basis refusal (inherited viewport: %s)', async inherited => {
     const io = await checkout();
-    const manifest = await seed(io.port);
+    const { breakpoints: _breakpoints, ...responsive } = work;
+    const manifest = await seed(io.port, inherited ? responsive : work);
     const opened = await openDesignRepoWork(io.port, ref, { includeAssets: false });
     const admissions = vi.fn(async () => io.admit());
+    const storage = { account: { kv: { async get() { return { value: { breakpoints: [768] } }; } } } } as unknown as StorageService;
     const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
-        services: { worktreeEnvironment: { ...io.transfers, admitCheckout: admissions,
+        services: { storage, worktreeEnvironment: { ...io.transfers, admitCheckout: admissions,
             readDotenv: async () => undefined, listDotenv: async () => undefined } } });
     const accountScope = { serverId: 'home', accountId: 'designer' };
     const actions: ActionsService = {
@@ -186,7 +189,7 @@ it('admits one checkout to save a UI frame edit and preserves the exact stale ba
         const saved = await openDesignRepoWork(io.port, ref, { includeAssets: false });
         expect(saved.work.frames.Frame?.layerTree.nodes.title).toEqual({ kind: 'text', text: 'Ready to publish' });
         expect(ack).toMatchObject({ frameRevision: saved.work.frames.Frame!.frameRevision,
-            designCheck: { input: { ref, frameRevision: saved.work.frames.Frame!.frameRevision } } });
+            designCheck: { input: { ref, frameRevision: saved.work.frames.Frame!.frameRevision, viewportId: inherited ? 'bp-768' : 'bp-1200' } } });
         expect(await readFile(join(root, sibling))).toEqual(originalSibling);
         const admissionsForEdit = admissions.mock.calls.length;
         io.writes.length = 0;

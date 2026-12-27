@@ -5,10 +5,10 @@ import { z } from 'zod/v4';
 
 import { createDesignImageAsset, decodeDesignImageAsset, DesignPickedImageV1Schema, DesignUploadedImageV1Schema } from '../artifacts/designMediaImport.js';
 import { designPackageAssetIdFromSha256 } from '../artifacts/designPackageV1.js';
-import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { projectDesignBreakpoints } from '../artifacts/designSystemV1.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { designActionJsonSchema, designArtifactRef, DesignPickedFileSourceV1Schema, openDesignWorkContent } from './designActions.js';
+import { designAccountStorageAccess, designActionJsonSchema, designArtifactRef, DesignPickedFileSourceV1Schema, openDesignWorkContent, readWorkBreakpoints } from './designActions.js';
 import {
     decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, DesignRepoAddImageInputSchema, DesignRepoAddImageResultSchema,
     DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
@@ -102,14 +102,15 @@ export const designRepoActions = {
             const transfer = { id: issued.id, paths: mediaTransferPaths };
             return { ...base, media: fitDesignRepoActionMediaForEnvelope(base, { ...encoded, transfer }) };
         }), returnsContent: 'files' },
-    [DESIGN_ACTION_IDS.repoSave]: daemonAction('Save Design to checkout', 'write', saveInput,
+    [DESIGN_ACTION_IDS.repoSave]: { ...daemonAction('Save Design to checkout', 'write', saveInput,
         z.union([DesignRepoSaveResultSchema, DesignRepoAddImageResultSchema, DesignRepoFrameEditResultSchema]),
         async (value, context) => {
             const checkout = await admitDesignRepoCheckout(context, value.ref, 'write');
             if ('edit' in value) {
+                const readBreakpoints = (work: DesignWorkV1) => readWorkBreakpoints(context, '', { artifact: { header: {} }, work });
                 if ('source' in value) {
                     const { source, pickedImage, ...input } = value;
-                    return editDesignRepoFrame(checkout, input, {
+                    return editDesignRepoFrame(checkout, input, readBreakpoints, {
                         assetId: designPackageAssetIdFromSha256(pickedImage.mime, source.sha256),
                         acquire: async () => {
                             const receive = context.services.fs.receiveUpload;
@@ -120,7 +121,7 @@ export const designRepoActions = {
                 }
                 const { image, ...input } = value;
                 const asset = image && decodeDesignImageAsset(image);
-                return editDesignRepoFrame(checkout, input, asset && { assetId: asset.assetId, acquire: async () => asset });
+                return editDesignRepoFrame(checkout, input, readBreakpoints, asset && { assetId: asset.assetId, acquire: async () => asset });
             }
             if ('image' in value) {
                 return addDesignRepoMedia(checkout, value.ref, value.repoSaveBasis,
@@ -130,6 +131,7 @@ export const designRepoActions = {
             const media = encoded ? decodeMedia(encoded) : undefined;
             return saveDesignRepoWork(checkout, { ...basis, ...(media ? { media } : {}) });
         }, { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } }),
+        hostAccess: [designCheckoutAccess.id, designAccountStorageAccess.id] },
     [DESIGN_ACTION_IDS.repoCreate]: daemonAction('Create Design in checkout', 'write', copyInput, DesignRepoSaveResultSchema,
         async (input, context) => {
             const checkout = await admitDesignRepoCheckout(context, input.ref, 'write');

@@ -1,11 +1,15 @@
 import { expect, it, vi } from 'vitest';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { pluginActionDeclarationIsReadOnlyForInput } from '@happier-dev/plugin-sdk/actions';
+import { PROJECT_SOURCE_READ_ACTION_ID_V1, pluginActionDeclarationIsReadOnlyForInput, type ActionsService } from '@happier-dev/plugin-sdk/actions';
+import type { StorageService } from '@happier-dev/plugin-sdk/storage';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { createDesignRepoFrameEntries, decodeDesignRepoFrame, encodeDesignRepoFrame } from '../artifacts/designRepoFormat.js';
-import type { DesignFrameV1, DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { DesignWorkV1Schema, type DesignFrameV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import * as design from '../manifest.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { runDesignRenderAction, type DesignRenderEffects } from './designRenderActions.js';
 import { designRenderActions } from './designRenderDeclarations.js';
@@ -112,6 +116,87 @@ it.each([
     await expect(runDesignRenderAction(ids.screenshot, capture, effects)).resolves.toMatchObject({ placement: 'daemon', width });
     await expect(runDesignRenderAction(ids.screenshot, { ...capture, viewportId: `bp-${foreignWidth}` }, effects))
         .rejects.toMatchObject({ code: 'design_viewport_unavailable' });
+});
+
+it.each([
+    { kind: 'layout', width: 768, height: 1024 },
+    { kind: 'single', width: 768, height: 1024 },
+    { kind: 'batch', width: 860, height: 1024 },
+    { kind: 'pinned', width: 1080, height: 1920 },
+    { kind: 'offline' },
+])('returns a usable post-edit check for a $kind Artifact save', async ({ kind, width, height }) => {
+    const { viewportId: _viewportId, ...linked } = frame;
+    let savedWork = kind === 'pinned' ? work : { ...work, viewports: [], frames: { story: linked } };
+    let revision = artifactTarget.revision;
+    const sourceId = kind === 'batch' ? 'launch-project' : undefined;
+    const header = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, ...(sourceId ? { projectSourceId: sourceId } : {}) };
+    const snapshot = () => ({ artifact: { artifactId: 'design', header, revision, body: JSON.stringify(savedWork) } });
+    const readPreferences = async () => {
+        if (kind === 'pinned' || kind === 'offline') throw new PluginError({ code: 'design_settings_unavailable' });
+        return { breakpoints: [768] };
+    };
+    const readProjectBreakpoints = async (id: string) => {
+        expect(id).toBe(sourceId);
+        return [860];
+    };
+    const actions = {
+        async execute(id: string | { localId: string }, input: JsonValue) {
+            if (id === 'artifact.get') return snapshot();
+            if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) {
+                if (!input || typeof input !== 'object' || Array.isArray(input) || typeof input.sourceId !== 'string') {
+                    throw new Error('Expected the saved Project Source id');
+                }
+                return { ok: true, source: { designBreakpoints: await readProjectBreakpoints(input.sourceId) } };
+            }
+            if (id !== 'artifact.update' || !input || typeof input !== 'object' || Array.isArray(input) || typeof input.body !== 'string') {
+                throw new Error('Expected the Artifact update');
+            }
+            expect(input.expectedRevision).toEqual(revision);
+            savedWork = DesignWorkV1Schema.parse(JSON.parse(input.body));
+            revision = { ...revision, bodyVersion: revision.bodyVersion + 1 };
+            return { artifactId: 'design', revision };
+        },
+    } as ActionsService;
+    const storage = { account: { kv: { async get() { return { value: await readPreferences() }; } } } } as unknown as StorageService;
+    const kit = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+    const { ref, frameId, frameRevision } = artifactTarget;
+    const styles = { opacity: '0.5' };
+    const operations = [{ op: 'set_frame_styles', styles }];
+    const basis = { ref, expectedRevision: revision };
+    const caller = { surface: 'ui', accountScope: { serverId: ref.serverId, accountId: 'requester' } } as const;
+    try {
+        const response = kind === 'layout'
+            ? await kit.invokeAction(ids.layout, { ...basis, frameId, expectedFrameRevision: frameRevision, styles }, caller)
+            : await kit.invokeAction(ids.edit, { ...basis, mutationId: 'viewport-edit',
+                ...(kind === 'batch' ? { edits: [{ frameId, operations }] } : { frameId, expectedFrameRevision: frameRevision, operations }),
+            }, caller);
+        expect(savedWork.frames.story?.styles).toMatchObject(styles);
+        const savedFrameRevision = savedWork.frames.story!.frameRevision;
+        expect(savedFrameRevision).toBeGreaterThan(frameRevision);
+        const result = response as { designCheck?: { input: JsonValue }; designChecks?: { input: JsonValue }[] };
+        const hint = kind === 'batch' ? result.designChecks?.[0] : result.designCheck;
+        if (kind === 'offline') {
+            expect(response).toMatchObject({ verdict: 'committed', revision });
+            expect(hint).toBeUndefined();
+            return;
+        }
+        expect(hint).toMatchObject({ action: ids.lint, input: { revision, frameRevision: savedFrameRevision } });
+        const effects: DesignRenderEffects = {
+            ...renderFixture(),
+            async reverse() { return { v: 1, status: 'unavailable', reason: 'mount_unavailable' }; },
+            async open() { return snapshot(); },
+            readBreakpoints: opened => readOpenedDesignBreakpoints(opened, { readPreferences, readProjectBreakpoints }),
+            async render([input]) {
+                expect(input?.viewport).toEqual({ width, height });
+                return { ok: true, observations: [{ kind: 'lint/geometry', nodes: [] }] };
+            },
+        };
+        await expect(runDesignRenderAction(ids.lint, hint!.input, effects)).resolves.toMatchObject({
+            revision, frameRevision: savedFrameRevision, placement: 'daemon', viewport: { width, height },
+        });
+    } finally {
+        await kit.dispose();
+    }
 });
 
 it('sends exact mounted PNG bytes to Artifact custody when Studio explicitly saves a capture', async () => {

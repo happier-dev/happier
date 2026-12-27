@@ -14,7 +14,8 @@ import {
 import { collectDesignSceneAssetIds, designLayerEditUsesMode, DesignWorkV1Schema, type DesignFrameV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { editDesignWithLinkedTokens } from '../render/resolveDesignRenderScene.js';
 import { readDeclaredDesignTokens } from '../sources/extractDesignEvidence.js';
-import { applyDesignFrameOperations, checkAfterEdit } from './designFrameEditing.js';
+import { applyDesignFrameOperations, checksAfterEdit } from './designFrameEditing.js';
+import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import {
     DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoRefSchema,
     type DesignRepoAssetChunkRequest, type DesignRepoAssetChunkResult, type DesignRepoAssetDemand,
@@ -453,6 +454,7 @@ export async function addDesignRepoMedia(checkout: DesignRepoCheckout, ref: Desi
 }
 
 export async function editDesignRepoFrame(checkout: DesignRepoCheckout, input: z.output<typeof DesignRepoFrameEditInputSchema>,
+    readBreakpoints: (work: DesignWorkV1) => Promise<DesignBreakpointProjection>,
     image?: Readonly<{ assetId: string; acquire: () => Promise<DesignPackageAssetV1> }>) {
     const { ref, repoSaveBasis, confirmUnsupportedMarkup, edit } = input;
     const { frameId, expectedFrameRevision, operations, allowLocked } = edit;
@@ -482,7 +484,8 @@ export async function editDesignRepoFrame(checkout: DesignRepoCheckout, input: z
     }, manifest, operands);
     const frameRevision = saved.frameRevisions[frameId]!;
     updated.data.frames[frameId] = { ...updated.data.frames[frameId]!, frameRevision };
-    const designCheck = checkAfterEdit({ ref, repoSaveBasis: saved.repoSaveBasis }, updated.data, frameId, opened.repoTokenModes);
+    const [designCheck] = await checksAfterEdit({ ref, repoSaveBasis: saved.repoSaveBasis }, updated.data, [frameId],
+        () => readBreakpoints(updated.data), opened.repoTokenModes);
     return { ...saved, frameRevision, result: { inverse: next.inverse },
         ...(designCheck ? { designCheck } : {}) };
 }

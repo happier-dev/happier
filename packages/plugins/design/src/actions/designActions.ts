@@ -12,7 +12,7 @@ import { decodeBase64, FileUploadSourceV1ProtocolSchema, pluginJsonValuesEqual }
 import { designActionJsonSchema } from './designActionJsonSchema.js';
 import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import { settleDesignBulkWriteFailure } from './designBulkApplyResult.js';
-import { applyDesignFrameOperations, checkAfterEdit } from './designFrameEditing.js';
+import { applyDesignFrameOperations, checksAfterEdit } from './designFrameEditing.js';
 import {
     decodeDesignRepoActionMedia, encodeDesignRepoActionMedia, resolveDesignRepoActionMedia,
     DesignRepoActionMediaSchema, DesignRepoAddImageResultSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
@@ -416,7 +416,8 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
         next = apply(basis, expected);
         saved = await persistWork(context, basis, next.work, undefined, addedMedia);
     }
-    const designCheck = checkAfterEdit({ ref: target, revision: saved.revision }, next.work, input.frameId);
+    const [designCheck] = await checksAfterEdit({ ref: target, revision: saved.revision }, next.work, [input.frameId],
+        () => readWorkBreakpoints(context, target.serverId, { artifact: basis.artifact, work: next.work }));
     return { ...saved, frameRevision: next.work.frames[input.frameId]!.frameRevision, result: { inverse: next.inverse },
         ...(designCheck ? { designCheck } : {}), rebased: !pluginJsonValuesEqual(expected, basis.artifact.revision) };
 }
@@ -842,7 +843,8 @@ export const designActions = {
     }, { invokingUi: true, settings: true, checkoutDestination: 'ref' }),
     [ids.layout]: action(ids.layout, { key: 'plugins.design.actions.layout.update', fallback: 'Update frame layout' }, z.strictObject({
         ...frameMutation, styles: z.record(z.string(), z.union([z.string(), z.null()])),
-    }), true, (input, context) => mutateFrame(context, input, [{ op: 'set_frame_styles', styles: input.styles }]), { invokingUi: true, checkoutDestination: 'ref' }),
+    }), true, (input, context) => mutateFrame(context, input, [{ op: 'set_frame_styles', styles: input.styles }]),
+        { invokingUi: true, settings: true, checkoutDestination: 'ref' }),
     [ids.viewports]: action(ids.viewports, { key: 'plugins.design.actions.viewports.update', fallback: 'Update Design viewports' }, z.strictObject({
         ...mutation, viewports: z.array(DesignViewportV1Schema),
     }), true, async (input, context) => {
@@ -900,17 +902,15 @@ export const designActions = {
             context.signal.throwIfAborted();
             const saved = await save(context, basis, work);
             const distinctFrames = new Set(input.edits.map(edit => edit.frameId));
-            const designChecks = [...distinctFrames].flatMap(frameId => {
-                const hint = checkAfterEdit({ ref: input.ref, revision: saved.revision }, work, frameId);
-                return hint ? [hint] : [];
-            });
+            const designChecks = await checksAfterEdit({ ref: input.ref, revision: saved.revision }, work, [...distinctFrames],
+                () => readWorkBreakpoints(context, input.ref.serverId, { artifact: basis.artifact, work }));
             return { ...saved, mutationId: input.mutationId, verdict: 'committed',
                 frames: inverses.reverse().map(step => ({ ...step, frameRevision: readDesignFrame(work, step.frameId).frameRevision })), designChecks };
         }
         return { ...await mutateFrame(context, input, input.operations, input.allowLocked, 'image' in input ? input.image : undefined,
             'source' in input ? { source: input.source, pickedImage: input.pickedImage } : undefined),
             mutationId: input.mutationId, verdict: 'committed' };
-    }, { invokingUi: true, checkoutDestination: 'ref',
+    }, { invokingUi: true, settings: true, checkoutDestination: 'ref',
         description: 'Add to or change what a frame shows. Read the Design work first for its revision and frame ids. '
             + 'To add elements: { ref, expectedRevision, mutationId, edits: [{ frameId, operations: [{ op: "insert_html", parentId: null, html: "<h1 style=\\"font-size: 48px\\">Title</h1>" }] }] }. '
             + 'A null parentId is the top level of the frame, and mutationId is any new id. '
