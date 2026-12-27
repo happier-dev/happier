@@ -709,11 +709,6 @@ async function readDaemonEnvMatch({ pid, cliHomeDir, internalServerUrl, publicSe
   return matchDaemonEnvLine({ line, cliHomeDir, internalServerUrl, publicServerUrl });
 }
 
-async function daemonEnvMatches({ pid, cliHomeDir, internalServerUrl, publicServerUrl }) {
-  const match = await readDaemonEnvMatch({ pid, cliHomeDir, internalServerUrl, publicServerUrl });
-  return match ? match.matches === true : null;
-}
-
 async function prepareDaemonStartAttemptLog(cliHomeDir) {
   const path = join(cliHomeDir, 'logs', `${Date.now()}-pid-${process.pid}-daemon-start-attempt.log`);
   await mkdir(dirname(path), { recursive: true }).catch(() => {});
@@ -2029,7 +2024,6 @@ export async function startLocalDaemonWithAuth({
   admittedDistClosureFingerprint = null,
   sourceRuntimeLaunchUpdate = null,
   preserveSessionsOnRestart = false,
-  refreshSelectedSource = false,
   allowSignInRequired = false,
   progressToStderr = false,
   // Set when this runner's server readiness already proved the live server publishes this stack's
@@ -2317,18 +2311,6 @@ export async function startLocalDaemonWithAuth({
       throw new Error('[stack] session-preserving source restart requires a prepared source daemon launch and runtime state.');
     }
     const { launch, identity } = sourceRuntimeLaunchUpdate;
-    // A participant may have loaded this source while waiting for the lifecycle lock.
-    if (refreshSelectedSource) {
-      const daemon = await checkDaemonStatePingAware(cliHomeDir, {
-        serverUrl: internalServerUrl, env: daemonEnv, stackName: resolvedStackName,
-      });
-      if (daemon.status === 'running'
-        && daemon.runtimeEntrypoint === launch.entrypoint
-        && !daemon.sourceRuntimeReloadRequired
-        && await daemonEnvMatches({ pid: daemon.pid, cliHomeDir, internalServerUrl, publicServerUrl }) !== false) {
-        return { ok: true, started: false, reason: 'already_selected' };
-      }
-    }
     const selection = stackDaemonSourceSelectionPatch({ cliIdentity: resolvedCliIdentity, launch, identity });
     if (selection) await recordStackRuntimeUpdate(runtimeStatePath, selection);
     const replacement = await restartDaemonViaControlServer({

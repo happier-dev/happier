@@ -244,25 +244,9 @@ stage a new generation alongside the build. Other readers can use the installed
 generation until publication begins after the build releases the checkout. The
 next normal daemon reload captures the newer inputs.
 
-In 0.3 development, full reloads, retained source-capture adoption and dev
-source-generation swaps refresh running named identity daemons after the default
-daemon. Discovery uses the daemon host's identity homes as well as recorded
-lifecycle intent, so a stale runtime file does not hide a running fixture identity.
-The source run owner refreshes preserved identities using the selected daemon
-launch, including when the healthy default daemon is adopted. Other full reloads
-capture participants before retirement; dev swaps reuse the prepared daemon
-launch. Source activation preserves named identity Session runners. Stopped
-identities remain stopped, and an identity already on the selected source
-entrypoint is reused. An identity restart failure is reported with a typed reason
-and does not fail or retry the stack reload. Discovery reports a scoped or
-unreachable identity as skipped and continues restoring the other eligible
-identities independently. The final participant verification still reports
-unavailable participants as `NOT_READY`.
-Each discovered named identity emits one restore outcome: `restored`, `refused`
-with its typed code/reason, or `skipped` with its eligibility reason. Source
-reload status retains these diagnostics under
-`runtime.sourceReload.identityRestore` in `stack info --json`, alongside the
-existing preparation result. A non-starting daemon is never counted as restored.
+A reload replaces the Stack's own daemon only. A named identity's daemon (a test
+computer) stays on the code it was started with. Its new code comes with
+`hstack stack daemon <stack> restart --identity=<name>`, or with the refresh of an App seat.
 
 In 0.3 development, a session-preserving source daemon restart projects the
 Stack's current, validated `HAPPIER_IROH_RELAY_POLICY` and

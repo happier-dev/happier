@@ -92,7 +92,7 @@ test('named start and restart use the selected checkout daemon without a source 
   await writeFile(join(baseDir, 'source-runtime', 'selected-daemon.json'), JSON.stringify({ entrypoint }));
   assert.equal((await resolveStackAuthCliLaunch({ rootDir, env })).cliLaunchSpec?.entrypoint, entrypoint);
 
-  for (const [argv, identity] of [[['start'], 'named'], [['restart'], 'default'], [['restart', '--if-source-stale'], 'named']]) {
+  for (const [argv, identity] of [[['start'], 'named'], [['restart'], 'default'], [['restart'], 'named']]) {
     const activeRuntimeState = { script: 'dev.mjs', sourceRuntimeIdentities: { daemon: { loaded: 'checkout-identity' } } };
     const context = await resolveStackDaemonCommandContext({ rootDir, stackName, env, identity, argv, activeRuntimeState });
     assert.equal(context.cliEntrypoint, entrypoint);

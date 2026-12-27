@@ -95,14 +95,12 @@ export async function resolveStackDaemonCommandContext({
 }
 
 async function startStackDaemonIdentity({ context, stackName, identity, restart = false,
-  refreshSelectedSource = false, forRetirement = false }) {
+  forRetirement = false }) {
   const { cliBin, cliEntrypoint, cliNodeEntrypoint, cliCommand, cliCommandArgs, cliHomeDir,
     internalServerUrl, publicServerUrl, runtimePath, envForIdentity, runtimeProvenance,
     sourceRuntimeLaunchUpdate } = context;
   const { startLocalDaemonWithAuth } = await import('../daemon.mjs');
-  if (!refreshSelectedSource) {
-    await recordStackRuntimeDaemonDesiredState(runtimePath, 'running', { cliIdentity: identity });
-  }
+  await recordStackRuntimeDaemonDesiredState(runtimePath, 'running', { cliIdentity: identity });
   return await startLocalDaemonWithAuth({
     cliBin,
     cliEntrypoint,
@@ -122,7 +120,6 @@ async function startStackDaemonIdentity({ context, stackName, identity, restart 
     ...runtimeProvenance,
     sourceRuntimeLaunchUpdate,
     preserveSessionsOnRestart: !forRetirement && Boolean(sourceRuntimeLaunchUpdate),
-    refreshSelectedSource,
     ...(forRetirement ? { ensureRunningOnly: true, allowSignInRequired: true, progressToStderr: true } : {}),
   });
 }
@@ -135,7 +132,6 @@ export async function runStackDaemonCommand({ rootDir, stackName, argv, json, em
   const action = (positionals[0] ?? 'status').toString().trim();
   const identity = parseCliIdentityOrThrow((kv.get('--identity') ?? '').trim());
   const noOpen = flags.has('--no-open') || flags.has('--no-browser') || flags.has('--no-browser-open');
-  const refreshSelectedSource = flags.has('--if-source-stale');
   const retire = flags.has('--retire');
 
   if (wantsHelpFlag || !action || action === 'help') {
@@ -283,7 +279,7 @@ export async function runStackDaemonCommand({ rootDir, stackName, argv, json, em
         }
 
         const startResult = await startStackDaemonIdentity({ context, stackName, identity,
-          restart: action === 'restart', refreshSelectedSource });
+          restart: action === 'restart' });
         if (startResult?.ok === false) {
           return {
             ok: false,
