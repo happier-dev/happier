@@ -238,14 +238,19 @@ async function prepareReviewPresetsV1(input: ReviewStartInput, context: ActionEx
       const { modelId = typeof input.modelId === 'string' ? input.modelId : undefined, modelSelection = input.modelSelection,
         teamCredentialModel = input.teamCredentialModel, approvalProfileId = input.approvalProfileId, childSelection = input.childSelection,
         connectedServices = input.connectedServices, secretReferenceOverlay = input.secretReferenceOverlay, roleId = input.roleId,
-        sessionConfigOptionOverrides = input.sessionConfigOptionOverrides } = reviewer;
+        sessionConfigOptionOverrides = input.sessionConfigOptionOverrides, capabilitySelection = input.capabilitySelection,
+        codingPromptBehaviorOverrides = input.codingPromptBehaviorOverrides } = reviewer;
       const selected = await selectRunPresetV1(presetId, { sessionId: input.target ? null : input.sessionId, roleId,
         backendTarget, modelId, modelSelection, teamCredentialModel, approvalProfileId,
         childSelection, connectedServices, connectedServicesByBackendTargetKey: input.connectedServicesByBackendTargetKey, secretReferenceOverlay,
-        sessionConfigOptionOverrides, configOptions: input.configOptions,
+        sessionConfigOptionOverrides, configOptions: input.configOptions, capabilitySelection,
       }, context, deps);
       if (!selected.ok) return selected;
+      const tools = capabilitySelection ?? selected.fields?.capabilitySelection;
+      const promptBehavior = codingPromptBehaviorOverrides ?? selected.fields?.codingPromptBehaviorOverrides;
       reviewers.push(ReviewReviewerSelectionV1Schema.parse({ ...reviewer, ...selected.model, ...selected.secrets, ...selected.options,
+        ...(tools === undefined ? {} : { capabilitySelection: tools }),
+        ...(promptBehavior === undefined ? {} : { codingPromptBehaviorOverrides: promptBehavior }),
         ...(selected.connectedServices ? { connectedServices: selected.connectedServices } : {}),
         ...(selected.fields?.approvalProfileId !== undefined ? { approvalProfileId: selected.fields.approvalProfileId } : {}) }));
     }

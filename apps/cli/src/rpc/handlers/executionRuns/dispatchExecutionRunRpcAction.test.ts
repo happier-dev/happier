@@ -1217,7 +1217,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     }), undefined);
   });
 
-  it('normalizes partial explicit review intent input before creating a run', async () => {
+  it('starts a reviewer with its admitted tool and prompt choices', async () => {
     const start = vi.fn(async () => ({
       runId: 'run_started_1',
       callId: 'call_started_1',
@@ -1225,9 +1225,14 @@ describe('createExecutionRunRpcActionExecutor', () => {
     }));
     const executor = createAgentExecutionRunStartExecutor(start);
 
+    const capabilitySelection = { mcp: { v: 1, forceIncludeServerIds: ['review-tools'] } };
+    const codingPromptBehaviorOverrides = { responseOptions: 'disabled' } as const;
+
     await expect(executor.execute('execution.run.start', {
       ...AGENT_EXECUTION_RUN_START_REQUEST,
       intent: 'review',
+      capabilitySelection,
+      codingPromptBehaviorOverrides,
       permissionMode: 'read_only',
       intentInput: {
         changeType: 'committed',
@@ -1235,6 +1240,8 @@ describe('createExecutionRunRpcActionExecutor', () => {
       },
     }, { surface: 'rpc' })).resolves.toMatchObject({ ok: true });
     expect(start).toHaveBeenCalledWith(expect.objectContaining({
+      capabilitySelection: { mcp: expect.objectContaining(capabilitySelection.mcp) },
+      admittedRunPromptBehaviorOverrides: codingPromptBehaviorOverrides,
       intentInput: expect.objectContaining({
         reviewers: [{ kind: 'engine', engineId: 'codex' }],
         instructions: 'Inspect the change.',

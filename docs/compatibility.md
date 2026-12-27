@@ -1048,6 +1048,12 @@ retain their existing formats.
 
 ## Review start and replay (unreleased 0.3)
 
+Review starts and retained Workflow inputs can carry tool selection and coding
+prompt behavior on Agent reviewers. A reviewer choice takes precedence over
+the Review choice, which takes precedence over the Preset. Both fields are
+optional. Earlier strict 0.3 development readers reject these fields on
+reviewer entries, so reload matching readers and writers together.
+
 The private attached Execution Run snapshot can carry the admitted requester's
 Account for daemon-side SCM preparation. This scopes fresh comparison captures
 to that requester. Match the 0.3 development runner and daemon: an earlier

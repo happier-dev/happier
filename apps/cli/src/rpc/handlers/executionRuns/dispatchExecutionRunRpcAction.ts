@@ -911,7 +911,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           ? actionOptions?.startedCrewRole ?? actionOptions?.agentStartContext?.roles[parsed.data.roleId]
           : undefined,
         promptCredentials,
-        admittedRunPromptBehaviorOverrides: admittedWorkflowRun ? codingPromptBehaviorOverrides : undefined,
+        admittedRunPromptBehaviorOverrides: admittedWorkflowRun || hasNormalizedReviewIntentInput
+          ? codingPromptBehaviorOverrides : undefined,
         ...(attachedRequesterAuthorization ? { requesterExecutionAuthorization: attachedRequesterAuthorization } : {}),
         ...(parsed.data.intent === 'side_question' && sessionId
           ? { launchOrigin: { kind: 'session' as const, sessionId } } : {}),

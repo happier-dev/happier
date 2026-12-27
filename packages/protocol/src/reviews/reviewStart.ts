@@ -76,6 +76,8 @@ export const ReviewEngineReviewerSelectionV1Schema = lazyZodSchema(() => z.stric
   teamCredentialModel: ExecutionRunStartRequestBaseSchema.shape.teamCredentialModel,
   teamCredentialSessionBindingConsent: ExecutionRunStartRequestBaseSchema.shape.teamCredentialSessionBindingConsent,
   sessionConfigOptionOverrides: ExecutionRunStartRequestBaseSchema.shape.sessionConfigOptionOverrides,
+  capabilitySelection: ExecutionRunStartRequestBaseSchema.shape.capabilitySelection,
+  codingPromptBehaviorOverrides: ExecutionRunStartRequestBaseSchema.shape.codingPromptBehaviorOverrides,
   workspaceWrites: ExecutionRunStartRequestBaseSchema.shape.workspaceWrites,
   childSelection: ExecutionRunStartRequestBaseSchema.shape.childSelection,
   cwd: ExecutionRunStartRequestBaseSchema.shape.cwd,
@@ -189,7 +191,8 @@ export function mergeReviewSessionConfigOptionsV1(shared: ReviewSessionOptions, 
 
 /** Launch choices a Review may name once for all its engine reviewers. */
 const SHARED_ENGINE_LAUNCH_KEYS = ['runnerAgentTarget', 'modelId', 'modelSelection', 'launchProfileId', 'profileId', 'profileSourceCustody',
-  'connectedServices', 'secretReferenceOverlay', 'presetSecretReferences', 'requiredMachineSecretNames', 'teamCredentialModel', 'sessionConfigOptionOverrides'] as const;
+  'connectedServices', 'secretReferenceOverlay', 'presetSecretReferences', 'requiredMachineSecretNames', 'teamCredentialModel', 'sessionConfigOptionOverrides',
+  'capabilitySelection', 'codingPromptBehaviorOverrides'] as const;
 
 /**
  * The same Review with another engine in the named roster slots, or null when a slot holds no reviewer that runs.
@@ -311,6 +314,8 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     secretReferenceOverlay: zMini.optional(SecretReferenceOverlayV1Schema),
     modelSelection: ExecutionRunStartRequestBaseSchema.shape.modelSelection,
     sessionConfigOptionOverrides: ExecutionRunStartRequestBaseSchema.shape.sessionConfigOptionOverrides,
+    capabilitySelection: ExecutionRunStartRequestBaseSchema.shape.capabilitySelection,
+    codingPromptBehaviorOverrides: ExecutionRunStartRequestBaseSchema.shape.codingPromptBehaviorOverrides,
     teamCredentialModel: zMini.optional(TeamCredentialProviderModelSelectionV1Schema),
     teamCredentialSessionBindingConsent: zMini.optional(ExecutionRunTeamCredentialSessionBindingConsentV1Schema),
   }).check(z.superRefine((value, ctx) => {

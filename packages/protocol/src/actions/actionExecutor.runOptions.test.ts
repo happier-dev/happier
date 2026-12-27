@@ -149,10 +149,10 @@ const RUN_START_BASE = {
 
 function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ agentTargetKey?: string; permission?: 'read-only' | 'yolo'; crewId?: string; model?: false;
   connectedAccounts?: unknown; approvalProfileId?: string; effort?: string; workspaceWrites?: 'allow' | 'deny';
-  secret?: 'personal' | 'stored' | 'deleted' | 'unbound'; capabilitySelection?: unknown }>) {
+  secret?: 'personal' | 'stored' | 'deleted' | 'unbound'; capabilitySelection?: unknown; codingPromptBehaviorOverrides?: unknown }>) {
   return createProfileActionExecuteV1({ operations: createProfileOperations({
     readCatalog: () => {
-      const { agentTargetKey, permission, crewId, model, connectedAccounts, approvalProfileId, effort, workspaceWrites, secret, capabilitySelection } = fields();
+      const { agentTargetKey, permission, crewId, model, connectedAccounts, approvalProfileId, effort, workspaceWrites, secret, capabilitySelection, codingPromptBehaviorOverrides } = fields();
       const record = ProfileRecordV1Schema.parse({
         v: 1, id: presetId, enabled: true, promptStack: [],
         secretBindings: secret && secret !== 'unbound' ? { DEPLOY_KEY: secret === 'personal' ? 'saved-key' : formatSharedSavedSecretRefV1(secret) } : {},
@@ -162,6 +162,7 @@ function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ ag
           ...(connectedAccounts ? { connectedAccounts } : {}),
           ...(approvalProfileId ? { approvalProfileId } : {}),
           ...(capabilitySelection ? { capabilitySelection } : {}),
+          ...(codingPromptBehaviorOverrides ? { codingPromptBehaviorOverrides } : {}),
           ...(effort || workspaceWrites ? { configuration: { model: { value: null, updatedAtMs: 1 }, mode: { value: null, updatedAtMs: 1 },
             permissionIntent: { value: null, updatedAtMs: 1 }, ...workspaceWrites && { workspaceWrites },
             options: effort ? { reasoning_effort: { value: effort, updatedAtMs: 1 } } : {} } } : {}),
@@ -416,6 +417,32 @@ it.each([
     capabilitySelection: explicitCapabilities ?? capabilitySelection,
   }]);
   expect(presetReads).toBe(1);
+});
+
+it.each(['preset', 'review', 'reviewer'] as const)('starts a Review Run with tool and prompt choices from the %s', async source => {
+  const presetId = 'review-preset';
+  const choices = {
+    preset: { capabilitySelection: { mcp: { v: 1, forceIncludeServerIds: ['preset-tools'] } },
+      codingPromptBehaviorOverrides: { responseOptions: 'agent' } },
+    review: { capabilitySelection: { mcp: { v: 1, forceIncludeServerIds: ['review-tools'] } },
+      codingPromptBehaviorOverrides: { planStepsGuidance: false } },
+    reviewer: { capabilitySelection: { mcp: { v: 1, forceIncludeServerIds: ['reviewer-tools'] } },
+      codingPromptBehaviorOverrides: { planStepsGuidance: true } },
+  };
+  const deps = createDeps({
+    profileActionExecute: createRunPresetActionPort(presetId, () => ({ agentTargetKey: START_TARGET_KEY, ...choices.preset })),
+    reviewEnginesList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex', enabled: true }] }),
+  });
+  const result = await createActionExecutor(deps).execute('review.start', {
+    sessionId: 's1', scope: 'repository', instructions: 'Review the change', launchProfileId: presetId,
+    ...(source !== 'preset' ? choices.review : {}),
+    reviewers: [{ kind: 'engine', engineId: START_TARGET_KEY, ...(source === 'reviewer' ? choices.reviewer : {}) }],
+  }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+    executionRunTargetMachineId: 'm1', expectedSessionMachineId: 'm1' });
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+  const request = ExecutionRunStartRequestSchema.parse(vi.mocked(deps.executionRunStart!).mock.calls[0]?.[1]);
+  expect(request).toMatchObject(choices[source]);
+  expect(request.intentInput).toMatchObject({ reviewers: [choices[source]] });
 });
 
 it('shows the Preset\'s read-only choice in the review a person confirms before delegating', async () => {
