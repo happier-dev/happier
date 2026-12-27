@@ -67,6 +67,34 @@ function selectUnsupportedTarget(registry: ReturnType<typeof createMachineLiveSt
     capabilities: { v: 1, sourceId: source.sourceId, sourceKind: 'screen', supportedCodecs: ['image.frame.v1'], inputMode: 'shared', sidebands: [], health: { status: 'available' } } });
 }
 
+/** Both drivers answer at the native process boundary; returns the window as the second one names it. */
+function installBothDrivers() {
+  const agentTarget = { ...cuaTarget, windowId: 'atspi:1.42:/window/1' };
+  const window = { id: agentTarget.windowId, pid: 42, title: 'Fixture', app_name: 'Fixture', bounds: { x: 20, y: 30, width: 200, height: 100 } };
+  native.call.mockImplementation(async ({ name }) => name === 'list_windows' ? { structuredContent: { windows: [{ pid: 42, window_id: 123, title: 'Fixture' }] } }
+    : name === 'get_screen_size' ? { structuredContent: { width: 800, height: 600, scale_factor: 1 } }
+      : name === 'get_window_state' ? { ...captureResult(), structuredContent: { ...captureResult().structuredContent,
+        elements: [{ element_index: 0, element_token: 's12345678:0', role: 'button' }] } }
+        : name === 'check_permissions' ? { structuredContent: { x11: true, xsend_event: true } }
+          : { structuredContent: { effect: 'unverifiable' } });
+  processBoundary.calls.length = 0;
+  processBoundary.spawn.mockImplementation((_path: string, args: string[]) => {
+    processBoundary.calls.push(args);
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), kill: vi.fn(), exitCode: null });
+    queueMicrotask(() => {
+      const data = args.includes('list-windows') ? [window]
+        : args.includes('list-displays') ? [{ id: '0', bounds: { x: 0, y: 0, width: 800, height: 600 }, is_primary: true, scale: 1 }]
+          : args.includes('snapshot') ? { snapshot_id: 's1', window, complete: true, tree: { ref_id: '@s1:e1', role: 'button', name: 'Apply' } }
+            : args.includes('screenshot') ? { data: png, format: 'png', width: 200, height: 100, scale_factor: 1 }
+              : { disposition: { delivery: 'delivered_unverified', retry: 'unsafe' } };
+      child.stdout.end(JSON.stringify({ version: '2.5', ok: true, data }));
+      child.emit('close', 0, null);
+    });
+    return child;
+  });
+  return agentTarget;
+}
+
 describe('native computer route authority', () => {
   it('retains a private diagnostic for an uncoded picker failure without disclosing native content', async () => {
     const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
@@ -385,29 +413,7 @@ describe('native computer route authority', () => {
   });
 
   it.skipIf(process.platform !== 'linux')('selects and queries both providers in one Session and refuses elements bound to the other provider', async () => {
-    const agentTarget = { ...cuaTarget, windowId: 'atspi:1.42:/window/1' };
-    const window = { id: agentTarget.windowId, pid: 42, title: 'Fixture', app_name: 'Fixture', bounds: { x: 20, y: 30, width: 200, height: 100 } };
-    native.call.mockImplementation(async ({ name }) => name === 'list_windows' ? { structuredContent: { windows: [{ pid: 42, window_id: 123, title: 'Fixture' }] } }
-      : name === 'get_screen_size' ? { structuredContent: { width: 800, height: 600, scale_factor: 1 } }
-        : name === 'get_window_state' ? { ...captureResult(), structuredContent: { ...captureResult().structuredContent,
-          elements: [{ element_index: 0, element_token: 's12345678:0', role: 'button' }] } }
-          : name === 'check_permissions' ? { structuredContent: { x11: true, xsend_event: true } }
-            : { structuredContent: { effect: 'unverifiable' } });
-    processBoundary.calls.length = 0;
-    processBoundary.spawn.mockImplementation((_path: string, args: string[]) => {
-      processBoundary.calls.push(args);
-      const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), kill: vi.fn(), exitCode: null });
-      queueMicrotask(() => {
-        const data = args.includes('list-windows') ? [window]
-          : args.includes('list-displays') ? [{ id: '0', bounds: { x: 0, y: 0, width: 800, height: 600 }, is_primary: true, scale: 1 }]
-            : args.includes('snapshot') ? { snapshot_id: 's1', window, complete: true, tree: { ref_id: '@s1:e1', role: 'button', name: 'Apply' } }
-              : args.includes('screenshot') ? { data: png, format: 'png', width: 200, height: 100, scale_factor: 1 }
-                : { disposition: { delivery: 'delivered_unverified', retry: 'unsafe' } };
-        child.stdout.end(JSON.stringify({ version: '2.5', ok: true, data }));
-        child.emit('close', 0, null);
-      });
-      return child;
-    });
+    const agentTarget = installBothDrivers();
     const registry = createMachineLiveStreamCaptureRegistry();
     const routes = createComputerRoutes({ machineId: 'machine', executablePath: '/managed/provider', registry,
       resolveProviderSettings: () => ({ enabledProviders: ['cua', 'agent-desktop'], defaultProvider: 'cua' }) });
@@ -483,6 +489,44 @@ describe('native computer route authority', () => {
       expect(await routes.dispatch('computer.target.get', { machineId: 'machine' }, person)).toMatchObject({ provider: 'agent-desktop' });
     } finally { await routes.dispose(); }
   });
+
+  it.skipIf(process.platform !== 'linux').each([['cua', 'agent-desktop'], ['agent-desktop', 'cua']] as const)(
+    'works on in the share opened with %s after %s became the default, and looks afresh after Hand back', async (opened, nextDefault) => {
+      const agentTarget = installBothDrivers();
+      const target = opened === 'cua' ? cuaTarget : agentTarget;
+      const elementId = opened === 'cua' ? '0' : '@s1:e1';
+      let defaultProvider: 'cua' | 'agent-desktop' = opened;
+      const registry = createMachineLiveStreamCaptureRegistry();
+      const routes = createComputerRoutes({ machineId: 'machine', executablePath: '/managed/provider', registry,
+        resolveProviderSettings: () => ({ enabledProviders: ['cua', 'agent-desktop'], defaultProvider }) });
+      const request = { machineId: 'machine' };
+      const agent = { ...agentContext, bypassApprovals: true };
+      const person = { ...agentContext, authority: 'present_user' as const, surface: 'ui' as const };
+      const look = async () => {
+        const seen = ComputerQueryResponseV1Schema.parse(await routes.dispatch('computer.query', request, agent));
+        if (!('captureId' in seen) || !seen.captureId) throw new Error(`No look: ${JSON.stringify(seen)}`);
+        return seen;
+      };
+      const click = (captureId: string) => routes.dispatch('computer.input', { ...request, captureId,
+        operation: { kind: 'element', elementId, action: 'click' } }, agent);
+      try {
+        expect(await routes.dispatch('computer.target.select', { ...request, target }, person)).toMatchObject({ provider: opened });
+        const { sourceId } = registry.list()[0]!;
+        defaultProvider = nextDefault;
+        const before = await look();
+        expect(before).toMatchObject({ provider: opened, sourceId });
+        expect(await click(before.captureId!)).toMatchObject({ status: 'dispatched', provider: opened });
+
+        expect(await routes.dispatch('computer.control.interrupt', request, person)).toMatchObject({ status: 'interrupted', provider: opened, sourceId });
+        expect(await routes.dispatch('computer.control.handBack', request, person)).toMatchObject({ status: 'dispatched', provider: opened });
+        // What the person did in between is unknown, so the look from before no longer counts.
+        expect(await click(before.captureId!)).toMatchObject({ status: 'failed', provider: opened });
+        const after = await look();
+        expect(after).toMatchObject({ provider: opened, sourceId });
+        expect(await click(after.captureId!)).toMatchObject({ status: 'dispatched', provider: opened });
+        expect(registry.list().map(entry => entry.sourceId)).toEqual([sourceId]);
+      } finally { await routes.dispose(); }
+    });
 
   it('lets an Agent close only its own target directly and honors saved Ask', async () => {
     const registry = createMachineLiveStreamCaptureRegistry();
