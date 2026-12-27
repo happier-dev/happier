@@ -122,7 +122,7 @@ it('shows each Machine\'s extensions as it answers, without waiting for an unrea
   } finally { await hook.unmount(); account.dispose(); }
 });
 
-it('lists each held Machine once per open while the Machine set grows, and one refusing Machine settles as its own failure', async () => {
+it('lists each held Machine once per open as Machines leave and rejoin, and keeps a refusing Machine’s failure', async () => {
   const { projectExternalActionHttpError } = await import('@happier-dev/protocol/actions/externalActionHttpError');
   const serverId = await homes.addHome({ name: 'Browser growth', serverUrl: 'https://browser-extensions-growth.test',
     serverIdentityId: 'srv_browser_extensions_growth', accountId: 'alice', currentAccount: true });
@@ -153,7 +153,10 @@ it('lists each held Machine once per open while the Machine set grows, and one r
   const hook = await renderHook(() => useBrowserExtensionsInventory({ scope: account.accountLifetime.scope, machineIds: held, presented: true }));
   try {
     await vi.waitFor(() => expect(homes.requestsFor(path)).toHaveLength(1));
-    // Installed learns its held Machines one by one; each arrival lists only the new Machine.
+    // A drops out of the reachable set while its first read is pending, then comes back alongside B.
+    held = [];
+    await hook.rerender();
+    expect(hook.getCurrent().coverage).toBe('available');
     held = ids.slice(0, 2);
     await hook.rerender();
     held = [...ids];

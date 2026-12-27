@@ -72,8 +72,8 @@ export function useBrowserExtensionsInventory(input: Readonly<{
   const machineKey = JSON.stringify([...new Set(input.machineIds)].sort());
   const machineIds = React.useMemo<readonly string[]>(() => [...new Set(input.machineIds)].sort(), [machineKey]);
   const scope = input.scope;
-  // One open lists each held Machine once. The held set grows as Installed learns its Machines, so a new
-  // Machine adds one request; only a different Account, profile, refresh or close starts the list over.
+  // One open lists each held Machine once, even if reachability changes while its request is pending.
+  // Only a different Account, profile, refresh or close starts the list over.
   const basis = JSON.stringify([scope?.serverId, scope?.accountId, input.profileId]);
   const openKey = JSON.stringify([basis, refreshKey, input.presented && execution.ready]);
   type Answer = readonly InstalledBrowserExtensionRow[] | BrowserExtensionInventoryFailure;
@@ -113,13 +113,10 @@ export function useBrowserExtensionsInventory(input: Readonly<{
     if (!input.presented || !scope || !execution.ready) return;
     if (open.current?.key !== openKey) open.current = { key: openKey, answers: new Map(), pending: new Map(), published: null };
     const current = open.current;
-    for (const [machineId, controller] of current.pending) {
-      if (!machineIds.includes(machineId)) { controller.abort(); current.pending.delete(machineId); }
-    }
     const missing = machineIds.filter(machineId => !current.answers.has(machineId) && !current.pending.has(machineId));
     if (missing.length === 0) {
-      // Only a changed held set (a Machine left) has something new to show.
-      if (current.pending.size === 0 && current.published !== machineKey) { current.published = machineKey; publish(current.answers); }
+      // Reachability can change without another read. Publication follows the currently held Machines.
+      if (current.published !== machineKey) { current.published = machineKey; publish(current.answers); }
       return;
     }
     for (const machineId of missing) {
@@ -153,8 +150,12 @@ export function useBrowserExtensionsInventory(input: Readonly<{
         current.answers.set(machineId, answer);
         // The first answer of a refresh keeps the others' last rows; publish once something is known.
         const previous = latest.current?.basis === basis ? latest.current.result.rows : EMPTY_ROWS;
-        if (current.pending.size === 0) current.published = machineKey;
-        if (current.pending.size === 0 || Array.isArray(answer) && answer.length > 0 || previous.length === 0) publish(current.answers);
+        const held = machinesRef.current;
+        const settled = held.every(id => current.answers.has(id));
+        if (settled) current.published = JSON.stringify(held);
+        if (held.includes(machineId) && (settled || Array.isArray(answer) && answer.length > 0 || previous.length === 0)) {
+          publish(current.answers);
+        }
       });
     }
   }, [openKey, machineKey, input.presented, scope, execution.ready, execution.execute, machineIds, input.profileId, basis, publish]);
