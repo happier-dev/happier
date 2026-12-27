@@ -1,5 +1,4 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { evaluateServerFeatureDecisions } from '@happier-dev/protocol/features/featureDecisionEngine';
 import { TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1, TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
@@ -396,28 +395,12 @@ export async function renewPoolSharesForOwnedAccount(
         openRecord: () => openTeamCredentialShareRecord(account, signal),
         pool,
         accountId,
-        readShareIds: async () => {
-            const ids = new Set<string>();
-            const source = poolTeamCredentialSource(pool);
-            let cursor: string | null = null;
-            do {
-                // The Pool Add is already admitted. Use its captured Home read and requester.
-                const raw = await homeDomainAction({
-                    actionId: 'teams.credentials.sourceResources.list',
-                    input: { source, ...(cursor ? { cursor } : {}) },
-                    context,
-                    signal,
-                });
-                const failure = readActionFailureEnvelope(raw);
-                if (failure) return failure;
-                const page = TeamCredentialSourceResourceListOutputV1Schema.parse(raw);
-                for (const resource of page.resources) {
-                    if (resource.enabled) ids.add(resource.id);
-                }
-                cursor = page.nextCursor;
-            } while (cursor);
-            return ids;
-        },
+        readSharePage: input => homeDomainAction({
+            actionId: 'teams.credentials.sourceResources.list',
+            input,
+            context,
+            signal,
+        }),
     });
 }
 

@@ -116,6 +116,13 @@ export function resolveTeamJoinPresentation(
                 body: t('teams.seats.joinRetry'),
                 retryable: true,
             });
+        case 'membership_suspended':
+            return Object.freeze({
+                ...base,
+                glyph: 'lock',
+                title: t('teams.overview.suspendedTitle'),
+                body: t('teams.overview.suspendedBody'),
+            });
         case 'account_inactive':
             return Object.freeze({
                 ...base,

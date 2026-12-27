@@ -924,6 +924,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
     ...(params.consumeConnectedServiceRecoveryCredit ? { consumeRecoveryCredit: params.consumeConnectedServiceRecoveryCredit } : {}),
     ...(params.openTeamCredentialQuotaTunnel ? { openTeamCredentialQuotaTunnel: params.openTeamCredentialQuotaTunnel } : {}),
     readHomeDomainAction: () => (readEffectiveDeps?.() ?? actionDeps).homeDomainAction,
+    readTeamCredentialShareRecord: () => readEffectiveDeps?.().teamCredentialShareRecord,
+    readServerFeaturesSnapshot,
     ...(params.savedSecretOperationContext ? { operationContext: params.savedSecretOperationContext } : {}),
     ...(params.isCredentialCurrent ? { isCredentialCurrent: params.isCredentialCurrent } : {}),
   }) : undefined;

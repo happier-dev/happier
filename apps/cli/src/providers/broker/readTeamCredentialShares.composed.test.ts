@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { EXTERNAL_ACTION_HTTP_BODY_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
-import { createServer } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createActionExecutor, FeaturesResponseSchema, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import type { AddressInfo } from 'node:net';
 import { expect, it, onTestFinished } from 'vitest';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -12,6 +14,8 @@ import { createTeamCredentialShareStoreV1, projectTeamCredentialShareSourceV1, T
   type TeamCredentialShareEntryV1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
 import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { createAccountKvHttpFixture } from '../../../../ui/sources/dev/testkit/fixtures/accountKvHttpFixture';
+import { teamCredentialSourceResourceFixture } from '../../../../ui/sources/dev/testkit/fixtures/teamFixtures';
+import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { createCliAccountKvJsonTransport } from '@/api/client/accountKvJsonTransport';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import type { StoredCredentials } from '@/persistence';
@@ -30,7 +34,8 @@ const record = { v: 1, kind: 'team_credential_shares', shares: [share] };
 const homeId = 'srv_share_record_home';
 
 /** A Home that stores opaque rows; each test sets what it returns. */
-async function openHome(replaced?: Readonly<{ history: unknown; currentness: Readonly<Record<string, unknown>> }>) {
+async function openHome(replaced?: Readonly<{ history: unknown; currentness: Readonly<Record<string, unknown>> }>,
+  handle?: (incoming: IncomingMessage, response: ServerResponse) => boolean) {
   const secret = new Uint8Array(32).fill(7);
   const rows = new Map<string, { key: string; value: string; version: number }>();
   const storage = createAccountKvHttpFixture({ rows });
@@ -40,6 +45,7 @@ async function openHome(replaced?: Readonly<{ history: unknown; currentness: Rea
     createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint);
   const server = createServer(async (incoming, response) => {
     response.setHeader('Content-Type', 'application/json');
+    if (handle?.(incoming, response)) return;
     if (incoming.url === '/v1/account/encryption/currentness') {
       response.end(JSON.stringify(currentness ?? { mode, version: 1, signingKeyFingerprint: 'signing', contentKeyFingerprint, updatedAt: 1 }));
     } else if (replaced && incoming.url === '/v1/features/authenticated') {
@@ -60,12 +66,91 @@ async function openHome(replaced?: Readonly<{ history: unknown; currentness: Rea
   const encrypted: StoredCredentials = { token, encryption: { type: 'legacy', secret } };
   const store = (key: string, credentials = encrypted) => createCliAccountKvJsonTransport({ credentials, key, serverBaseUrl,
     resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${token}` }) });
-  return { rows, store, token, serverBaseUrl, setMode: (next: typeof mode) => { mode = next; },
+  return { rows, store, token, encrypted, serverBaseUrl, setMode: (next: typeof mode) => { mode = next; },
     setCurrentness: (next: NonNullable<typeof currentness>) => { currentness = next; },
     rowReads: () => storage.readRequests().filter(read => read.method === 'GET').length,
     admission: (credentials: StoredCredentials = encrypted) => createTeamCredentialShareAdmission({
       read: () => readTeamCredentialShares({ credentials, serverBaseUrl }) }) };
 }
+
+it.each([
+  ['admits the new account after an owner CLI add', 'owner', { kind: 'host' }],
+  ['admits the new account after an owner CLI add without a running daemon', 'owner', undefined],
+  ['keeps the successful owner CLI add without a key', 'no-key', undefined],
+  ['keeps the successful owner CLI add after a failed renewal', 'renewal-failed', undefined],
+  ['keeps the successful Agent add scoped to the requester', 'agent', undefined],
+] as const)('%s', async (_title, kind, actionCaller) => {
+  const group = { service, groupId: 'work' };
+  const actionId = 'connectedServices.pools.members.add';
+  const pool = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'connected_pool',
+    target: { kind: 'group', ...group }, poolIncarnation: 'pool-life' });
+  const first = { service, accountId: 'first' };
+  const second = { service, accountId: 'second' };
+  let sourceReads = 0;
+  let added = false;
+  const home = await openHome(undefined, (incoming, response) => {
+    if (incoming.url === '/v1/teams/credential-resources/source-resources/list') {
+      sourceReads++;
+      incoming.resume();
+      response.statusCode = kind === 'renewal-failed' ? 503 : 200;
+      response.end(JSON.stringify({ resources: [teamCredentialSourceResourceFixture({ id: share.resourceId })] }));
+      return true;
+    }
+    if (incoming.method !== 'POST' || incoming.url !== '/v4/connect/qualified/group/members') return false;
+    added = true;
+    incoming.resume();
+    response.end(JSON.stringify({ group: { v: 1, ref: group, incarnation: 'pool-life', displayName: null,
+      policy: { strategy: 'manual' }, activeConnectedAccountId: 'first', generation: 2, runtimeStateRevision: 0,
+      state: {}, createdAt: 0, updatedAt: 0, members: ['first', 'second'].map(connectedAccountId => ({
+        v: 1, connectedAccountId, priority: 100, enabled: true, state: {}, createdAt: 0, updatedAt: 0,
+      })),
+    } }));
+    return true;
+  });
+  await createTeamCredentialShareStoreV1(home.store(TEAM_CREDENTIAL_SHARES_KV_KEY_V1)).put({
+    ...share, source: projectTeamCredentialShareSourceV1(pool, [first.accountId]),
+  });
+  const sharedPool = { ...request, source: pool };
+  expect((await home.admission().admit(sharedPool)).names(first)).toBe(true);
+  expect((await home.admission().admit(sharedPool)).names(second)).toBe(false);
+
+  const before = home.rows.get(TEAM_CREDENTIAL_SHARES_KV_KEY_V1)?.version;
+  const credentials = kind === 'no-key' ? { token: home.token, encryption: null } : home.encrypted;
+  const params = { token: home.token, credentials, sessionId: 'cli-global', serverId: homeId,
+    serverIdentityId: homeId, serverHttpBaseUrl: home.serverBaseUrl, mode: 'plain' as const, ctx: null,
+    isCredentialCurrent: () => true,
+    resolveServerFeaturesSnapshot: () => ({ status: 'ready' as const, provenance: 'authenticated' as const,
+      features: FeaturesResponseSchema.parse({ features: { teams: { enabled: true, credentialResources: { enabled: true } } }, capabilities: {} }) }),
+  };
+  const accountDeps = createAccountServerActionDeps(params);
+  const readEffectiveDeps = (): ActionExecutorDeps => deps;
+  const deps = { ...accountDeps, ...createCliActionDeps(params, readEffectiveDeps) };
+  const executor = createActionExecutor(deps);
+  const input = { group, connectedAccountId: second.accountId, expectedGeneration: 1, expectedIncarnation: 'pool-life' };
+  const raw = kind === 'agent'
+    // The host boundary receives the admitted Agent call, with its original requester.
+    ? await deps.connectedServiceAction!({ actionId, input, context: {
+      surface: 'agent', authority: 'account_automation', runtimeAccountId: 'another-person', serverId: homeId,
+      actionCaller: { kind: 'session', sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 },
+    } })
+    : await executor.execute(actionId, input, { surface: 'cli', authority: 'present_user', ...(actionCaller ? { actionCaller } : {}),
+      presentUserConfirmation: { actionId }, runtimeAccountId: 'sharer', serverId: homeId })
+      .then(result => {
+        if (!result.ok) throw new Error(JSON.stringify(result));
+        return result.result;
+      });
+  const result = CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(raw);
+  expect(added).toBe(true);
+  expect(result.group.members).toEqual(expect.arrayContaining([expect.objectContaining({ connectedAccountId: second.accountId })]));
+  if (kind === 'owner') {
+    expect(result.shareRenewalWarning).toBeUndefined();
+  } else {
+    expect(result.shareRenewalWarning).toMatch(/isn't part of that share yet.*Share this again/);
+    expect(home.rows.get(TEAM_CREDENTIAL_SHARES_KV_KEY_V1)?.version).toBe(before);
+  }
+  expect(sourceReads).toBe(kind === 'owner' || kind === 'renewal-failed' ? 1 : 0);
+  expect((await home.admission().admit(sharedPool)).names(second)).toBe(kind === 'owner');
+});
 
 it('admits a share its owner wrote and reads the stored record once', async () => {
   const home = await openHome();

@@ -18,6 +18,7 @@ const ALL_OUTCOMES: readonly TeamInvitationAcceptResultV1[] = [
     { outcome: 'used' },
     { outcome: 'team_archived' },
     { outcome: 'account_inactive' },
+    { outcome: 'membership_suspended' },
     { outcome: 'email_mismatch' },
     { outcome: 'feature_unavailable' },
 ];

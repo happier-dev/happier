@@ -175,10 +175,10 @@ policy; admission never manufactures qualification evidence.
 ### Typed outcomes
 
 `joined`, `already_member`, `not_found`, `expired`, `revoked`, `used`, `team_archived`,
-`account_inactive`, `email_mismatch`, `feature_unavailable`. These are not collapsed into a
-generic error: each is a user-recoverable state with one useful next action. `joined` and
-`already_member` return the Team so the client can offer **Open Team** without a second
-lookup.
+`account_inactive`, `membership_suspended`, `email_mismatch`, `feature_unavailable`.
+`joined` and `already_member` return the Team so the client can offer **Open Team**
+without a second lookup. `membership_suspended` explains that access to the Team is
+paused and leaves the invitation unused.
 
 In 0.3 development source, a new join stays on the Joined page until the person
 continues. Its setup continuation uses `teamSetupPath` to open the registered

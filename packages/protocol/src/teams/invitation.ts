@@ -436,6 +436,7 @@ export const TeamInvitationAcceptResultV1Schema = lazyZodSchema(() => z.discrimi
   z.strictObject({ outcome: z.literal('used') }),
   z.strictObject({ outcome: z.literal('team_archived') }),
   z.strictObject({ outcome: z.literal('account_inactive') }),
+  z.strictObject({ outcome: z.literal('membership_suspended') }),
   z.strictObject({ outcome: z.literal('email_mismatch') }),
   z.strictObject({ outcome: z.literal('feature_unavailable') }),
   z.strictObject({ outcome: z.literal('team_member_limit_reached') }),

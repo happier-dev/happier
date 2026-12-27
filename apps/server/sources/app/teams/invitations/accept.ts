@@ -1,7 +1,7 @@
 import type { TeamInvitationAcceptResultV1 } from '@happier-dev/protocol/teams/invitation';
 import type { Tx } from "@/storage/inTx";
 import { acquireTeamMutationAccountAdmissionInTx } from "../memberships/sessionAccessEffects";
-import { AccountStatus } from "@/storage/enums.generated";
+import { AccountStatus, TeamMembershipStatus } from "@/storage/enums.generated";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { upsertVerifiedMailboxEvidenceInTx } from "@/app/auth/verifiedMailboxEvidence";
@@ -121,8 +121,11 @@ async function acceptResolvedTeamInvitationInTx(
 
     const existing = await tx.teamMembership.findUnique({
         where: { teamId_accountId: { teamId: invitation.teamId, accountId: input.accountId } },
-        select: { id: true },
+        select: { status: true },
     });
+    if (existing?.status === TeamMembershipStatus.suspended) {
+        return { outcome: "membership_suspended" };
+    }
     if (existing) return { outcome: "already_member", teamId: invitation.teamId };
 
     const now = await readTransactionDatabaseTime(tx);

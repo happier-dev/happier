@@ -3,7 +3,7 @@ import { sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGr
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import { TEAM_CREDENTIAL_GET_ACTION_ID_V1, TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1 } from '../../teams/credentials/actionIdsV1.js';
-import { TeamCredentialSourceResourceListOutputV1Schema, type TeamCredentialSourceResourceListOutputV1 } from '../../teams/credentials/sourceCandidatesV1.js';
+import { TeamCredentialSourceResourceListOutputV1Schema, type TeamCredentialSourceResourceListInputV1, type TeamCredentialSourceResourceListOutputV1 } from '../../teams/credentials/sourceCandidatesV1.js';
 import type { TeamCredentialCreateActionInputV1 } from '../../teams/credentials/actionsV1.js';
 import { TeamCredentialResourceSummaryV1Schema, type TeamCredentialResourceSummaryV1, type TeamCredentialUpdateActionInputV1 } from '../../teams/credentials/resourceV1.js';
 import { addRecipientsToShareStatementV1 } from '../../teams/shareStatementV1.js';
@@ -48,17 +48,28 @@ const poolAccountsRequired = () => refuse('share_pool_accounts_required', 'Name 
 /** Adding an account to a shared Pool renews the recorded agreement for that account alone. */
 export async function renewTeamCredentialPoolSharesForAccountV1(input: Readonly<{
   openRecord(): Promise<TeamCredentialShareRecordHost>;
-  readShareIds(): Promise<ReadonlySet<string> | ActionExecuteFailure>;
+  readSharePage(input: Omit<TeamCredentialSourceResourceListInputV1, 'limit'>): Promise<unknown>;
   pool: QualifiedConnectedAccountGroupRef;
   accountId: string;
 }>): Promise<ActionExecuteFailure | null> {
   const host = await input.openRecord().catch(() => null);
   if (!host) return recordUnavailable();
   if (host.mode !== 'e2ee') return null;
-  const active = await input.readShareIds();
-  if ('ok' in active) return active;
-  if (!active.size) return null;
   try {
+    const active = new Set<string>();
+    const source = { v: 1, kind: 'connected_pool', target: { kind: 'group', ...input.pool } } as const;
+    let cursor: string | null = null;
+    do {
+      const raw = await input.readSharePage({ source, ...(cursor ? { cursor } : {}) });
+      const failure = readActionFailureEnvelope(raw);
+      if (failure) return failure;
+      const page = TeamCredentialSourceResourceListOutputV1Schema.parse(raw);
+      for (const resource of page.resources) {
+        if (resource.enabled) active.add(resource.id);
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    if (!active.size) return null;
     const { shares } = await host.store.read();
     const replacements = shares.flatMap(seen => {
       const { source } = seen;

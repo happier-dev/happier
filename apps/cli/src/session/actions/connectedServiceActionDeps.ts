@@ -1,5 +1,9 @@
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
+import { CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1, CONNECTED_SERVICE_POOL_SHARE_RENEWAL_WARNING_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
+import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
+import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import axios from '@/api/client/credentialAxios';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { executeConnectedServiceConfigurationActionV1, prepareConnectedServiceRevokeInputV1, type ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
@@ -123,6 +127,8 @@ export function createCliConnectedServiceAction(params: Readonly<{
   openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
   quotaAccountRead?: ReturnType<typeof createCliConnectedServiceQuotaAccountRead>;
   readHomeDomainAction?(): ActionExecutorDeps['homeDomainAction'];
+  readTeamCredentialShareRecord?(): ActionExecutorDeps['teamCredentialShareRecord'];
+  readServerFeaturesSnapshot?(): Promise<CliServerFeaturesSnapshot | undefined>;
   resolveHeaders(context: ActionExecutorContext, actionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>): Readonly<Record<string, string>> | null;
   callMachineAction(input: Readonly<{ machineId: string; serverId?: string; method: string; request: unknown; signal?: AbortSignal; timeoutMs?: number | null;
     authority?: ActionExecutorContext['authority']; authorization?: ActionExecutorContext['rpcSessionAuthorization'];
@@ -619,7 +625,33 @@ export function createCliConnectedServiceAction(params: Readonly<{
       try {
         const result = await (prepare ? prepareConnectedServiceRevokeInputV1(host, input) : executeConnectedServiceConfigurationActionV1(host, actionId, input));
         if (readOnlyAction) await assertReadCurrent();
-        return result;
+        if (prepare || actionId !== 'connectedServices.pools.members.add' || !result
+          || typeof result !== 'object' || !('group' in result)) return result;
+
+        const { group, connectedAccountId } = CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+        if (!connectedAccountId) return result;
+        const renew = async () => {
+          if (context.surface !== 'cli' || !isPresentUserHostInvocation(context)) return false;
+          const snapshot = await params.readServerFeaturesSnapshot?.();
+          if (snapshot?.status === 'ready' && readServerEnabledBit(snapshot.features, 'teams.credentialResources') === false) return true;
+          const openRecord = params.readTeamCredentialShareRecord?.();
+          const home = params.readHomeDomainAction?.();
+          if (!openRecord || !home) return false;
+          const { renewTeamCredentialPoolSharesForAccountV1 } = await import('@happier-dev/protocol/actions/executor/teamCredentialShare');
+          return !await renewTeamCredentialPoolSharesForAccountV1({
+            openRecord: async () => {
+              const record = await openRecord({ actionId }, context);
+              if (record.mode === 'needs_key' || record.mode === 'no_record') throw new Error('share_requires_account_key');
+              return record;
+            },
+            readSharePage: input => home({ actionId: 'teams.credentials.sourceResources.list', input, context, signal }),
+            pool: group,
+            accountId: connectedAccountId,
+          });
+        };
+        return await renew().catch(() => false) ? result : {
+          ...result, shareRenewalWarning: CONNECTED_SERVICE_POOL_SHARE_RENEWAL_WARNING_V1,
+        };
       } catch (error) {
         // The Action boundary already carries the Account owner's typed refusals.
         // Supply a cause here for currentness failures without an Action result.

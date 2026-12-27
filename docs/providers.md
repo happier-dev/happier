@@ -3508,6 +3508,11 @@ Session or Run requester. That share owns the request admission, limit and usage
 attribution. A requester with access only to the pool receives the upstream
 refusal while the borrowed member is active.
 
+When the source owner adds an owned account to an encrypted shared Pool from their
+CLI, the add renews the share for that account using the existing approval. If the
+renewal fails, the account still joins the Pool and the result points to **Share this
+again**. An Agent add or a CLI add without the Account key returns that guidance too, also for a Pool that
+isn't shared: an Agent can't read the shares.
 
 Current 0.3 development source contains the protocol, server routes, and UI foundations for
 sharing an existing Connected Account, Connected Service Pool, or Provider Connection as a

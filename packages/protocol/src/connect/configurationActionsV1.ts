@@ -179,6 +179,9 @@ const ConnectedServiceSetupCatalogSchema = lazyZodSchema(() => z.strictObject({
 }));
 export type ConnectedServiceSetupCatalog = z.infer<typeof ConnectedServiceSetupCatalogSchema>;
 
+export const CONNECTED_SERVICE_POOL_SHARE_RENEWAL_WARNING_V1 =
+  "If this Pool is shared with a Team, the new account isn't part of that share yet. Use ‘Share this again’ to add it.";
+
 export const CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 = {
   ...CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_OUTPUT_SCHEMAS,
   'connectedServices.accounts.credentials.save': z.strictObject({ applied: z.literal(true), account: asProtocolZod(QualifiedConnectedAccountRefSchema) }),
@@ -207,7 +210,9 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 = {
   'connectedServices.pools.create': QualifiedConnectedAccountGroupResponseV4Schema,
   'connectedServices.pools.patch': QualifiedConnectedAccountGroupResponseV4Schema,
   'connectedServices.pools.delete': MetadataCleanupSuccess,
-  'connectedServices.pools.members.add': QualifiedConnectedAccountGroupResponseV4Schema,
+  'connectedServices.pools.members.add': z.extend(QualifiedConnectedAccountGroupResponseV4Schema, {
+    shareRenewalWarning: z.optional(z.literal(CONNECTED_SERVICE_POOL_SHARE_RENEWAL_WARNING_V1)),
+  }),
   'connectedServices.pools.members.patch': QualifiedConnectedAccountGroupResponseV4Schema,
   'connectedServices.pools.members.remove': QualifiedConnectedAccountGroupResponseV4Schema,
   'connectedServices.pools.switchNow': Success,

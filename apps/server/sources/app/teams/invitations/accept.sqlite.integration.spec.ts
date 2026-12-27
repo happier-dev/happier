@@ -179,6 +179,20 @@ describe("Team invitation acceptance (SQLite integration)", () => {
         expect(await accept(f.token, joiner.id)).toEqual({ outcome: "joined", teamId: f.team.id });
     });
 
+    it("distinguishes a suspended member without consuming their invitation", async () => {
+        const f = await invitedTeam();
+        const member = await account();
+        await db.teamMembership.create({ data: {
+            teamId: f.team.id, accountId: member.id, role: "member", status: "suspended",
+        } });
+
+        expect(await accept(f.token, f.owner.id)).toEqual({ outcome: "already_member", teamId: f.team.id });
+        const suspended = await accept(f.token, member.id);
+        const invitation = await db.teamInvitation.findUniqueOrThrow({ where: { id: f.invitation.id } });
+        expect(invitation.acceptedAt).toBeNull();
+        expect(suspended).toEqual({ outcome: "membership_suspended" });
+    });
+
     it("lets exactly one of two concurrent joiners become a member", async () => {
         const f = await invitedTeam();
         const first = await account();
