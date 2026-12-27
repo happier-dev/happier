@@ -13,6 +13,7 @@ import { VoiceSpeechDiagnosticsConfigureRequestV1Schema, VoiceSpeechDiagnosticsR
   resolveVoiceSpeechDiagnosticsStoragePolicy, type VoiceSpeechDiagnosticsSettingsV1 } from '@happier-dev/protocol/voice/diagnostics';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { tLoose } from '@/text';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -349,10 +350,14 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
     const controls = vi.spyOn(attempts, 'useVoiceAttemptControl');
     activeVoiceAttempt.sessionId = 'active-diagnostics-session';
     publishVoiceDiagnosticsRuntimeStatus({ machineId: 'm1', phase: 'active' });
+    const homeId = home.homes.diagnostics!.id;
+    const binding = await resolveServerCredentialAccountScope(homeId);
+    expect(binding).toMatchObject({ kind: 'bound', scope: { accountId: 'account-a' } });
+    const viewCommits = createDiagnosticsTestEvents();
     let commits = 0;
     let tree!: renderer.ReactTestRenderer;
     await act(async () => {
-      tree = renderer.create(<React.Profiler id="diagnostics-session-only" onRender={() => { commits += 1; }}>{createSettingsSection( {
+      tree = renderer.create(<React.Profiler id="diagnostics-session-only" onRender={() => { commits += 1; viewCommits.notify(); }}>{createSettingsSection( {
         voice: voiceSettingsParse({ diagnostics }),
         setVoice: commitVoiceSettings,
       })}</React.Profiler>); registerStandardCleanupTarget(tree);
@@ -365,6 +370,10 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
     expect(optOut.props.accessibilityRole).toBe('button');
     expect(optOut.props.disabled).toBe(false);
     expect(controls).toHaveBeenCalledTimes(0);
+    // Let the initial daemon status reach the screen before measuring Voice-mode updates.
+    await viewCommits.waitFor(() => {
+      expect(tree.root.findAllByProps({ title: tLoose('settingsVoice.diagnostics.backupPolicy') }).length).toBeGreaterThan(0);
+    });
     commits = 0;
     for (let index = 0; index < 5; index += 1) {
       await act(async () => { setVoiceSessionSnapshot({ ...getVoiceSessionSnapshot(), mode: index % 2 === 0 ? 'speaking' : 'listening' }); });

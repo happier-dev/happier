@@ -354,6 +354,12 @@ describe('runNativeRemoteSshBootstrapTask', () => {
         const commands: string[] = [];
         const home = await mkdtemp(join(tmpdir(), 'happier-native-retention-'));
         const installRoot = join(home, '.happier', 'cli');
+        // Model the remote host's process and open-file census independently of the runner.
+        const tools = join(home, 'tools');
+        await mkdir(tools);
+        await writeFile(join(tools, 'ps'), '#!/bin/sh\nprintf "%s\\n" "$(id -u) fixture-process"\n', { mode: 0o755 });
+        await writeFile(join(tools, 'lsof'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        const remoteEnv = { ...process.env, HOME: home, PATH: `${tools}:${process.env.PATH}` };
         for (const id of ['0.9.0', '1.0.0', '1.1.0', 'local-stable-1792190545251']) {
             await mkdir(join(installRoot, 'versions', id), { recursive: true });
             await writeFile(join(installRoot, 'versions', id, 'happier'), id);
@@ -401,7 +407,7 @@ describe('runNativeRemoteSshBootstrapTask', () => {
                 if (isNativeSshArchivePromotion(command)) {
                     expect((await readdir(join(installRoot, 'versions'))).sort()).toEqual(['1.0.0', '1.1.0']);
                 }
-                const run = promisify(execFile)('/bin/sh', ['-c', command], { env: { ...process.env, HOME: home } });
+                const run = promisify(execFile)('/bin/sh', ['-c', command], { env: remoteEnv });
                 run.child.stdin?.end(input);
                 const result = await run;
                 return { status: 0, ...result };

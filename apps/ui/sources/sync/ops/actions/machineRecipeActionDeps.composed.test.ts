@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { PluginAccountAvailabilityIntentReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { waitForTestEvent } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
@@ -15,7 +16,8 @@ const { replacePluginAccountAvailabilityProjection } = await import('@/sync/doma
 
 it('resolves enabled Account Software declarations through the UI host without a Machine read', async () => {
     const bridge = await loadSyncSingletonForTests();
-    const http = createHomeHubArtifactHttpBoundary('viewer');
+    const { sync } = await import('@/sync/sync');
+    const http = createHomeHubArtifactHttpBoundary('viewer', undefined, { machines: [] });
     let machineReads = 0;
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://inert-software.test', accountId: 'viewer',
         request: (url, init) => {
@@ -24,7 +26,12 @@ it('resolves enabled Account Software declarations through the UI host without a
         } });
     const previous = storage.getState();
     const account = await captureLazyActionAccountContext(connection.home.id);
+    const releaseInventory = sync.acquireAccountInventories(['machines']);
     try {
+        // Count requests after Sync's own initial roster read has settled.
+        await waitForTestEvent(storage.subscribe,
+            () => storage.getState().machineListStatusByServerId[connection.serverId],
+            status => status === 'idle');
         storage.setState({ machines: {}, sessions: {} });
         const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/machine-recipes/src/manifest');
         // The default UI test config replaces the bundled byte inventory with an empty asset boundary.
@@ -63,5 +70,5 @@ it('resolves enabled Account Software declarations through the UI host without a
             expect.objectContaining({ label: 'Coder', description: 'Betreibt einen Coder-Server für deine Entwicklungsumgebungen.' }),
         ]) } });
         expect(machineReads).toBe(0);
-    } finally { setPreferredLanguageFromSettings('en'); account.dispose(); storage.setState(previous, true); await connection.dispose(); bridge.dispose(); }
+    } finally { releaseInventory(); setPreferredLanguageFromSettings('en'); account.dispose(); storage.setState(previous, true); await connection.dispose(); bridge.dispose(); }
 });

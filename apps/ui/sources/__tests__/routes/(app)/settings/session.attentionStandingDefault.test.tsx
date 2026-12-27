@@ -8,6 +8,7 @@ import 'fake-indexeddb/auto';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storageStore';
 import { installSessionSettingsEntryModuleMocks, resetSessionSettingsEntryState } from './sessionSettingsEntryTestHelpers';
@@ -38,6 +39,8 @@ async function renderStandingItem() {
         sessionListAttentionPlacementV1: attentionPlacementMode,
         sessionListAttentionStandingDefaultV1: attentionStandingDefault,
     }) });
+    const binding = await resolveServerCredentialAccountScope(account.scope.serverId);
+    expect(binding).toMatchObject({ kind: 'bound', scope: account.scope });
     const mod = await import('@/app/(app)/settings/session');
     const credentials = account.credentials;
     const wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>;
