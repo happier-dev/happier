@@ -8,6 +8,7 @@ import type { FirstPartyComponentId } from './componentCatalog.js';
 import { getReleaseRingPublicLabel, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { listInstalledVersionIdsNewestFirst } from './listInstalledVersionIdsNewestFirst.js';
 import { promoteVersionedPayloadWithoutLock, type FirstPartyPayloadPromotionResult } from './promoteVersionedPayload.js';
+import { MutagenEngineArtifactError } from './mutagenEngineArtifact.js';
 import { pruneRetainedVersions } from './pruneRetainedVersions.js';
 import { readInstalledVersionMarkers } from './versionMarkers.js';
 import {
@@ -185,22 +186,11 @@ async function resolveWindowsRetryPayloadRoot(params: Readonly<{
   return params.payloadRoot;
 }
 
-export async function installVersionedPayload(params: FirstPartyAcquisitionOptions & Readonly<{
-  desktopBundleId?: string;
-  componentId: FirstPartyComponentId;
-  versionId: string;
-  payloadRoot: string;
-  payloadRootAlreadyFiltered?: boolean;
-  /**
-   * The user explicitly chose this channel as the default `happier` command (the official
-   * installer's `--channel`). Without it an install never takes the default away from another
-   * channel that is already installed — see `resolveDefaultReleaseChannelAfterInstall`.
-   */
-  selectAsDefaultReleaseChannel?: boolean;
-  channel?: PublicReleaseRingId;
-  releaseRing?: PublicReleaseRingId;
-  processEnv?: NodeJS.ProcessEnv;
-}>): Promise<FirstPartyPayloadPromotionResult> {
+type VersionedPayloadInstallParams = VersionedPayloadActivationParams & Readonly<{
+  validateExistingPayload?: (payloadRoot: string) => unknown;
+}>;
+
+export async function installVersionedPayload(params: VersionedPayloadInstallParams): Promise<FirstPartyPayloadPromotionResult> {
   params.signal?.throwIfAborted();
   const layout = resolveFirstPartyInstallLayout({
     componentId: params.componentId,
@@ -224,29 +214,19 @@ export async function installVersionedPayload(params: FirstPartyAcquisitionOptio
 }
 
 async function installVersionedPayloadWithLockHeld(
-  params: FirstPartyAcquisitionOptions & Readonly<{
-    desktopBundleId?: string;
-  componentId: FirstPartyComponentId;
-    versionId: string;
-    payloadRoot: string;
-    payloadRootAlreadyFiltered?: boolean;
-    /**
-     * The user explicitly chose this channel as the default `happier` command (the official
-     * installer's `--channel`). Without it an install never takes the default away from another
-     * channel that is already installed — see `resolveDefaultReleaseChannelAfterInstall`.
-     */
-    selectAsDefaultReleaseChannel?: boolean;
-    channel?: PublicReleaseRingId;
-    releaseRing?: PublicReleaseRingId;
-    processEnv?: NodeJS.ProcessEnv;
-  }>,
+  params: VersionedPayloadInstallParams,
   layout: FirstPartyInstallLayout,
 ): Promise<FirstPartyPayloadPromotionResult> {
   // Cancellation while waiting for the mutation lock must not start promotion.
   params.signal?.throwIfAborted();
+  // Only a positively identified incomplete engine may replace the pinned version.
+  // Read errors here must surface before Windows install-root recovery can act on them.
+  const replaceIncompleteVersion = params.componentId === 'mutagen-engine' && params.validateExistingPayload
+    ? await isIncompleteMutagenVersion(resolveFirstPartyVersionInstallPath(params), params.validateExistingPayload)
+    : false;
   const install = async (): Promise<FirstPartyPayloadPromotionResult> => {
     try {
-      return await installVersionedPayloadOnce(params);
+      return await installVersionedPayloadOnce(params, replaceIncompleteVersion);
     } catch (error) {
       if (!isRecoverableWindowsInstallRootError(error, layout)) {
         throw error;
@@ -261,7 +241,7 @@ async function installVersionedPayloadWithLockHeld(
       return await installVersionedPayloadOnce({
         ...params,
         payloadRoot: retryPayloadRoot,
-      });
+      }, replaceIncompleteVersion);
     }
   };
   if (params.componentId !== 'happier-cli') return await install();
@@ -276,6 +256,26 @@ async function installVersionedPayloadWithLockHeld(
       return { value: await install(), created: !exists };
     },
   });
+}
+
+async function isIncompleteMutagenVersion(
+  versionPath: string,
+  validatePayload: NonNullable<VersionedPayloadInstallParams['validateExistingPayload']>,
+): Promise<boolean> {
+  const exists = await lstat(versionPath).then(() => true).catch((error: unknown) => {
+    if (readErrorCode(error) === 'ENOENT') return false;
+    throw error;
+  });
+  if (!exists) return false;
+  try {
+    await validatePayload(versionPath);
+    return false;
+  } catch (error) {
+    if (error instanceof MutagenEngineArtifactError && error.code === 'mutagen_engine_artifact_incomplete') {
+      return true;
+    }
+    throw error;
+  }
 }
 
 type VersionedPayloadActivationParams = FirstPartyAcquisitionOptions & Readonly<{
@@ -295,8 +295,11 @@ type VersionedPayloadActivationParams = FirstPartyAcquisitionOptions & Readonly<
   processEnv?: NodeJS.ProcessEnv;
 }>;
 
-async function installVersionedPayloadOnce(params: VersionedPayloadActivationParams): Promise<FirstPartyPayloadPromotionResult> {
-  const promotion = await activateVersionedPayload(params);
+async function installVersionedPayloadOnce(
+  params: VersionedPayloadActivationParams,
+  replaceIncompleteVersion: boolean,
+): Promise<FirstPartyPayloadPromotionResult> {
+  const promotion = await activateVersionedPayload(params, replaceIncompleteVersion);
   await pruneInstalledVersions({
     componentId: params.componentId,
     channel: params.channel,
@@ -317,7 +320,10 @@ async function installVersionedPayloadOnce(params: VersionedPayloadActivationPar
  * Superseded versions are reclaimed before staging; `runManagedCliUpdate` retires the previous
  * rollback version only after the new version proves itself (plan R13 f).
  */
-export async function activateVersionedPayload(params: VersionedPayloadActivationParams): Promise<FirstPartyPayloadPromotionResult> {
+export async function activateVersionedPayload(
+  params: VersionedPayloadActivationParams,
+  replaceIncompleteVersion = false,
+): Promise<FirstPartyPayloadPromotionResult> {
   const layout = resolveFirstPartyInstallLayout(params);
   const markers = await readInstalledVersionMarkers(layout);
   // Reclaim superseded payloads before allocating staging bytes. Without a
@@ -333,6 +339,7 @@ export async function activateVersionedPayload(params: VersionedPayloadActivatio
     versionId: params.versionId,
     stagedPayloadPath: params.payloadRoot,
     stagedPayloadAlreadyFiltered: params.payloadRootAlreadyFiltered === true,
+    replaceIncompleteVersion,
     channel: params.channel,
     releaseRing: params.releaseRing,
     processEnv: params.processEnv,

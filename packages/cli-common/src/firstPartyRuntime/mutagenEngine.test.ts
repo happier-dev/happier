@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { describe, expect, it } from 'vitest';
+
+import { ensureInstalledFirstPartyComponent } from './ensureInstalledFirstPartyComponent.js';
+import { FirstPartyVersionIdConflictError } from './copyRuntimePayloadTree.js';
 
 import {
   MUTAGEN_ENGINE_FORK_BRANCH,
@@ -98,6 +101,40 @@ const VALID_MANIFEST = {
   agentSha256: createHash('sha256').update('agent').digest('hex'),
   releaseTag: 'mutagen-v0.18.1',
 };
+
+function writeLinuxArtifact(root: string, managerBytes: Buffer, engineVersion = VALID_MANIFEST.engineVersion) {
+  const releaseTag = resolveMutagenEngineReleaseTag(engineVersion);
+  const paths = resolveMutagenEngineArtifactPaths(root, 'linux-amd64');
+  mkdirSync(join(root, 'bin'), { recursive: true });
+  mkdirSync(join(root, 'licenses'), { recursive: true });
+  writeFileSync(paths.managerPath, managerBytes);
+  writeFileSync(paths.agentPath, 'agent');
+  writeFileSync(paths.mutagenLicensePath, MUTAGEN_UMBRELLA_LICENSE);
+  writeFileSync(paths.ssplLicensePath, SSPL_V1_LICENSE);
+  writeFileSync(paths.thirdPartyNoticesPath, 'notices\n');
+  const payloadManifest = {
+    ...VALID_MANIFEST,
+    engineVersion,
+    releaseTag,
+    sourceTag: releaseTag,
+    sourceArchive: `happier-mutagen-source-${releaseTag}.tar.gz`,
+    managerSha256: createHash('sha256').update(managerBytes).digest('hex'),
+  };
+  const manifestText = JSON.stringify(payloadManifest);
+  writeFileSync(paths.manifestPath, manifestText);
+  const validChecksums = [
+    `${payloadManifest.managerSha256}  bin/happier-mutagen`,
+    `${VALID_MANIFEST.agentSha256}  bin/happier-mutagen-agent`,
+    `${createHash('sha256').update(MUTAGEN_UMBRELLA_LICENSE).digest('hex')}  licenses/MUTAGEN-LICENSE`,
+    `${createHash('sha256').update(SSPL_V1_LICENSE).digest('hex')}  licenses/SSPL-LICENSE`,
+    `${createHash('sha256').update('notices\n').digest('hex')}  licenses/THIRD-PARTY-NOTICES`,
+    `${createHash('sha256').update(manifestText).digest('hex')}  .happier-mutagen-engine.json`,
+  ].join('\n').concat('\n');
+  writeFileSync(paths.checksumsPath, validChecksums);
+  chmodSync(paths.managerPath, 0o755);
+  chmodSync(paths.agentPath, 0o755);
+  return { paths, payloadManifest, manifestText, validChecksums };
+}
 
 describe('Mutagen engine artifact contract', () => {
   it('keeps source-build policy and runtime acquisition constants in strict parity', () => {
@@ -300,33 +337,9 @@ describe('Mutagen engine artifact contract', () => {
   it('requires manager and agent binaries plus the license/checksum closure without monopolizing the event loop', async () => {
     const root = mkdtempSync(join(tmpdir(), 'happier-mutagen-artifact-'));
     try {
-      const paths = resolveMutagenEngineArtifactPaths(root, 'linux-amd64');
-      mkdirSync(join(root, 'bin'), { recursive: true });
-      mkdirSync(join(root, 'licenses'), { recursive: true });
       // Span several stream chunks; corruption at the tail must not be missed.
       const managerBytes = Buffer.from('manager'.repeat(32768));
-      writeFileSync(paths.managerPath, managerBytes);
-      writeFileSync(paths.agentPath, 'agent');
-      writeFileSync(paths.mutagenLicensePath, MUTAGEN_UMBRELLA_LICENSE);
-      writeFileSync(paths.ssplLicensePath, SSPL_V1_LICENSE);
-      writeFileSync(paths.thirdPartyNoticesPath, 'notices\n');
-      const payloadManifest = {
-        ...VALID_MANIFEST,
-        managerSha256: createHash('sha256').update(managerBytes).digest('hex'),
-      };
-      const manifestText = JSON.stringify(payloadManifest);
-      writeFileSync(paths.manifestPath, manifestText);
-      const validChecksums = [
-        `${payloadManifest.managerSha256}  bin/happier-mutagen`,
-        `${VALID_MANIFEST.agentSha256}  bin/happier-mutagen-agent`,
-        `${createHash('sha256').update(MUTAGEN_UMBRELLA_LICENSE).digest('hex')}  licenses/MUTAGEN-LICENSE`,
-        `${createHash('sha256').update(SSPL_V1_LICENSE).digest('hex')}  licenses/SSPL-LICENSE`,
-        `${createHash('sha256').update('notices\n').digest('hex')}  licenses/THIRD-PARTY-NOTICES`,
-        `${createHash('sha256').update(manifestText).digest('hex')}  .happier-mutagen-engine.json`,
-      ].join('\n').concat('\n');
-      writeFileSync(paths.checksumsPath, validChecksums);
-      chmodSync(paths.managerPath, 0o755);
-      chmodSync(paths.agentPath, 0o755);
+      const { paths, payloadManifest, manifestText, validChecksums } = writeLinuxArtifact(root, managerBytes);
 
       let eventLoopAdvanced = false;
       const heartbeat = new Promise<void>((resolve) => setImmediate(() => {
@@ -414,6 +427,65 @@ describe('Mutagen engine artifact contract', () => {
       })).rejects.toThrow(/agent/i);
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  const repairCases = process.platform === 'win32' ? ['missing', 'restored'] as const : ['missing', 'restored', 'unreadable'] as const;
+  it.each(repairCases)('acquires the pinned engine when its installed manager is %s', async (state) => {
+    const home = mkdtempSync(join(tmpdir(), 'happier-mutagen-repair-'));
+    const processEnv = { ...process.env, HAPPIER_HOME_DIR: home, HAPPIER_FIRST_PARTY_INSTALL_HOME: undefined };
+    const options = {
+      componentId: 'mutagen-engine',
+      channel: 'stable',
+      versionId: MUTAGEN_ENGINE_VERSION,
+      processEnv,
+      validatePayload: (payloadRoot: string) => assertMutagenEngineArtifactPayload({
+        payloadRoot, targetTriple: 'linux-amd64', engineVersion: MUTAGEN_ENGINE_VERSION,
+        trustedForkReleaseCommit: FIXTURE_RELEASE_COMMIT,
+      }),
+    } as const;
+    const preparePayload = (manager: Buffer) => async () => {
+      const payloadRoot = mkdtempSync(join(home, 'release-'));
+      writeLinuxArtifact(payloadRoot, manager, MUTAGEN_ENGINE_VERSION);
+      return {
+        componentId: options.componentId, channel: options.channel, versionId: options.versionId,
+        payloadRoot, source: null, cleanup: async () => { rmSync(payloadRoot, { recursive: true, force: true }); },
+      };
+    };
+    try {
+      const incumbent = Buffer.from('incumbent manager');
+      const replacement = Buffer.from('downloaded manager');
+      const initial = await ensureInstalledFirstPartyComponent(options, { preparePayload: preparePayload(incumbent) });
+      const { managerPath } = resolveMutagenEngineArtifactPaths(initial.validatedPayload.root, 'linux-amd64');
+      rmSync(managerPath);
+      const repair = ensureInstalledFirstPartyComponent(options, {
+        preparePayload: async () => {
+          if (state === 'restored') writeFileSync(managerPath, incumbent, { mode: 0o755 });
+          if (state === 'unreadable') {
+            const binPath = dirname(managerPath);
+            rmSync(binPath, { recursive: true });
+            symlinkSync(basename(binPath), binPath);
+          }
+          return await preparePayload(replacement)();
+        },
+      });
+      if (state === 'restored') {
+        await expect(repair).rejects.toBeInstanceOf(FirstPartyVersionIdConflictError);
+        expect(readFileSync(managerPath)).toEqual(incumbent);
+      } else if (state === 'unreadable') {
+        await expect(repair).rejects.toMatchObject({ code: 'ELOOP' });
+        expect(readlinkSync(dirname(managerPath))).toBe(basename(dirname(managerPath)));
+      } else {
+        const repaired = await repair;
+        expect(repaired.validatedPayload.result.engineVersion).toBe(MUTAGEN_ENGINE_VERSION);
+        expect(readFileSync(managerPath)).toEqual(replacement);
+        const reopened = await ensureInstalledFirstPartyComponent(options, {
+          preparePayload: async () => { throw new Error('verified repair should be reused'); },
+        });
+        expect(reopened.validatedPayload.root).toBe(repaired.validatedPayload.root);
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   });
 

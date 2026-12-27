@@ -92,6 +92,7 @@ export async function ensureInstalledFirstPartyComponent<Validation>(params: Rea
           processEnv: params.processEnv,
           versionId: prepared.versionId,
           payloadRoot: prepared.payloadRoot,
+          validateExistingPayload: params.validatePayload,
         });
       } finally {
         await prepared.cleanup();
