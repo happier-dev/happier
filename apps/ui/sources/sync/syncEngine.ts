@@ -1878,6 +1878,11 @@ class Sync {
                 clearWarmCacheAccountScope();
             }
             const state = storage.getState();
+            for (const session of Object.values(state.sessions)) {
+                if (session.resumingAt != null && areServerProfileIdentifiersEquivalent(session.serverId, serverId)) {
+                    state.clearSessionResuming(session.id);
+                }
+            }
             state.clearSessionOrganizationForServer(serverId);
             for (const key of Object.keys(state.sessionOrganizationSnapshotVersionByServerId)) {
                 if (key !== serverId && areServerProfileIdentifiersEquivalent(key, serverId)) state.clearSessionOrganizationForServer(key);
