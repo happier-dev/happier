@@ -314,6 +314,77 @@ describe('Review metadata demand', () => {
         }
     });
 
+    it.each(['direct share', 'Team access', 'shared folder'] as const)('pages actionable Reviews ahead of newer View findings for %s', async mode => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = mode === 'Team access' ? await db.team.create({ data: { name: 'Attention paging' } }) : undefined;
+        if (team) await db.teamMembership.create({ data: { teamId: team.id, accountId: reader.id, role: 'member' } });
+        const projectSourceId = randomUUID();
+        const make = async (second: number, accessLevel: 'view' | 'edit' | 'admin') => {
+            const at = new Date(second * 1000);
+            const folder = mode === 'shared folder' ? await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: 'Attention paging' } }) : undefined;
+            const { id } = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id, sharedFolderId: folder?.id,
+                kind: encodeArtifactKindV1({ kind: 'other', kindHint: REVIEW_ARTIFACT_KIND_V1 }),
+                header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(), updatedAt: at,
+                reviewMetadata: { create: { projectSourceId, subjectKind: 'comparison', sourceKind: 'direct', state: 'completed',
+                    currentRoundOrdinal: 1, startedAt: at } },
+            } });
+            if (folder) {
+                await db.artifactSharedFolderGrant.create({ data: { folderId: folder.id, createdByAccountId: owner.id,
+                    principalKind: 'account', accountId: reader.id, accessLevel: accessLevel === 'view' ? 'comment' : accessLevel } });
+            } else {
+                await db.artifactGrant.create({ data: { artifactId: id, accessLevel, createdByAccountId: owner.id,
+                    ...(team ? { principalKind: 'team', teamId: team.id } : { principalKind: 'account', accountId: reader.id }),
+                } });
+            }
+            const commentId = randomUUID();
+            await db.$executeRaw`INSERT INTO review_comments (id, account_id, review_id, finding_identity,
+                thread_id, state, flags_json, anchor_json, snapshot_envelope_json, body_envelope_json, body_version,
+                author_json, edits_json, dispositions_json, transitions_json, server_revision, created_at, updated_at)
+                VALUES (${commentId}, ${owner.id}, ${id}, ${commentId}, ${commentId}, 'open', '{}', '{}', '{}', '{}', 1, '{}', '[]', '{}', '[]', 1, 1000, 1000)`;
+            return id;
+        };
+        const older = await make(1, 'admin');
+        const requested = await make(2, 'view');
+        await db.reviewRequestedReviewer.create({ data: {
+            reviewId: requested, roundOrdinal: 1, required: true, principalKey: randomUUID(),
+            principal: { kind: 'account', accountId: reader.id },
+            eligibleAccounts: { create: { accountId: reader.id } },
+        } });
+        const actionable = await make(3, 'edit');
+        await make(4, 'view');
+        await make(5, 'view');
+        await make(6, 'view');
+        if (team) await db.artifactGrant.create({ data: { artifactId: actionable, principalKind: 'account',
+            accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id } });
+
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app);
+        enableAuthentication(app);
+        registerReviewReadRoutes(app);
+        try {
+            const token = await auth.createToken(reader.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const read = async (payload: object) => {
+                const response = await app.inject({ method: 'POST', url: '/v1/reviews/list', headers: { authorization: `Bearer ${token}` }, payload });
+                expect(response.statusCode, response.body).toBe(200);
+                return ReviewListResponseV1Schema.parse(response.json());
+            };
+            for (const selector of team ? [{}, { sharedWithTeamId: team.id }] : [{}]) {
+                const input = { ...selector, projectSourceId, scope: 'needsYou', limit: 2 };
+                const exact = await read({ ...selector, reviewIds: [actionable], limit: 1 });
+                expect(exact.items.map(row => row.reviewId)).toEqual([actionable]);
+                expect(exact.cursor).toBeNull();
+                const first = await read(input);
+                expect(first.items.map(row => row.reviewId)).toEqual([actionable, requested]);
+                expect(first.items[1]?.needsYou).toMatchObject({ requestedVerdict: true, pendingDecisions: false });
+                expect(first.cursor).toEqual(expect.any(String));
+                const next = await read({ ...input, cursor: first.cursor });
+                expect(next.items.map(row => row.reviewId)).toEqual([older]);
+                expect(next.cursor).toBeNull();
+            }
+        } finally { await app.close(); }
+    });
+
     it('includes my own Team Reviews in My work while keeping the ordinary Team access scope', async () => {
         const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });

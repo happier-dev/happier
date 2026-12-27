@@ -134,7 +134,7 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
         const wfChunks = portableQueryChunks({
             values: effectiveWorkflowReviewIds,
             bindingsPerValue: team === null ? 2 : 1,
-            fixedBindings: 220,
+            fixedBindings: scope === 'needsYou' ? 410 : 220,
         });
         for (const chunk of wfChunks) {
             branches.push({
@@ -156,12 +156,21 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
     }
     const owned = sql`${accountId} = ${actorAccountId}`;
     const open = scope === undefined ? undefined : sql`${artifactId} IN (${openRequestedReviewIdsSql(actorAccountId)})`;
-    const attention = scope === 'needsYou' ? sql`(${open} OR ${finding})` : undefined;
+    const ownedAttention = scope === 'needsYou' ? sql`(${open} OR ${finding})` : undefined;
+    const sharedAttention = scope === 'needsYou' ? (() => {
+        // Any live Edit/Admin grant can contribute, independently of the selected Team bucket.
+        // Admission below still qualifies Team credentials and decides the row's actual attention;
+        // Team-owned Reviews are not narrowed here, whoever manages the Team decides them.
+        const editable = resourceGrantReceivedIdsSql({ actorAccountId, resourceTablePrefix: 'Artifact',
+            resourceIdColumn: 'artifactId', minimumAccess: 'edit' });
+        const folderEdit = artifactFolderAccessSqlPredicate(actorAccountId, undefined, 'edit');
+        const ownerInTeamScope = team === null ? prismaRuntime.empty : sql`${owned} OR ${accountId} IS NULL OR`;
+        return sql`(${open} OR ((${ownerInTeamScope} ${artifactId} IN (${editable}) OR ${folderEdit}) AND ${finding}))`;
+    })() : undefined;
     const myWork = scope === 'myWork' ? open : undefined;
     const take = limit + 1;
     const runBranch = async (branch: SelectionBranch): Promise<ReviewCandidateRow[]> => {
         const common = [sql`${col('a', 'deletedAt')} IS NULL`, runtime.raw(artifactOrdinarySqlPredicate(mysql)), ...branch.selection];
-        if (attention) common.push(attention);
         if (branch.applyReviewIds && reviewIds !== undefined) {
             common.push(sql`${artifactId} IN (${sqlTextSetSubquery(provider, reviewIds, 'utf8mb4_unicode_ci')})`);
         }
@@ -187,14 +196,14 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
             const receivedGrant = branch.hasIdFilter
                 ? sql`(${artifactId} IN (${received}) OR ${artifactFolderAccessSqlPredicate(actorAccountId)})`
                 : sql`${artifactId} IN (${received} UNION ALL SELECT a.${name('id')} FROM ${artifact} a WHERE ${artifactFolderAccessSqlPredicate(actorAccountId)})`;
-            const receivedPage = page([sql`${accountId} <> ${actorAccountId}`, receivedGrant, ...(myWork ? [myWork] : [])]);
+            const receivedPage = page([sql`${accountId} <> ${actorAccountId}`, receivedGrant, ...(sharedAttention ? [sharedAttention] : []), ...(myWork ? [myWork] : [])]);
             candidateQuery = sql`SELECT * FROM (
-                SELECT * FROM (${page([owned])}) owned_reviews
+                SELECT * FROM (${page(ownedAttention ? [owned, ownedAttention] : [owned])}) owned_reviews
                 UNION ALL SELECT * FROM (${receivedPage}) received_reviews
             ) admitted ORDER BY ${name('updatedAt')} DESC, id DESC LIMIT ${take}`;
         } else {
             const granted = sql`${artifactId} IN (SELECT c.${name('artifactId')} FROM (${team.candidates}) c)`;
-            candidateQuery = page([granted, ...(team.bucket ? [team.bucket] : []), ...(myWork ? [sql`(${owned} OR ${myWork})`] : [])]);
+            candidateQuery = page([granted, ...(team.bucket ? [team.bucket] : []), ...(sharedAttention ? [sharedAttention] : []), ...(myWork ? [sql`(${owned} OR ${myWork})`] : [])]);
         }
         return await tx.$queryRaw<ReviewCandidateRow[]>(candidateQuery);
     };

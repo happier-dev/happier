@@ -234,7 +234,7 @@ async function projectHumanRows(tx: Tx, input: Readonly<{
         verdict: row.verdict as ReviewVerdictV1['verdict'], content: row.content === null ? undefined : parseStoredContentEnvelope(row.content),
         submittedAt: row.submittedAt.getTime(), revision: row.revision }));
     const canRead = true;
-    const canDecide = input.access.level !== 'view';
+    const canDecide = hasResourceAccessLevelV1(input.access.level, 'edit');
     const needsYou = projectReviewNeedsYouV1({ reviewId: input.access.reviewId,
         roundOrdinal: input.currentRoundOrdinal, actorAccountId: input.actorAccountId, canRead, canDecide,
         pendingDecisionCount: input.pendingDecisionCount, requests: currentRequests.map(request => ({ roundOrdinal: request.roundOrdinal, required: request.required,
@@ -276,7 +276,7 @@ export async function readAdmittedReviewNeedsYouInTx(tx: Tx, input: HumanReadInp
             const pendingDecisionCount = input.facts?.get(access.reviewId)?.pendingDecisionCount ?? counts?.get(access.reviewId)?.needsDecision ?? 0;
             const known = input.currentRequests?.get(access.reviewId);
             result.set(access.reviewId, projectReviewNeedsYouV1({ reviewId: access.reviewId,
-                roundOrdinal: metadata.currentRoundOrdinal, canRead: true, canDecide: access.level !== 'view', pendingDecisionCount,
+                roundOrdinal: metadata.currentRoundOrdinal, canRead: true, canDecide: hasResourceAccessLevelV1(access.level, 'edit'), pendingDecisionCount,
                 requestState: known === undefined ? requestStates.get(access.reviewId) ?? NO_CURRENT_REQUEST
                     : { eligible: true, open: known, requiredOpen: false },
             }));

@@ -109,9 +109,9 @@ export function artifactFolderDescendantIdsSql(roots: StorageSql): StorageSql {
     ) SELECT ${id} FROM folders`;
 }
 
-export function readableArtifactFolderIdsSql(actorAccountId: string): StorageSql {
+export function readableArtifactFolderIdsSql(actorAccountId: string, minimumAccess?: ResourceContributedAccessLevelV1): StorageSql {
     const { sql, identifier: name } = storageSql();
-    const received = resourceGrantReceivedIdsSql({ actorAccountId, resourceTablePrefix: 'ArtifactSharedFolder', resourceIdColumn: 'folderId' });
+    const received = resourceGrantReceivedIdsSql({ actorAccountId, resourceTablePrefix: 'ArtifactSharedFolder', resourceIdColumn: 'folderId', minimumAccess });
     return artifactFolderDescendantIdsSql(sql.sql`
         SELECT ${name('id')} FROM ${name('ArtifactSharedFolder')} WHERE ${name('accountId')} = ${actorAccountId}
         UNION ALL ${received}`);
@@ -121,10 +121,10 @@ export async function readReadableArtifactFolderIdsInTx(tx: Tx, actorAccountId: 
     return (await tx.$queryRaw<{ id: string }[]>(readableArtifactFolderIdsSql(actorAccountId))).map(row => row.id);
 }
 
-export function artifactFolderAccessSqlPredicate(actorAccountId: string, admittedPath?: ArtifactSharedFolderPath): StorageSql {
+export function artifactFolderAccessSqlPredicate(actorAccountId: string, admittedPath?: ArtifactSharedFolderPath, minimumAccess?: ResourceContributedAccessLevelV1): StorageSql {
     const { sql, identifier: name } = storageSql();
     const folder = sql.sql`a.${name('sharedFolderId')}`;
     const inScope = admittedPath ? sql.sql`${folder} = ${admittedPath[0].id}`
-        : sql.sql`${folder} IN (${readableArtifactFolderIdsSql(actorAccountId)})`;
+        : sql.sql`${folder} IN (${readableArtifactFolderIdsSql(actorAccountId, minimumAccess)})`;
     return sql.sql`(${inScope} AND ${artifactFolderKindSqlPredicate()})`;
 }

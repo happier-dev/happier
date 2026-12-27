@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import * as privacyKit from 'privacy-kit';
-import { hasResourceAccessLevelV1, type ResourceContributedAccessLevelV1, type ResourceCallerAccessV1, type ResourceRecipientKeyEnvelopeInputV1,
+import { hasResourceAccessLevelV1, ResourceContributedAccessLevelV1Schema, type ResourceContributedAccessLevelV1, type ResourceCallerAccessV1, type ResourceRecipientKeyEnvelopeInputV1,
     type ResourceRecipientCensusRowV1, type ResourceRecipientKeyEnvelopeCommitResponseV1, type ResourceRecipientReadinessSummaryV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG,
     readEncryptedDataKeyEnvelopeV1Base64Tag, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
@@ -256,6 +256,7 @@ export function resourceGrantMembershipSqlPredicate(input: Readonly<{
  */
 function resourceGrantSqlArms(input: Readonly<{
     actorAccountId: string; resourceTablePrefix: string; resourceIdColumn: string;
+    minimumAccess?: ResourceContributedAccessLevelV1;
 }>, correlated: boolean) {
     const provider = getDbProviderFromEnv(process.env, 'postgres');
     const mysql = provider === 'mysql';
@@ -279,6 +280,12 @@ function resourceGrantSqlArms(input: Readonly<{
         membershipAlias: 'm', accountAlias: 'c', teamAlias: 't', principal: 'team' });
     const grantedId = column('g', input.resourceIdColumn);
     const grant = identifier(`${input.resourceTablePrefix}Grant`);
+    const accessLevel = column('g', 'accessLevel');
+    const comparableLevel = provider === 'postgres' || provider === 'pglite' ? sql`CAST(${accessLevel} AS TEXT)` : accessLevel;
+    const { minimumAccess } = input;
+    const matchLevel = minimumAccess === undefined ? prismaRuntime.empty
+        : sql`AND ${comparableLevel} IN (${prismaRuntime.join(ResourceContributedAccessLevelV1Schema.options
+            .filter(level => hasResourceAccessLevelV1(level, minimumAccess)))})`;
     const selected = correlated ? sql`1` : grantedId;
     const matchRow = correlated ? sql`${grantedId} = ${resourceId} AND` : prismaRuntime.empty;
     return {
@@ -287,12 +294,12 @@ function resourceGrantSqlArms(input: Readonly<{
         received: [
             sql`SELECT ${selected} FROM ${grant} g
                 JOIN ${account} c ON ${column('c', 'id')} = ${column('g', 'accountId')}
-                WHERE ${matchRow} ${column('g', 'accountId')} = ${actor} AND ${column('c', 'status')} = ${activeAccount}`,
+                WHERE ${matchRow} ${column('g', 'accountId')} = ${actor} AND ${column('c', 'status')} = ${activeAccount} ${matchLevel}`,
             sql`SELECT ${selected} FROM ${grant} g
                 JOIN ${membership} m ON ${column('m', 'teamId')} = ${column('g', 'teamId')}
                 JOIN ${account} c ON ${column('c', 'id')} = ${column('m', 'accountId')}
                 JOIN ${team} t ON ${column('t', 'id')} = ${column('m', 'teamId')}
-                WHERE ${matchRow} ${teamMemberMatches}`,
+                WHERE ${matchRow} ${teamMemberMatches} ${matchLevel}`,
             sql`SELECT ${selected} FROM ${grant} g
                 JOIN ${identifier('TeamGroup')} r ON ${column('r', 'id')} = ${column('g', 'teamGroupId')}
                 JOIN ${identifier('TeamGroupMembership')} gm ON ${column('gm', 'teamGroupId')} = ${column('r', 'id')}
@@ -301,7 +308,7 @@ function resourceGrantSqlArms(input: Readonly<{
                     AND ${column('m', 'teamId')} = ${column('gm', 'teamId')}
                 JOIN ${account} c ON ${column('c', 'id')} = ${column('m', 'accountId')}
                 JOIN ${team} t ON ${column('t', 'id')} = ${column('m', 'teamId')}
-                WHERE ${matchRow} ${column('r', 'archivedAt')} IS NULL AND ${memberMatches}`,
+                WHERE ${matchRow} ${column('r', 'archivedAt')} IS NULL AND ${memberMatches} ${matchLevel}`,
         ],
         teamScope(teamId: string) {
             return sql`SELECT ${grantedId} FROM ${grant} g WHERE ${column('g', 'teamId')} = ${teamId}
