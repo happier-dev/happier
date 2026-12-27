@@ -2958,7 +2958,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (refusal) throw new Error(errorMessage(refusal.cause, say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.')), { cause: refusal.cause });
     if (!committed) throw new Error(say('plugins.design.ui.thisDesignCouldNotBeReloaded', 'This design could not be reloaded. Open it again, then try once more.'));
     const savedArtifact = artifact ? { ...artifact } : undefined;
-    const exportTarget = repo ? { ref: repo.ref, repoSaveBasis: repo.basis }
+    const exportTarget: { ref: DesignRepoRef; repoSaveBasis: DesignRepoSaveBasis } | Pick<ReturnType<typeof artifactBasis>, 'ref' | 'revision'> = repo
+      ? { ref: repo.ref, repoSaveBasis: repo.basis }
       : { ref: savedArtifact!.ref, revision: savedArtifact!.revision };
     return {
       basis: mutationBasis(), artifact: savedArtifact, work: committed, exportTarget,
