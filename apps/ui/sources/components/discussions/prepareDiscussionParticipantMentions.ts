@@ -4,6 +4,8 @@ import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepo
 import type { DiscussionComposerValue } from './DiscussionComposer';
 import type { useDiscussionParticipantManagement } from './useDiscussionParticipantManagement';
 import { buildDiscussionContent, readDiscussionMentionParticipant } from './discussionComposerDocument';
+import { labelDiscussionAgentMentions } from './discussionParticipantPresentation';
+import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { parseComposerStructuredInputMentionsForText } from '@/sync/domains/input/draftValues/sessionDraftValueTypes';
 
 type Refusal = Exclude<DiscussionExecutableParticipantInviteOutcome, Readonly<{ kind: 'succeeded' }>>;
@@ -71,7 +73,12 @@ export async function prepareDiscussionParticipantMentions(input: Readonly<{
                 sessions.set(slot, bound.sessionId);
             }
         }
-        return { kind: 'ready', content: buildContent(sessions) };
+        const participants = roster.value.participants.map(row => 'sessionId' in row && row.sessionId === null
+            ? { ...row, sessionId: sessions.get(row.participant.participantSlotId) ?? null }
+            : row);
+        return { kind: 'ready', content: labelDiscussionAgentMentions(
+            buildContent(sessions), participants, input.repository.scope.serverId, readSessionRecordingVisibility(),
+        ) };
     } catch {
         return input.isCurrent() ? { kind: 'refused', outcome: { kind: 'checking' } } : refuse('canceled');
     }

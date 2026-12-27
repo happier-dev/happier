@@ -27,6 +27,7 @@ import { ITEM_SUBTITLE_TEXT_METRICS, ITEM_TITLE_TEXT_METRICS } from '@/component
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { resolveAccountActorName } from '@/sync/domains/account/accountActorPresentation';
 import { t } from '@/text';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
@@ -165,7 +166,7 @@ function readLatestNamedSessionIds(discussion: DiscussionOpenedSummaryV1): strin
 
 /** The last message as one quiet line, "Mei: let's ask the bot…" (lab T2-A); null when it can't be opened. */
 function readLatestPreview(discussion: DiscussionOpenedSummaryV1, viewerAccountId: string,
-    sessionName?: (sessionId: string) => string | null): string | null {
+    sessionName?: (sessionId: string) => string | null, isSessionVisible?: (sessionId: string) => boolean): string | null {
     const content = discussion.latestMessage.content;
     if (!content) return null;
     const accountName = (accountId: string) => {
@@ -174,7 +175,7 @@ function readLatestPreview(discussion: DiscussionOpenedSummaryV1, viewerAccountI
         return actor ? resolveAccountActorName(actor, actor.accountId === viewerAccountId) : null;
     };
     const quoted = readDiscussionQuotedAnswer(discussion.anchor, discussion.latestMessage);
-    const text = readDiscussionMessagePreview(quoted?.remark ?? content, { account: accountName, session: sessionName });
+    const text = readDiscussionMessagePreview(quoted?.remark ?? content, { account: accountName, session: sessionName, isSessionVisible });
     if (text === null) return null;
     const author = quoted && !quoted.remark
         ? sessionName?.(quoted.sessionId) ?? null
@@ -194,13 +195,15 @@ function DiscussionSessionNamePreview(props: Readonly<{
     discussion: DiscussionOpenedSummaryV1;
     viewerAccountId: string;
     fallback: string;
+    serverId: string;
     addresses: ReadonlyArray<Readonly<{ sessionId: string; serverId: string }>>;
 }>): string {
     const names = useSessionDisplayNameProjections(props.addresses, useDiscussionSessionLabelProjection(true));
+    const isSessionVisible = useSessionRecordingVisibility();
     const preview = readLatestPreview(props.discussion, props.viewerAccountId, (sessionId) => {
         const index = props.addresses.findIndex((address) => address.sessionId === sessionId);
         return names[index] ?? null;
-    });
+    }, sessionId => isSessionVisible({ serverId: props.serverId, sessionId }));
     return readConversationLine(props.discussion, preview ?? props.fallback);
 }
 
@@ -210,6 +213,7 @@ function renderDiscussionPreview(discussion: DiscussionOpenedSummaryV1, viewerAc
     if (sessionIds.length > 0) return <DiscussionSessionNamePreview
         discussion={discussion}
         viewerAccountId={viewerAccountId}
+        serverId={serverId}
         addresses={sessionIds.map((sessionId) => ({ sessionId, serverId }))}
         fallback={fallback}
     />;

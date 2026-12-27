@@ -17,7 +17,7 @@ import type { ComposerStructuredInputMention } from '@/components/sessions/agent
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { SessionHumanPresenceVisibleReplaceV1Schema } from '@happier-dev/protocol/sessions';
 import { attachSessionHumanPresenceSocket, registerDiscussionHumanPresence } from '@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime';
-import { readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
+import { DiscussionMessageContentV1Schema, DiscussionMessageContentV1StoredSchema, readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 import { PluginUiJsonValueV1Schema, type PluginUiHostApiRequestEnvelopeV1 } from '@happier-dev/protocol/plugins/ui';
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { createComposerPresentationHostHandlers, createComposerPresentationTransactionApplier, requestRegisteredComposerFocus, readComposerPresentationSnapshot } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
@@ -712,6 +712,77 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
             setScreenSharingPrivacyActive(false);
             store.setState(previous, true);
         }
+    });
+
+    it('finds roster Agents by their numbered names and sends the selected display name', async () => {
+        const store = getStorage();
+        const previous = store.getState();
+        const sessionIds = ['first-opencode', 'second-opencode'];
+        store.getState().applySessions(sessionIds.map(id => createSessionFixture({ id, serverId: 'server-b',
+            metadata: { path: '/p1', flavor: 'opencode', machineId: 'machine-b' } })));
+        const launch = { executionTarget: { serverId: 'server-b', machineId: 'machine-b' },
+            directory: { kind: 'path', path: '/p1' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } };
+        const roster = DiscussionParticipantsListResponseV1Schema.parse({
+            ...defaultRoster(),
+            participants: sessionIds.map((sessionId, index) => ({
+                participant: { kind: 'model', participantSlotId: `slot-${index}` },
+                sessionId, launch, answerPolicy: 'when_addressed', createdAt: index + 1,
+            })),
+        });
+        const onSend = vi.fn();
+        const screen = await render(<Harness roster={roster} onSend={onSend} />);
+        try {
+            const rows = await composer().autocompleteSuggestions('@Open', new AbortController().signal);
+            expect(rows.filter(row => row.kind === 'session').map(row => row.label).sort()).toEqual(['OpenCode', 'OpenCode 2']);
+            await act(async () => {
+                composerInput(screen).props.onComposerFocus?.();
+                changeTextTestInstance(composerInput(screen), '@"OpenCode 2"');
+            });
+            await settle();
+            await act(async () => {
+                composerInput(screen).props.onComposerKeyPress?.({ nativeEvent: { key: 'Enter' }, preventDefault: () => undefined });
+            });
+            await settle();
+            await screen.pressByTestIdAsync('new-session-composer-send');
+            const content = DiscussionMessageContentV1Schema.parse(onSend.mock.calls[0]?.[0]);
+            expect(content).toMatchObject({ v: 1, parts: [
+                { t: 'mention', participant: { kind: 'session', sessionId: 'second-opencode' }, label: 'OpenCode 2' },
+                { t: 'text', text: ' ' },
+            ] });
+            expect(readDiscussionMentionedParticipantIdsV1(content)).toEqual({
+                mentionedAccountIds: [], mentionedSessionIds: ['second-opencode'],
+            });
+            const { createDiscussionStoredContentCodec } = await import('@/sync/api/discussions/discussionActions');
+            const codec = createDiscussionStoredContentCodec({ mode: 'e2ee', dataKey: new Uint8Array(32).fill(9),
+                dataEncryptionKey: 'fixture-key-envelope' });
+            const sealed = await codec.seal(content);
+            expect(sealed?.t).toBe('encrypted');
+            if (sealed?.t !== 'encrypted') throw new Error('Expected sealed Discussion content');
+            expect(DiscussionMessageContentV1StoredSchema.parse(await codec.open(sealed))).toEqual(content);
+        } finally {
+            await screen.unmount();
+            store.setState(previous, true);
+        }
+    });
+
+    it('stores the Agent and number every member sees, never the title an Agent was started with', async () => {
+        const { labelDiscussionAgentMentions } = await import('./discussionParticipantPresentation');
+        const launch = { executionTarget: { serverId: 'server-b', machineId: 'machine-b' },
+            directory: { kind: 'path', path: '/p1' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } };
+        const { participants } = DiscussionParticipantsListResponseV1Schema.parse({
+            ...defaultRoster(),
+            participants: [launch, { ...launch, title: 'Private start title' }].map((selection, index) => ({
+                participant: { kind: 'model', participantSlotId: `slot-${index}` },
+                sessionId: `agent-${index}`, launch: selection, answerPolicy: 'when_addressed', createdAt: index + 1,
+            })),
+        });
+        expect(labelDiscussionAgentMentions({ v: 1, parts: [
+            { t: 'mention', participant: { kind: 'session', sessionId: 'agent-1' } },
+        ] }, participants, 'server-b', () => true).parts).toEqual([
+            { t: 'mention', participant: { kind: 'session', sessionId: 'agent-1' }, label: 'OpenCode 2' },
+        ]);
     });
 
     it('offers current roster Sessions and inert reserved model slots, including uncached or offline participants', async () => {

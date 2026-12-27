@@ -14153,6 +14153,12 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a Discussion message mention can carry an optional display
+`label` beside its existing participant reference. It stays inside the sealed
+body on encrypted Discussions. Addressing uses the participant reference. Older
+stored-content readers omit the label and retain the reference. Plain Discussion
+writes carrying the label require a Home with the updated strict write schema.
+
 In unreleased 0.3, the open `GET /v1/account/plan` response can include
 `personalSubscriptions` with personal App Store, Google Play and web billing
 details, omitting the web subscription already displayed as the effective plan.

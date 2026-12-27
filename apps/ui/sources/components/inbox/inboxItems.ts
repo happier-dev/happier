@@ -228,6 +228,7 @@ function readApprovalRequesterSession(source: Readonly<Record<string, unknown>>)
 
 export function buildInboxItems(input: InboxItemsInput, previous: readonly InboxItem[] = []): readonly InboxItem[] {
     const rows: InboxItem[] = [];
+    const isRecordingVisible = input.isRecordingVisible ?? readSessionRecordingVisibility();
     for (const entry of input.machineDeletionEntries ?? []) {
         const focus = { kind: 'managed_machine', serverId: entry.serverId, id: entry.managedId } as const;
         rows.push({ key: `managed-machine:${entry.key}`, producer: 'live', type: 'blocked', view: 'needs_you',
@@ -476,6 +477,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
                         return actor ? resolveAccountActorPresentation({ ...actor, serverId: scope.serverId }, scope).name : null;
                     },
                     session: sessionId => input.discussions?.sessionDisplayNames?.get(sessionId) ?? null,
+                    isSessionVisible: sessionId => isRecordingVisible({ serverId: scope.serverId, sessionId }),
                 }),
                 ...(message.producerV1?.kind === 'agent' ? { producerSession: { serverId: scope.serverId, sessionId: message.producerV1.sessionId } } : {}),
                 discussion: { accountId: scope.accountId, messageRef: message.messageRef, seq: message.seq, newMessageCount, anchor: discussion.anchor,
@@ -522,7 +524,6 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             }
         }
     }
-    const isRecordingVisible = input.isRecordingVisible ?? readSessionRecordingVisibility();
     const visibleRows = rows.filter(row => row.focus.kind === 'session'
         ? isRecordingVisible({ serverId: row.focus.serverId, sessionId: row.focus.id })
         : row.focus.kind === 'execution_run' && row.focus.sessionId

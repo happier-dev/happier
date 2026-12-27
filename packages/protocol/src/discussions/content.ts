@@ -60,7 +60,11 @@ const DiscussionExpressionAttachmentV1Schema = lazyZodSchema<DiscussionExpressio
 
 export const DiscussionMessagePartV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({ t: z.literal('text'), text: nfcString() }),
-  z.strictObject({ t: z.literal('mention'), participant: DiscussionParticipantRefV1Schema }),
+  z.strictObject({
+    t: z.literal('mention'), participant: DiscussionParticipantRefV1Schema,
+    /** Display at the time of the post. Addressing uses only the participant reference. */
+    label: z.optional(nfcString().check(z.refine((value) => value.trim().length > 0, 'A mention label must not be blank'))),
+  }),
   z.strictObject({ t: z.literal('reference'), reference: DiscussionInlineReferenceV1Schema }),
   z.strictObject({ t: z.literal('triage_entry'), entry: asProtocolZod(TriageEntryRefV1Schema).check(
     z.refine(entry => !isInternalTaskReferenceV1(entry) || entry.collisionScope !== 'personal',

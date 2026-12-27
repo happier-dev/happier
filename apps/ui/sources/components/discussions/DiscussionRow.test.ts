@@ -360,6 +360,32 @@ describe('DiscussionRow summary line (lab T2-L)', () => {
         expect(subtitle).not.toContain('Session participant');
     });
 
+    it('shows a stored Agent mention without a Session title and keeps it neutral during capture', async () => {
+        const previous = storage.getState();
+        const serverId = 'agent-mention-preview-home';
+        const sessionId = 'unseen-opencode';
+        const base = discussionFixture();
+        const discussion = { ...base, unreadCount: 0, latestMessage: { ...base.latestMessage,
+            content: { v: 1 as const, parts: [{ t: 'mention' as const,
+                participant: { kind: 'session' as const, sessionId }, label: 'OpenCode 2' }] },
+        } };
+        storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { [serverId]: ['private'] } });
+        storage.getState().setSessionTagAssignmentsOptimistic(serverId, sessionId, ['private']);
+        try {
+            const screen = await renderScreen(React.createElement(DiscussionRow, { discussion, serverId,
+                viewerAccountId: 'viewer', onOpenDiscussion: () => undefined, geometry: 'column', attentionReason: null, attentionType: null }));
+            expect(screen.getTextContent()).toContain('@OpenCode 2');
+            await act(async () => setScreenSharingPrivacyActive(true));
+            expect(screen.getTextContent()).not.toContain('OpenCode 2');
+            expect(screen.getTextContent()).toContain('heldParticipant');
+        } finally {
+            await act(async () => {
+                setScreenSharingPrivacyActive(false);
+                storage.setState(previous);
+            });
+        }
+    });
+
     it('falls back to the last message when a Doc has no open comments (an archived Discussion projects zero)', async () => {
         const archived = { ...discussionFixture(), unreadCount: 0, anchor: { kind: 'doc', doc: {} } as never, openCommentCount: 0, archivedAt: 5 };
         expect((await renderColumn(archived)).subtitle).not.toContain('open comments');

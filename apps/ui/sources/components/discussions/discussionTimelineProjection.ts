@@ -34,6 +34,12 @@ import { projectMessageAttachmentReference, projectMessageMentionReference, read
 import { formatSessionInputMentionMarkerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { isInternalTaskReferenceV1, type TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 
+type DiscussionParticipantLabels = Readonly<{
+  account?: (id: string) => string | null;
+  session?: (id: string) => string | null;
+  isSessionVisible?: (id: string) => boolean;
+}>;
+
 type DiscussionMessageReference = InlineMessageReference &
   Readonly<{
     participant?: Extract<
@@ -61,9 +67,7 @@ export function readDiscussionAttachmentImageNumbers(attachments: readonly Store
 /** Typed Discussion parts feed the same Markdown inline seam as Session references. */
 export function projectDiscussionMessageReferences(
   content: NonNullable<DiscussionOpenedMessageV1['content']>,
-  labels: Readonly<{
-    account?: (id: string) => string | null;
-    session?: (id: string) => string | null;
+  labels: DiscussionParticipantLabels & Readonly<{
     task?: (entry: TriageEntryRefV1) => string | null;
   }> = {},
   mode?: Parameters<typeof readDiscussionMessagePartsV1>[1],
@@ -143,9 +147,10 @@ export function projectDiscussionMessageReferences(
         part.participant.kind === 'account'
           ? part.participant.accountId
           : part.participant.sessionId;
-      const label =
-        (account ? labels.account?.(id) : labels.session?.(id)) ??
-        t(
+      const sessionVisible = account ? undefined : labels.isSessionVisible?.(id);
+      const sessionLabel = account || sessionVisible === false ? null
+        : (sessionVisible === true ? part.label : undefined) ?? labels.session?.(id);
+      const label = (account ? labels.account?.(id) : sessionLabel) ?? t(
           account
             ? 'session.collaboration.discussion.collaborator'
             : 'session.collaboration.discussion.heldParticipant',
@@ -322,10 +327,7 @@ export function readDiscussionQuotedAnswer(
 /** Readable message content as one preview line; unknown mentions never expose raw ids. */
 export function readDiscussionMessagePreview(
   content: DiscussionOpenedMessageV1['content'],
-  labels: Readonly<{
-    account?: (accountId: string) => string | null;
-    session?: (sessionId: string) => string | null;
-  }> = {},
+  labels: DiscussionParticipantLabels = {},
 ): string | null {
   if (!content) return null;
   const { inline, parts, readableText } = projectDiscussionMessageReferences(content, labels, 'preview');

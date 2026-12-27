@@ -520,6 +520,30 @@ describe('one Inbox row projection', () => {
         expect(countInbox(countsFor(buildInboxItems({ ...emptyInput, discussions: { scope, entries: [] } })))).toBe(0);
         expect(buildInboxItems({ ...emptyInput, discussions: { scope, entries: [] } }, before)).toEqual([]);
     });
+    it('shows a stored Agent mention without a Session title and filters it for the exact Home during capture', () => {
+        const scope = { serverId: 'home-b', accountId: 'me' };
+        const summary = DiscussionOpenedSummaryV1Schema.parse({ id: 'thread', ownerAccountId: 'me', encryptionMode: 'plain',
+            anchor: null, access: 'owner', keyReadiness: true, dataEncryptionKey: null, creationLocalId: null, title: 'Runbook',
+            latestMessage: { id: 'message', localId: null, seq: 2, authorAccountId: null, accountActor: null, producerV1: null, createdAt: 2 },
+            messageSeq: 2, lastReadSeq: 1, unreadCount: 1, unreadMentionCount: 1, recentAuthorAccountIds: [], archivedAt: null,
+            capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false } });
+        const committed = DiscussionMessageV1Schema.parse({ ...summary.latestMessage, discussionId: summary.id,
+            content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Ask the Agent' }] } }, mentionedAccountIds: ['me'] });
+        const opened = DiscussionOpenedMessageV1Schema.parse({ ...committed,
+            content: committed.content.t === 'plain' ? committed.content.v : null,
+            messageRef: createDiscussionMessageRefV1({ serverId: scope.serverId, discussionId: summary.id }, committed) });
+        const message = { ...opened, content: { v: 1 as const, parts: [{ t: 'mention' as const,
+            participant: { kind: 'session' as const, sessionId: 'unseen-opencode' }, label: 'OpenCode 2' }] } };
+        const input = { ...emptyInput, discussions: { scope, entries: [{ discussion: summary,
+            occurrences: [{ message, type: 'mention' as const }],
+        }] } };
+        const visible = buildInboxItems(input);
+        expect(visible[0]?.excerpt).toBe('@OpenCode 2');
+        const hidden = buildInboxItems({ ...input, isRecordingVisible: address =>
+            address.serverId !== scope.serverId || address.sessionId !== 'unseen-opencode' }, visible);
+        expect(hidden[0]?.excerpt).toBe('@Session participant');
+    });
+
     it('shows one Updates row per Discussion with its newest line, and reading that row clears them all', () => {
         const scope = { serverId: 'home-b', accountId: 'me' };
         const summary = (lastReadSeq: number) => DiscussionOpenedSummaryV1Schema.parse({ id: 'thread', ownerAccountId: 'me', encryptionMode: 'plain',
