@@ -7664,9 +7664,6 @@ export type ActionDtoShape_1f03ad4cb7b9950b = [
 export type ActionDtoShape_1f0542d576754806 = [
     undefined | ActionDtoShape_4eec9b6365a22ca2
 ][0];
-export type ActionDtoShape_1f0a1360296df412 = [
-    undefined | ActionDtoShape_820f787d235b5d92[]
-][0];
 export type ActionDtoShape_1f0b6ddfde650ce4 = [
     undefined | ActionDtoShape_2a0c7f01e406a0d4
 ][0];
@@ -13161,9 +13158,6 @@ export type ActionDtoShape_35047c3f23d4ec6c = [
         metadata?: Record<string, PluginJsonValueV2> | undefined;
     }
 ][0];
-export type ActionDtoShape_350f759a224141d5 = [
-    Record<string, ActionDtoShape_edf31243431f4160> | undefined
-][0];
 export type ActionDtoShape_35174834b49d0375 = [
     undefined | ActionDtoShape_54a0d6344301bf2b | ActionDtoShape_ca8be85151599ec8 | ActionDtoShape_8bea6c27bea1fdb5 | ActionDtoShape_6369456ad0f4bf78 | ActionDtoShape_415ae7ceaca4dac5 | ActionDtoShape_12d06ce260cbb825
 ][0];
@@ -14493,6 +14487,9 @@ export type ActionDtoShape_39f429ec52ee6741 = [
         restoreTeam: boolean;
         leave: boolean;
     }
+][0];
+export type ActionDtoShape_39f451c1f2d4e518 = [
+    Record<string, ActionDtoShape_6aad215d5628b68a> | undefined
 ][0];
 export type ActionDtoShape_39ffbd3f7a939508 = [
     {
@@ -26242,6 +26239,15 @@ export type ActionDtoShape_6aa577f9ab26f22a = [
         telemetryCollector: ActionDtoShape_61dcb47a9f8138e6;
     }
 ][0];
+export type ActionDtoShape_6aad215d5628b68a = [
+    {
+        conditionFingerprint: string;
+        signal: 'active' | 'recovered';
+        lastDeliveredAt: null | number;
+        lastObservedPeriodTo: number;
+        reachedDestinations?: ActionDtoShape_f7ad4561ec45e952;
+    }
+][0];
 export type ActionDtoShape_6aaf79724b92c9f6 = [
     {
         expectedRevision: 'absent' | number;
@@ -32007,13 +32013,6 @@ export type ActionDtoShape_820e811cb0b1d3f6 = [
         connectionId: string;
         connectionSecurityFingerprint: string;
         confirmedAt: number;
-    }
-][0];
-export type ActionDtoShape_820f787d235b5d92 = [
-    {
-        channelId: string;
-        reason: string;
-        destination?: PluginJsonValueV2 | undefined;
     }
 ][0];
 export type ActionDtoShape_8214d1b7a39928a7 = [
@@ -49275,6 +49274,12 @@ export type ActionDtoShape_c76a49ae15aba3f9 = [
 export type ActionDtoShape_c7780955d0ee10a5 = [
     undefined | ActionDtoShape_69bfed2b36d9c3b5
 ][0];
+export type ActionDtoShape_c7790bfe329f3258 = [
+    {
+        channelId: string;
+        reason: string;
+    }
+][0];
 export type ActionDtoShape_c79c41f45db3cf12 = [
     {
         team: ActionDtoShape_833c59528d03b0dd;
@@ -51709,6 +51714,9 @@ export type ActionDtoShape_d1a222d89b72a283 = [
 ][0];
 export type ActionDtoShape_d1b0a544a0fd4210 = [
     undefined | ActionDtoShape_9aea2aa4531d9bc1
+][0];
+export type ActionDtoShape_d1bbb1815838d1be = [
+    undefined | ActionDtoShape_c7790bfe329f3258[]
 ][0];
 export type ActionDtoShape_d1bd0ffea13a85f9 = [
     ActionDtoShape_8d1c121da3206070 | ActionDtoShape_4b1f6ee474272fca
@@ -57984,15 +57992,6 @@ export type ActionDtoShape_ede4987cf8f54710 = [
 export type ActionDtoShape_edebbfc032a4fc42 = [
     {
         kind: 'currentTurn';
-    }
-][0];
-export type ActionDtoShape_edf31243431f4160 = [
-    {
-        conditionFingerprint: string;
-        signal: 'active' | 'recovered';
-        lastDeliveredAt: null | number;
-        lastObservedPeriodTo: number;
-        unreachedDestinations?: ActionDtoShape_f7ad4561ec45e952;
     }
 ][0];
 export type ActionDtoShape_edf5bdb70426b9e6 = [
