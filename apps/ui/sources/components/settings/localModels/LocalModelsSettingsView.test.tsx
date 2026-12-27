@@ -441,6 +441,20 @@ describe('LocalModelsSettingsView', () => {
         }
     });
 
+    it('shows Downloading without install controls for a download started elsewhere', async () => {
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const packId = BIREFNET_LITE_MODEL_PACK_ID;
+        reply([status(packId, { installState: 'installing', progress: null })]);
+        const tree = await mount();
+
+        expect(byTestId(tree, `local-model-${packId}-cancel`)).toHaveLength(0);
+        expect(byTestId(tree, `local-model-${packId}-download`)).toHaveLength(0);
+        const row = byTestId(tree, `local-model-${packId}`)[0]!;
+        expect(row.findAll(node => typeof node.type === 'string'
+            && node.props.children === t('settingsVoice.local.models.state.downloading')).length).toBeGreaterThan(0);
+    });
+
     it('retries a failed download on the same Machine from its accessible control', async () => {
         const { serverId } = await restore();
         await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);

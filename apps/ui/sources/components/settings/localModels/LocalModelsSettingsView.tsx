@@ -449,17 +449,16 @@ function LocalModelItem(props: Readonly<{
         </View>
     ) : undefined;
 
-    const control = downloading ? (
+    const control = props.actionInFlight ? (
         <RoundButton
             testID={`${testID}-cancel`}
             size="small"
             display="ghost"
             title={t('common.cancel')}
             accessibilityLabel={`${t('common.cancel')}: ${row.displayName}`}
-            disabled={!props.actionInFlight}
             onPress={props.onCancel}
         />
-    ) : row.canInstall && row.state !== 'installed' && row.state !== 'ready' && row.state !== 'warming' ? (
+    ) : downloading ? undefined : row.canInstall && row.state !== 'installed' && row.state !== 'ready' && row.state !== 'warming' ? (
         <RoundButton
             testID={`${testID}-download`}
             size="small"
@@ -498,7 +497,7 @@ function LocalModelItem(props: Readonly<{
             testID={testID}
             icon={<Icon name={task ? TASK_ICON[task] : 'package'} />}
             title={row.displayName}
-            subtitle={downloading ? undefined : subtitle}
+            subtitle={props.actionInFlight ? undefined : downloading ? modelCatalogStateLabel('downloading') : subtitle}
             subtitleLines={0}
             bottomElement={progressLine}
             bottomElementInset="text"
