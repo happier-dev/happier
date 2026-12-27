@@ -14,7 +14,7 @@ import {
 const SafeIntegerSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(LIMITS.safeIntegerMax)));
 const MessageIdSchema = lazyZodSchema(() => NonBlankOpaqueIdentifierSchema.check(maxCodeUnits(LIMITS.providerIdMaxCodeUnits)));
 const RunIdSchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.refine((value) => value === value.trim(), 'Identifiers must not contain leading or trailing whitespace')));
-const CheckpointIdSchema = lazyZodSchema(() => z.string().check(z.minLength(1), maxCodeUnits(LIMITS.providerIdMaxCodeUnits), z.refine((value) => value === value.trim(), 'Identifiers must not contain leading or trailing whitespace')));
+const CheckpointIdSchema = lazyZodSchema(() => NonBlankOpaqueIdentifierSchema.check(maxCodeUnits(LIMITS.providerIdMaxCodeUnits)));
 const BaseShape = {
   sequence: SafeIntegerSchema,
   runId: RunIdSchema,

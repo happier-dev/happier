@@ -1227,6 +1227,7 @@ it.each([
     { custody: 'custody-unknown', diagnosticCode: 'codex_send_outcome_unknown' },
     { custody: 'rejected', diagnosticCode: 'provider_capacity' },
 ] as const)('recovers a detached native input only after accepted failure ($custody, $diagnosticCode)', async ({ custody, diagnosticCode }) => {
+    const providerSessionId = ' detached-native-original ';
     const requests: AgentExecutionRunOpenRequest[] = [];
     const sends: AgentSessionSendRequest[] = [];
     const admissions: (AgentInvocationTurnAdmissionWitness | null)[] = [];
@@ -1235,7 +1236,7 @@ it.each([
         requests.push(request);
                 let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
                 return {
-                    watch(next) { listener = next; next({ kind: 'provider-session-id', providerSessionId: 'detached-native-original' }); return { dispose() { listener = undefined; } }; },
+                    watch(next) { listener = next; next({ kind: 'provider-session-id', providerSessionId }); return { dispose() { listener = undefined; } }; },
                     async send(input) {
                         sends.push(input);
                         admissions.push(host.readActiveTurnAdmissionWitness?.() ?? null);
@@ -1271,8 +1272,8 @@ it.each([
         status: 'continue', input: 'Continue where you left off', async prepareResume() { return undefined; },
     }));
     const host = createNativeAgentExecutionRunHostRuntime({ runtime, openRun: factory.openRun,
-        lease: { pluginId: 'acme.detached', pluginVersion: '1.0.0', agentId: 'acme.detached/default', localAgentId: 'default', occurrenceId: 'detached-fixture', isCurrent: () => true },
-        options: { cwd: '/repo', runId: 'detached-recovery', scope: 'detached', backendId: 'acme.detached/default', permissionMode: 'read_only',
+        lease: { pluginId: 'happier.builtin.agent.opencode', pluginVersion: '1.0.0', agentId: 'opencode', localAgentId: 'opencode', occurrenceId: 'detached-fixture', isCurrent: () => true },
+        options: { cwd: '/repo', runId: 'detached-recovery', scope: 'detached', backendId: 'opencode', permissionMode: 'read_only',
             start: { intent: 'review', runClass: 'bounded', retentionPolicy: 'resumable' }, prepareRuntimeFailureRecovery: recovery },
         supportsResume: true,
     });
@@ -1291,7 +1292,7 @@ it.each([
         }
         await host.waitForTurnCompletion?.();
         expect(recovery).toHaveBeenCalledOnce();
-        expect(requests).toMatchObject([{ kind: 'create' }, { kind: 'resume', checkpointId: 'detached-native-original' }]);
+        expect(requests).toMatchObject([{ kind: 'create' }, { kind: 'resume', checkpointId: providerSessionId }]);
         expect(sends.map(send => send.input.text)).toEqual(['Perform effect once', 'Continue where you left off']);
         expect(sends[1]?.inputIds).not.toEqual(sends[0]?.inputIds);
         expect(admissions).toEqual(sends.map(send => expect.objectContaining({ inputId: send.inputIds[0] })));
