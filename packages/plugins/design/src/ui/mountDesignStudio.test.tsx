@@ -142,6 +142,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
     assets: [],
     fontFaces: [],
   });
+  const activity = { active: true };
   let opened: string | undefined;
   const binaryRequest = vi.fn(
     async (operation: PluginHostedWebArtifactBinaryOperationV1) => {
@@ -288,6 +289,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
       ...(scenario.subPath === undefined ? {} : { subPath: scenario.subPath }),
       ...(scenario.fileViewer ? { launchInput: { workspaceFile: scenario.fileViewer.checkout } }
         : scenario.launchInput ? { launchInput: scenario.launchInput } : {}),
+      activity,
       signal: lifetime.signal,
       hostApi: {
         executeAction,
@@ -347,6 +349,13 @@ async function mountStudio(scenario: StudioScenario = {}) {
     publishCurrentUiContext,
     binaryRequest,
     setColorScheme,
+    /** Another page was in front; this one comes back. */
+    comeBack: async () => {
+      for (const active of [false, true]) {
+        activity.active = active;
+        await setColorScheme('light');
+      }
+    },
     setPostedGifRevision: (revision: number) => act(async () => pushContext?.({ colorScheme: 'light', postedGifRevision: revision })),
   };
 }
@@ -1286,6 +1295,16 @@ it.each(['save the draft', 'delete after Undo', 'conflicting layer order', 'open
       await expect(result).resolves.toMatchObject({ title: 'Checkout Work' });
     });
     expect(repoHeadline(studio.root).textContent).toBe('External edit');
+    // Somebody else writes while this page is away; coming back shows it and still offers the draft.
+    external = external.replace('Kept from the checkout', 'Written while away');
+    await writeFile(framePath, external);
+    const followed = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+    observeRead = followed.resolve;
+    await studio.comeBack();
+    await act(async () => { await (await followed.promise).result; });
+    expect(studio.root.querySelector(`[data-dce-placement="${FRAME}:mobile"]`)?.shadowRoot
+      ?.querySelector('[data-sc-layer="subtitle"]')?.textContent?.trim()).toBe('Written while away');
+    expect(button(studio.root, 'Undo').disabled).toBe(false);
   }
   const afterRefresh = pending;
   await act(async () => button(studio.root, 'Undo').click());

@@ -427,6 +427,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const next = layerHistory.peek('redo');
     return repo && next && 'checkoutRefresh' in next ? next : undefined;
   };
+  /** The draft a refresh set aside, while Undo still offers it. */
+  const undoableCheckoutDraft = () => {
+    const last = layerHistory.peek('undo');
+    return last && 'checkoutRefresh' in last ? last.checkoutRefresh : undefined;
+  };
   const canWrite = () => !repo || !repo.failure && !repo.refreshing;
   const editable = () => canEdit && !input.readOnly && !input.frozenPreview && !repo?.refreshing;
   const presence = createDesignPresenceStore();
@@ -2716,10 +2721,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!root || input.signal.aborted) return;
       const restoredDraft = restoredCheckoutDraft();
       const previous = restoredDraft?.checkoutRefresh.previous ?? committed;
-      const availableDraft = layerHistory.peek('undo');
       const draft = previous && (recovering || restoredDraft) && work !== committed
         ? { work, media, previous }
-        : availableDraft && 'checkoutRefresh' in availableDraft ? availableDraft.checkoutRefresh : undefined;
+        : undoableCheckoutDraft();
       installRepoWork(current);
       work = current.work;
       if (draft) layerHistory.record({ checkoutRefresh: draft });
@@ -2742,8 +2746,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     try {
       const current = await readRepoDesignEditor(input.executeAction, ref, input.signal);
       if (!settled() || repo.basis !== basis || pluginJsonValuesEqual(basis, current.repoSaveBasis)) return;
+      const draft = undoableCheckoutDraft();
       installRepoWork(current);
       work = current.work;
+      if (draft) layerHistory.record({ checkoutRefresh: draft });
       observeLibraries();
       render();
     } catch (cause) {
