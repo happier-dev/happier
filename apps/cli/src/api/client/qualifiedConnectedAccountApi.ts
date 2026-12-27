@@ -1174,10 +1174,12 @@ export async function readQualifiedProviderAccountUsageRecordV4(
     );
 }
 
+type ResolvedUsageSummaryBatch = Extract<Extract<ProviderAccountUsageDaySummaryBatchFrameV1, { kind: 'summary' }>['value'], { status: 'resolved' }>;
+
 export type QualifiedProviderAccountUsageHeadV4 = Readonly<{
     resolution: Awaited<ReturnType<typeof resolveQualifiedProviderAccountUsageSourceV4>>;
     record: Awaited<ReturnType<typeof readQualifiedProviderAccountUsageRecordV4>>;
-    summaries?: Extract<Extract<ProviderAccountUsageDaySummaryBatchFrameV1, { kind: 'summary' }>['value'], { status: 'resolved' }>['summaries'];
+    summaryCoverage?: Pick<ResolvedUsageSummaryBatch, 'summaries' | 'missingDays'>;
 }>;
 
 type UsageBatchBody = z.output<typeof ProviderAccountUsageDaySummaryBatchReadV1Schema>;
@@ -1266,7 +1268,9 @@ export async function readQualifiedProviderAccountUsageHeadsV4(params: Readonly<
         if (params.range && !summary) throw new Error('Qualified provider-account usage batch summary did not settle');
         if (summary?.status === 'storage_mode_mismatch') throw new QualifiedProviderAccountUsageReadConflictError();
         return { resolution, record: record.value.status === 'resolved' ? record.value.body : null,
-            ...(summary ? { summaries: summary.status === 'resolved' ? summary.summaries : [] } : {}) };
+            ...(summary ? { summaryCoverage: summary.status === 'resolved'
+                ? { summaries: summary.summaries, missingDays: summary.missingDays }
+                : { summaries: [], missingDays: [] } } : {}) };
     }));
 }
 

@@ -836,7 +836,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         hypothetical?: ConnectedServicePoolSelectionGetRequestV1['hypothetical'];
     }>): Promise<Readonly<{
         observedAtMs: number;
-        selection: ReturnType<typeof selectConnectedServiceAuthGroupCandidate>;
+        selection: Omit<ConnectedServiceAuthGroupCandidateSelection, 'nextQuotaResetAtMs'>;
         hypothetical?: Readonly<{ strategy: ConnectedServiceAuthGroupPolicyV2['strategy']; atMs: number }>;
         activeAccountRef: Readonly<{ service: TServiceIdentity; accountId: string }> | null;
         activeSince: NonNullable<ConnectedServiceAuthGroupStateV1['activeSince']> | null;
@@ -847,6 +847,19 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         const atMs = input.hypothetical?.atMs ?? observedAtMs;
         const policy = input.hypothetical?.strategy === undefined ? loaded.policy
             : { ...loaded.policy, strategy: input.hypothetical.strategy };
+        const { nextQuotaResetAtMs: _nextQuotaResetAtMs, ...selection } = selectConnectedServiceAuthGroupCandidate({
+            modelId: input.modelId,
+            requiredModelIds: loaded.requiredModelIds,
+            nowMs: atMs,
+            activeProfileId: loaded.activeProfileId,
+            policy,
+            lastSwitchReason: loaded.lastSwitchReason,
+            lastSwitchAt: loaded.lastSwitchAt,
+            members: loaded.members,
+            memberStatesByProfileId: loaded.memberStatesByProfileId,
+            allowCurrentProfileRetry: true,
+            providerLimitId: input.providerLimitId,
+        });
         return {
             observedAtMs,
             ...(input.includeBorrowedQuota ? { borrowedQuota: [...loaded.memberStatesByProfileId].flatMap(([profileId, member]) =>
@@ -857,19 +870,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             // Only the persisted identity-bound clock describes the current account.
             // Observation time and legacy last-switch timestamps are not selection time.
             activeSince: loaded.activeProfileId && loaded.activeSince?.accountId === loaded.activeProfileId ? loaded.activeSince : null,
-            selection: selectConnectedServiceAuthGroupCandidate({
-                modelId: input.modelId,
-                requiredModelIds: loaded.requiredModelIds,
-                nowMs: atMs,
-                activeProfileId: loaded.activeProfileId,
-                policy,
-                lastSwitchReason: loaded.lastSwitchReason,
-                lastSwitchAt: loaded.lastSwitchAt,
-                members: loaded.members,
-                memberStatesByProfileId: loaded.memberStatesByProfileId,
-                allowCurrentProfileRetry: true,
-                providerLimitId: input.providerLimitId,
-            }),
+            selection,
         };
     }
 

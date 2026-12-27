@@ -22,16 +22,30 @@ import {
 const basePolicy = DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2;
 
 describe('expiry-first selection', () => {
-  function state(left: number, reset: number | null, subscription?: ProviderAccountSubscriptionV1) {
+  function state(left: number, reset: number | null, subscription?: ProviderAccountSubscriptionV1, secondReset?: number | null) {
     return buildConnectedServiceAuthGroupRuntimeStateFromMeters({
       staleAfterMs: 60_000,
       capturedAtMs: 1_000,
       subscription,
       meters: [{ meterId: 'weekly', label: 'Weekly', used: null, limit: null, unit: 'unknown',
         remainingPct: left, utilizationPct: 100 - left, resetsAt: reset, status: 'ok', details: {},
-        windowDurationMs: 604_800_000 }],
+        windowDurationMs: 604_800_000 }, ...(secondReset === undefined ? [] : [{
+          meterId: 'session', label: 'Session', used: null, limit: null, unit: 'unknown' as const,
+          remainingPct: left, utilizationPct: 100 - left, resetsAt: secondReset, status: 'ok' as const,
+          details: {}, windowDurationMs: 18_000_000,
+        }])],
     });
   }
+
+  it.each([240_000, null])('waits for all blocking windows on each member (%s)', secondReset => {
+    const result = selectConnectedServiceAuthGroupCandidate({
+      nowMs: 2_000, activeProfileId: 'primary', allowCurrentProfileRetry: true, policy: basePolicy,
+      members: [member('primary', 1, 1), member('backup', 2, 2)],
+      memberStatesByProfileId: new Map([['primary', state(0, 120_000, undefined, secondReset)], ['backup', state(0, 180_000)]]),
+    });
+    expect(result.excluded).toContainEqual({ profileId: 'primary', reason: 'quota_exhausted', retryAtMs: secondReset });
+    expect(result.nextQuotaRetry).toEqual({ profileId: 'backup', retryAtMs: 180_000 });
+  });
 
   it('skips an observed exhausted account until its known reset even after the snapshot ages out', () => {
     const resolve = (nowMs: number) => selectConnectedServiceAuthGroupCandidate({

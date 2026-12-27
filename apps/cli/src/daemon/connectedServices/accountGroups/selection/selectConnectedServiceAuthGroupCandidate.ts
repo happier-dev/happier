@@ -434,18 +434,20 @@ function resolveQuotaSnapshotExhaustionRetryAtMs(
   state: ConnectedServiceAuthGroupMemberRuntimeState | null,
   nowMs: number,
   policy: ConnectedServiceAuthGroupPolicyV2,
-): number | null {
-  const meterResets = (snapshot.meters ?? [])
-    .filter((meter) => (isQuotaMeter(meter) || isRateLimitMeter(meter)) && meterIsExhausted(meter))
-    .map((meter) => numberOrNull(meter.resetAtMs))
-    .filter((value): value is number => value !== null)
-    .sort((left, right) => left - right);
-  const nextReset = meterResets.find((value) => value > nowMs);
-  if (nextReset !== undefined) return nextReset;
-  // The account's own reset can belong to a limit this pool did not pick. A fresh reading that is
-  // still used up after a picked limit's reset still names that reset.
-  if (selectedProviderLimitIds(policy)) return state ? meterResets.at(-1) ?? null : null;
-  return numberOrNull(state?.providerResetsAtMs);
+): Readonly<{ retryAtMs: number | null; hasFutureReset: boolean }> {
+  let latestReset: number | null = null;
+  let missingReset = false;
+  for (const meter of snapshot.meters ?? []) {
+    if (!(isRateLimitMeter(meter) || (isQuotaMeter(meter) && !snapshot.creditsAvailable)) || !meterIsExhausted(meter)) continue;
+    const reset = numberOrNull(meter.resetAtMs);
+    if (reset === null) missingReset = true;
+    else if (latestReset === null || reset > latestReset) latestReset = reset;
+  }
+  const hasFutureReset = latestReset !== null && latestReset > nowMs;
+  const retryAtMs = missingReset ? null
+    : hasFutureReset || (state && latestReset !== null) ? latestReset
+    : selectedProviderLimitIds(policy) ? null : numberOrNull(state?.providerResetsAtMs);
+  return { retryAtMs, hasFutureReset };
 }
 
 function resolveLeastLimitedScore(snapshot: ConnectedServiceAuthGroupQuotaSnapshot | null): number | null {
@@ -833,14 +835,14 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
       continue;
     }
     if (projectedQuotaSnapshot && isQuotaExhausted(projectedQuotaSnapshot)) {
-      const retryAtMs = resolveQuotaSnapshotExhaustionRetryAtMs(
+      const { retryAtMs, hasFutureReset } = resolveQuotaSnapshotExhaustionRetryAtMs(
         projectedQuotaSnapshot,
         quotaSnapshot ? state : null,
         params.nowMs,
         params.policy,
       );
       // Freshness ages out the measured headroom. A witnessed future reset still bounds the exhausted window.
-      if (quotaSnapshot || (projectedQuotaSnapshot.capturedAtMs <= params.nowMs && retryAtMs !== null)) {
+      if (quotaSnapshot || (projectedQuotaSnapshot.capturedAtMs <= params.nowMs && hasFutureReset)) {
         exclude('quota_exhausted', retryAtMs, retryAtMs);
         continue;
       }

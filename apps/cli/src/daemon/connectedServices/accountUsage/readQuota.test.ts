@@ -7,6 +7,7 @@ import { buildProviderAccountUsageDaySummaryV1, sealProviderAccountUsageDaySumma
 import { buildProviderAccountUsagePageProjectionV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
 import { sealProviderAccountUsagePageProjectionV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjectionCrypto';
 import { createDeferred } from '@/testkit/async/deferred';
+import { readQualifiedProviderAccountUsageHeadsV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { readProviderAccountUsageQuotaV4 } from './readQuota';
 
 const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
@@ -52,7 +53,11 @@ describe('qualified quota read', () => {
       expect(concurrentReads).toBe(2);
     } finally { releaseRecord.resolve(); http.mockRestore(); }
   });
-  it.each(['plain', 'e2ee'] as const)('projects the requested %s range through its last accepted page', async accountMode => {
+  it.each([
+    { accountMode: 'plain', delivery: 'scalar' },
+    { accountMode: 'e2ee', delivery: 'scalar' },
+    { accountMode: 'plain', delivery: 'batch' },
+  ] as const)('projects the requested $accountMode range through its last accepted $delivery page', async ({ accountMode, delivery }) => {
     const { snapshot } = fixture();
     const source = { bindingKind: 'account' as const, ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId: 'account' } };
     const range = { startAtMs: 0, endAtMs: 86_400_000 };
@@ -84,15 +89,22 @@ describe('qualified quota read', () => {
     let projectionContent = published.content;
     let exactPageRequests = 0;
     let tailAvailable = true;
-    const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
-      const { pathname, searchParams } = new URL(String(url));
-      if (pathname.endsWith('/sources/resolve')) return { status: 200, data: {
-        source, recordId: snapshot.recordId, providerAccountId: 'subject', fetchedAt: 250, staleAfterMs: 1000,
-      } };
-      if (pathname.endsWith('/day-summaries')) return { status: 200, data: { summaries: [{ dayStartAtMs: 0, payload: {
+    let summaryPending = false;
+    const resolution = { source, recordId: snapshot.recordId, providerAccountId: 'subject', fetchedAt: 250, staleAfterMs: 1000 };
+    const readDaySummaries = (includeCoverage: boolean) => ({
+      summaries: [{ dayStartAtMs: 0, payload: {
         v: 1, coverage: { observationCount: 0, frontier: null }, content: accountMode === 'plain' ? { t: 'plain', v: summary }
           : sealProviderAccountUsageDaySummaryV1({ writePolicy: predecessorUsageWritePolicy, summary, material, randomBytes }),
-      } }], missingDays: [] } };
+      } }],
+      missingDays: summaryPending && includeCoverage
+        ? [{ dayStartAtMs: 0, coverage: { observationCount: 2, frontier: accepted } }] : [],
+    });
+    const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const { pathname, searchParams } = new URL(String(url));
+      if (pathname.endsWith('/sources/resolve')) return { status: 200, data: resolution };
+      if (pathname.endsWith('/day-summaries')) {
+        return { status: 200, data: readDaySummaries(JSON.parse(searchParams.get('query')!).includeCoverage) };
+      }
       if (pathname.endsWith('/history')) {
         const { history, projection } = JSON.parse(searchParams.get('query')!);
         if (projection) return { status: 200, data: {
@@ -111,7 +123,32 @@ describe('qualified quota read', () => {
       const request = { source, projection: { range, resolution: 'accepted_observations' as const } };
       const options = { credentials: { token: 'token', encryption: accountMode === 'plain' ? null : material },
         accountMode, material, nowMs: 500, includePendingWork: false };
-      const result = await readProviderAccountUsageQuotaV4(request, options);
+      const readWithCoverage = async () => {
+        if (delivery === 'scalar') return readProviderAccountUsageQuotaV4(request, options);
+        const heads = await readQualifiedProviderAccountUsageHeadsV4({
+          token: 'token', refs: [source.ref], range,
+          dispatch: async (_path, body) => {
+            const { summaries, missingDays } = readDaySummaries('includeCoverage' in body.queries[0]! && body.queries[0].includeCoverage === true);
+            return { status: 200, data: [
+              { index: 0, kind: 'source', value: resolution },
+              { index: 0, kind: 'record', value: { status: 'resolved', body: record(snapshot) } },
+              { index: 0, kind: 'summary', value: {
+                status: 'resolved', summaries: summaries.map(({ dayStartAtMs, payload: { content, coverage } }) => ({ dayStartAtMs, content, coverage })),
+                missingDays,
+              } },
+            ].map(frame => JSON.stringify(frame)).join('\n') };
+          },
+        });
+        expect(heads?.[0]?.status).toBe('fulfilled');
+        const head = heads?.[0];
+        if (head?.status !== 'fulfilled') throw new Error('Expected the usage head');
+        return readProviderAccountUsageQuotaV4(request, { ...options, head: head.value });
+      };
+      summaryPending = true;
+      const partial = await readWithCoverage();
+      expect(partial.pageFacts?.historyStatus).toBe('partial');
+      summaryPending = false;
+      const result = await readWithCoverage();
       expect(result.history).toBeUndefined();
       expect(result.pageFacts).toMatchObject({ historyStatus: 'complete', resetWitness: { id: 'accepted' } });
       expect(result.pageFacts?.dayQuotaHistory).toEqual([summary]);
@@ -206,6 +243,32 @@ describe('qualified quota read', () => {
       expect(http.mock.calls.filter(([url]) => String(url).includes('/history'))).toHaveLength(2);
     } finally { release(); http.mockRestore(); pendingHttp.mockRestore(); clock.mockRestore(); }
   });
+  it.each([false, true])('preserves current quota when the waiting-work witness cannot be read (cancelled: %s)', async cancelled => {
+    const { source, snapshot } = fixture();
+    const controller = new AbortController();
+    const transportFailure = Object.assign(new axios.AxiosError('Witness temporarily unavailable', 'ERR_BAD_RESPONSE'), { response: { status: 503 } });
+    const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (String(url).includes('/history')) {
+        if (cancelled) controller.abort();
+        throw transportFailure;
+      }
+      return { status: 200, data: String(url).includes('/sources/resolve')
+        ? { source, recordId: snapshot.recordId, providerAccountId: 'subject', fetchedAt: 250, staleAfterMs: 1000 }
+        : { content: { t: 'plain', v: snapshot }, metadata: { fetchedAt: 250, staleAfterMs: 1000, status: 'ok' }, sources: [source] } };
+    });
+    const pending = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { entries: [{
+      sessionId: 'session', localId: 'held', authorityCurrent: true,
+      reset: { source, recordId: snapshot.recordId, meterId: 'weekly', witness: { id: 'accepted', observedAtMs: 250 } },
+    }] } });
+    try {
+      const reading = readProviderAccountUsageQuotaV4({ source }, {
+        credentials: { token: 'token', encryption: null }, accountMode: 'plain', nowMs: 500, signal: controller.signal,
+      });
+      if (cancelled) await expect(reading).rejects.toBe(transportFailure);
+      else await expect(reading).resolves.toMatchObject({ current: snapshot, waitingWork: { status: 'unavailable', reason: 'read_failed' } });
+    } finally { http.mockRestore(); pending.mockRestore(); }
+  });
+
   it('distinguishes an unavailable requested history route from a successfully read empty history', async () => {
     const { source, snapshot } = fixture();
     let historyAvailable = false;

@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { mkdir, unlink, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   assertConnectedAccountOperationTransportV1,
   PluginConnectedAccountDescriptorContributionV2Schema,
@@ -17,6 +19,11 @@ import { PluginError, type PluginContributionRef } from '@happier-dev/plugin-sdk
 import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
 import { createQualifiedConnectedAccountAttemptTransactionAdapters } from './qualifiedConnectedAccountAttemptTransactionAdapters';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+import { scheduleRevokedConnectedAccountHomeCleanup } from '../startDaemon';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import { ConnectedServiceGroupHomeCleanupScheduler } from './homes/ConnectedServiceGroupHomeCleanupScheduler';
+import { resolveConnectedServiceAccountHomesDir } from './homes/resolveConnectedServiceHomeDir';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { createPluginReloadController, type PluginReloadController } from '@/plugins/runtime/reload/controller';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -562,6 +569,14 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
     });
     const deleteConnectedServiceCredentialRevisioned =
       vi.fn(async () => undefined);
+    const activeServerDir = await createTempDir('happier-legacy-account-cleanup-');
+    onTestFinished(async () => { await removeTempDir(activeServerDir); });
+    const home = resolveConnectedServiceAccountHomesDir({
+      activeServerDir, serviceId: buildQualifiedPluginContributionKey(legacyService), profileId: legacyAccount.accountId,
+    });
+    await mkdir(dirname(home), { recursive: true });
+    await writeFile(home, 'unavailable-directory');
+    const cleanupScheduler = new ConnectedServiceGroupHomeCleanupScheduler({ activeServerDir, hasLiveTarget: () => false });
     const invokeWithReceipt = vi.fn();
     const daemon = createConnectedAccountDaemonRuntime({
       reloadController: {} as PluginReloadController,
@@ -603,6 +618,7 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
         >,
         resolveV4Support: () => 'absent',
         resolveRemovalReviewSupport: () => 'absent',
+        cleanupAccountHomes: account => scheduleRevokedConnectedAccountHomeCleanup(cleanupScheduler, account),
         legacyCredentialApi: {
           getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
           getConnectedServiceCredentialPlain: vi.fn(async () => ({
@@ -651,6 +667,11 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
       cleanupGroupReferences: true,
     });
     expect(invokeWithReceipt).not.toHaveBeenCalled();
+    await expect(cleanupScheduler.cleanupPendingDeletedGroupHomes()).rejects.toMatchObject({ code: 'ENOTDIR' });
+    await unlink(home);
+    await expect(cleanupScheduler.cleanupPendingDeletedGroupHomes()).resolves.toEqual([{ cleaned: true, path: home }]);
+    await expect(cleanupScheduler.cleanupPendingDeletedGroupHomes()).resolves.toEqual([]);
+    expect(deleteConnectedServiceCredentialRevisioned).toHaveBeenCalledOnce();
   });
 
   it('returns the committed revocation when the caller aborts inside credential deletion', async () => {

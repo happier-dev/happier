@@ -464,6 +464,15 @@ function resolveDaemonPluginRecoveryRequestedFromEnv(
   return String(processEnv.HAPPIER_DAEMON_PLUGIN_RECOVERY ?? '').trim() === '1';
 }
 
+export function scheduleRevokedConnectedAccountHomeCleanup(
+  scheduler: Pick<ReturnType<typeof createConnectedServiceGroupHomeCleanupScheduler>, 'scheduleDeletedAccountCleanup'>,
+  account: Parameters<typeof scheduler.scheduleDeletedAccountCleanup>[0]['account'],
+) {
+  return scheduler.scheduleDeletedAccountCleanup({ account }).catch(() => {
+    logger.warn('[DAEMON RUN] Connected Account Home cleanup is queued for retry');
+  });
+}
+
 export async function startDaemon(
   options: Readonly<{ takeover?: boolean; pluginRecovery?: boolean }> = {},
 ): Promise<void> {
@@ -2485,7 +2494,7 @@ export async function startDaemon(
       revocation: {
         token: credentials.token,
         establishedRuntimeOwner: establishedConnectedAccountRuntimeOwner,
-        cleanupAccountHomes: account => connectedServiceGroupHomeCleanupScheduler.scheduleDeletedAccountCleanup({ account }),
+        cleanupAccountHomes: account => scheduleRevokedConnectedAccountHomeCleanup(connectedServiceGroupHomeCleanupScheduler, account),
         legacyCredentialApi: api,
         resolveV4Support: () =>
           resolveQualifiedConnectedAccountAtomicV4Negotiation(
