@@ -20,7 +20,8 @@ export { ReachPlaceV1Schema } from '../../reach/reachPlaceV1.js';
 export type { ReachPlaceV1 } from '../../reach/reachPlaceV1.js';
 
 const SERVER_NAME_REGEX = /^[a-z0-9_-]+$/;
-const RESERVED_SERVER_NAMES = new Set(['happier', '__proto__', 'prototype', 'constructor']);
+export const RESERVED_MCP_SERVER_NAMES_V1 = Object.freeze(['happier', '__proto__', 'prototype', 'constructor']);
+const RESERVED_SERVER_NAMES = new Set(RESERVED_MCP_SERVER_NAMES_V1);
 
 const ENV_KEY_REGEX = /^[A-Z_][A-Z0-9_]*$/;
 const HEADER_KEY_REGEX = /^[A-Za-z0-9-]+$/;

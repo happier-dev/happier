@@ -37,6 +37,9 @@ import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1, p
 import { resolveRunnerMcpMaterialV1 } from '@happier-dev/protocol/ephemeralRunner/runnerMcpMaterial';
 import { materializeRunnerMcpMaterial } from '../servers/materializeRunnerMcpMaterial';
 import { connectSessionMcpClient } from './sessionMcpLocalClient';
+import { startTestMcpHttpServer } from '../bridges/remoteMcpBridge.testkit';
+import { parseMcpServerImportV1 } from '@happier-dev/protocol/mcp/servers/import/parseMcpServerImportV1';
+import { materializeMcpServerImportV1 } from '@happier-dev/protocol/mcp/servers/import/mcpServerImportV1';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
@@ -1510,6 +1513,31 @@ describe('resolveRunnerMcpServers catalog admission', () => {
         expect(received[0]?.get('X-Vault')).toBe('read:op://vault/item/field');
       } finally { await resolved.happierMcpServer.stop(); }
     } finally { await vault.dispose(); }
+  });
+
+  it('lists and calls an enabled import whose catalog name normalizes to a reserved key', async () => {
+    const remote = await startTestMcpHttpServer();
+    try {
+      const imported = await materializeMcpServerImportV1({
+        parsed: parseMcpServerImportV1(JSON.stringify({ mcpServers: { '--proto--': { url: remote.url } } })),
+        catalog: { servers: [] }, newId: () => 'imported', nowMs: 1,
+        createSecret: async () => { throw new Error('This import contains no secrets'); },
+      });
+      if (!imported.ok) throw new Error('Fixture import was rejected');
+      const profile = await resolve({ snapshot: snapshot([...imported.entries]), includeHappierMcpServer: false });
+      try {
+        expect(Object.keys(profile.mcpServers)).toEqual(['__proto___2']);
+        const config = profile.mcpServers.__proto___2!;
+        const client = new Client({ name: 'imported-mcp-fixture', version: '1' });
+        try {
+          await client.connect(new StdioClientTransport({ command: config.command, args: [...(config.args ?? [])], env: config.env }));
+          expect((await client.listTools()).tools.map(tool => tool.name)).toContain('echo');
+          expect(await client.callTool({ name: 'echo', arguments: { text: 'imported-call' } })).toMatchObject({
+            structuredContent: { ok: false, errorCode: 'approval_required' },
+          });
+        } finally { await client.close(); }
+      } finally { await profile.happierMcpServer.stop(); }
+    } finally { remote.stop(); }
   });
 
   it('returns identities from the actual selected and materialized catalog entries', async () => {
