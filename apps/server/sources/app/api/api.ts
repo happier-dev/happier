@@ -70,7 +70,7 @@ import { featuresRoutes } from "./routes/features/featuresRoutes";
 import { sessionPendingRoutes } from "./routes/session/pendingRoutes";
 import { bugReportDiagnosticsRoutes } from "./routes/diagnostics/bugReportDiagnosticsRoutes";
 import { automationRoutes } from "./routes/automations/automationRoutes";
-import { resolveApiRateLimitPluginOptions } from "./utils/apiRateLimitPolicy";
+import { enableApiRateLimits } from "./utils/apiRateLimitPolicy";
 import { createApiServer } from './apiServer';
 import { enableApiCompression } from "./utils/enableApiCompression";
 import { liveActivityTargetsRoutes } from "./routes/activity/liveActivityTargetsRoutes";
@@ -397,8 +397,7 @@ export async function startApi(params: Readonly<Partial<ServerRoleVoiceMint> & {
     enableContentTypeParsers(app);
     await enableApiCompression(app);
     app.register(import('@fastify/cors'), createApiCorsOptions(process.env));
-    // Install the limiter's onRoute hook before registering API routes.
-    await app.register(import('@fastify/rate-limit'), resolveApiRateLimitPluginOptions(process.env));
+    await enableApiRateLimits(app, process.env);
 
     enableOptionalStatics(app);
 

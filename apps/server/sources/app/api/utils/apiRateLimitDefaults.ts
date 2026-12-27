@@ -172,7 +172,7 @@ export const API_RATE_LIMIT_GLOBAL_SERVER_CONFIG = defineServerConfigRegistry({
         editable: "home",
         section: "server",
         family: "rateLimits",
-        description: "Requests allowed per window across all routes for one client; 0 turns the global limit off.",
+        description: "Requests allowed per window for one client on routes without a limit of their own; 0 turns the global limit off.",
         docs: "self-hosting/env#api-rate-limits",
     },
     HAPPIER_API_RATE_LIMITS_GLOBAL_WINDOW: {
