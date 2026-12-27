@@ -1,7 +1,8 @@
 import { ACTIVITY_REMOTE_ALERT_POLICY_EVENT_V1, ActivityRemoteAlertV2Schema, resolveActivityRemoteAlertEventForPersonalEventV2, type ActivityRemoteAlertCommittedMessageV2, type ActivityRemoteAlertEventV2 } from '@happier-dev/protocol/push/activityRemoteAlert';
 import { SESSION_CHANGED_WAKE_TYPE, SessionChangedWakeV1Schema, type SessionChangedWakeV1 } from '@happier-dev/protocol/push/sessionChangedWake';
-import { resolveAccountRemoteAlertPolicyCurrentness, resolveRemoteAlertPolicyDecision } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
+import { resolveAccountRemoteAlertPolicyCurrentness, resolveRemoteAlertPolicyDecision, restrictAttentionPreviewBehavior } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { resolveExpoNotificationSoundName, resolvePushNotificationAndroidChannelId, resolvePushNotificationAndroidChannelKind } from '@happier-dev/protocol/push/pushNotificationActions';
+import type { AttentionPreviewBehavior } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 import { resolveAttentionPushSoundId, shouldMuteMobileAlertsForComputerFocus } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
 import { resolveSessionPersonalFollowEventV1, type SessionPersonalEventKindV1 } from '@happier-dev/protocol/sessions/personal/eventEligibility';
 import type { PersonalFollowOnceOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
@@ -95,6 +96,8 @@ export type SubmitSessionActivityRemoteAlertsParams = Readonly<{
     event: SessionPersonalEventKindV1;
     /** Required for sequence-backed events: the committed sequence and its canonical owner. */
     committedMessage?: ActivityRemoteAlertCommittedMessageV2;
+    /** Further restricts the preview for this occurrence. */
+    previewCeiling?: AttentionPreviewBehavior;
     /** Captured source turn for a committed request or terminal turn event. */
     committedTurnId?: string;
     /**
@@ -330,6 +333,9 @@ export async function submitSessionActivityRemoteAlerts(
                 inboxItemType,
             });
             if (!decision || decision.delivery === "suppress") continue;
+            const previewBehavior = params.previewCeiling === undefined
+                ? decision.previewBehavior
+                : restrictAttentionPreviewBehavior(decision.previewBehavior, params.previewCeiling);
             const soundId = resolveAttentionPushSoundId(decision);
             const sound = resolveExpoNotificationSoundName(soundId);
             let data: ReturnType<typeof ActivityRemoteAlertV2Schema.parse>;
@@ -341,14 +347,14 @@ export async function submitSessionActivityRemoteAlerts(
                     sessionId: validatedAlertTemplate.sessionId,
                     accountId: trimmedAccountId,
                     event: validatedAlertTemplate.event,
-                    previewBehavior: decision.previewBehavior,
+                    previewBehavior,
                 };
             } else {
                 data = ActivityRemoteAlertV2Schema.parse({
                     type: "activity_alert", v: 2,
                     serverId, sessionId: params.sessionId, accountId: account.id,
                     event: alertEvent,
-                    previewBehavior: decision.previewBehavior,
+                    previewBehavior,
                 });
                 validatedAlertTemplate = data;
             }

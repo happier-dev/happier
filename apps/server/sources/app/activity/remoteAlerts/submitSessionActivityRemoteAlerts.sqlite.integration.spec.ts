@@ -35,7 +35,7 @@ vi.mock("expo-server-sdk", () => {
 });
 
 const { resolveSessionActivityRemoteAlertDisposition, submitSessionActivityRemoteAlerts } = await import("./submitSessionActivityRemoteAlerts");
-const { updateSessionAgentState } = await import("@/app/session/sessionWriteService");
+const { applySessionTurnMutation, createSessionMessage, updateSessionAgentState } = await import("@/app/session/sessionWriteService");
 const { publishSessionReadyProjectionUpdate } = await import("@/app/session/ready/publishSessionReadyProjectionUpdate");
 
 const DEVICE_POLICY: DeviceRemoteAlertPolicyV1 = {
@@ -129,6 +129,113 @@ describe("Home remote alert submission (SQLite)", () => {
         });
         return { owner, follower, reader, session };
     }
+
+    describe.each(['plain', 'e2ee'] as const)('successful one-time Follow (%s)', encryptionMode => {
+        it.each(['tool-only', 'person-only', 'answered', 'empty'] as const)('delivers the committed %s turn', async scenario => {
+            const { encryptWithDataKey } = await import('../../../../../cli/src/api/encryption');
+            const dataKey = new Uint8Array(32).fill(23);
+            const encrypt = (value: unknown) => Buffer.from(encryptWithDataKey(value, dataKey)).toString('base64');
+            const { owner, follower, session } = await fixture();
+            const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
+            await db.account.update({ where: { id: owner.id }, data: {
+                encryptionMode, ...(encryptionMode === 'e2ee' ? createSignedAccountContentBinding() : {}),
+            } });
+            await db.session.update({ where: { id: session.id }, data: {
+                encryptionMode, metadata: encryptionMode === 'plain' ? '{}' : encrypt({}),
+            } });
+            const authentication = createPresentUserSessionAccessAuthentication();
+            const key = { accountId: owner.id, sessionId: session.id };
+            await removeAccountSessionFollow({ ...key, authentication });
+
+            const settings = accountSettingsWithRemoteAlerts({
+                privacy: { ...DEFAULT_ATTENTION_DELIVERY_POLICY_V1.privacy, defaultPreviewBehavior: 'include_preview' },
+            });
+            const ios = await enrollRemoteAlerts(owner.id, settings, { ...DEVICE_POLICY, previewCeiling: 'include_preview' });
+            const android = `ExponentPushToken[${owner.id}-android]`;
+            await db.accountPushToken.create({ data: { accountId: owner.id, token: android,
+                remoteAlerts: { ...DEVICE_POLICY, nativeConsumer: 'android_native_v1', previewCeiling: 'status_only' } } });
+
+            const turnId = 'once-ready-turn';
+            const turn = { v: 1 as const, sessionId: session.id, turnId };
+            const writer = { actorUserId: owner.id, authentication };
+            await expect(applySessionTurnMutation({ ...writer, mutation: {
+                ...turn, action: 'begin', mutationId: 'begin', observedAt: 100,
+            } })).resolves.toMatchObject({ ok: true, didApply: true });
+            await expect(setAccountSessionFollow({ ...key, authentication,
+                preferences: { once: { kind: 'turn_finished', sourceTurnId: turnId } },
+            })).resolves.toMatchObject({ ok: true });
+
+            const write = async (localId: string, messageRole: 'user' | 'agent' | 'event', v: unknown) => {
+                const content: PrismaJson.SessionMessageContent = encryptionMode === 'plain' ? { t: 'plain', v }
+                    : { t: 'encrypted', c: encrypt(v) };
+                const result = await createSessionMessage({
+                    ...writer, inputAdmission: 'authenticatedAccount', sessionId: session.id, localId, messageRole, content,
+                    ...(messageRole === 'event' ? { trustedSessionEventType: 'ready' as const } : {}),
+                });
+                if (!result.ok || !result.didWrite) throw new Error(`Expected committed ${localId}: ${JSON.stringify(result)}`);
+                return result;
+            };
+
+            let committedSeq = 0;
+            let finalAssistantMessageSeq: number | null = null;
+            if (scenario !== 'empty') {
+                const person = await write('person', 'user', { role: 'user', content: { type: 'text', text: 'Private question' } });
+                committedSeq = person.message.seq;
+                if (scenario === 'answered') {
+                    const answer = await write('answer', 'agent', { role: 'agent', content: { type: 'text', text: 'Private answer' } });
+                    finalAssistantMessageSeq = answer.message.seq;
+                }
+                if (scenario === 'tool-only' || scenario === 'answered') {
+                    const tool = await write('tool', 'agent', { role: 'agent', content: {
+                        type: 'tool-call', id: 'tool', callId: 'tool', name: 'read', input: { path: 'private.txt' },
+                    } });
+                    committedSeq = tool.message.seq;
+                }
+            }
+
+            await expect(applySessionTurnMutation({ ...writer, mutation: {
+                ...turn, action: 'complete', mutationId: 'complete', observedAt: 200,
+                ...(committedSeq === 0 ? {} : { transcriptAnchors: {
+                    startSeqInclusive: 1, endSeqInclusive: committedSeq, finalAssistantMessageSeq,
+                } }),
+            } })).resolves.toMatchObject({ ok: true, didApply: true });
+            const follow = await db.accountSessionFollow.findUniqueOrThrow({ where: { accountId_sessionId: key } });
+            expect(parsePersistedPersonalFollowOnceV1(follow.notifyOnce)).toMatchObject({
+                state: 'fulfilled', occurrence: { event: 'ready', turnId, transcriptSeq: committedSeq },
+            });
+            const onceAlerts = () => submittedAlertPayloads().filter(payload => payload.to === ios || payload.to === android);
+            if (scenario === 'empty') {
+                expect(onceAlerts()).toEqual([]);
+                return;
+            }
+
+            const expectedAlerts = [ios, android].map(token => expect.objectContaining({
+                to: token, title: 'Happier', body: 'A session you follow is ready.',
+                data: expect.objectContaining({
+                    sessionId: session.id,
+                    event: { type: 'ready', sequenceDomain: 'session_transcript', messageSeq: finalAssistantMessageSeq ?? committedSeq },
+                    previewBehavior: scenario === 'answered' && token === ios ? 'include_preview' : 'status_only',
+                }),
+            }));
+            await vi.waitFor(() => {
+                expect(onceAlerts()).toHaveLength(2);
+                expect(onceAlerts()).toEqual(expect.arrayContaining(expectedAlerts));
+            });
+
+            // The ongoing follower proves the marker reached the real transport.
+            // Neither device of the fulfilled one-shot receiver should see it.
+            const ongoing = await enrollRemoteAlerts(follower.id, settings);
+            const marker = await write('ready-marker', 'event', { role: 'agent', content: { type: 'event', data: { type: 'ready' } } });
+            expect(marker.readyProjection).toMatchObject({ latestReadyEventSeq: marker.message.seq });
+            await publishSessionReadyProjectionUpdate({ sessionId: session.id, readyProjection: marker.readyProjection });
+            await vi.waitFor(() => expect(submittedAlertPayloads()).toContainEqual(expect.objectContaining({
+                to: ongoing, data: expect.objectContaining({
+                    event: { type: 'ready', sequenceDomain: 'session_transcript', messageSeq: marker.message.seq },
+                }),
+            })));
+            expect(onceAlerts()).toHaveLength(2);
+        });
+    });
 
     it('applies HTTP receiver mute and Undo to personal eligibility and remote alerts without changing Follow', async () => {
         const { owner, follower, session } = await fixture();

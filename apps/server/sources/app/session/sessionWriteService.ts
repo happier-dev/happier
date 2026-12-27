@@ -4022,10 +4022,12 @@ export async function publishSettledSessionFinishedInTx(params: Readonly<{
                 select: { transcriptAnchorsJson: true },
             });
         const finalSeq = parseStoredSessionTurnTranscriptAnchors(turn?.transcriptAnchorsJson)?.finalAssistantMessageSeq;
+        const committedSeq = finalSeq ?? onceOccurrence.transcriptSeq;
         afterTx(tx, () => scheduleSessionActivityRemoteAlerts({
             sessionId: session.id, event: "ready", committedTurnId: turnId,
             onceOnly: true, onceOccurrence, acceptedOnceAccountIds,
-            ...(typeof finalSeq === "number" ? { committedMessage: { domain: "session_transcript", seq: finalSeq } } : {}),
+            ...(committedSeq > 0 ? { committedMessage: { domain: "session_transcript", seq: committedSeq } } : {}),
+            ...(finalSeq == null && committedSeq > 0 ? { previewCeiling: "status_only" } : {}),
             ...(session.id === sessionId && params.runtimeComposition ? { runtimeComposition: params.runtimeComposition } : {}),
         }));
     }
