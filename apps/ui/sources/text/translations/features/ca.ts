@@ -12695,8 +12695,8 @@ const machineDetailPageTranslations = { ca: translated({
         machineSummary: {
             settingTitle: "Resum de les màquines",
             styleTitle: "Estil",
-            usedHere: "S’usa aquí i a Totes les màquines. Es desa en aquest dispositiu.",
-            appearanceDescription: "Com es mostren els recursos de cada màquina al menú de Màquines i a Totes les màquines. Es desa en aquest dispositiu.",
+            usedHere: "L’estil s’aplica a Xarxa aquí i a totes les mètriques de Totes les màquines. Es desa en aquest dispositiu.",
+            appearanceDescription: "Tria quines mètriques es mostren. L’estil s’aplica a Xarxa al menú i a les llistes de Màquines, i a totes les mètriques de Totes les màquines. Es desa en aquest dispositiu.",
             showTitle: "Mostra",
             showDescription: "Quines mètriques mostra cada màquina. Cap mostra només els noms.",
             styles: {

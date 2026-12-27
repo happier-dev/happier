@@ -12590,8 +12590,8 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
         machineSummary: {
             settingTitle: "机器概览",
             styleTitle: "样式",
-            usedHere: "用于此处和所有机器。保存在此设备上。",
-            appearanceDescription: "每台机器的资源在机器弹窗和所有机器中的显示方式。保存在此设备上。",
+            usedHere: "样式在此处仅应用于网络，在“所有机器”中应用于所有指标。保存在此设备上。",
+            appearanceDescription: "选择要显示的指标。样式在机器弹窗和列表中仅应用于网络，在“所有机器”中应用于所有指标。保存在此设备上。",
             showTitle: "显示",
             showDescription: "每台机器显示哪些指标。都不选时只显示名称。",
             styles: {

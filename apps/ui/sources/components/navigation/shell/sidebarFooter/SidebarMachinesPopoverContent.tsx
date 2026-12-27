@@ -202,10 +202,13 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
             return;
         }
         fireAndForget(Promise.all(nodes.map(node => measureInWindow(node))).then(rects => {
-            setMachineHeaderOrigin(machineHeaderOriginKey({ serverId: row.serverId, machineId }), unionWindowFlightRects(rects));
-            open(machineCollectionHref(row, 'rail'));
+            const origin = unionWindowFlightRects(rects);
+            latest.current();
+            openSection(machineCollectionHref(row, 'rail'), false, () => {
+                setMachineHeaderOrigin(machineHeaderOriginKey({ serverId: row.serverId, machineId }), origin);
+            });
         }), { tag: 'SidebarMachines.openMachine' });
-    }, [open]);
+    }, [open, openSection]);
     const signIn = React.useCallback((serverId: string) => {
         latest.current();
         fireAndForget((async () => {

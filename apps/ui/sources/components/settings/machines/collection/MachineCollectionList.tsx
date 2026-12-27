@@ -61,7 +61,7 @@ import { ManagedMachineReadApprovalNotice } from '../managed/ManagedMachineReadA
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { useMachineResourceFleetAttention } from '@/sync/domains/machines/resources/useMachineResourceFleetAttention';
-import { MachineEnrollmentRecoveryLine } from '@/components/machines/summary/MachineListRowSummary';
+import { MachineEnrollmentRecoveryLine, MachineListRowSummaryContent, useMachinePublishedHeadlineReason } from '@/components/machines/summary/MachineListRowSummary';
 import { MachineSummaryStrip } from '@/components/machines/summary/MachineSummaryStrip';
 import { useMachineSummarySettingValue } from '@/components/machines/summary/useMachineSummarySetting';
 import { MachineResourceLiveDemand } from '@/sync/domains/machines/resources/useMachineResourceLiveDemand';
@@ -177,23 +177,6 @@ export const MachineAddOptionTiles = React.memo(function MachineAddOptionTiles(p
     );
 });
 
-const SettingsMachineRowReadings = React.memo(function SettingsMachineRowReadings({ serverId, machineId }: Readonly<{
-    serverId: string;
-    machineId: string;
-}>) {
-    const { metrics, style } = useMachineSummarySettingValue();
-    const keys = React.useMemo(() => [{ serverId, machineId }] as const, [serverId, machineId]);
-    const availability = useMachineResourceSummary(keys[0]);
-    // The existing row window bounds which Settings rows mount and request summary readings.
-    return <>
-        <MachineResourceLiveDemand machineKeys={keys} detail="summary" enabled={metrics.length > 0} />
-        {availability?.kind === 'reporting' ? (
-            <MachineSummaryStrip availability={availability} metrics={metrics} style={style} layout="labelled-columns"
-                testID={`settings.machines.row.${serverId}.${machineId}.summary`} />
-        ) : null}
-    </>;
-});
-
 /**
  * One machine's row. Memoized on its (key-stable) row so a single Machine's change re-renders one row, not
  * the column; `selected` and the open callback are the only other inputs.
@@ -203,7 +186,6 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
     /** The same page the row's press opens: the workspace's open-in-tab/split menu and drag carry it. */
     href: string;
     rail: boolean;
-    showReadings: boolean;
     selected: boolean;
     selectedRef: React.Ref<React.ComponentRef<typeof Pressable>> | undefined;
     onOpen: (row: MachineCollectionRow) => void;
@@ -218,9 +200,16 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
     // the group's heading and the accessible name: as an end word it took the name's room.
     const railWord = row.reason ?? (row.kind === 'managed' || row.presenceSource?.managedPresence ? row.presenceWord
         : row.fleetPresence?.online === false ? t('machineDetailPage.offline') : row.presenceWord);
+    const machineId = rail && row.kind === 'machine' && row.online && !railWord && !row.enrollmentRecovery ? row.machineId : '';
+    const measures = useMachineSummarySettingValue();
+    const keys = React.useMemo(() => [{ serverId: row.serverId, machineId }] as const, [row.serverId, machineId]);
+    const availability = useMachineResourceSummary(keys[0], null, row.fleetPresence?.reachability);
+    const headline = useMachinePublishedHeadlineReason(row.serverId, machineId);
+    const markRef = React.useRef<View>(null);
+    const hasReadings = measures.metrics.length > 0 && availability?.kind === 'reporting' && availability.summary !== null;
+    const hasResourceLine = headline !== null || availability?.kind === 'needs_recovery';
     return <WorkspaceDestinationRow href={props.href} entityTitle={row.title}>{actions => (
         rail ? (
-            // The sidebar uses the same row for identity and presence, with readings in its popover.
             <Item
                 rowRole="catalogRow"
                 key={machineCollectionRowKey(row)}
@@ -231,18 +220,24 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
                 // One line with or without a qualifier: a wrapping name ("Docker container") drew under its end word.
                 titleLines={1}
                 detail={railWord ?? undefined}
-                subtitle={row.enrollmentRecovery ? <MachineEnrollmentRecoveryLine /> : (
-                    // Its state word (Stopping, Deleting) and the readings share the row's end: the word wins.
-                    props.showReadings && row.kind === 'machine' && row.online && !railWord
-                        ? <SettingsMachineRowReadings serverId={row.serverId} machineId={row.machineId} />
-                        : undefined
-                )}
+                subtitle={row.enrollmentRecovery ? <MachineEnrollmentRecoveryLine /> : machineId && (hasResourceLine || hasReadings) ? (<>
+                    {hasResourceLine ? <MachineListRowSummaryContent publishedHeadline={headline} serverId={row.serverId}
+                        machineId={machineId} online quietWord={null} figure={false} availability={availability} /> : null}
+                    {hasReadings ? <MachineSummaryStrip availability={availability} metrics={measures.metrics} style={measures.style}
+                        layout="labelled-columns" testID={`settings.machines.row.${row.serverId}.${machineId}.summary`} /> : null}
+                </>) : undefined}
                 accessibilityLabel={[row.title, statusLine(row, true),
                     row.enrollmentRecovery ? t('machineDetailPage.recovery.enrollmentRequired') : null].filter(Boolean).join(', ')}
                 icon={(
-                    <HappierCollectionListMark rowRole="catalogRow">
-                        <Icon name={resolveMachineKindGlyph({ isThisComputer, platform: row.platform })} size={20} color={theme.colors.text.secondary} />
-                    </HappierCollectionListMark>
+                    <MachineResourceLiveDemand machineKeys={keys} detail="summary" enabled={!!machineId && measures.metrics.length > 0}
+                        viewportRef={markRef} visibleViewportOnly>
+                        {measure => <View ref={markRef} collapsable={false} onLayout={measure}
+                            testID={row.kind === 'machine' ? `settings.machines.row.${row.serverId}.${row.machineId}.mark` : undefined}>
+                            <HappierCollectionListMark rowRole="catalogRow">
+                                <Icon name={resolveMachineKindGlyph({ isThisComputer, platform: row.platform })} size={20} color={theme.colors.text.secondary} />
+                            </HappierCollectionListMark>
+                        </View>}
+                    </MachineResourceLiveDemand>
                 )}
                 selected={selected}
                 pressableRef={selected ? selectedRef : undefined}
@@ -295,10 +290,11 @@ const EMPTY_MANAGED_BY_SERVER: Readonly<Record<string, never>> = Object.freeze({
 
 /** Rail-only All machines row: subscribes to fleet attention only when the rail is mounted, never in the configuration variant. */
 const RailAllMachinesRow = React.memo(function RailAllMachinesRow(props: Readonly<{
+    groups: MachinesSettingsViewModel['visibleMachineGroups'];
     selected: boolean;
     onPress: () => void;
 }>) {
-    const fleetAttention = useMachineResourceFleetAttention();
+    const fleetAttention = useMachineResourceFleetAttention(props.groups);
     const fleetLookCount = React.useMemo(() => new Set([
         ...fleetAttention.needsYou.map(key => JSON.stringify([key.serverId ?? null, key.machineId])),
         ...fleetAttention.look.map(entry => entry.machineKey),
@@ -386,7 +382,7 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
         if (row.hydrating) return <CollectionSkeletonRows key={machineCollectionRowKey(row)} count={1} rowRole="catalogRow" />;
         const selected = isMachineCollectionRowSelected(selectedKey, row);
         return <MachineListRow key={machineCollectionRowKey(row)} row={row} href={machineCollectionHref(row, door)} rail={rail} selected={selected}
-            showReadings={rail && door === 'settings'} selectedRef={selected ? selectedRowRef : undefined} onOpen={openMachine} />;
+            selectedRef={selected ? selectedRowRef : undefined} onOpen={openMachine} />;
     };
 
     const thisComputerRow = isDesktop ? (
@@ -551,6 +547,7 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
                 so the one list-row rule runs between them. */}
             <CollectionRowOrder followed precedesSelected={selectedKey === 'defaults'}>
                 <RailAllMachinesRow
+                    groups={viewModel.visibleMachineGroups}
                     selected={selectedKey === 'allMachines'}
                     onPress={() => openHref(router, doorRoot, onDetailRoute, 'MachineCollectionList.allMachines')}
                 />

@@ -414,17 +414,22 @@ export function useDestinationPaneScopeId(resourceScopeId: string): string {
 }
 
 /** Explicit section navigation is distinct from opening a page inside the selected section. */
-export function useOpenAppSection(): (href: string, replace?: boolean) => void {
+export function useOpenAppSection(): (href: string, replace?: boolean, onOpened?: () => void) => void {
     const workspace = useWorkspaceRouterOperations();
     const router = useDestinationRouter();
-    return React.useCallback((href, replace = false) => {
-        if (!workspace?.openHref(href, { section: true, replace })) {
+    return React.useCallback((href, replace = false, onOpened) => {
+        if (workspace?.openHref(href, { section: true, replace, ...(onOpened ? { onOpened } : {}) })) return;
+        if (onOpened && workspace?.read().inputPending) return;
+        const navigate = () => {
             if (replace) router.replace(href as never);
             // The root screen holds Sessions, Inbox and Projects as peer tabs: a section returns to it (popping what
             // was pushed over it) instead of stacking a second root screen and a history entry.
             else if (href === '/') router.dismissTo(href as never);
             else router.navigate(href as never);
-        }
+            onOpened?.();
+        };
+        if (onOpened) void runGuardedNavigation(navigate);
+        else navigate();
     }, [router, workspace]);
 }
 

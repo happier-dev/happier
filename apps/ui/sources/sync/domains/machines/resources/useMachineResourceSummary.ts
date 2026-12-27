@@ -12,6 +12,7 @@ import { readMachineResourceObservation, type MachineResourceObservation, type M
 import { readMachineMonitoringMode } from './useMachineMonitoringMode';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { readMachineEnrollmentRecovery, type MachineEnrollmentRecovery } from '../machineDaemonRpcErrors';
+import type { MachineFleetPresence } from '../reachability/machineReachability';
 
 export type MachineResourceAvailability =
     | Readonly<{ kind: 'reporting'; summary: MachineResourceSummaryV1 | null; freshness: 'live' | 'held' | 'stale';
@@ -78,9 +79,13 @@ export function narrowToVolume(sample: MachineVitalsSampleV1, volumeId: string |
 }
 
 /** Row-local read of already demanded state; this hook is deliberately passive. */
-export function useMachineResourceSummary(input: MachineResourceKey, diskVolumeId: string | null = null): MachineResourceAvailability | null {
+export function useMachineResourceSummary(
+    input: MachineResourceKey,
+    diskVolumeId: string | null = null,
+    reachability?: MachineFleetPresence['reachability'],
+): MachineResourceAvailability | null {
     const target = useMachineDaemonReadIdentities([input])[0]!;
-    const presence = useMachinePresenceSummary(target.key.serverId, input.machineId);
+    const presence = useMachinePresenceSummary(target.key.serverId, reachability === undefined ? input.machineId : null);
     const serverId = target.key.serverId;
     const machineId = input.machineId;
     const viewed = target.enabled;
@@ -159,7 +164,7 @@ export function useMachineResourceSummary(input: MachineResourceKey, diskVolumeI
     useMachineDaemonRevisionObserver(key, React.useCallback(version => {
         machineResourceStore.daemonStateChanged(key, version);
     }, [key]));
-    const online = hasMachine ? presence.reachability === 'reachable' : true;
+    const online = hasMachine ? (reachability ?? presence.reachability) === 'reachable' : true;
     return React.useMemo<MachineResourceAvailability | null>(() => {
         if (!target.accountMatches) return null;
         const nonReporting = readNonReportingAvailability(state, monitoring, publishedRecovery, observation.unsupported);

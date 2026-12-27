@@ -60,6 +60,14 @@ export const AppRailMachines = React.memo(function AppRailMachines(props: Readon
         previousGuardSeenAtRef.current = { scopeKey: scope ? serverAccountScopeKeySuffix(scope) : null, at: seenRef.current.guardSeenAt };
         writeMachinesRailSeen(scope, buildMachinesRailSeen(fleetRef.current, Date.now()));
     }, []);
+    const destination = React.useMemo((): SidebarFooterDestination => ({
+        ...props.destination,
+        onOpen: () => {
+            const fleet = fleetRef.current;
+            writeMachinesRailSeen(fleet.accountScope, buildMachinesRailSeen(fleet, seenRef.current.guardSeenAt));
+            props.destination.onOpen();
+        },
+    }), [props.destination]);
     const renderMachines = React.useCallback((content: SidebarFooterPopoverContentProps) => (
         <React.Suspense fallback={null}>
             <LazySidebarMachinesPopoverContent {...content} guardSeenAt={previousGuardSeenAtRef.current.at} />
@@ -73,7 +81,7 @@ export const AppRailMachines = React.memo(function AppRailMachines(props: Readon
     const button = (
         <SidebarFooterPopoverButton
             testID="app-rail-machines"
-            destination={props.destination}
+            destination={destination}
             shortcutCommandId={props.shortcutCommandId}
             iconName="desktop"
             renderIcon={renderIcon}

@@ -12728,8 +12728,8 @@ const machineDetailPageTranslations = { fr: translated({
         machineSummary: {
             settingTitle: "Résumé des machines",
             styleTitle: "Style",
-            usedHere: "Utilisé ici et dans Toutes les machines. Enregistré sur cet appareil.",
-            appearanceDescription: "Comment les ressources de chaque machine s’affichent dans le menu Machines et Toutes les machines. Enregistré sur cet appareil.",
+            usedHere: "Le style s’applique au réseau ici et à toutes les mesures dans Toutes les machines. Enregistré sur cet appareil.",
+            appearanceDescription: "Choisis les mesures à afficher. Le style s’applique au réseau dans le menu et les listes Machines, et à toutes les mesures dans Toutes les machines. Enregistré sur cet appareil.",
             showTitle: "Afficher",
             showDescription: "Les mesures affichées pour chaque machine. Aucune affiche seulement les noms.",
             styles: {

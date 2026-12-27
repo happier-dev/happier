@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { useActiveSelectionMachineGroups } from '@/components/settings/machines/hooks/useActiveSelectionMachineGroups';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import {
     useAccountInventoryDemand,
@@ -26,22 +26,23 @@ export type MachinesSettingsViewModel = {
     visibleServerIds: readonly string[];
 };
 
-export function useMachinesSettingsGroups() {
+export function useMachinesSettingsGroups(readInventory = true) {
     const presented = useLayoutPresentationActive();
+    const inventoryActive = presented && readInventory;
     // A Machines surface draws the roster: a launch to it reads the roster with it.
-    useAccountInventoryDemand(['machines'], presented);
+    useAccountInventoryDemand(['machines'], inventoryActive);
     // Machine facts only: live resources are read per machine by their own owners (row summaries, attention,
     // the index's host facts), so a resource publication does not rebuild every Machines surface.
-    const allMachines = useActiveMachineFacts(true, presented);
-    const machineListByServerId = useMachineListByServerId(presented);
-    const machineListStatusByServerId = useMachineListStatusByServerId(presented);
+    const allMachines = useActiveMachineFacts(true, inventoryActive);
+    const machineListByServerId = useMachineListByServerId(inventoryActive);
+    const machineListStatusByServerId = useMachineListStatusByServerId(inventoryActive);
     const {
         serverSelectionGroups,
         serverSelectionActiveTargetKind,
         serverSelectionActiveTargetId,
     } = useHomeViewSelectionSettings();
 
-    const activeServerSnapshot = getActiveServerSnapshot();
+    const activeServerSnapshot = useActiveServerSnapshot();
     const serverProfiles = React.useMemo(() => {
         try {
             return listServerProfiles().slice();

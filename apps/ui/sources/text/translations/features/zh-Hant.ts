@@ -12610,8 +12610,8 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
         machineSummary: {
             settingTitle: "機器概覽",
             styleTitle: "樣式",
-            usedHere: "用於此處和所有機器。儲存在此裝置上。",
-            appearanceDescription: "每台機器的資源在機器彈出視窗和所有機器中的顯示方式。儲存在此裝置上。",
+            usedHere: "樣式在此處僅套用至網路，在「所有機器」中則套用至所有指標。儲存在此裝置上。",
+            appearanceDescription: "選擇要顯示的指標。樣式在機器彈出視窗和清單中僅套用至網路，在「所有機器」中則套用至所有指標。儲存在此裝置上。",
             showTitle: "顯示",
             showDescription: "每台機器顯示哪些指標。都不選時只顯示名稱。",
             styles: {

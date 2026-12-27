@@ -12689,8 +12689,8 @@ const machineDetailPageTranslations = { pt: translated({
         machineSummary: {
             settingTitle: "Resumo das máquinas",
             styleTitle: "Estilo",
-            usedHere: "Usado aqui e em Todas as máquinas. Guardado neste dispositivo.",
-            appearanceDescription: "Como os recursos de cada máquina aparecem no menu Máquinas e em Todas as máquinas. Guardado neste dispositivo.",
+            usedHere: "O estilo aplica-se a Rede aqui e a todas as métricas em Todas as máquinas. Guardado neste dispositivo.",
+            appearanceDescription: "Escolhe as métricas a mostrar. O estilo aplica-se a Rede no menu e nas listas de Máquinas, e a todas as métricas em Todas as máquinas. Guardado neste dispositivo.",
             showTitle: "Mostrar",
             showDescription: "Que métricas cada máquina mostra. Nenhuma mostra só os nomes.",
             styles: {

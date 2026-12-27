@@ -12650,8 +12650,8 @@ const machineDetailPageTranslations = { ja: translated({
         machineSummary: {
             settingTitle: "マシンの概要",
             styleTitle: "スタイル",
-            usedHere: "ここと、すべてのマシンで使われます。このデバイスに保存されます。",
-            appearanceDescription: "各マシンのリソースをマシンのポップオーバーとすべてのマシンでどう表示するか。このデバイスに保存されます。",
+            usedHere: "表示スタイルは、ここではネットワークに、すべてのマシンでは全指標に適用されます。このデバイスに保存されます。",
+            appearanceDescription: "表示する指標を選びます。表示スタイルは、マシンのポップオーバーと一覧ではネットワークに、すべてのマシンでは全指標に適用されます。このデバイスに保存されます。",
             showTitle: "表示",
             showDescription: "各マシンに表示する指標。なしにすると名前だけになります。",
             styles: {

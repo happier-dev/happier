@@ -5,6 +5,8 @@ import { describeMachinesRailTooltip } from '@/components/machines/summary/machi
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useMachineResourceFleetAttention, type MachineResourceFleetAttention } from '@/sync/domains/machines/resources/useMachineResourceFleetAttention';
+import { useMachinesSettingsGroups } from '@/components/settings/machines/machinesSettingsViewModel';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useHomeMachineCollectionPresence } from '@/components/settings/machines/collection/useMachineCollection';
 import { useMachinesRailSeen } from '@/sync/domains/state/machineAdministrationUiState';
 
@@ -90,7 +92,14 @@ export function useMachinesRailSignal(): Readonly<{
     fleet: MachineResourceFleetAttention;
     seen: ReturnType<typeof useMachinesRailSeen>;
 }> {
-    const fleet = useMachineResourceFleetAttention();
+    const { visibleMachineGroups } = useMachinesSettingsGroups(false);
+    const attention = useMachineResourceFleetAttention(visibleMachineGroups);
+    // Urgent counts follow the visible roster. Seen look reasons belong to the currently active Account and Home.
+    const fleet = React.useMemo((): MachineResourceFleetAttention => {
+        const serverId = attention.accountScope?.serverId;
+        return { ...attention, look: attention.look.filter(({ target }) =>
+            !!serverId && !!target.serverId && areServerProfileIdentifiersEquivalent(target.serverId, serverId)) };
+    }, [attention]);
     const seen = useMachinesRailSeen(fleet.accountScope);
     const counts = useHomeMachineCollectionPresence();
     const { level, signal } = React.useMemo(() => resolveMachinesRailSignal({ fleet, seen }), [fleet, seen]);

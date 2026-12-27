@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
+import { useMachineResourceSummary, type MachineResourceAvailability } from '@/sync/domains/machines/resources/useMachineResourceSummary';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -66,9 +66,12 @@ export const MachineListRowSummary = React.memo(function MachineListRowSummary(p
 /** A row that already reads its headline passes that same result to its second line. */
 export const MachineListRowSummaryContent = React.memo(function MachineListRowSummaryContent(props: MachineListRowSummaryProps & Readonly<{
     publishedHeadline: ReturnType<typeof useMachinePublishedHeadlineReason>;
+    availability?: MachineResourceAvailability | null;
 }>) {
     const { theme } = useUnistyles();
-    const availability = useMachineResourceSummary({ serverId: props.serverId, machineId: props.machineId ?? '' });
+    const observed = useMachineResourceSummary({ serverId: props.serverId,
+        machineId: props.availability === undefined ? props.machineId ?? '' : '' });
+    const availability = props.availability === undefined ? observed : props.availability;
     const { publishedHeadline } = props;
     const summary = availability?.kind === 'reporting' ? availability.summary : null;
     const instruments = React.useMemo(() => summary ? buildMachineSummaryInstruments(summary) : null, [summary]);

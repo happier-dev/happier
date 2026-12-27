@@ -10,7 +10,10 @@ import { installMachinesSettingsCommonModuleMocks } from '../machinesSettingsTes
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
-installMachinesSettingsCommonModuleMocks();
+installMachinesSettingsCommonModuleMocks({ text: async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: (key, params) => key === 'machineAttention.listNeedLook' ? `${key}:${params?.count}` : key });
+} });
 
 // Vitest resolves the Metro lazy-loading boundary; the real Action executor stays beneath it.
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => {
@@ -205,9 +208,9 @@ it('keeps a reporting Machine on one rail line while presence updates still arri
         expect(screen.getTextContent()).toContain('silent-machine');
         expect(screen.getTextContent()).toContain('reporting-machine');
     });
-    expect(screen.findByTestId(`settings.machines.row.${profileId}.reporting-machine.summary`)).toBeNull();
-    expect(screen.findByTestId(`settings.machines.row.${profileId}.silent-machine.summary`)).toBeNull();
-    expect(screen.findByTestId(`settings.machines.row.${profileId}.calm-machine.summary`)).toBeNull();
+    expect(screen.findHostByTestId(`settings.machines.row.${profileId}.reporting-machine.summary`)).toBeNull();
+    expect(screen.findHostByTestId(`settings.machines.row.${profileId}.silent-machine.summary`)).toBeNull();
+    expect(screen.findHostByTestId(`settings.machines.row.${profileId}.calm-machine.summary`)).toBeNull();
     const silentRow = screen.tree.findAll(node => typeof node.type !== 'string'
         && node.props.testID === `settings.machines.row.${profileId}.silent-machine` && 'title' in node.props)[0]!;
     expect(silentRow.props.subtitle).toBeUndefined();
@@ -226,7 +229,7 @@ it('keeps a reporting Machine on one rail line while presence updates still arri
     subscribe.mockRestore();
 });
 
-it('shows labelled readings only in Settings rows that have measurements', async () => {
+it('shows the same labelled readings and memory pressure in both Machines columns', async () => {
     await home.reset();
     const serverIdentityId = 'srv_measured';
     const profileId = await home.addHome({ name: 'Measured Home', serverUrl: 'https://measured.example',
@@ -245,18 +248,25 @@ it('shows labelled readings only in Settings rows that have measurements', async
     const { act } = await import('react-test-renderer');
     const originalMetrics = storage.getState().localSettings.uiMachineSummaryMetrics;
     await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['cpu'] }));
-    const published = { v: 1, vitals: { state: 'reporting' }, attention: { level: 'calm', reasons: [] } };
+    const published = { v: 1, vitals: { state: 'reporting' }, host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 },
+        attention: { level: 'needs_you', reasons: [{
+        key: 'memory', metric: 'memory', kind: 'memory_pressure', level: 'needs_you',
+        since: 1, pressure: 'critical', swapping: true,
+    }] } };
     const online = (id: string, daemonState: Record<string, unknown> | null) => createMachineFixture({
         id, active: true, activeAt: Date.now(), daemonState,
         metadata: { ...createMachineFixture().metadata!, displayName: id, host: `${id}.internal`, platform: 'linux' },
     });
     const reporting = online('reporting-machine', { resources: published });
-    const silent = online('silent-machine', null);
+    const second = online('second-machine', { resources: { ...published, attention: { level: 'calm', reasons: [] } } });
     // Still reporting while it stops: its word takes the row's end, never on top of the readings.
     const stopping = { ...online('stopping-machine', { resources: published }),
         managedInputRuntime: { nativeReady: false, wakeState: null, state: 'stopping' as const } };
-    await publishMachineInventoryForTest({ serverId: profileId, accountId: 'account-a' }, [reporting, silent, stopping]);
+    await publishMachineInventoryForTest({ serverId: profileId, accountId: 'account-a' }, [reporting, second, stopping]);
     vitalsRpc.mockImplementation(async ({ method, machineId, onDispatched, signal }) => {
+        if (method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT) {
+            return { protocolVersion: 1, result: { ok: false, reasonCode: 'stream_unsupported' } };
+        }
         if (method === RPC_METHODS.DAEMON_VITALS_WATCH) {
             if (!signal) throw new Error('Expected the mounted watch to own cancellation');
             onDispatched?.();
@@ -270,42 +280,137 @@ it('shows labelled readings only in Settings rows that have measurements', async
         if (method !== RPC_METHODS.MACHINES_VITALS_GET) throw new Error(`Unexpected daemon method ${method}`);
         return MachineVitalsSnapshotV1Schema.parse({
             state: 'reporting',
-            sample: machineId !== silent.id ? { v: 1, sampledAt: Date.now(), intervalMs: 15_000, cpu: { reported: true, busyPct: 31 },
+            sample: { v: 1, sampledAt: Date.now(), intervalMs: 15_000, cpu: { reported: true, busyPct: machineId === second.id ? 47 : 31 },
                 memory: { reported: false, reason: 'unavailable' }, disk: { reported: false, reason: 'unavailable' },
-                network: { reported: false, reason: 'unavailable' } } : null,
+                network: { reported: false, reason: 'unavailable' } },
             series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: { level: 'calm', reasons: [] },
         });
     });
-    const key = { serverId: profileId, expectedAccountId: 'account-a', machineId: reporting.id, view: 'summary' as const };
-    await act(async () => { await machineResourceStore.read(key); await machineResourceStore.read({ ...key, machineId: stopping.id }); });
-    expect(machineResourceStore.getState(key).summary?.cpu.busyPct).toBe(31);
-    const settings = await renderScreen(<MachineCollectionRail />);
+    const demand = vi.spyOn(machineResourceStore, 'demand');
+    const geometry = (top: number) => ({ getBoundingClientRect: () => ({ left: 0, top, width: 400, height: 24 }) });
+    const inner = geometry(0);
+    const options: Parameters<typeof renderScreen>[1] = {
+        createNodeMock: element => {
+            const id = String(element.props.testID);
+            // The retained row shell and its meter mark share a position in the physical scroller.
+            const secondRow = id.endsWith(`:${second.id}`) || id.endsWith(`.${second.id}.mark`);
+            return { ...geometry(secondRow ? 180 : 20), getInnerViewNode: () => inner, getInnerViewRef: () => inner };
+        },
+    };
+    const settings = await renderScreen(<MachineCollectionRail />, options);
+    let settingsMounted = true;
     let sidebar: Awaited<ReturnType<typeof renderScreen>> | undefined;
-    const readings = (id: string) => `settings.machines.row.${serverIdentityId}.${id}.summary`;
+    const readings = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) => screen.findAll(node =>
+        typeof node.props.testID === 'string' && node.props.testID.endsWith(`.${id}.summary`));
     const assertMachinesVisible = (screen: Awaited<ReturnType<typeof renderScreen>>) => {
         expect(screen.getTextContent()).toContain(reporting.id);
-        expect(screen.getTextContent()).toContain(silent.id);
+        expect(screen.getTextContent()).toContain(second.id);
+    };
+    const assertVisibleReadings = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+        await waitForHomeGovernance(() => assertMachinesVisible(screen));
+        expect(demand).not.toHaveBeenCalled();
+        const scroll = screen.findAll(node => typeof node.type === 'string'
+            && typeof node.props.onScroll === 'function' && typeof node.props.onLayout === 'function'
+            && node.findAll(child => typeof child.props.testID === 'string' && child.props.testID.endsWith(`.${second.id}.mark`)).length > 0)[0]!;
+        const marks = scroll.findAll(node => typeof node.type === 'string'
+            && typeof node.props.testID === 'string' && node.props.testID.endsWith('.mark'));
+        await act(async () => {
+            scroll.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 100 } } });
+            marks.forEach(mark => mark.props.onLayout());
+        });
+        const ids = () => [...new Set(demand.mock.calls.map(([input]) => input.machineId))];
+        await waitForHomeGovernance(() => expect(ids()).toEqual([reporting.id]));
+        await waitForHomeGovernance(() => {
+            expect(readings(screen, reporting.id).length).toBeGreaterThan(0);
+            expect(screen.getTextContent()).toContain('machineSummary.metrics.cpu');
+            expect(screen.getTextContent()).toContain('31%');
+        });
+        expect(screen.getTextContent()).toContain('machineAttention.words.memoryCritical');
+        expect(readings(screen, second.id)).toHaveLength(0);
+        expect(screen.getTextContent()).toContain('managedPower.stopPending');
+        expect(readings(screen, stopping.id)).toHaveLength(0);
+        await act(async () => scroll.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 160 },
+            layoutMeasurement: { width: 400, height: 100 }, contentSize: { width: 400, height: 350 } } }));
+        await waitForHomeGovernance(() => {
+            expect(ids()).toEqual([reporting.id, second.id]);
+            expect(machineResourceStore.hasLiveDemand(demand.mock.calls[0]![0])).toBe(false);
+            expect(screen.getTextContent()).toContain('47%');
+        });
     };
     try {
-        await waitForHomeGovernance(() => assertMachinesVisible(settings));
-        await waitForHomeGovernance(() => {
-            expect(settings.findByTestId(readings(reporting.id))).not.toBeNull();
-            expect(settings.getTextContent()).toContain('machineSummary.metrics.cpu');
-            expect(settings.getTextContent()).toContain('31%');
-        });
-        expect(settings.findByTestId(readings(silent.id))).toBeNull();
-        expect(settings.getTextContent()).toContain('managedPower.stopPending');
-        expect(settings.findByTestId(readings(stopping.id))).toBeNull();
-        const sidebarScreen = await renderScreen(<MachinesColumn />);
+        await assertVisibleReadings(settings);
+        await settings.unmount();
+        settingsMounted = false;
+        machineResourceStore.reset();
+        demand.mockClear();
+        const sidebarScreen = await renderScreen(<MachinesColumn />, options);
         sidebar = sidebarScreen;
-        await waitForHomeGovernance(() => assertMachinesVisible(sidebarScreen));
-        expect(sidebarScreen.findByTestId(readings(reporting.id))).toBeNull();
-        expect(sidebarScreen.findByTestId(readings(silent.id))).toBeNull();
+        await assertVisibleReadings(sidebarScreen);
     } finally {
         await sidebar?.unmount();
-        await settings.unmount();
+        if (settingsMounted) await settings.unmount();
         vitalsRpc.mockReset();
         machineResourceStore.reset();
+        await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: originalMetrics }));
+    }
+});
+
+it('counts attention on another visible Home in the closed badge and the All machines row', async () => {
+    await home.reset();
+    const homes = [{ id: 'visible-home', active: false }, { id: 'rail-home', active: true }];
+    const profileIds: string[] = [];
+    const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+    for (const { id, active } of homes) {
+        const profileId = await home.addHome({ name: id, serverUrl: `https://${id}.example`, serverIdentityId: id,
+            accountId: 'account-a', active, currentAccount: true });
+        profileIds.push(profileId);
+        const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: id } } });
+        home.answer(profileId, '/v1/features', { body: features });
+        home.answer(profileId, '/v1/features/authenticated', { body: features });
+        home.answer(profileId, '/v1/machines/managed/actions/list', { body: { machines: [] } });
+        home.answer(profileId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [] } });
+        home.answer(profileId, '/v1/machines/pools/list', { body: { pools: [] } });
+        primeServerFeaturesSnapshot({ serverId: profileId, snapshot: { status: 'ready', features } });
+        const machines = Array.from({ length: 10 }, (_, index) => createMachineFixture({
+            id: `${id}-${index}`, active: true, activeAt: Date.now(), daemonState: active || index > 0 ? null : { resources: {
+                v: 1, vitals: { state: 'reporting' }, host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 },
+                attention: { level: 'needs_you', reasons: [{ key: 'memory',
+                    metric: 'memory', kind: 'memory_pressure', level: 'needs_you', since: 1, pressure: 'critical', swapping: true }] },
+            } },
+        }));
+        await publishMachineInventoryForTest({ serverId: profileId, accountId: 'account-a' }, machines);
+        if (active) await setActiveServerId(profileId, { scope: 'tab' });
+    }
+    const { updateEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    await updateEffectiveHomeViewState(() => ({ version: 1, groups: [{ id: 'fleet', name: 'Fleet',
+        serverIds: profileIds, presentation: 'grouped' }], activeTargetKind: 'group', activeTargetId: 'fleet' }), { scope: 'tab' });
+    const { AppRailMachines } = await import('@/components/navigation/shell/appRail/AppRailMachines');
+    const { AppRailBadge } = await import('@/components/navigation/shell/appRail/AppRailBadge');
+    const { SidebarMachinesPopoverContent } = await import('@/components/navigation/shell/sidebarFooter/SidebarMachinesPopoverContent');
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { act } = await import('react-test-renderer');
+    const originalMetrics = storage.getState().localSettings.uiMachineSummaryMetrics;
+    vitalsRpc.mockImplementation(async () => { throw new Error('unexpected per-Machine request'); });
+    try {
+        await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: [] }));
+        expect(getActiveServerSnapshot().serverId).toBe(profileIds[1]);
+        const screen = await renderScreen(<AppRailMachines destination={{ href: '/machines', onOpen: () => {} }} />);
+        await waitForHomeGovernance(() => expect(screen.findAllByType(AppRailBadge)[0]?.props.signal).toMatchObject({ kind: 'count', value: 1 }));
+        expect(vitalsRpc).not.toHaveBeenCalled();
+        const column = await renderScreen(<MachinesColumn />);
+        await waitForHomeGovernance(() => expect(column.getTextContent()).toContain('machineAttention.listNeedLook:1'));
+        const popover = await renderScreen(<InjectedAuthProvider credentials={null}>
+            <SidebarMachinesPopoverContent close={() => {}} guardSeenAt={0} maxHeight={480} />
+        </InjectedAuthProvider>);
+        await waitForHomeGovernance(() => expect(popover.findByTestId(`sidebar-machines-needs-you.${profileIds[0]}.visible-home-0`)).not.toBeNull());
+        expect(vitalsRpc).not.toHaveBeenCalled();
+        await popover.unmount();
+        await column.unmount();
+        await screen.unmount();
+    } finally {
+        vitalsRpc.mockReset();
         await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: originalMetrics }));
     }
 });

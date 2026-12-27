@@ -12704,8 +12704,8 @@ const machineDetailPageTranslations = { de: translated({
         machineSummary: {
             settingTitle: "Rechnerübersicht",
             styleTitle: "Stil",
-            usedHere: "Gilt hier und unter „Alle Rechner“. Auf diesem Gerät gespeichert.",
-            appearanceDescription: "Wie die Ressourcen jedes Rechners im Rechner-Menü und unter „Alle Rechner“ erscheinen. Auf diesem Gerät gespeichert.",
+            usedHere: "Der Stil gilt hier für Netzwerk und unter „Alle Rechner“ für alle Messwerte. Auf diesem Gerät gespeichert.",
+            appearanceDescription: "Wähle die sichtbaren Messwerte. Der Stil gilt im Rechner-Menü und in den Rechnerlisten für Netzwerk und unter „Alle Rechner“ für alle Messwerte. Auf diesem Gerät gespeichert.",
             showTitle: "Anzeigen",
             showDescription: "Welche Werte jeder Rechner zeigt. Keiner zeigt nur die Namen.",
             styles: {

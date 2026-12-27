@@ -68,7 +68,7 @@ vi.mock('@/text', async (importOriginal) => {
 vi.mock('@/components/settings/machines/machinesSettingsViewModel', () => ({
     useMachinesSettingsViewModel: () => ({
         activeServerId: HOME, isLoadingMachines: false, showMachinesGroupedByServer: false,
-        visibleMachineGroups: state.groups, managedByServerId: state.managed,
+        visibleMachineGroups: state.groups, visibleServerIds: state.groups.map(group => group.serverId), managedByServerId: state.managed,
     }),
 }));
 vi.mock('@/sync/engine/machines/useMachinePoolProjections', () => ({
@@ -1289,6 +1289,79 @@ describe('SidebarMachinesPopoverContent', () => {
         await screen.pressByTestIdAsync('sidebar-machines-add-this-computer');
         expect(routerPush).toHaveBeenLastCalledWith('/settings/machines/add?path=thisComputer');
         expect(screen.findByTestId('sidebar-machines-list')).toBeNull();
+    });
+
+    it('keeps CPU, memory and disk meters when the popover Network style changes', async () => {
+        const { CapacityBar, StackedSeriesChart } = await import('@happier-dev/plugin-ui/presentation');
+        const { uiMachineSummaryMetrics, uiMachineSummaryStyle } = storage.getState().localSettings;
+        const sampledAt = Date.now();
+        const line = [{ t: sampledAt - 15_000, y: 6 }, { t: sampledAt, y: 12 }];
+        resourceRpc.mockResolvedValue({
+            state: 'reporting',
+            sample: { v: 1, sampledAt, intervalMs: 15_000, cpu: { reported: true, busyPct: 20 },
+                memory: { reported: true, totalBytes: 100, availableBytes: 80, usedBytes: 20, pressure: { level: 'calm', source: 'psi' } },
+                disk: { reported: true, homeVolumeId: 'data', volumes: [{ id: 'data', label: 'Data', mount: '/', totalBytes: 100, availableBytes: 60 }] },
+                network: { reported: true, rxBps: 12, txBps: 3 } },
+            series5m: { cpu: [], memory: [], networkRx: line, networkTx: line },
+        });
+        await act(async () => storage.getState().applyLocalSettings({
+            uiMachineSummaryMetrics: ['cpu', 'memory', 'disk', 'network'], uiMachineSummaryStyle: 'numbers',
+        }));
+        const screen = await renderPopover();
+        try {
+            await act(async () => machineResourceStore.read({ ...SCOPE, expectedAccountId: SCOPE.accountId, machineId: 'mine', view: 'summary' }));
+            const row = () => screen.findByTestId(`sidebar-machines-row.${HOME}.mine.summary`)!;
+            const meterValues = () => row().findAllByType(CapacityBar).map(meter => Math.round(meter.props.value * 100));
+            expect(meterValues()).toEqual([20, 20, 40]);
+            expect(row().findAllByType(StackedSeriesChart)).toHaveLength(0);
+            await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryStyle: 'sparklines' }));
+            expect(meterValues()).toEqual([20, 20, 40]);
+            expect(row().findAllByType(StackedSeriesChart)).toHaveLength(1);
+        } finally {
+            await screen.unmount();
+            await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics, uiMachineSummaryStyle }));
+        }
+    });
+
+    it('hands the row origin to an admitted Machine open and leaves none for Settings after Keep editing', async () => {
+        const { clearActiveUnsavedChangesGuard, setActiveUnsavedChangesGuard } = await import('@/utils/navigation/runGuardedNavigation');
+        const { clearMachineHeaderOrigin, machineHeaderOriginKey, takeMachineHeaderOrigin } = await import('@/components/machines/page/machineHeaderOrigin');
+        const { MachineCollectionRail } = await import('@/components/settings/machines/collection/MachineCollectionList');
+        const key = machineHeaderOriginKey({ serverId: HOME, machineId: 'shared' });
+        const requestDecision = vi.fn<() => Promise<'keepEditing' | 'discard'>>()
+            .mockResolvedValueOnce('keepEditing').mockResolvedValueOnce('discard');
+        const guard = { tag: 'machines-popover-test', isDirtyRef: { current: true }, requestDecision };
+        const popover = await renderPopover({ createNodeMock: () => ({
+            getBoundingClientRect: () => ({ left: 8, top: 12, width: 24, height: 22 }),
+            measureInWindow: (reply: (x: number, y: number, w: number, h: number) => void) => reply(8, 12, 24, 22),
+        }) });
+        const openPopoverRow = async () => {
+            await act(async () => { popover.findByTestId(`sidebar-machines-row.${HOME}.shared`)!.props.onPress(); });
+        };
+        try {
+            setActiveUnsavedChangesGuard(guard);
+            await openPopoverRow();
+            expect.soft(requestDecision).toHaveBeenCalledOnce();
+            expect.soft(routerPush).not.toHaveBeenCalled();
+            clearActiveUnsavedChangesGuard();
+            const settings = await renderScreen(<MachineCollectionRail />);
+            try {
+                await settings.pressByTestIdAsync(`settings.machines.row.${HOME}.shared`);
+                expect(routerPush).toHaveBeenLastCalledWith(`/settings/machines/shared?serverId=${HOME}`);
+                expect(takeMachineHeaderOrigin(key)).toBeNull();
+            } finally {
+                await settings.unmount();
+            }
+            setActiveUnsavedChangesGuard(guard);
+            await openPopoverRow();
+            expect(requestDecision).toHaveBeenCalledTimes(2);
+            expect(routerPush).toHaveBeenLastCalledWith(`/machines/shared?serverId=${HOME}`);
+            expect(takeMachineHeaderOrigin(key)).not.toBeNull();
+            expect(takeMachineHeaderOrigin(key)).toBeNull();
+        } finally {
+            clearActiveUnsavedChangesGuard();
+            clearMachineHeaderOrigin();
+        }
     });
 
     it('says a signed-out Home cannot be listed and offers its sign-in', async () => {

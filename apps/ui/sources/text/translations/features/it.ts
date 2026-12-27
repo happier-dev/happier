@@ -12703,8 +12703,8 @@ const machineDetailPageTranslations = { it: translated({
         machineSummary: {
             settingTitle: "Riepilogo macchine",
             styleTitle: "Stile",
-            usedHere: "Usato qui e in Tutte le macchine. Salvato su questo dispositivo.",
-            appearanceDescription: "Come le risorse di ogni macchina appaiono nel menu Macchine e in Tutte le macchine. Salvato su questo dispositivo.",
+            usedHere: "Lo stile si applica a Rete qui e a tutte le metriche in Tutte le macchine. Salvato su questo dispositivo.",
+            appearanceDescription: "Scegli quali metriche mostrare. Lo stile si applica a Rete nel menu e negli elenchi Macchine, e a tutte le metriche in Tutte le macchine. Salvato su questo dispositivo.",
             showTitle: "Mostra",
             showDescription: "Quali metriche mostra ogni macchina. Nessuna mostra solo i nomi.",
             styles: {

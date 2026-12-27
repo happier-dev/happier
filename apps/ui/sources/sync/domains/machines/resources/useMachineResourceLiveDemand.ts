@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useOptionalPluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
-import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
+import { createExactWidgetViewportTracker, useMeasuredNearViewport } from '@/components/widgets/nearViewport';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines/resolveServerScopedMachines';
@@ -167,6 +167,8 @@ type MachineResourceLiveDemandProps = Readonly<{
     enabled?: boolean;
     /** A list meter follows the physical scroll host instead of the list's retained mounts. */
     viewportRef?: React.RefObject<unknown>;
+    /** A prebuilding list may request readings only within the visible window. */
+    visibleViewportOnly?: boolean;
     /** Keep the meter mounted and pass the incumbent measurement callback to its physical layout. */
     children?: (measure: () => void) => React.ReactNode;
 }>;
@@ -180,7 +182,10 @@ export function MachineResourceLiveDemand(props: MachineResourceLiveDemandProps)
 
 function MeasuredMachineResourceLiveDemand(props: MachineResourceLiveDemandProps & Readonly<{ viewportRef: React.RefObject<unknown> }>) {
     const tracker = useOptionalPluginUiScrollActivityTracker();
-    const activeTracker = props.enabled === false ? null : tracker;
+    const activeTracker = React.useMemo(() => {
+        if (props.enabled === false || !tracker) return null;
+        return props.visibleViewportOnly ? createExactWidgetViewportTracker(tracker) : tracker;
+    }, [props.enabled, props.visibleViewportOnly, tracker]);
     const { near, measure } = useMeasuredNearViewport(activeTracker, props.viewportRef, true,
         activeTracker ? JSON.stringify(props.machineKeys) : '');
     return React.createElement(React.Fragment, null,

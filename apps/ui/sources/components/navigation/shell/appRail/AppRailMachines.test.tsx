@@ -157,6 +157,33 @@ describe('AppRailMachines', () => {
             expect(observedScopeCount).toBe(1);
         } finally { storage.setState(previous); }
     });
+    it('acknowledges a look reason on press and leaves the Guard notice for the next preview', async () => {
+        const previous = storage.getState();
+        const at = Date.now() - 1000;
+        const look = machine('look-machine', { daemonState: { resources: published('look', [{ key: 'disk:data',
+            kind: 'disk_nearly_full', level: 'look', metric: 'disk', since: 1, volumeId: 'data', volumeLabel: 'Data' }]) } });
+        const guard = machine('guard-machine', { daemonState: { resources: { ...published('calm', []),
+            lastAutomaticAction: { kind: 'stopped_session', at, entryId: 'idle-session', undoable: true, facts: { rule: 'idle_sessions' } },
+        } } });
+        try {
+            await setHomeMachines([look, guard]);
+            const { AppRailMachines } = await import('./AppRailMachines');
+            const { SidebarFooterPopoverButton } = await import('../sidebarFooter/SidebarFooterPopoverButton');
+            const onOpen = vi.fn();
+            const screen = await renderScreen(<AppRailMachines destination={{ href: '/machines', onOpen }} />);
+            const label = () => String(screen.findByTestId('app-rail-machines')?.props.accessibilityLabel);
+            expect(label()).toContain(look.id);
+            await screen.pressByTestIdAsync('app-rail-machines');
+            expect(onOpen).toHaveBeenCalledOnce();
+            expect.soft(label()).toContain(guard.id);
+            expect.soft(machinesRailSeenState.read(railScopeKey())?.guardSeenAt).toBe(0);
+            const button = screen.root.findByType(SidebarFooterPopoverButton);
+            await act(async () => button.props.onOpenIntent());
+            expect(machinesRailSeenState.read(railScopeKey())!.guardSeenAt).toBeGreaterThan(at);
+            expect(screen.findByTestId('app-rail-machines-badge')).toBeNull();
+        } finally { storage.setState(previous); }
+    });
+
     it('forgets a seen look reason on closed recovery so the same reason badges on recurrence', async () => {
         const previousState = storage.getState();
         const reason = { key: 'disk:data', kind: 'disk_nearly_full', level: 'look', metric: 'disk', since: 1,

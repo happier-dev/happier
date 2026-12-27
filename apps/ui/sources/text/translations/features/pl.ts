@@ -12730,8 +12730,8 @@ const machineDetailPageTranslations = { pl: translated({
         machineSummary: {
             settingTitle: "Podsumowanie maszyn",
             styleTitle: "Styl",
-            usedHere: "Używane tutaj i we Wszystkich maszynach. Zapisane na tym urządzeniu.",
-            appearanceDescription: "Jak zasoby każdej maszyny wyglądają w menu Maszyny i we Wszystkich maszynach. Zapisane na tym urządzeniu.",
+            usedHere: "Styl dotyczy tutaj sieci, a we Wszystkich maszynach wszystkich wskaźników. Zapisane na tym urządzeniu.",
+            appearanceDescription: "Wybierz wskaźniki do wyświetlenia. Styl dotyczy sieci w menu i na listach Maszyny, a we Wszystkich maszynach wszystkich wskaźników. Zapisane na tym urządzeniu.",
             showTitle: "Pokaż",
             showDescription: "Które wskaźniki pokazuje każda maszyna. Żaden pokazuje tylko nazwy.",
             styles: {

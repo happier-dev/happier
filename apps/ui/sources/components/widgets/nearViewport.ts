@@ -77,16 +77,18 @@ export type NearViewportTracker = Readonly<{
     onContentSizeChange: (width: number, height: number) => void;
 }>;
 
-/** Home uses the measured viewport to admit widget bodies, while retaining layout invalidations. */
-export function createExactWidgetViewportTracker(tracker: NearViewportTracker): NearViewportTracker {
+/** Follow the physical viewport while retaining layout invalidations. */
+export function createExactWidgetViewportTracker<Tracker extends PluginUiScrollActivityTracker>(tracker: Tracker): Tracker {
+    const { getVisibleWindow, subscribeVisibleWindow } = tracker;
+    if (!getVisibleWindow || !subscribeVisibleWindow) return tracker;
     return {
         ...tracker,
-        getWindow: tracker.getVisibleWindow,
-        subscribe(listener) {
-            let viewport = tracker.getVisibleWindow();
+        getWindow: getVisibleWindow,
+        subscribe(listener: () => void) {
+            let viewport = getVisibleWindow();
             let revision = tracker.getLayoutRevision();
             const publishChange = () => {
-                const nextViewport = tracker.getVisibleWindow();
+                const nextViewport = getVisibleWindow();
                 const nextRevision = tracker.getLayoutRevision();
                 if (nextViewport === viewport && nextRevision === revision) return;
                 viewport = nextViewport;
@@ -94,7 +96,7 @@ export function createExactWidgetViewportTracker(tracker: NearViewportTracker): 
                 listener();
             };
             const unsubscribeLayout = tracker.subscribe(publishChange);
-            const unsubscribeViewport = tracker.subscribeVisibleWindow(publishChange);
+            const unsubscribeViewport = subscribeVisibleWindow(publishChange);
             return () => { unsubscribeLayout(); unsubscribeViewport(); };
         },
     };

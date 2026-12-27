@@ -980,8 +980,8 @@ export const english = {
     machineSummary: {
         settingTitle: "Machine summary",
         styleTitle: "Style",
-        usedHere: "Used here and in All machines. Saved on this device.",
-        appearanceDescription: "How each machine’s resources show in the Machines popover and All machines. Saved on this device.",
+        usedHere: "Style applies to Network here and to all metrics in All machines. Saved on this device.",
+        appearanceDescription: "Choose which metrics to show. Style applies to Network in the Machines popover and lists, and to all metrics in All machines. Saved on this device.",
         showTitle: "Show",
         showDescription: "Which metrics each machine shows. None shows machine names only.",
         styles: {
