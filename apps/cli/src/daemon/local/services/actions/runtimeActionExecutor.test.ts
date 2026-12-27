@@ -70,6 +70,20 @@ async function gateWith(overrides: Partial<Record<LocalServicesDaemonFeatureGate
 }
 const enabledFeatureGate = await gateWith();
 
+it('refuses a private preview request whose lowered target has the wrong type', async () => {
+    const { createLocalServicesDaemonRuntimeActionExecutor } = await import('./runtimeActionExecutor');
+    const registry = createLocalServicePreviewRegistry();
+    const routes = createLocalServicePreviewRoutes({ machineId: 'machine_1', accountId: 'account_1', registry });
+    const execute = createLocalServicesDaemonRuntimeActionExecutor({
+        routes: { previewRoutes: routes }, featureGate: enabledFeatureGate,
+    });
+
+    await expect(execute(runtimeArgs({
+        actionId: 'localServices.preview.openOrCreate',
+        input: { machineId: 'machine_1', inventoryEntryId: 7 },
+    }))).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+});
+
 it.each([
     { actionId: 'localServices.preview.openOrCreate', input: { machineId: 'machine_1', managedServiceId: 'private-preview' } },
     { actionId: 'localServices.preview.revoke', input: { machineId: 'machine_1', previewId: 'private-preview' } },

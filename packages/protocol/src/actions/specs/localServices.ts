@@ -120,6 +120,10 @@ export function resolveLocalServiceDomainActionRpcBinding(actionId: RuntimeActio
 }
 
 /** Action context is not raw daemon authority. Preserve complete canonical selectors and paths. */
+export function parseLocalServiceDomainActionRpcRequest<ActionId extends RuntimeActionIdV1>(
+  actionId: ActionId,
+  input: unknown,
+): ReturnType<(typeof LOCAL_SERVICE_DOMAIN_ACTION_RPC_BINDINGS)[Extract<ActionId, LocalServiceDomainActionId>]['requestSchema']['safeParse']> | null;
 export function parseLocalServiceDomainActionRpcRequest(actionId: RuntimeActionIdV1, input: unknown) {
   const binding = resolveLocalServiceDomainActionRpcBinding(actionId);
   if (!binding || !input || typeof input !== 'object' || Array.isArray(input)) return null;

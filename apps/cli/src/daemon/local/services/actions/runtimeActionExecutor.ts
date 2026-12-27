@@ -2,9 +2,9 @@ import { createLocalServiceLauncherSnapshotReader } from '../launch/snapshotRead
 import { createUnavailableRuntimeActionExecutor, resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { requiresAgentEgressRedaction } from '@happier-dev/protocol/actions/actionApprovalPolicy';
-import { parseLocalServiceDomainActionRpcRequest, resolveLocalServiceActionKindForRuntimeActionId } from '@happier-dev/protocol/actions/specs/localServices';
-import { DaemonLocalServiceLauncherLeafRequestV1Schema, DaemonLocalServiceLauncherSnapshotRequestV1Schema, DaemonLocalServiceLauncherStartRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
-import { DaemonLocalServicePreviewOpenOrCreateRequestV1Schema, DaemonLocalServicePreviewRevokeRequestV1Schema, LocalServicePreviewServiceTargetV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
+import { parseLocalServiceDomainActionRpcRequest, readLocalServiceControlActionRequest } from '@happier-dev/protocol/actions/specs/localServices';
+import { DaemonLocalServiceLauncherLeafRequestV1Schema, DaemonLocalServiceLauncherStartRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { DaemonLocalServicePreviewOpenOrCreateRequestV1Schema, LocalServicePreviewServiceTargetV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
 import { DaemonLocalServicePublicPreviewCopyUrlRequestV1Schema, DaemonLocalServicePublicPreviewCreateRequestV1Schema, DaemonLocalServicePublicPreviewRevokeRequestV1Schema, DaemonLocalServicePublicPreviewStatusRequestV1Schema, redactLocalServicePublicPreviewCreateResponseForAgentEgress, redactLocalServicePublicPreviewRevokeResponseForAgentEgress, redactLocalServicePublicPreviewSnapshotForAgentEgress } from '@happier-dev/protocol/local/services/public/v1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
@@ -214,6 +214,32 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
             if (refusedFeatureId) return featureDisabledResult(refusedFeatureId);
         }
 
+        if (args.actionId.startsWith('localServices.actions.')) {
+            const request = readLocalServiceControlActionRequest(args.actionId, args.input ?? {});
+            if (!request) return invalidParametersResult;
+            const routes = input.routes.actionRoutes;
+            if (!routes) {
+                return disabledResult('local_services_action_routes_unavailable');
+            }
+            const result = await routes.execute(request, { ingress: input.ingress, actionContext: args.context });
+            if (args.actionId !== 'localServices.actions.openPreview') return result;
+            if (result.status !== 'succeeded') return carryActionFailureDiagnostic(previewLifecycleDisabledResult(result.reasonCode ?? 'action_not_allowed'), result);
+            const previewRoutes = input.routes.previewRoutes;
+            if (!previewRoutes?.openOrCreate) return disabledResult('local_services_preview_routes_unavailable');
+            const target = request.target;
+            const serviceTarget = LocalServicePreviewServiceTargetV1Schema.safeParse(target);
+            const previewRequest = DaemonLocalServicePreviewOpenOrCreateRequestV1Schema.safeParse({
+                machineId: target.machineId,
+                ...(target.kind === 'inventory_entry'
+                    ? { inventoryEntryId: target.inventoryEntryId, ...(target.sessionId ? { sessionId: target.sessionId } : {}) }
+                    : serviceTarget.success ? { serviceTarget: serviceTarget.data }
+                        : { managedServiceId: target.managedServiceId, ...(target.sessionId ? { sessionId: target.sessionId } : {}) }),
+            });
+            if (!previewRequest.success) return invalidParametersResult;
+            const opened = await previewRoutes.openOrCreate(previewRequest.data, args.context.signal, input.ingress);
+            return opened.ok ? opened.response : carryActionFailureDiagnostic(previewLifecycleDisabledResult(opened.reasonCode), opened);
+        }
+
         const parsed = parseRuntimeActionInput(args);
         if (!parsed.ok) return parsed.result;
 
@@ -248,7 +274,7 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
             if (!routes) return disabledResult('local_services_launcher_routes_unavailable');
             const lowered = parseLocalServiceDomainActionRpcRequest(args.actionId, parsed.input);
             if (!lowered?.success) return invalidParametersResult;
-            const { machineId, ...scope } = DaemonLocalServiceLauncherSnapshotRequestV1Schema.parse(lowered.data);
+            const { machineId, ...scope } = lowered.data;
             const reader = await createLocalServiceLauncherSnapshotReader({ feed: routes, machineId, ingress: input.ingress,
                 serverId: args.context.serverId, readScope: 'requester_managed_services' });
             return await reader.getSnapshot(scope);
@@ -275,12 +301,10 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
             if (!leaves) {
                 return disabledResult('local_services_launcher_routes_unavailable');
             }
-            const lowered = parseLocalServiceDomainActionRpcRequest(args.actionId, parsed.input);
-            const request = DaemonLocalServiceLauncherLeafRequestV1Schema.safeParse(
-                args.actionId === 'localServices.launcher.openPreview' ? buildLauncherLeafRequest(parsed.input)
-                    : lowered?.success ? lowered.data : null,
-            );
-            if (!request.success) return invalidParametersResult;
+            const request = args.actionId === 'localServices.launcher.openPreview'
+                ? DaemonLocalServiceLauncherLeafRequestV1Schema.safeParse(buildLauncherLeafRequest(parsed.input))
+                : parseLocalServiceDomainActionRpcRequest(args.actionId, parsed.input);
+            if (!request?.success) return invalidParametersResult;
             if (args.actionId === 'localServices.launcher.openPreview') {
                 return await leaves.openPreview(request.data, input.ingress);
             }
@@ -302,9 +326,8 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
             if (!routes?.openOrCreate) {
                 return disabledResult('local_services_preview_routes_unavailable');
             }
-            const lowered = parseLocalServiceDomainActionRpcRequest(args.actionId, parsed.input);
-            const request = DaemonLocalServicePreviewOpenOrCreateRequestV1Schema.safeParse(lowered?.success ? lowered.data : null);
-            if (!request.success) return invalidParametersResult;
+            const request = parseLocalServiceDomainActionRpcRequest(args.actionId, parsed.input);
+            if (!request?.success) return invalidParametersResult;
             const result = await routes.openOrCreate(request.data, args.context.signal, input.ingress);
             return result.ok
                 ? result.response
@@ -316,9 +339,8 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
             if (!routes?.revoke) {
                 return disabledResult('local_services_preview_routes_unavailable');
             }
-            const lowered = parseLocalServiceDomainActionRpcRequest(args.actionId, parsed.input);
-            const request = DaemonLocalServicePreviewRevokeRequestV1Schema.safeParse(lowered?.success ? lowered.data : null);
-            if (!request.success) return invalidParametersResult;
+            const request = parseLocalServiceDomainActionRpcRequest(args.actionId, parsed.input);
+            if (!request?.success) return invalidParametersResult;
             const result = await routes.revoke(request.data, input.ingress);
             return result.ok
                 ? result.response
@@ -379,37 +401,6 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
             }
             const request = DaemonLocalServicePublicPreviewCopyUrlRequestV1Schema.safeParse(parsed.input);
             return request.success ? await routes.copyUrl(request.data, input.ingress) : invalidParametersResult;
-        }
-
-        if (args.actionId.startsWith('localServices.actions.')) {
-            const routes = input.routes.actionRoutes;
-            if (!routes) {
-                return disabledResult('local_services_action_routes_unavailable');
-            }
-            const request = LocalServiceActionRequestV1Schema.safeParse(parsed.input);
-            if (
-                !request.success
-                || resolveLocalServiceActionKindForRuntimeActionId(args.actionId) !== request.data.action
-            ) {
-                return invalidParametersResult;
-            }
-            const result = await routes.execute(request.data, { ingress: input.ingress, actionContext: args.context });
-            if (args.actionId !== 'localServices.actions.openPreview') return result;
-            if (result.status !== 'succeeded') return carryActionFailureDiagnostic(previewLifecycleDisabledResult(result.reasonCode ?? 'action_not_allowed'), result);
-            const previewRoutes = input.routes.previewRoutes;
-            if (!previewRoutes?.openOrCreate) return disabledResult('local_services_preview_routes_unavailable');
-            const target = request.data.target;
-            const serviceTarget = LocalServicePreviewServiceTargetV1Schema.safeParse(target);
-            const previewRequest = DaemonLocalServicePreviewOpenOrCreateRequestV1Schema.safeParse({
-                machineId: target.machineId,
-                ...(target.kind === 'inventory_entry'
-                    ? { inventoryEntryId: target.inventoryEntryId, ...(target.sessionId ? { sessionId: target.sessionId } : {}) }
-                    : serviceTarget.success ? { serviceTarget: serviceTarget.data }
-                        : { managedServiceId: target.managedServiceId, ...(target.sessionId ? { sessionId: target.sessionId } : {}) }),
-            });
-            if (!previewRequest.success) return invalidParametersResult;
-            const opened = await previewRoutes.openOrCreate(previewRequest.data, args.context.signal, input.ingress);
-            return opened.ok ? opened.response : carryActionFailureDiagnostic(previewLifecycleDisabledResult(opened.reasonCode), opened);
         }
 
         return disabledResult('local_services_runtime_action_unbacked');
