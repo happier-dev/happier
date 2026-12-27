@@ -10,7 +10,7 @@ import type { z } from "zod/mini";
 import { deriveArtifactCoarseKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
 import { type ManagedResourceDependencyV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
-import { normalizePluginProjectScopeV1, PluginAccountPluginIntentV1Schema, PluginAccountPluginPackageAssetLinkV1Schema, PluginAccountPluginUiArtifactLinkV1Schema, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE, isExactPluginMachineMaterializationReleaseCorrespondenceV1, isPluginUiReleaseSlotCompatibleWithArtifactLinkV1, PluginAvailabilityPortableReleaseSourceClassV1Schema, PluginMachineMaterializationV1Schema, PluginUiArtifactHostingCapabilityV1Schema, PluginUiReleaseSlotV1Schema, normalizePluginMachineMaterializationSnapshotV1, projectPluginMachineMaterializationReportFactsV1, snapshotPluginReleaseFactsV1, mergePluginReleaseUiSlotsV1, type PluginAccountPluginUiArtifactLinkV1, type PluginAccountPluginPackageAssetLinkV1, type PluginMachineMaterializationV1, type PluginMachineMaterializationSnapshotV1, type PluginReleaseFactsV1, type PluginUiArtifactHostingCapabilityV1, type PluginUiReleaseSlotV1 } from '@happier-dev/protocol/plugins/availability/v1';
+import { normalizePluginProjectScopeV1, PluginAccountPluginIntentV1Schema, PluginAccountPluginPackageAssetLinkV1Schema, PluginAccountPluginUiArtifactLinkV1Schema, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE, isExactPluginMachineMaterializationReleaseCorrespondenceV1, isPluginUiReleaseSlotCompatibleWithArtifactLinkV1, PluginAvailabilityPortableReleaseSourceClassV1Schema, PluginUiArtifactHostingCapabilityV1Schema, PluginUiReleaseSlotV1Schema, normalizePluginMachineMaterializationSnapshotV1, projectPluginMachineMaterializationReportFactsV1, snapshotPluginReleaseFactsV1, mergePluginReleaseUiSlotsV1, type PluginAccountPluginUiArtifactLinkV1, type PluginAccountPluginPackageAssetLinkV1, type PluginMachineMaterializationV1, type PluginMachineMaterializationSnapshotV1, type PluginReleaseFactsV1, type PluginUiArtifactHostingCapabilityV1, type PluginUiReleaseSlotV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import {
     parseDecodedPluginAvailabilityCollectionWritersClaimV1,
     parsePluginAvailabilityCollectionWritersClaimBatchV1,
@@ -19,7 +19,7 @@ import {
 } from '@happier-dev/protocol/plugins/availability/actions';
 import { PluginAvailabilityIntentReadActionInputV1Schema, PluginAvailabilityIntentsListActionInputV1Schema, PluginAvailabilityIntentSetActionInputV1Schema, PluginAvailabilityCollectionWritersClaimActionInputV1Schema, PluginAvailabilityMaterializationsReadActionInputV1Schema, PluginAvailabilityMaterializationsReportActionInputV1Schema, PluginAvailabilityReleaseReadActionInputV1Schema, PluginAvailabilityReleasePublishActionInputV1Schema, PluginAvailabilityPackageAssetPublishActionInputV1Schema, PluginAvailabilityPackageAssetReadActionInputV1Schema, PluginAvailabilityPackageAssetRemoveActionInputV1Schema, PluginAvailabilityUiArtifactPublishActionInputV1Schema, PluginAvailabilityUiArtifactBrowserFrameIssueActionInputV1Schema, PluginAvailabilityUiArtifactBrowserFrameIssueActionOutputV1Schema, PluginAvailabilityUiArtifactReadActionInputV1Schema, PluginAvailabilityUiArtifactRemoveActionInputV1Schema, type PluginAvailabilityArtifactReadEnvelopeV1, type PluginAvailabilityIntentReadActionOutputV1, type PluginAvailabilityIntentsListActionOutputV1, type PluginAvailabilityIntentSetActionOutputV1, type PluginAvailabilityCollectionWritersClaimActionOutputV1, type PluginAvailabilityMaterializationsReadActionOutputV1, type PluginAvailabilityMaterializationsReportActionOutputV1, type PluginAvailabilityReleaseReadActionOutputV1, type PluginAvailabilityReleasePublishActionOutputV1, type PluginAvailabilityPackageAssetPublishActionOutputV1, type PluginAvailabilityPackageAssetReadActionOutputV1, type PluginAvailabilityPackageAssetRemoveActionOutputV1, type PluginAvailabilityUiArtifactPublishActionOutputV1, type PluginAvailabilityUiArtifactBrowserFrameIssueActionOutputV1, type PluginAvailabilityUiArtifactBrowserFrameIssueActionInputV1, type PluginAvailabilityUiArtifactReadActionOutputV1, type PluginAvailabilityUiArtifactRemoveActionOutputV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
-import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { createCanonicalJsonSigningInput, matchesDecodedJsonCanonicalSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { PluginAvailabilityUiArtifactReadActionInputV1 } from '@happier-dev/protocol/plugins/availability/actions';
@@ -1415,15 +1415,13 @@ function projectStoredMaterialization(row: StoredMaterializationRow): PluginMach
     return materializationInputFromRow(row) as PluginMachineMaterializationV1;
 }
 
-function safeMaterializationFromRow(row: StoredMaterializationRow) {
-    return PluginMachineMaterializationV1Schema.safeParse(materializationInputFromRow(row));
-}
-
-function materializationSemanticSigningInput(
-    materialization: PluginMachineMaterializationV1,
-): string {
-    const { observedAt: _observedAt, ...semanticMaterialization } = projectPluginMachineMaterializationReportFactsV1(materialization);
-    return createCanonicalJsonSigningInput(semanticMaterialization);
+function hasSameMaterializationFacts(
+    current: PluginMachineMaterializationV1,
+    next: PluginMachineMaterializationV1,
+): boolean {
+    const { observedAt: _currentObservedAt, ...currentFacts } = projectPluginMachineMaterializationReportFactsV1(current);
+    const { observedAt: _nextObservedAt, ...nextFacts } = projectPluginMachineMaterializationReportFactsV1(next);
+    return matchesDecodedJsonCanonicalSigningInput(currentFacts, nextFacts);
 }
 
 /**
@@ -1445,37 +1443,20 @@ function reconcileMaterializationReplacement(input: Readonly<{
     const currentByMaterializationId = new Map(
         input.current.map((row) => [row.materializationId, row]),
     );
-    const nextByMaterializationId = new Map(
-        input.next.materializations.map((row) => [row.materializationId, row]),
-    );
+    const nextMaterializationIds = new Set(input.next.materializations.map((row) => row.materializationId));
     const changedPluginIds = new Set<string>();
     const reconciledMaterializations = input.next.materializations.map((nextRow) => {
         const currentRow = currentByMaterializationId.get(nextRow.materializationId);
-        if (
-            currentRow !== undefined
-            && materializationSemanticSigningInput(currentRow)
-                === materializationSemanticSigningInput(nextRow)
-        ) {
+        if (currentRow !== undefined && hasSameMaterializationFacts(currentRow, nextRow)) {
             return Object.freeze({ ...nextRow, observedAt: currentRow.observedAt });
         }
+        if (currentRow !== undefined) changedPluginIds.add(currentRow.pluginId);
+        changedPluginIds.add(nextRow.pluginId);
         return nextRow;
     });
 
     for (const [materializationId, currentRow] of currentByMaterializationId) {
-        const nextRow = nextByMaterializationId.get(materializationId);
-        if (
-            nextRow === undefined
-            || materializationSemanticSigningInput(currentRow)
-                !== materializationSemanticSigningInput(nextRow)
-        ) {
-            changedPluginIds.add(currentRow.pluginId);
-            if (nextRow !== undefined) changedPluginIds.add(nextRow.pluginId);
-        }
-    }
-    for (const [materializationId, nextRow] of nextByMaterializationId) {
-        if (!currentByMaterializationId.has(materializationId)) {
-            changedPluginIds.add(nextRow.pluginId);
-        }
+        if (!nextMaterializationIds.has(materializationId)) changedPluginIds.add(currentRow.pluginId);
     }
     return {
         snapshot: { ...input.next, materializations: reconciledMaterializations },
@@ -1728,15 +1709,15 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             const currentRevision = observedRevision === null
                 ? null
                 : Number(observedRevision);
-            const parsedCurrentRows = currentRows.map((row) => ({
+            const projectedCurrentRows = currentRows.map((row) => ({
                 row,
-                parsed: safeMaterializationFromRow(row),
+                projected: projectStoredMaterialization(row),
             }));
-            const unreadablePluginIds = new Set(parsedCurrentRows
-                .filter((entry) => !entry.parsed.success)
+            const unreadablePluginIds = new Set(projectedCurrentRows
+                .filter((entry) => entry.projected === null)
                 .map((entry) => entry.row.pluginId));
-            const currentMaterializations = parsedCurrentRows.flatMap((entry) => (
-                entry.parsed.success ? [entry.parsed.data] : []
+            const currentMaterializations = projectedCurrentRows.flatMap((entry) => (
+                entry.projected === null ? [] : [entry.projected]
             ));
             // Persisted materializations are a refreshable daemon projection.
             // Do not interpret a superseded or corrupt row shape, but also do
