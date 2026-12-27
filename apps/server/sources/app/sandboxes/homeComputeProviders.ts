@@ -8,7 +8,7 @@ import { hostedMachineProvisionerTargets, readHostedMachineProvisionerSizes,
     readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import type { Tx } from '@/storage/inTx';
 import { readHomeComputeDailySpendUsd, readHomeComputeProviderKeys, readHomeComputeProviders } from './homeComputeSettings';
-import { readHomeComputeSpendInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError, settleHostedSandboxLeaseInTx,
+import { createHostedSandboxReservationInTx, planHostedSandboxStartInTx, readHomeComputeSpendInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError, settleHostedSandboxLeaseInTx,
     withinHomeProviderMonthlySpend } from './sandboxLedger';
 
 type Launch = NonNullable<ManagedMachinePresetContentV1['launch']>;
@@ -43,25 +43,34 @@ export function readHomeComputerLaunch({ entry, schemaVersion }: LoadedProvider,
     return choices ? { provider: { ...entry.provider }, schemaVersion, choices } : null;
 }
 
-function withinLimits(entry: HomeComputeProviderV1, usage: Readonly<{ on: number; millicredits: number; unusedHoldMillicredits: number }>): boolean {
-    return (entry.machinesAtOnce === undefined || usage.on < entry.machinesAtOnce)
-        && withinHomeProviderMonthlySpend(entry, usage.millicredits + usage.unusedHoldMillicredits);
+function withinComputerCount(entry: HomeComputeProviderV1, usage: Readonly<{ on: number }>): boolean {
+    return entry.machinesAtOnce === undefined || usage.on < entry.machinesAtOnce;
 }
+
+function withinMonthlySpend(entry: HomeComputeProviderV1, usage: Readonly<{ millicredits: number; unusedHoldMillicredits: number }>): boolean {
+    return withinHomeProviderMonthlySpend(entry, usage.millicredits + usage.unusedHoldMillicredits);
+}
+
+type HomeComputerProvider = Readonly<{ id: string; launch: HomeComputerLaunch }>;
 
 /**
  * The one decision which provider makes a computer the Home pays for: the first in the operator's order that takes
  * new ones, offers the size and is within its limits. After a refusal, only those behind the one that refused.
  */
-export async function selectHomeComputeProviderInTx(tx: Tx, home: HomeCompute, input: Readonly<{
+async function selectHomeComputeProviderInTx(tx: Tx, home: HomeCompute, input: Readonly<{
     size: HomeComputeSizeV1; now: Date; after?: string;
-}>): Promise<Readonly<{ id: string; launch: HomeComputerLaunch }>> {
+}>): Promise<
+    | { kind: 'ready'; provider: HomeComputerProvider }
+    | { kind: 'refused'; error: ManagedMachineError | SandboxCreditError }
+    | { kind: 'count_reached'; error: SandboxCreditError }
+> {
     const { entries, providers } = home;
-    if (providers.length === 0) throw new ManagedMachineError('acquisition_disabled');
+    if (providers.length === 0) return { kind: 'refused', error: new ManagedMachineError('acquisition_disabled') };
     let behind = providers;
     if (input.after !== undefined) {
         const order = entries.map(entry => entry.id);
         const refusedAt = order.indexOf(input.after);
-        if (refusedAt === -1) throw new ManagedMachineError('provider_unavailable');
+        if (refusedAt === -1) return { kind: 'refused', error: new ManagedMachineError('provider_unavailable') };
         const remaining = new Set(order.slice(refusedAt + 1));
         behind = providers.filter(({ entry }) => remaining.has(entry.id));
     }
@@ -69,16 +78,18 @@ export async function selectHomeComputeProviderInTx(tx: Tx, home: HomeCompute, i
         const launch = readHomeComputerLaunch(provider, input.size);
         return launch ? [{ ...provider, launch }] : [];
     });
-    if (offers.length === 0) throw new ManagedMachineError('provider_unavailable');
+    if (offers.length === 0) return { kind: 'refused', error: new ManagedMachineError('provider_unavailable') };
     const { usage, withinDailySpend } = await readHomeComputeSpendInTx(tx, offers.map(({ entry }) => entry.id), input.now, {
         entries,
         // Moving an existing hold after a definite refusal reuses its admission.
         dailySpendUsd: input.after === undefined ? home.dailySpendUsd : undefined,
         includeUnusedHolds: true,
     });
-    const chosen = offers.find(({ entry }) => withinLimits(entry, usage.get(entry.id)!));
-    if (!withinDailySpend || !chosen) throw new SandboxCreditError('spend_limit_reached');
-    return { id: chosen.entry.id, launch: chosen.launch };
+    if (!withinDailySpend) return { kind: 'refused', error: new SandboxCreditError('spend_limit_reached') };
+    const withinSpend = ({ entry }: LoadedProvider) => withinMonthlySpend(entry, usage.get(entry.id)!);
+    const chosen = offers.find(offer => withinComputerCount(offer.entry, usage.get(offer.entry.id)!) && withinSpend(offer));
+    if (chosen) return { kind: 'ready', provider: { id: chosen.entry.id, launch: chosen.launch } };
+    return { kind: offers.some(withinSpend) ? 'count_reached' : 'refused', error: new SandboxCreditError('spend_limit_reached') };
 }
 
 /**
@@ -91,13 +102,31 @@ export function homeComputerContent(preset: ManagedMachinePresetContentV1, launc
         ...(setup ? { setup } : {}), ...(projectFiles ? { projectFiles } : {}), ...(credentialBroker === undefined ? {} : { credentialBroker }) } });
 }
 
-/** Holds time for a new computer after the Home chooses its provider. */
-export async function reserveHomeComputerInTx(tx: Tx, input: Readonly<{
-    accountId: string; teamId?: string; managedMachineId: string; provider: string; size: HomeComputeSizeV1; now: Date; maxSeconds?: number;
+/** A count result means count alone prevents this start. Money and hours keep their own refusals. */
+export async function planHomeComputerStartInTx(tx: Tx, home: HomeCompute, input: Readonly<{
+    accountId: string; teamId?: string; size: HomeComputeSizeV1; now: Date; maxSeconds?: number; env?: NodeJS.ProcessEnv;
 }>) {
-    const env = await readHomeEffectiveEnv({ tx });
-    const { size, ...lease } = input;
-    return await reserveHostedSandboxLeaseInTx(tx, { ...lease, resourceTier: resolveSandboxResourceTier(size), env });
+    const selection = await selectHomeComputeProviderInTx(tx, home, input);
+    if (selection.kind === 'refused') return selection;
+    const { accountId, now, maxSeconds } = input;
+    const teamId = input.teamId ?? null;
+    const resourceTier = resolveSandboxResourceTier(input.size);
+    const reservation = await planHostedSandboxStartInTx(tx, { accountId, teamId, resourceTier, now, maxSeconds,
+        env: input.env ?? await readHomeEffectiveEnv({ tx }) });
+    if (reservation.kind !== 'ready') return reservation;
+    if (selection.kind === 'count_reached') return selection;
+    return { kind: 'ready' as const, provider: selection.provider, hold: reservation.hold, accountId, teamId, resourceTier, now };
+}
+
+export async function requireHomeComputerStartInTx(...args: Parameters<typeof planHomeComputerStartInTx>) {
+    const start = await planHomeComputerStartInTx(...args);
+    if (start.kind !== 'ready') throw start.error;
+    return start;
+}
+
+export async function reserveHomeComputerInTx(tx: Tx, managedMachineId: string, start: Awaited<ReturnType<typeof requireHomeComputerStartInTx>>) {
+    const { provider, hold, accountId, teamId, resourceTier, now } = start;
+    return await createHostedSandboxReservationInTx(tx, { accountId, teamId, resourceTier, now, managedMachineId, provider: provider.id }, hold);
 }
 
 /** Starts a stopped computer again with the provider it is at: a draining one still does, a paused one doesn't. */
@@ -111,7 +140,9 @@ export async function reopenHomeComputerInTx(tx: Tx, input: Readonly<{ accountId
     const { usage, withinDailySpend } = await readHomeComputeSpendInTx(tx, [entry.id], input.now, {
         entries, dailySpendUsd: readHomeComputeDailySpendUsd(env), includeUnusedHolds: true,
     });
-    if (!withinDailySpend || !withinLimits(entry, usage.get(entry.id)!)) {
+    const providerUsage = usage.get(entry.id)!;
+    if (!withinDailySpend || !withinComputerCount(entry, providerUsage)
+        || !withinMonthlySpend(entry, providerUsage)) {
         throw new SandboxCreditError('spend_limit_reached');
     }
     return await reserveHostedSandboxLeaseInTx(tx, { ...input, provider: lease.provider,
@@ -159,20 +190,17 @@ export async function readHomeProviderRefusalInTx(tx: Tx, provider: string): Pro
 /** Gives a hold whose provider certainly made nothing to the next entry that can, or ends it when there is none; null when there is no such hold any more. */
 export async function moveHoldToNextHomeProviderInTx(tx: Tx, home: HomeCompute, input: Readonly<{
     managedMachineId: string; size: HomeComputeSizeV1; refusal: string; now: Date;
-}>): Promise<Awaited<ReturnType<typeof selectHomeComputeProviderInTx>> | 'none_left' | null> {
+}>): Promise<HomeComputerProvider | 'none_left' | null> {
     const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
     if (lease?.status !== 'reserved') return null;
     await recordHomeProviderRefusalInTx(tx, { provider: lease.provider, code: input.refusal, at: input.now });
-    let next: Awaited<ReturnType<typeof selectHomeComputeProviderInTx>>;
-    try {
-        next = await selectHomeComputeProviderInTx(tx, home, { size: input.size, now: input.now, after: lease.provider });
-    } catch (error) {
-        if (!(error instanceof ManagedMachineError || error instanceof SandboxCreditError)) throw error;
+    const next = await selectHomeComputeProviderInTx(tx, home, { size: input.size, now: input.now, after: lease.provider });
+    if (next.kind !== 'ready') {
         await settleHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: input.now, status: 'failed' });
         return 'none_left';
     }
-    await tx.hostedSandboxLease.update({ where: { id: lease.id }, data: { provider: next.id } });
-    return next;
+    await tx.hostedSandboxLease.update({ where: { id: lease.id }, data: { provider: next.provider.id } });
+    return next.provider;
 }
 
 /** Gives a computer that its provider refused to make to the next one that can; null when it isn't such a computer. */

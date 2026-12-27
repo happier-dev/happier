@@ -45,6 +45,7 @@ export async function selectMachinePoolSessionComputerInTx(tx: Tx, params: Machi
     computers: readonly MachinePoolSelectableMemberV1[];
     availableMachineIds: ReadonlySet<string>;
     presets: readonly PoolPreset[];
+    homeCompute?: Parameters<typeof resolveMachinePoolPresetStartInTx>[2]['homeCompute'];
     repositoryPresentMachineIds?: ReadonlySet<string>;
     busyMachineIds?: ReadonlySet<string>;
     /** Nobody can sign a new computer in for this work, so only those that exist count. */
@@ -88,7 +89,7 @@ export async function selectMachinePoolSessionComputerInTx(tx: Tx, params: Machi
         }
         if (params.existingOnly) continue;
         for (const { presetId, maximumMachines } of presets.filter(preset => preset.priorityTier === priorityTier)) {
-            const start = await resolveMachinePoolPresetStartInTx(tx, params, { poolId, presetId, maximumMachines });
+            const start = await resolveMachinePoolPresetStartInTx(tx, params, { poolId, presetId, maximumMachines, homeCompute: params.homeCompute });
             if (start === 'maximum_reached') maximumReached = true;
             else if (typeof start === 'string') refusal ??= start;
             else {

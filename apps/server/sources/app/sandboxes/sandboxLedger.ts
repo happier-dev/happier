@@ -245,6 +245,48 @@ export async function readHomeComputerSourcesInTx(tx: Tx, accountId: string, env
         : { kind: 'limited', value: access.standardHoursPerPersonPerMonth } }];
 }
 
+type HostedSandboxHoldInput = Parameters<typeof planHoldInTx>[1];
+
+async function personComputerCountReachedInTx(tx: Tx, input: Pick<HostedSandboxHoldInput, 'accountId' | 'env'>,
+    plans: ReturnType<typeof resolveHomeComputerPlans>): Promise<boolean> {
+    const capacity = plans.plansDecide ? undefined : readHomeComputeAccess(input.env).machinesAtOncePerPerson;
+    return capacity !== undefined && await tx.hostedSandboxLease.count({
+        where: { accountId: input.accountId, status: { in: ['reserved', 'running'] } },
+    }) >= capacity;
+}
+
+type HostedSandboxHold = Awaited<ReturnType<typeof planHoldInTx>>;
+
+/** Time and count for a new computer, with the time refusal taking precedence. */
+export async function planHostedSandboxStartInTx(tx: Tx, input: HostedSandboxHoldInput): Promise<
+    | { kind: 'ready'; hold: HostedSandboxHold }
+    | { kind: 'refused' | 'count_reached'; error: SandboxCreditError }
+> {
+    const plans = resolveHomeComputerPlans(input.env, input.now);
+    try {
+        const hold = await planHoldInTx(tx, input, plans);
+        if (await personComputerCountReachedInTx(tx, input, plans)) {
+            return { kind: 'count_reached', error: new SandboxCreditError(CONCURRENT_COMPUTER_LIMIT_REACHED) };
+        }
+        return { kind: 'ready', hold };
+    } catch (error) {
+        if (error instanceof SandboxCreditError) return { kind: 'refused', error };
+        throw error;
+    }
+}
+
+function hostedSandboxReservation(now: Date, { seconds, ...hold }: HostedSandboxHold) {
+    return { ...hold, fenceToken: randomUUID(), status: 'reserved', createdAt: now,
+        expiresAt: new Date(now.getTime() + seconds * 1000) };
+}
+
+export async function createHostedSandboxReservationInTx(tx: Tx, input: Readonly<{
+    accountId: string; teamId: string | null; managedMachineId: string; provider: string; resourceTier: SandboxResourceTier; now: Date;
+}>, hold: HostedSandboxHold) {
+    const { now, ...row } = input;
+    return await tx.hostedSandboxLease.create({ data: { ...row, ...hostedSandboxReservation(now, hold), settledCredits: 0 } });
+}
+
 /** Holds the first part of a computer's time, or the next start of one that was stopped. */
 export async function reserveHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     accountId: string;
@@ -261,10 +303,7 @@ export async function reserveHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
 }>) {
     const env = input.env ?? await readHomeEffectiveEnv({ tx });
     const plans = resolveHomeComputerPlans(env, input.now);
-    const capacity = plans.plansDecide ? undefined : readHomeComputeAccess(env).machinesAtOncePerPerson;
-    if (capacity !== undefined && await tx.hostedSandboxLease.count({
-        where: { accountId: input.accountId, status: { in: ['reserved', 'running'] } },
-    }) >= capacity) {
+    if (await personComputerCountReachedInTx(tx, { accountId: input.accountId, env }, plans)) {
         throw new SandboxCreditError(CONCURRENT_COMPUTER_LIMIT_REACHED);
     }
     const existing = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
@@ -273,13 +312,11 @@ export async function reserveHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     }
     const resourceTier = existing ? resolveSandboxResourceTier(existing.resourceTier) : input.resourceTier;
     const teamId = existing ? existing.teamId : input.teamId ?? null;
-    const { seconds, ...hold } = await planHoldInTx(tx, { ...input, teamId, resourceTier, env }, plans);
-    const next = { ...hold, fenceToken: randomUUID(), status: 'reserved', createdAt: input.now,
-        expiresAt: new Date(input.now.getTime() + seconds * 1000) };
+    const hold = await planHoldInTx(tx, { ...input, teamId, resourceTier, env }, plans);
     return existing
-        ? await tx.hostedSandboxLease.update({ where: { id: existing.id }, data: { ...next, startedAt: null, endedAt: null } })
-        : await tx.hostedSandboxLease.create({ data: { ...next, accountId: input.accountId, teamId, managedMachineId: input.managedMachineId,
-            provider: input.provider, resourceTier, settledCredits: 0 } });
+        ? await tx.hostedSandboxLease.update({ where: { id: existing.id }, data: { ...hostedSandboxReservation(input.now, hold), startedAt: null, endedAt: null } })
+        : await createHostedSandboxReservationInTx(tx, { accountId: input.accountId, teamId, managedMachineId: input.managedMachineId,
+            provider: input.provider, resourceTier, now: input.now }, hold);
 }
 
 export const sandboxReserveTx = { isolationLevel: 'Serializable', transactionClass: 'sandbox-credit-reserve' } as const;

@@ -2,12 +2,14 @@ import type { Prisma } from "@prisma/client";
 import { readMachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { serializePrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import type { MachinePoolCreateInputV1, MachinePoolDeleteInputV1, MachinePoolDeleteOutputV1, MachinePoolDeleteReviewV1, MachinePoolErrorV1, MachinePoolPrivateViewV1, MachinePoolResolveInputV1, MachinePoolResolveResultV1, MachinePoolUpdateInputV1 } from '@happier-dev/protocol/machines/pools/v1';
+import { core } from 'zod/mini';
 
 import { acquireAccountChangePublicationLocksInTx, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { db, isPrismaUniqueConstraintError } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
-import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
+import { isServerFeatureEnabledForHome, readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
+import { loadHomeCompute } from '@/app/sandboxes/homeComputeProviders';
 import { readActiveTeamMembershipsInTx } from '@/app/teams/actorContext';
 import {
     getMachineDaemonPresenceInventory,
@@ -758,6 +760,7 @@ export async function resolveMachinePool(params: Readonly<{
     authentication?: MachinePoolActor['authentication'];
     input: MachinePoolResolveInputV1;
     existingOnly?: boolean;
+    request?: object;
 }> & MachineDaemonPresenceSource): Promise<PoolResult<MachinePoolResolveResultV1>> {
     // Worker selection needs exact target status at the Action caller, not server presence alone.
     if (params.input.purpose !== undefined && params.input.purpose !== 'session') {
@@ -802,11 +805,18 @@ export async function resolveMachinePool(params: Readonly<{
     const localRepositoryMachineIds = locality === undefined ? undefined
         : new Set(locality);
     const busyMachineIds = params.input.busyMachineIds === undefined ? undefined : new Set(params.input.busyMachineIds);
+    const env = presets.length > 0 && !params.existingOnly ? await readHomeEffectiveEnv({ request: params.request }) : undefined;
+    const home = env ? await loadHomeCompute(env).catch((error: unknown) => {
+        // Invalid provider settings leave the funded start decision to admission. Own computers remain usable.
+        if (error instanceof core.$ZodError) return undefined;
+        throw error;
+    }) : undefined;
+    const homeCompute = home && env ? { env, home } : undefined;
     const selected = await inReadSnapshot(tx => selectMachinePoolSessionComputerInTx(tx, {
         accountId: params.accountId, authentication: params.authentication,
         poolId, requestKey: params.input.requestKey, routing: MachinePoolRoutingV1Schema.parse(stored.routing),
         computers: eligibleComputers, availableMachineIds, presets, repositoryPresentMachineIds: localRepositoryMachineIds, busyMachineIds,
-        existingOnly: params.existingOnly,
+        existingOnly: params.existingOnly, homeCompute,
     }));
     if (selected.kind !== 'resolved') return { ok: true, value: selected };
     return { ok: true, value: { ...selected,

@@ -37,8 +37,8 @@ import {
     SandboxCreditError,
     settleHostedSandboxLeaseInTx,
 } from '@/app/sandboxes/sandboxLedger';
-import { loadHomeCompute, moveHoldToNextHomeProviderInTx, moveToNextHomeProviderInTx, recordHomeProviderRefusalInTx, reopenHomeComputerInTx, reserveHomeComputerInTx,
-    selectHomeComputeProviderInTx } from '@/app/sandboxes/homeComputeProviders';
+import { loadHomeCompute, moveHoldToNextHomeProviderInTx, moveToNextHomeProviderInTx, recordHomeProviderRefusalInTx, reopenHomeComputerInTx,
+    requireHomeComputerStartInTx, reserveHomeComputerInTx } from '@/app/sandboxes/homeComputeProviders';
 import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { isTerminalAutomationRunState } from '@/app/automations/automationTypes';
@@ -2332,10 +2332,10 @@ export function startHostedPresetWorker(options: Readonly<{
                     const { managedId: managedMachineId } = binding;
                     const home = await loadHomeCompute();
                     lease = await inTx(async tx => {
-                        const now = clockNow();
-                        const { id: provider } = await selectHomeComputeProviderInTx(tx, home, { size, now });
-                        return await reserveHomeComputerInTx(tx, { accountId: job.requesterAccountId, managedMachineId, provider, size, maxSeconds, now,
-                            ...(teamId === undefined ? {} : { teamId }) });
+                        const start = await requireHomeComputerStartInTx(tx, home, {
+                            accountId: job.requesterAccountId, size, teamId, maxSeconds, now: clockNow(),
+                        });
+                        return await reserveHomeComputerInTx(tx, managedMachineId, start);
                     }, sandboxReserveTx);
                 }
                 // Until creation begins the hold and records the hosted lifecycle, this Run owns its creation, retries and a

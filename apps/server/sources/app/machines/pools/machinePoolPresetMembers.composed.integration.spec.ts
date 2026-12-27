@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { Server } from 'socket.io';
 import tweetnacl from 'tweetnacl';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64 } from '@happier-dev/protocol';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { MachinePoolResolveResultV1Schema, type MachinePoolMemberInputV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
@@ -13,6 +14,7 @@ import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { registerMachinePresetRoutes } from '@/app/api/routes/machines/managed/registerMachinePresetRoutes';
 import { registerMachinePoolRoutes } from '@/app/api/routes/machines/pools/registerMachinePoolRoutes';
 import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRoutes';
+import { homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
@@ -30,7 +32,8 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-pool-presets-', initAuth: true, initEncrypt: true,
-            env: { HAPPIER_SERVER_IDENTITY_ID: homeId } });
+            env: { ...homeGuestCliEnv(), HAPPIER_SERVER_IDENTITY_ID: homeId,
+                HAPPIER_PUBLIC_SERVER_URL: 'https://pool.home.test', HAPPIER_CANONICAL_SERVER_URL: 'https://pool.home.test' } });
         app = createAuthenticatedTestApp();
         registerMachinePresetRoutes(app);
         registerManagedMachineRoutes(app);
@@ -48,7 +51,7 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
     });
 
     const post = async (path: string, payload: object, userId = owner) => {
-        const reply = await app.inject({ method: 'POST', url: path, headers: { 'x-test-user-id': userId }, payload });
+        const reply = await app.inject({ method: 'POST', url: path, headers: { 'x-test-user-id': userId, 'x-happier-account-stored-content-protocol': '4' }, payload });
         return { status: reply.statusCode, body: reply.json() };
     };
     const savePreset = async (accountId = owner, maximum?: number, extra: object = {}) => {
@@ -74,6 +77,13 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
     const start = (poolId: string, preset: { homeId: string; id: string; revision: number }, userId = owner) =>
         post('/v1/machines/managed/controller/admit', { requestId: randomUUID(), requestEnvelopeDigest: 'a'.repeat(43),
             continuationPresent: false, input: { selection: { kind: 'preset', ...preset, poolId } } }, userId);
+    const startFunded = (poolId: string, preset: { homeId: string; id: string; revision: number }) => {
+        const requestId = randomUUID();
+        const input = { selection: { kind: 'preset', ...preset, poolId } };
+        const originalActionEnvelope = { v: 1 as const, requestId, input };
+        return post('/v1/machines/managed/controller/admit', { requestId, input, continuationPresent: false,
+            originalActionEnvelope, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope) });
+    };
     /** The provider created the requested computer and it signed in. */
     const enroll = async (managedId: string, power: 'running' | 'stopped' = 'running') => {
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner, installationId: randomUUID(),
@@ -93,6 +103,77 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
     };
     const presetMember = (presetId: string, extra: object = {}) =>
         ({ presetId, priorityTier: 0, enabled: true, sessionsPerMachine: 2, maximumMachines: 1, ...extra });
+
+    it('can place a Session on an own computer when the Home provider setting has the wrong shape', async () => {
+        const presetId = await savePreset();
+        online.add(ownMachineId);
+        const { poolId } = await savePool([{ machineId: ownMachineId, priorityTier: 0, enabled: true }, presetMember(presetId)]);
+        vi.stubEnv('HAPPIER_COMPUTE_PROVIDERS', '{"providers":[]}');
+        try {
+            expect(await resolve(poolId)).toMatchObject({ kind: 'resolved', machineId: ownMachineId });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it.each(['provider count', 'provider count beside a spent provider', 'person count', 'count and monthly spend', 'count and daily spend', 'count and hours'] as const)(
+        'places a Session with a funded Preset at %s', async limit => {
+            const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+            const entry = { id: 'fixture', state: 'active', provider };
+            vi.stubEnv('HAPPIER_COMPUTE_PROVIDER_KEYS', JSON.stringify({ fixture: 'unused-fixture', spent: 'unused-fixture' }));
+            vi.stubEnv('HAPPIER_COMPUTE_PROVIDERS', JSON.stringify([entry]));
+            const purchasedTime = limit === 'provider count';
+            vi.stubEnv('HAPPIER_COMPUTE_ACCESS', JSON.stringify({ who: purchasedTime ? 'nobody' : 'everyone' }));
+            vi.stubEnv('HAPPIER_PLANS__CONFIG', undefined);
+            try {
+                if (purchasedTime) await db.sandboxCreditEntry.create({ data: {
+                    key: randomUUID(), accountId: owner, kind: 'purchased', bucket: 'purchased', credits: 10_000,
+                } });
+                const presetId = randomUUID();
+                const saved = await post('/v1/machines/presets/create', { homeId, id: presetId, owner: { kind: 'account', accountId: owner },
+                    contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Cloud', funding: { kind: 'home', size: limit === 'count and hours' ? 'standard' : 'small' } } }, recipients: [] });
+                expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+                const member = presetMember(presetId, { sessionsPerMachine: 1, maximumMachines: 2 });
+                const { poolId } = await savePool([member]);
+                const { poolId: emptyPoolId } = await savePool([member]);
+                const first = await resolve(poolId);
+                if (first.kind !== 'start_preset') throw new Error('Expected the first computer');
+                const accepted = await startFunded(poolId, first.preset);
+                expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+                if (purchasedTime) {
+                    const lease = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: accepted.body.machine.id } });
+                    expect(lease.includedReservedCredits).toBe(0);
+                    expect(lease.purchasedHolds).toEqual([{ at: lease.createdAt.toISOString(), credits: lease.reservedCredits }]);
+                }
+                const machine = await enroll(accepted.body.machine.id);
+                await runSession(machine);
+                vi.stubEnv('HAPPIER_COMPUTE_PROVIDERS', JSON.stringify([{ ...entry,
+                    ...(limit === 'person count' ? {} : { machinesAtOnce: 1 }),
+                    ...(limit === 'count and monthly spend' ? { standardHourUsd: 1, monthlySpendUsd: 0 } : {}),
+                    ...(limit === 'count and daily spend' ? { standardHourUsd: 1 } : {}),
+                }, ...(limit === 'provider count beside a spent provider'
+                    ? [{ ...entry, id: 'spent', standardHourUsd: 1, monthlySpendUsd: 0 }] : [])]));
+                if (limit === 'count and daily spend') vi.stubEnv('HAPPIER_COMPUTE_DAILY_SPEND_USD', '1');
+                if (limit === 'person count' || limit === 'count and daily spend' || limit === 'count and hours') {
+                    vi.stubEnv('HAPPIER_COMPUTE_ACCESS', JSON.stringify({ who: 'everyone', machinesAtOncePerPerson: 1,
+                        ...(limit === 'count and hours' ? { standardHoursPerPersonPerMonth: 1 } : {}) }));
+                }
+                if (limit.startsWith('count and')) {
+                    expect(await resolve(poolId)).toMatchObject({ kind: 'start_preset', preset: first.preset });
+                    expect(await startFunded(poolId, first.preset)).toMatchObject({ status: 409, body: {
+                        code: limit === 'count and hours' ? 'insufficient_credits' : 'spend_limit_reached',
+                    } });
+                } else {
+                    expect(await resolve(poolId)).toMatchObject({ kind: 'resolved', machineId: machine.id, overfull: true });
+                    const code = limit === 'person count' ? 'concurrent_computer_limit_reached' : 'spend_limit_reached';
+                    expect(await resolve(emptyPoolId)).toMatchObject({ kind: 'unavailable', reason: 'no_available_machine', code });
+                    expect(await startFunded(poolId, first.preset)).toMatchObject({ status: 409, body: { code } });
+                }
+                expect(await db.hostedSandboxLease.count({ where: { accountId: owner } })).toBe(1);
+            } finally {
+                vi.unstubAllEnvs();
+            }
+        }, 60_000);
 
     it('takes an own Machine first, then starts one computer, shares it, and says when nothing more can start', async () => {
         const presetId = await savePreset();

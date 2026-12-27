@@ -10,7 +10,7 @@ import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/man
 import { canHomeStartManagedMachine, isManagedMachineObservedAsleep, isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
 import { ManagedAdmissionPresetContentV1Schema, resolveManagedAcquireReviewV1, managedWorkspaceAttachmentIdV1, type ManagedAdmissionInputV1, type ManagedAdmissionOutputV1, type ManagedAdmissionPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetStoredContentV1Schema, resolveManagedMachinePresetAcquireOverrideV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { homeComputerContent, loadHomeCompute, reserveHomeComputerInTx, selectHomeComputeProviderInTx } from '@/app/sandboxes/homeComputeProviders';
+import { homeComputerContent, loadHomeCompute, requireHomeComputerStartInTx, reserveHomeComputerInTx } from '@/app/sandboxes/homeComputeProviders';
 import { sandboxReserveTx } from '@/app/sandboxes/sandboxLedger';
 import { ManagedMachineFullV1Schema, type ManagedControllerV1, type ManagedMachineV1, type ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
@@ -374,8 +374,6 @@ Promise<ManagedAcquireAdmissionResult> {
                 const hostedPresetFacts = escrowCopy?.content ?? (hostedContent?.t === 'plain' ? hostedContent.v : undefined);
                 const homeProvided = !privateAllocationId && hostedPresetFacts?.funding?.kind === 'home' ? hostedPresetFacts.funding : undefined;
                 if (homeProvided && hostedContent?.t !== 'plain') throw new ManagedMachineError('acquisition_disabled');
-                const homeProvider = homeProvided ? await selectHomeComputeProviderInTx(tx, homeCompute!, {
-                    size: homeProvided.size, now: new Date() }) : undefined;
                 const hostedProviderSecretRef = hostedPresetFacts?.hostedProviderSecretRef;
                 if (hostedProviderSecretRef) await acceptHostedTermsOptInInTx(tx, {
                     accountId: params.requesterAccountId, context: 'provider_key_attachment', additionalContexts: ['cloud_machine'],
@@ -394,10 +392,12 @@ Promise<ManagedAcquireAdmissionResult> {
                     }
                     presetContent = { ...presetContent, content: named };
                 }
-                if (homeProvider) {
+                const homeStart = homeProvided ? await requireHomeComputerStartInTx(tx, homeCompute!, {
+                    accountId: params.requesterAccountId, ...homeProvided, now: new Date() }) : undefined;
+                if (homeStart) {
                     const chosen = ManagedMachinePresetStoredContentV1Schema.parse(presetContent.content);
                     if (chosen.t !== 'plain') throw new ManagedMachineError('account_mode_mismatch');
-                    presetContent = { ...presetContent, content: homeComputerContent(chosen.v, homeProvider.launch) };
+                    presetContent = { ...presetContent, content: homeComputerContent(chosen.v, homeStart.provider.launch) };
                 }
                 const presetContentOverride = escrowCopy ? { content: presetContent.content } : homeCreation ? undefined : requestedOverride;
                 // The reviewed Machine policy owns the lifetime of its shared-kept Session guest.
@@ -496,9 +496,7 @@ Promise<ManagedAcquireAdmissionResult> {
                 // Made for a Run or for a Pool's later work: a restricted one could take neither, and would still cost money.
                 if (!params.hostedPreset && (runStart || (reuse || machinePoolId) && !request.continuationPresent && !homeCreation?.agentStart)
                     && (await readManagedEnrollmentAccessInTx(tx, row)).accessClass !== 'full') throw new ManagedMachineError('full_access_required');
-                if (homeProvider) await reserveHomeComputerInTx(tx, { accountId: params.requesterAccountId, managedMachineId: row.id,
-                    provider: homeProvider.id, size: homeProvided!.size, now: new Date(),
-                    ...(homeProvided!.teamId ? { teamId: homeProvided!.teamId } : {}) });
+                if (homeStart) await reserveHomeComputerInTx(tx, row.id, homeStart);
                 if (escrowCopy) {
                     const copyDataKey = decodeBase64(escrowCopy.copyDataKey);
                     try {

@@ -1,4 +1,6 @@
 import type { MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { isHomeManagedPreset } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { MachinePoolPresetMemberInputV1 } from '@happier-dev/protocol/machines/pools/v1';
 
@@ -7,6 +9,7 @@ import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { readManagedPresetPoolCandidatesInTx } from '@/app/machines/managed/machinePresetPool';
 import { getMachinePresetInTx, resolveMachinePresetForAcquireInTx } from '@/app/machines/managed/machinePresetService';
 import { withManagedWakeAvailabilityInTx } from '@/app/machines/managed/managedWakeAvailability';
+import { planHomeComputerStartInTx, type HomeCompute } from '@/app/sandboxes/homeComputeProviders';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
@@ -63,7 +66,7 @@ export async function readMachinePoolSpareComputers(poolId: string, presetId: st
 
 /** The setup when a new computer can start from it now, else the refusal of the owner that decided against it: the Pool's own maximum or the setup's. */
 export async function resolveMachinePoolPresetStartInTx(tx: Tx, actor: MachinePoolActor, member: Readonly<{
-    poolId: string; presetId: string; maximumMachines: number;
+    poolId: string; presetId: string; maximumMachines: number; homeCompute?: Readonly<{ home: HomeCompute; env: NodeJS.ProcessEnv }>;
 }>): Promise<ManagedMachinePresetV1 | ManagedMachineError['code'] | 'maximum_reached'> {
     const preset = await readMachinePoolPresetInTx(tx, actor, member.presetId);
     if (!preset) return 'preset_not_found';
@@ -78,7 +81,20 @@ export async function resolveMachinePoolPresetStartInTx(tx: Tx, actor: MachinePo
         if (controllers.length > 0 && !boundController) return 'controller_unavailable';
         const start = await resolveMachinePresetForAcquireInTx(tx, { accountId: actor.accountId, authentication: actor.authentication,
             homeId: preset.homeId, id: preset.id, boundController });
-        if (start.kind === 'ready') return start.preset;
+        if (start.kind === 'ready') {
+            if (member.homeCompute && isHomeManagedPreset(start.preset)) {
+                const content = ManagedMachinePresetStoredContentV1Schema.safeParse(start.presetContent.content).data;
+                if (content?.t === 'plain' && content.v.funding?.kind === 'home') {
+                    const { home, env } = member.homeCompute;
+                    const plan = await planHomeComputerStartInTx(tx, home, {
+                        ...content.v.funding, accountId: actor.accountId, env, now: new Date(),
+                    });
+                    // Admission reports refusals other than a computer count.
+                    if (plan.kind === 'count_reached') return plan.error.code;
+                }
+            }
+            return start.preset;
+        }
         return start.kind === 'refused' ? start.code : 'request_conflict';
     } catch (error) {
         if (error instanceof ManagedMachineError) return error.code;
