@@ -32,6 +32,12 @@ import { resolveCommittedExternalActionInputMachine } from '@/app/api/socket/ext
 
 import { type Fastify } from "../../types";
 
+function isApiTokenLabelRefusal(code: ApiTokenOperationError["code"]): boolean {
+    return code === "api_token_label_invalid"
+        || code === "api_token_label_mode_mismatch"
+        || code === "api_token_label_recipient_envelope_rejected";
+}
+
 function serializeApiTokenSummary(token: ApiTokenSummary) {
     return {
         tokenId: token.tokenId,
@@ -135,12 +141,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                     || error.code === 'present_user_required' || error.code === 'api_token_child_forbidden')) {
                     return await reply.code(403).send({ error: error.code });
                 }
-                if (error instanceof ApiTokenOperationError && (
-                    error.code === "api_token_label_invalid"
-                    || error.code === "api_token_label_mode_mismatch"
-                    || error.code === "api_token_label_recipient_envelope_rejected"
-                    || error.code === "api_token_child_invalid"
-                )) {
+                if (error instanceof ApiTokenOperationError && (isApiTokenLabelRefusal(error.code) || error.code === "api_token_child_invalid")) {
                     return await reply.code(400).send({ error: error.code });
                 }
                 if (error instanceof ApiTokenOperationError && error.code === "invalid_token") {
@@ -319,6 +320,9 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
             if (result.embedConfigChanged && !result.grantChanged) eventRouter.emitApiTokenEmbedConfigChanged({ accountId: request.userId, tokenId: request.body.tokenId });
             return reply.send({ apiToken: serializeApiTokenSummary(result.apiToken) });
         } catch (error) {
+            if (error instanceof ApiTokenOperationError && isApiTokenLabelRefusal(error.code)) {
+                return reply.code(400).send({ error: error.code });
+            }
             // The selected key is gone or belongs to another Account. 401 is only the caller's own sign-in.
             if (error instanceof ApiTokenOperationError && error.code === "invalid_token") return reply.code(403).send({ error: "api_token_required" });
             if (error instanceof ApiTokenOperationError && (error.code === 'credential_scope_denied' || isApprovalProfileBindingRefusal(error.code))) {
