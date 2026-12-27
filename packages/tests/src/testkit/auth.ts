@@ -36,7 +36,7 @@ export async function createTestTerminalAuth<T extends TestSigningAuth>(
 export async function createTestAccountRecoveryAuth<T extends TestSigningAuth>(
   baseUrl: string, auth: T, proofSuite: KeyChallengeProofSuite = 'ed25519',
   requestJson?: typeof fetchJson,
-  options?: Readonly<{ requireExistingAccount: true }>,
+  options?: Readonly<{ requireExistingAccount: true; expectedServerId?: string }>,
 ): Promise<T> {
   return signInTestRecoveryKey(baseUrl, auth, 'account', proofSuite, requestJson, options);
 }
@@ -76,6 +76,8 @@ export async function redeemTestHomeKey(baseUrl: string, seed: Uint8Array, input
   proofSuite?: KeyChallengeProofSuite;
   requireExistingAccount?: true;
   expectedOrigin?: string;
+  /** Names the Home by its identity, for one that answers on another address than its own. */
+  expectedServerId?: string;
   redirect?: 'error';
   body?: Readonly<Record<string, unknown>>;
   requestJson?: typeof fetchJson;
@@ -89,6 +91,7 @@ export async function redeemTestHomeKey(baseUrl: string, seed: Uint8Array, input
   if (issue.status !== 200) throw new Error(`${label} challenge failed (${issue.status})`);
   const challenge = KeyChallengeV2IssueResponseSchema.parse(issue.data);
   if (input.expectedOrigin && challenge.audience.origin !== input.expectedOrigin) throw new Error('Test Account challenge audience mismatch');
+  if (input.expectedServerId && challenge.audience.serverIdentityId !== input.expectedServerId) throw new Error('Test Account challenge Home mismatch');
   const binding = input.requireExistingAccount ? { requireExistingAccount: true as const } : {};
   const signing = tweetnacl.sign.keyPair.fromSeed(seed);
   let signature: Uint8Array<ArrayBuffer>;
@@ -113,12 +116,12 @@ async function signInTestRecoveryKey<T extends TestSigningAuth>(
   baseUrl: string, auth: T, credentialKind: 'account' | 'terminal',
   proofSuite: KeyChallengeProofSuite = 'ed25519',
   requestJson = fetchJson,
-  options?: Readonly<{ requireExistingAccount: true }>,
+  options?: Readonly<{ requireExistingAccount: true; expectedServerId?: string }>,
 ): Promise<T> {
   const label = credentialKind === 'terminal' ? 'Terminal' : 'Account';
   const response = await redeemTestHomeKey(baseUrl, auth.accountSigningSeed, {
     label, credentialKind, proofSuite, requestJson,
-    ...(options ? { ...options, redirect: 'error', expectedOrigin: new URL(baseUrl).origin } : {}),
+    ...(options ? { ...options, redirect: 'error', expectedOrigin: options.expectedServerId ? undefined : new URL(baseUrl).origin } : {}),
   });
   if (response.status !== 200 || !response.data?.token) throw new Error(`${label} login failed (${response.status})`);
   return { ...auth, token: response.data.token };
