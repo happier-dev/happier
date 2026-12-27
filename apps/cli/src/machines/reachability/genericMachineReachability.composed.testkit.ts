@@ -1431,6 +1431,7 @@ export function createGenericHostNativeBoundary(params: Readonly<{
       firewallStages.length = 0; calls.length = 0;
     },
     tailscaleMutations, tailscaleState: () => tailscaleState,
+    setTailscaleState(value: string) { tailscaleState = value; },
     setTailscaleProfileId(value: string) { tailscaleProfileId = value; },
     setTailscaleOperator(value: string) { tailscaleOperator = value; },
     setTailscaleLocalApiMode(value: string) { tailscaleLocalApiMode = value; },
@@ -1936,6 +1937,7 @@ export async function createGenericDefaultFactoryJourney(fixture: Awaited<Return
     fixture.home.bindMachine(() => machine);
     const statePublications: unknown[] = [], metadataPublications: unknown[] = [];
     let rejectStatePublication = false;
+    let rejectNextMetadataPublication = false;
     const statePublicationRejections: Readonly<{ nativeMutations: number; keyPresent: boolean; setupInstalled: boolean }>[] = [];
     client = runWithServerHttpBaseUrl(fixture.accountRuntime.serverHttpBaseUrl,
       () => new ApiMachineClient(daemonCredentials.token, machine, { runtimeId }));
@@ -1963,7 +1965,12 @@ export async function createGenericDefaultFactoryJourney(fixture: Awaited<Return
         return { result: 'success', version: request.expectedVersion + 1, daemonState: request.daemonState };
       }
       if (event === 'machine-update-metadata') {
-        metadataPublications.push(raw); return { result: 'success', version: request.expectedVersion + 1, metadata: request.metadata };
+        metadataPublications.push(raw);
+        if (rejectNextMetadataPublication) {
+          rejectNextMetadataPublication = false;
+          throw Object.assign(new Error('Synthetic Machine metadata Socket transport refusal'), { code: 'ECONNRESET' });
+        }
+        return { result: 'success', version: request.expectedVersion + 1, metadata: request.metadata };
       }
       if (event === SOCKET_RPC_EVENTS.CALL && raw && typeof raw === 'object'
         && Reflect.get(raw, 'method') === `${machine.id}:${RPC_METHODS.CAPABILITIES_DESCRIBE}`) {
@@ -2281,6 +2288,7 @@ export async function createGenericDefaultFactoryJourney(fixture: Awaited<Return
       },
       statePublications, metadataPublications, processBoundary, statePublicationRejections, unsupportedSocket, socketOutcomes,
       setStatePublicationRejected(value: boolean) { rejectStatePublication = value; },
+      refuseNextMetadataPublication() { rejectNextMetadataPublication = true; },
       listOperations: async () => ActionOperationListV1ResponseSchema.parse(await invoke(ACTION_OPERATION_RPC_METHODS_V2.list, {})),
       decide: (artifactId: string, decision: 'approve' | 'reject' = 'approve') =>
         executeOriginalCli('approval.request.decide', { artifactId, decision }, 'present_user'),

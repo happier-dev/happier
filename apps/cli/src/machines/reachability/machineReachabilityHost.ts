@@ -714,7 +714,8 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
                 { ...deps.elevation, verifyCurrent: credentialCurrent });
             });
             if (installed.outcome !== 'applied') {
-              if (installed.outcome === 'not_applied' || installed.outcome === 'needs_attendance') {
+              if (installed.outcome === 'needs_attendance'
+                || installed.outcome === 'not_applied' && installed.failure?.phase !== 'apply') {
                 anyNativeEffectPossible = previouslyAttempted;
                 roleMayHaveChangedMembership = false;
               }
@@ -761,7 +762,8 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
                   effect: { kind: 'setupOperation', plans } }, elevation);
               });
               if (installed.outcome !== 'applied') {
-                if (installed.outcome === 'not_applied' || installed.outcome === 'needs_attendance') {
+                if (installed.outcome === 'needs_attendance'
+                  || installed.outcome === 'not_applied' && installed.failure?.phase !== 'apply') {
                   anyNativeEffectPossible = previouslyAttempted;
                   roleMayHaveChangedMembership = false;
                   fileMayExist = fileAlreadyPresent;
@@ -825,7 +827,7 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
       const definiteRefusal = error instanceof NativeRoleFailure ? error.refused
         : !roleMayHaveChangedMembership && (!anyNativeEffectPossible || setupApplied);
       if (!metadataOutcomeUnknown && cleanupConfirmed && definiteRefusal
-        && (anyNativeEffectPossible || await restorePriorSelection())) {
+        && await restorePriorSelection()) {
         let details = error && typeof error === 'object' && 'details' in error ? error.details : undefined;
         if (setupApplied) {
           const setup = { setupOutcome: 'applied' as const };
@@ -837,7 +839,9 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
           ...(details === undefined ? {} : { details }) };
       } else {
         status = 'outcome_unknown';
-        if (cleanupConfirmed && (selectionRecordWritten && !anyNativeEffectPossible || metadataOutcomeUnknown)) failureCode = 'recoveryRequired';
+        if (cleanupConfirmed && (selectionRecordWritten && (!anyNativeEffectPossible || definiteRefusal) || metadataOutcomeUnknown)) {
+          failureCode = 'recoveryRequired';
+        }
         // Loss of native confirmation can precede Home's one reconnect. Preserve
         // the native cause and give the observation a chance to reach Home.
         await settleTailnetReconnect().catch(() => undefined);
