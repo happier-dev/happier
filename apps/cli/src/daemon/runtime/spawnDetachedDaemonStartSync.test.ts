@@ -176,8 +176,8 @@ describe('spawnDetachedDaemonStartSync', () => {
       return launcherChild as any;
     });
     resolveDaemonLaunchSpecMock.mockImplementationOnce(async () => ({
-      filePath: 'C:\\hq\\windetachedfix-001\\happier-v0.2.4-windows-x64\\happier.exe',
-      args: ['daemon', 'start-sync'],
+      filePath: 'C:\\Program Files\\Happier\\node.exe',
+      args: ['--no-warnings', "C:\\Happier Tests\\owner's CLI\\package-dist\\index.mjs", 'daemon', 'start-sync'],
     }));
 
     const mod = await import('./spawnDetachedDaemonStartSync');
@@ -202,7 +202,9 @@ describe('spawnDetachedDaemonStartSync', () => {
     const script = args[commandIndex + 1] ?? '';
     expect(script).toContain('Start-Process');
     expect(script).toContain('-FilePath');
-    expect(script).toContain('-ArgumentList');
+    expect(script).toContain(
+      `-ArgumentList '--no-warnings "C:\\Happier Tests\\owner''s CLI\\package-dist\\index.mjs" daemon start-sync' -WorkingDirectory`,
+    );
     expect(script).toContain('-WorkingDirectory');
     expect(script).toContain('-WindowStyle Hidden');
     expect(script).toContain('-PassThru');

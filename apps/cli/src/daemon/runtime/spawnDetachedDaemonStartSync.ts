@@ -16,6 +16,7 @@ import {
   parsePowerShellStartProcessPid,
   toPowerShellStringLiteral,
 } from '@/daemon/platform/windows/visibleConsoleSpawn';
+import { serializeWindowsCommandLine } from '@/daemon/platform/windows/windowsCommandLine';
 import { resolveDaemonLaunchSpec } from './resolveDaemonLaunchSpec';
 import { withProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { stripDaemonServiceInstallRequestEnv } from '@/utils/processEnv/stripDaemonServiceInstallRequestEnv';
@@ -41,11 +42,11 @@ function buildWindowsDetachedDaemonCreateInvocation(params: Readonly<{
         : []
     ));
 
-  const argsArrayLiteral = `@(${params.args.map((arg) => toPowerShellStringLiteral(arg)).join(', ')})`;
+  const argumentListLiteral = toPowerShellStringLiteral(serializeWindowsCommandLine(params.args));
   const script = [
     '$ErrorActionPreference = "Stop";',
     ...forwardedEnvAssignments,
-    `$p = Start-Process -FilePath ${toPowerShellStringLiteral(params.filePath)} -ArgumentList ${argsArrayLiteral} -WorkingDirectory ${toPowerShellStringLiteral(params.cwd)} -WindowStyle Hidden -RedirectStandardOutput 'NUL' -RedirectStandardError ${toPowerShellStringLiteral(params.stderrPath)} -PassThru;`,
+    `$p = Start-Process -FilePath ${toPowerShellStringLiteral(params.filePath)} -ArgumentList ${argumentListLiteral} -WorkingDirectory ${toPowerShellStringLiteral(params.cwd)} -WindowStyle Hidden -RedirectStandardOutput 'NUL' -RedirectStandardError ${toPowerShellStringLiteral(params.stderrPath)} -PassThru;`,
     'Write-Output $p.Id;',
   ].join(' ');
 
