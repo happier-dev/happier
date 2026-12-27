@@ -298,6 +298,7 @@ export type WorkflowRunComposerProps = Readonly<{
   preview?: string;
   includesUnsavedEdits?: boolean;
   notice?: string;
+  testRun?: boolean;
   machineId?: string | null;
   directory?: string | null;
   /** An editable start's folder owner; repository Review inputs project this same directory. */
@@ -386,6 +387,7 @@ export function WorkflowRunComposer(
   const runShortcut =
     phone || props.triggerNamesShortcut === true ? undefined : shortcutLabel;
   const prefix = props.testIDPrefix ?? 'workflow-run-inputs';
+  const notice = props.notice ?? (props.testRun ? t('workflows.testRun.notice') : undefined);
   const acceptedRepeat = props.materializedLeaves !== undefined;
   const targetReview = React.useMemo(() => projectWorkflowRunTargetReview({
     definition: props.definition, materializedLeaves: props.materializedLeaves,
@@ -1337,8 +1339,8 @@ export function WorkflowRunComposer(
               <WorkflowRefusalMachineLink link={props.startProblem.machineLink} onLeave={props.onCancel}
                 testID={`${prefix}-start-problem-machine`} />
             ) : null}
-            {props.notice ? (
-              <Text style={styles.secondary}>{props.notice}</Text>
+            {notice ? (
+              <Text style={styles.secondary}>{notice}</Text>
             ) : null}
             {props.reconciling ? (
               <Text

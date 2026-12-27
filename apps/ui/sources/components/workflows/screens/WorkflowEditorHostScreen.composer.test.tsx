@@ -1514,7 +1514,7 @@ describe('editor workflow composer', () => {
         expectNoWorkflowWrites();
     });
 
-    it('Test run tests the page as it is, in place, and saves nothing', async () => {
+    it.each(['owner', 'edit'] as const)('Test run tests the page in place as %s and saves nothing', async (access) => {
         const endpoint = runBoundaries.get(new URL(appliedHome.serverUrl).origin);
         if (!endpoint) throw new Error('Missing Workflow start fixture');
         const machine = endpoint.machine;
@@ -1525,7 +1525,7 @@ describe('editor workflow composer', () => {
         const definitionId = '8fab3a81-5e64-4000-8000-000000000001';
         const definition = createWorkflowDefinitionFixture({ inputs: [], blocks: [{ kind: 'wait', id: 'review',
             document: { text: 'Saved contents', references: [], attachments: [] } }] });
-        await seedSavedDefinition(definitionId, definition);
+        await seedSavedDefinition(definitionId, definition, 'Saved draft', access);
         runStart.mockImplementation(async (request) => {
             return { admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId, sourceArtifactId: definitionId }) };
         });
@@ -1573,13 +1573,16 @@ describe('editor workflow composer', () => {
         const { router } = await import('expo-router');
         vi.mocked(router.push).mockClear();
         await screen.pressByTestIdAsync('workflow-editor-test-run');
-        await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
-        const start = await vi.waitFor(() => {
-            const button = screen.findHostByTestId('workflow-run-inputs-run');
-            expect(button?.props.disabled).toBe(false);
-            return button!;
-        });
-        await act(async () => { invokeTestInstanceHandler(start, 'onPress'); });
+        if (access === 'edit') {
+            await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
+            const start = await vi.waitFor(() => {
+                const button = screen.findHostByTestId('workflow-run-inputs-run');
+                expect(button?.props.disabled).toBe(false);
+                return button!;
+            });
+            expect(startRequests()).toHaveLength(0);
+            await act(async () => { invokeTestInstanceHandler(start, 'onPress'); });
+        }
         await waitForHomeGovernance(() => expect(startRequests()).toHaveLength(1));
         expect(startRequests()[0]).toMatchObject({
             source: { kind: 'inline', sourceArtifactId: definitionId, definition: { blocks: [{ id: 'review', document: { text: 'Unsaved changes' } }] } },
@@ -1659,7 +1662,14 @@ describe('editor workflow composer', () => {
         }
     });
 
-    it('opens a private Test step without asking which granted Team can see it', async () => {
+    it('starts a private Test step with one press without asking which granted Team can see it', async () => {
+        const endpoint = runBoundaries.get(new URL(appliedHome.serverUrl).origin);
+        if (!endpoint) throw new Error('Missing Workflow start fixture');
+        const machine = endpoint.machine;
+        home.answer(appliedHome.serverId, `GET /v1/machines/${machine.id}/access`, { body: {
+            machineId: machine.id, custodian: machine.access.custodian, access: machine.access,
+            canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
+        } });
         const definitionId = '8fab3a81-5e64-4000-8000-000000000033';
         const teamIds = ['team-a', 'team-b'];
         home.answer(appliedHome.serverId, '/v1/teams/get', { select: input => {
@@ -1687,11 +1697,8 @@ describe('editor workflow composer', () => {
             await screen.pressByTestIdAsync('workflow-editor-wait-review-summary-prompt');
             if (screen.findByTestId('workflow-editor-step-io') === null) await screen.pressByTestIdAsync('workflow-editor-wait-review-options');
             await screen.pressByTestIdAsync('workflow-editor-step-io-test-step');
-            await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled === false
-                || screen.findByTestId('workflow-run-inputs-visibility-chip') !== null).toBe(true));
+            await waitForHomeGovernance(() => expect(startRequests()).toHaveLength(1));
             expect(screen.findByTestId('workflow-run-inputs-visibility-chip')).toBeNull();
-            await screen.pressByTestIdAsync('workflow-run-inputs-run');
-            await vi.waitFor(() => expect(startRequests()).toHaveLength(1));
             expect(startRequests()[0]?.source).toMatchObject({ kind: 'inline', sourceArtifactId: definitionId, testStep: { fromOccurrencePath: { blockId: 'review', scope: [] } } });
             expect(startRequests()[0]?.source).not.toHaveProperty('visibleTeamId');
         } finally {
