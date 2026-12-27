@@ -355,6 +355,9 @@ describe('AgentInput (send button accessibility)', () => {
             agentState: { capabilities: { inFlightSteerSupported: supported, inFlightSteerAvailable: supported } },
         } as Session;
         const { modes, steeringUnsupported } = resolveSessionComposerSendActions({ session, configuredMode: 'server_pending' });
+        // The button says what pressing it does: with Steer saved but unsupported the message waits.
+        expect(resolveSessionComposerSendActions({ session, configuredMode: 'agent_queue' }).queues).toBe(!supported);
+        expect(resolveSessionComposerSendActions({ session, configuredMode: 'interrupt' }).queues).toBe(false);
         const onSend = vi.fn();
         const screen = await renderScreen(<AgentInput
             sessionId="session-1" value="Keep this draft" placeholder="Type"

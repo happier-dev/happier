@@ -7775,7 +7775,8 @@ export function useSessionComposerController({
                             : embedded?.composerPlaceholder ?? (agentInputAgentType
                                 ? t('agentStart.pane.replyTo', { agent: botWorkHeader?.name ?? currentAgentLabel })
                                 : t('session.inputPlaceholder')))}
-                submitAccessibilityLabel={externalSendUnavailableReason}
+                submitAccessibilityLabel={externalSendUnavailableReason
+                    ?? (canChooseComposerSendActions && composerSendActions.queues ? t('agentInput.sendOptions.queue') : undefined)}
                 submitDisabledReason={isReadOnly ? t('session.sharing.viewOnlyMode') : externalSendUnavailableReason}
                 onChangeText={setVisibleComposerDraftValue}
                 onUserTextEdit={onUserTextEdit}

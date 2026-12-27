@@ -475,7 +475,9 @@ export function resolveSessionComposerSendActions(opts: {
     busySteerSendPolicy?: BusySteerSendPolicy;
     session: Session | null;
     nowMs?: number;
-}): Readonly<{ alternateMode: MessageSendMode; modes: readonly MessageSendMode[]; steeringUnsupported: boolean }> {
+}): Readonly<{ alternateMode: MessageSendMode; modes: readonly MessageSendMode[]; steeringUnsupported: boolean;
+    /** Pressing Send now lets the message wait for the running turn. */
+    queues: boolean }> {
     const decision = decideSessionMessageDelivery(opts);
     const queueAvailable = getPendingQueueSubmitSupportState(opts.session) === 'supported';
     const state = deriveSubmitRuntimeState(opts.session, opts.nowMs ?? Date.now());
@@ -486,5 +488,7 @@ export function resolveSessionComposerSendActions(opts: {
         modes: queueAvailable ? (steerAvailable ? COMPOSER_SEND_MODES : COMPOSER_SEND_MODES_WITHOUT_STEER)
             : steerAvailable ? COMPOSER_STEER_ONLY : NO_COMPOSER_SEND_MODES,
         steeringUnsupported: queueAvailable && state.isBusy && !state.inFlightSteerSupported,
+        queues: queueAvailable && state.isBusy && (decision.requestedAction?.kind === 'enqueue'
+            || (!steerAvailable && decision.requestedAction?.kind !== 'send_now')),
     };
 }
