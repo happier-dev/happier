@@ -3,6 +3,9 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
+    ARTIFACT_PLAIN_DATA_KEY_MARKER,
+    encodePlainArtifactStoredContent,
+    serializeAutomationStoredWorkflowDefinitionRecipeV2,
     AutomationSourceSelectorIdV1Schema,
     AutomationTriggerIdSchema,
     buildAutomationPluginEventOccurrenceEvidenceV1,
@@ -165,6 +168,7 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")(
             await db.accountChange.deleteMany({ where: { accountId } });
             await db.automationRun.deleteMany({ where: { accountId } });
             await db.automation.deleteMany({ where: { accountId } });
+            await db.artifact.deleteMany({ where: { accountId } });
             await db.pluginMachineMaterialization.deleteMany({ where: { accountId } });
             await db.accountPluginIntent.deleteMany({ where: { accountId } });
             await db.accountPluginRelease.deleteMany({ where: { accountId } });
@@ -180,6 +184,51 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")(
                 process.env.HAPPIER_SERVER_IDENTITY_ID = originalServerIdentityId;
             }
             if (dbConnected) await db.$disconnect();
+        });
+
+        it("admits and rejoins a verified webhook for a Workflow with a direct Artifact reader", async () => {
+            const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+            accountId = owner.id;
+            const reader = await db.account.create({ data: { encryptionMode: "plain" } });
+            const workflowId = randomUUID();
+            try {
+                await db.artifact.create({ data: { id: workflowId, accountId: owner.id,
+                    header: Buffer.from(encodePlainArtifactStoredContent({ kind: "workflow-definition.v1" }), "base64"),
+                    body: Buffer.from(encodePlainArtifactStoredContent({}), "base64"),
+                    dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64") } });
+                await db.artifactGrant.create({ data: { artifactId: workflowId, accountId: reader.id,
+                    principalKind: "account", accessLevel: "view", createdByAccountId: owner.id } });
+                const machineId = randomUUID();
+                await db.machine.create({ data: { id: machineId, accountId: owner.id, metadata: "{}" } });
+                const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+                    v: 2, templateVersion: 1, triggerEvidence: null,
+                    workflow: { t: "plain", v: { workspace: { directory: "/repo" }, executionTarget: { kind: "session" } } },
+                });
+                if (recipe.kind !== "available") throw new Error("Expected a Workflow execution recipe");
+                const automationId = randomUUID();
+                const endpointId = randomUUID();
+                const triggerId = randomUUID();
+                const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
+                await db.automation.create({ data: { id: automationId, accountId: owner.id, name: "Shared Workflow",
+                    workflowDefinitionId: workflowId, templateCiphertext: recipe.serialized, templateVersion: 1,
+                    assignments: { create: { machineId, enabled: true } },
+                    triggers: { create: { id: triggerId, kind: "pluginEvent", enabled: true, revision: 1,
+                        eventPluginId: PLUGIN_ID, eventLocalId: EVENT_LOCAL_ID, sourceSelectorId, sourceContractVersion: 1,
+                        observationTransport: "durablePush", webhookEndpointId: endpointId, observationStartsAt: new Date(0),
+                        definitionEnvelope: triggerDefinitionEnvelope({ automationId, triggerId, triggerRevision: 1, sourceSelectorId }) } } } });
+                const now = Date.now();
+                const admit = () => admitAutomationEventV1({ kind: "verifiedSep3415Webhook", accountId: owner.id,
+                    event: { endpointId, sourceIdentity: "webhook-source", routingSourceInstanceId: "webhook-source",
+                        eventId: "event", occurredAt: now, observationReceivedAt: now, payload: { action: "opened" } } });
+                const first = await admit();
+                expect(first).toMatchObject({ kind: "admitted", runIds: [expect.any(String)] });
+                await expect(admit()).resolves.toMatchObject({ ...first, kind: "rejoined" });
+                await expect(db.automationRun.count({ where: { automationId } })).resolves.toBe(1);
+            } finally {
+                await db.accountChange.deleteMany({ where: { accountId: reader.id } });
+                await db.artifactGrant.deleteMany({ where: { artifactId: workflowId } });
+                await db.account.delete({ where: { id: reader.id } });
+            }
         });
 
         it("serializes concurrent exact occurrences and admits one Run per same-source trigger", async () => {

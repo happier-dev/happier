@@ -8,7 +8,9 @@ import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
 import {
+    ARTIFACT_PLAIN_DATA_KEY_MARKER,
     AutomationSourceSelectorIdV1Schema,
+    encodePlainArtifactStoredContent,
     AutomationTriggerIdSchema,
     sealAutomationTriggerDefinitionStoredEnvelopeV1,
 } from "@happier-dev/protocol";
@@ -708,6 +710,22 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
 
     it("admits an MCP webhook event into one Run with the same occurrence identity as Machine delivery", async () => {
         const fixture = await seedOfflineAutomationTriggerFixture();
+        const reader = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const artifact = await db.artifact.create({ data: {
+            id: randomUUID(),
+            accountId: fixture.account.id,
+            header: Buffer.from(encodePlainArtifactStoredContent({ kind: "workflow-definition.v1" }), "base64"),
+            body: Buffer.from(encodePlainArtifactStoredContent({}), "base64"),
+            dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64"),
+        } });
+        await db.artifactGrant.create({ data: {
+            artifactId: artifact.id,
+            accountId: reader.id,
+            principalKind: "account",
+            accessLevel: "view",
+            createdByAccountId: fixture.account.id,
+        } });
+        await db.automation.update({ where: { id: fixture.automation.id }, data: { workflowDefinitionId: artifact.id } });
         const other = await seedOfflineAutomationTriggerFixture(null, fixture.account);
         const sourceIdentity = buildSep3415EventSourceIdentityV1({
             serverId: "linear-server",

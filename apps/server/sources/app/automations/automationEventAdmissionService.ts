@@ -1124,6 +1124,24 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
 }>): Promise<VerifiedSep3415WebhookEventAdmissionResultV1> {
     const { tx, accountId, event } = params;
     if (!event.endpointId) return { kind: "noMatchingTrigger" };
+    const where = {
+        webhookEndpointId: event.endpointId,
+        kind: "pluginEvent",
+        observationTransport: "durablePush",
+        enabled: true,
+        deletedAt: null,
+        automation: {
+            accountId,
+            enabled: true,
+            deletedAt: null,
+        },
+    } satisfies Prisma.AutomationTriggerWhereInput;
+    const matches = await tx.automationTrigger.findMany({ where, select: { automationId: true } });
+    if (matches.length > 0) {
+        await acquireWorkflowPublicationLocksInTx(tx, {
+            accountId, automationIds: matches.map(trigger => trigger.automationId),
+        }, { intent: "exclusive" });
+    }
     const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "exclusive");
     if (accountFence.status !== "ready" || accountFence.account.currentness.encryptionMode !== "plain") {
         // Fail closed for E2EE / unavailable accounts: never reinterpret encrypted
@@ -1131,25 +1149,13 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         return { kind: "refused", reason: "accountUnavailable" };
     }
 
-    const triggers = await tx.automationTrigger.findMany({
-        where: {
-            webhookEndpointId: event.endpointId,
-            kind: "pluginEvent",
-            observationTransport: "durablePush",
-            enabled: true,
-            deletedAt: null,
-            automation: {
-                accountId,
-                enabled: true,
-                deletedAt: null,
-            },
-        },
+    const triggers = matches.length === 0 ? [] : await tx.automationTrigger.findMany({
+        // Only Workflows locked above. The next event picks up one that starts matching in between.
+        where: { ...where, automationId: { in: matches.map(trigger => trigger.automationId) } },
         select: currentEventAdmissionTriggerSelect,
         orderBy: [{ automationId: "asc" }, { id: "asc" }],
     });
-    if (triggers.length === 0) {
-        return { kind: "noMatchingTrigger" };
-    }
+    if (triggers.length === 0) return { kind: "noMatchingTrigger" };
 
     const occurrenceId = buildSep3415EventDedupeKeyV1(event.sourceIdentity, event.eventId);
 
@@ -1334,10 +1340,6 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
     let firstIneligible: AutomationRunAdmissionIneligibleReason | null = null;
     let waiting: AutomationRunAdmissionIneligibleReason | null = null;
     if (admissibleCandidates.length > 0) {
-        await acquireWorkflowPublicationLocksInTx(tx, {
-            accountId,
-            automationIds: admissibleCandidates.map((candidate) => candidate.item.trigger.automationId),
-        }, { intent: "exclusive" });
         const now = new Date(event.observationReceivedAt);
         const preloadedTriggers = new Map(admissibleCandidates.map((candidate) => [candidate.item.trigger.id, toPreloadedAdmissionTrigger(candidate.item.trigger)] as const));
         const admissions = await admitAutomationRunsTx({
