@@ -636,7 +636,10 @@ describe('one Inbox row projection', () => {
         expect(rowOf('team')?.context).toMatch(/\$30.*September 2026/);
         const warning = t('usage.board.page.coverageReason_incomplete_history');
         expect(rowOf('team')?.context).not.toContain(warning);
-        expect(rowOf('team', undefined, true)?.context).toMatch(new RegExp(`\\$30.*${warning}`));
+        const partial = rowOf('team', undefined, true);
+        // Keep the coverage caveat in the visible start of the Inbox's single-line excerpt.
+        expect(partial?.excerpt?.startsWith(warning)).toBe(true);
+        expect(partial?.excerpt).toMatch(/\$30.*September 2026/);
         expect(rowOf('team', 'signed out')).toMatchObject({ title: t('teams.usage.budget.notice.unnamed', { team: 'Orchard' }), context: null });
     });
 
