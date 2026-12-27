@@ -430,6 +430,49 @@ describe('Preset capabilities at new Session admission', () => {
     expect(births[1]?.admittedInput?.modelSelection).toEqual(inherits ? modelSelection : undefined);
   });
 
+  it.each(['person', 'agent'] as const)('a Crew Session row can start with a named Preset from a %s request', async starter => {
+    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    const targetKey = buildBackendTargetKeyV2(target);
+    const crew: SessionCrewRosterV1 = { source: { kind: 'crew', crewId: 'release', crewName: 'Release', revision: { headerVersion: 1, bodyVersion: 1 } },
+      rows: [{ rowId: 'builder', as: 'session', label: 'Builder', job: 'Prepare the release',
+        setup: { kind: 'custom', setup: { preferredModelSelection: { v: 2, updatedAt: 1,
+          ref: { source: 'native', agentTargetKey: targetKey, modelId: 'row-model' } } } } }] };
+    const profileId = 'builder-preset';
+    const record = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true, secretBindings: {}, definition: { kind: 'inline',
+      profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Builder Preset', createdAt: 1, updatedAt: 1,
+        preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: targetKey, modelId: 'preset-model' } } } } });
+    const profileActionExecute = createProfileActionExecuteV1({ operations: createProfileOperations({
+      readCatalog: () => ({ status: 'ready', source: 'destination', authority: 'inactive', control: null,
+        controlRevision: 'absent', records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 1 }),
+      writeRecord: async () => { throw new Error('Admission must not change the Preset'); },
+      deleteRecord: async () => { throw new Error('Admission must not delete the Preset'); },
+    }) });
+    const births: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
+    const executor = createActionExecutor({
+      profileActionExecute,
+      readSessionStartAgentRouting: key => key === targetKey ? { target, key: targetKey } : undefined,
+      readPersonSessionCrewStart: async () => ({ roles: { v: 1, crew },
+        parent: { agentTarget: target, executionTarget: { serverId: 'home', machineId: 'machine' } } }),
+      sessionSpawnNew: async input => {
+        births.push(input);
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+      },
+    });
+    const caller = { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 } as const;
+    const context: ActionExecutorContext = starter === 'person'
+      ? { surface: 'ui', authority: 'present_user', serverId: 'home', actionCaller: { kind: 'host' } }
+      : { surface: 'mcp', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account', defaultSessionId: 'lead',
+        actionCaller: caller, callerPermissionMode: 'default',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+        sessionInputSource: { sourceSessionId: 'lead', sourceTurnId: 'turn', via: 'action' },
+        agentStartContext: { caller, callerPermissionCeiling: 'default', ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, crew,
+          baseline: { machineId: 'machine', directory: '/repo', configuration: { agentTarget: target } } } };
+    const started = await executor.execute(SESSION_SPAWN_NEW_ACTION_ID_V1, { creationKey: 'row-with-preset', crewRowId: 'builder',
+      profileId, ...(starter === 'person' ? { manager: { sessionId: 'lead' }, directory: { kind: 'path', path: '/repo' } } : {}) }, context);
+    expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+    expect(births).toMatchObject([{ admittedInput: { modelSelection: { ref: { modelId: 'preset-model' } } } }]);
+  });
+
   /** One waiting approval for an Agent's start; the Profile row can change before the person decides. */
   function pendingStartFixture(actionId: 'session.spawn_new' | 'discussion.invite', options?: Readonly<{ secretRef?: string; initialCrew?: CrewArtifactV1 }>) {
     const { initialCrew, secretRef } = options ?? {};

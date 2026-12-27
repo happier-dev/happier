@@ -547,7 +547,7 @@ export async function openPersonAgentStartV1(input: Parameters<typeof openSessio
     context: ActionExecutorContext, runsAs: RoleRunsAsV1['kind']) {
     try {
         const parentSessionId = input.crewRowId ? input.manager?.sessionId : undefined;
-        if (parentSessionId && (input.crewId || input.roleId || input.profileId || input.keepRunningAsBot)) {
+        if (parentSessionId && (input.crewId || input.roleId || input.keepRunningAsBot)) {
             return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters', effectAttempted: false };
         }
         const source = parentSessionId ? await deps.readPersonSessionCrewStart?.(parentSessionId, context) : undefined;
