@@ -376,9 +376,9 @@ export function presentSessionStartupFailureCauseFromRedactedText(
     if (nativeAuth) return nativeAuth.message;
     if (failureCause?.code === 'usage_limit') {
         const title = t('session.usageLimitRecovery.banner.title');
-        return failureCause.resetAtMs === undefined ? title : `${title}. ${t('connectedServicesPool.startUnavailableRetryAfter', {
-            time: formatResetAtTime(failureCause.resetAtMs),
-        })}`;
+        const resetAtMs = failureCause.resetAtMs;
+        if (resetAtMs === undefined || Math.floor(resetAtMs / 60_000) <= Math.floor(nowServerMs() / 60_000)) return title;
+        return `${title}. ${t('connectedServicesPool.startUnavailableRetryAfter', { time: formatResetAtTime(resetAtMs) })}`;
     }
     if (code === 'agent_cli_update_required') {
         const upgrade = failureCause?.providerErrorMessage?.trim();

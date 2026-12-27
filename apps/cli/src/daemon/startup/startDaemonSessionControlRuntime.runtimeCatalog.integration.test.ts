@@ -8402,12 +8402,13 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     };
     /** The real daemon around two Sessions on one pool of two keys; only the Home's saved pool and the vendor are substituted. */
-    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean, run: RunOnPool, autoSwitch = true, gatewayAgent?: 'claude' | 'pi', claudeIdentity?: ClaudePoolIdentity) => {
+    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean, run: RunOnPool, autoSwitch = true, gatewayAgent?: 'claude' | 'pi', claudeIdentity?: ClaudePoolIdentity, piSignIn = false) => {
         const readWallClock = Date.now.bind(Date);
         let offsetMs = 0;
         const clock = gatewayAgent ? vi.spyOn(Date, 'now').mockImplementation(() => readWallClock() + offsetMs) : undefined;
         onTestFinished(() => { clock?.mockRestore(); });
-        const service = gatewayAgent ? { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' }
+        const service = piSignIn ? { pluginId: 'happier.agent.codex', localId: 'openai-codex' }
+            : gatewayAgent ? { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' }
             : claudeIdentity ? { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }
                 : { pluginId: 'acme.accounts', localId: 'keys' };
         const serviceId = buildQualifiedPluginContributionKey(service);
@@ -8415,8 +8416,8 @@ describe('startDaemonSessionControlRuntime', () => {
         const members = claudeIdentity ? ['first', 'second', 'third'] : ['first', 'second'];
         const setupToken = claudeIdentity?.startsWith('setup');
         const organization = (profileId: string) => claudeIdentity?.startsWith('OAuth with distinct organizations') ? 'org-' + profileId : 'org-shared';
-        const claudeCredential = (profileId: string) => buildConnectedServiceCredentialRecord({
-            now: Date.now(), serviceId: 'claude-subscription', profileId,
+        const poolCredential = (profileId: string) => buildConnectedServiceCredentialRecord({
+            now: Date.now(), serviceId: piSignIn ? 'openai-codex' : 'claude-subscription', profileId,
             ...(setupToken ? { kind: 'token' as const, token: { token: 'fixture-' + profileId, providerAccountId: null, providerEmail: null } }
                 : { kind: 'oauth' as const, expiresAt: Date.now() + 60 * 60_000, oauth: {
                     accessToken: 'fixture-' + profileId, refreshToken: 'refresh-' + profileId, idToken: null,
@@ -8454,7 +8455,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 api: {
                 readGroup,
                 listAccounts: async () => QualifiedConnectedAccountListResponseV4Schema.parse({ service,
-                    accounts: members.map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: claudeIdentity ? (setupToken ? 'setup-token' : 'oauth') : 'manual',
+                    accounts: members.map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: piSignIn ? 'oauth' : claudeIdentity ? (setupToken ? 'setup-token' : 'oauth') : 'manual',
                         revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [] })) }),
                 setActiveAccount: async ({ mutation }) => {
                     if (!('connectedAccountId' in mutation)) throw new Error('Unexpected Team member');
@@ -8481,15 +8482,15 @@ describe('startDaemonSessionControlRuntime', () => {
         fetchSessionTurnsProjectionMock.mockImplementation((async ({ sessionId }: { sessionId: string }) => createLatestTurnProjectionFixture(sessionId, 'stopped')) as never);
         const accountRead = vi.spyOn(axios, 'get').mockImplementation(async url => {
             const request = new URL(String(url));
-            if ((gatewayAgent || claudeIdentity) && request.pathname === '/v4/connect/qualified/group') {
+            if ((gatewayAgent || claudeIdentity || piSignIn) && request.pathname === '/v4/connect/qualified/group') {
                 return { status: 200, data: { group: await readGroup() } };
             }
-            if (claudeIdentity && request.pathname === '/v4/connect/qualified/credential') {
+            if ((claudeIdentity || piSignIn) && request.pathname === '/v4/connect/qualified/credential') {
                 const { accountId } = JSON.parse(request.searchParams.get('ref') ?? 'null') as { accountId: string };
                 if (!members.includes(accountId)) throw new Error('Expected a saved Claude pool member');
                 return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
                     ref: { service, accountId }, authenticationModeId: setupToken ? 'setup-token' : 'oauth', revisionSemantics: 'revisioned',
-                    credentialRevision, configurationRevision: null, content: { t: 'plain', v: claudeCredential(accountId) },
+                    credentialRevision, configurationRevision: null, content: { t: 'plain', v: poolCredential(accountId) },
                     metadata: { scopes: [], ...(!setupToken && { providerIdentity: { accountId: 'user-' + accountId, organizationId: organization(accountId) } }) },
                 }) };
             }
@@ -8499,10 +8500,12 @@ describe('startDaemonSessionControlRuntime', () => {
         const registry = new ConnectedServiceRuntimeRegistry();
         const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7791), happySessionId: 'pool-session', pid: 7791,
             startedBy: road === 'terminal' ? 'happy directly - likely by user from terminal' : 'daemon',
+            ...(piSignIn ? { spawnOptions: { directory: '/repo', backendTarget: { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' } } } : {}),
             ...(road === 'cloud' || road === 'fixed-cloud' ? { spawnOptions: { directory: '/repo', backendTarget: { kind: 'backend', backendId: 'opencode', sourceKind: 'built_in' }, runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: { source: 'cloud' } } } } : {}) };
         const other: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7792), startedBy: 'daemon', happySessionId: 'other-session', pid: 7792 };
         const trackedSessionsByKey = new Map([tracked, other].map(session => [session.trackingKey, session]));
         const readRegistry = acquireAuthoritativePluginRuntimeRegistryLeaseMock.getMockImplementation();
+        if (piSignIn) await serveBundledAgents('happier.agent.pi', 'happier.agent.codex');
         if (road === 'cloud' || road === 'fixed-cloud') {
             const { AGENTS } = await import('@/agent/catalog/registry');
             const connectedAccountServiceIds = ['acme.accounts/keys'] as const;
@@ -8546,7 +8549,7 @@ describe('startDaemonSessionControlRuntime', () => {
         let runtimeIssue: SessionRuntimeIssueV1 | undefined;
         const credentials = { token: 'token-daemon', encryption: null };
         const accountApi = { push: () => ({}), getAccountEncryptionMode: async () => 'plain' as const } as never;
-        const refreshCoordinator = claudeIdentity ? new ConnectedServiceRefreshCoordinator({
+        const refreshCoordinator = claudeIdentity || piSignIn ? new ConnectedServiceRefreshCoordinator({
             api: accountApi, credentials, machineIdProvider: () => 'machine-1', activeServerDir: requestAuthDirectory,
             baseDir: requestAuthDirectory, refreshWindowMs: 60_000, refreshLeaseMs: 60_000, now: Date.now,
             qualifiedConnectedAccountRuntime: {
@@ -8572,7 +8575,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }).accounts;
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-1', credentials: { token: 'token-daemon', encryption: null },
-            api: claudeIdentity ? accountApi : { push: () => ({}), getAccountEncryptionMode: async () => ({ mode: 'plain', updatedAt: 1 }) } as never,
+            api: claudeIdentity || piSignIn ? accountApi : { push: () => ({}), getAccountEncryptionMode: async () => ({ mode: 'plain', updatedAt: 1 }) } as never,
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             daemonSessionMutationCustody: { stageTranscriptEvent: async ({ sessionId, eventId, data, usageLimitRecovery }) => {
                 if (usageLimitRecovery) {
@@ -8592,11 +8595,11 @@ describe('startDaemonSessionControlRuntime', () => {
             onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
         });
         try {
-            registry.registerTarget({ pid: 7791, sessionId: 'pool-session', agentId: gatewayAgent ?? 'opencode',
+            registry.registerTarget({ pid: 7791, sessionId: 'pool-session', agentId: piSignIn ? 'pi' : gatewayAgent ?? 'opencode',
                 connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
                     [serviceId]: { source: 'connected', selection: 'group', groupId: 'two-keys', profileId: 'first' } } },
                 ...(ownSignIn ? { connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{ kind: 'group',
-                    serviceId: 'acme.accounts/keys', groupId: 'two-keys', activeProfileId: 'first', fallbackProfileId: 'first', generation: 1 }]) } } : {}) });
+                    serviceId, groupId: 'two-keys', activeProfileId: 'first', fallbackProfileId: 'first', generation: 1, credentialRevision }]) } } : {}) });
             if (gatewayAgent) {
                 const projectRoot = resolve(import.meta.dirname, '../../../../../packages/plugins/openrouter');
                 const admitted = await createAuthoredAdmittedPluginRuntimeFixture({
@@ -8682,7 +8685,7 @@ describe('startDaemonSessionControlRuntime', () => {
             const { createDaemonControlApp } = await vi.importActual<typeof import('../controlServer')>('../controlServer');
             const control = createDaemonControlApp({ ...controlServerInput, controlToken: 'control' });
             const failedReports: { request: unknown; response: { ok: boolean; result: unknown } }[] = [];
-            if (gatewayAgent) control.addHook('onSend', async (request, _reply, payload) => {
+            if (gatewayAgent || piSignIn) control.addHook('onSend', async (request, _reply, payload) => {
                 if (request.url === '/connected-service-runtime-auth/failure' && typeof payload === 'string') {
                     failedReports.push({ request: request.body, response: JSON.parse(payload) });
                 }
@@ -8788,9 +8791,52 @@ describe('startDaemonSessionControlRuntime', () => {
                     readFailureEvidence: evidence.readFailureEvidence,
                 });
             }
-            /** The vendor refuses the pool's current key; the gateway reports it. */
+            if (piSignIn) {
+                const state = vi.spyOn(daemonPersistence, 'readDaemonState');
+                onTestFinished(() => { state.mockRestore(); });
+                const address = new URL(await control.listen({ host: '127.0.0.1', port: 0 }));
+                state.mockResolvedValue({ pid: process.pid, httpPort: Number(address.port), controlToken: 'control',
+                    startedAt: Date.now(), startedWithCliVersion: 'test' });
+                const { resolveConnectedServiceGenerationApplicationScope } = await import('../connectedServices/catalogHooks');
+                await expect(resolveConnectedServiceGenerationApplicationScope(serviceId, 'pi')).resolves.toMatchObject({
+                    status: 'supported', scope: 'request_time_auth',
+                });
+                runner = await startModelSourcePoolAppSession({
+                    agent: 'pi', sessionId: 'pool-session', catalogEntry: AGENTS.pi, cwd: requestAuthDirectory,
+                    model: { source: 'native', agentTargetKey: 'pi', modelId: 'gpt-4.1-nano' },
+                    notifyTurnLifecycle: accountUsageControlTransport.notifyDaemonConnectedServiceTurnLifecycle,
+                    readFailureEvidence: async () => ({ denial: null }),
+                });
+                requestVendor = async () => {
+                    const response = vendorRefusal;
+                    const subject = await readRequestSubject('pool-session');
+                    if (!response || !subject) throw new Error('Expected the vendor refusal and Session request auth');
+                    // The stand-in process reports its initial request and its replay.
+                    const report = async () => {
+                        const { credentialContext } = await requestAuth.lookupRequestAuth({ subject, purpose: subject.listPurposeUses()[0]!.binding.purpose });
+                        return await requestAuth.reportQuotaFailure({ subject, request: { credentialContext, normalizedFailure: {
+                            class: 'quota', evidence: { httpStatus: response.status, limitCategory: 'usage_limit',
+                                quotaScope: 'account', providerCode: 'usage_limit_reached', evidenceSource: { kind: 'structured' } },
+                        } } });
+                    };
+                    const first = await report();
+                    if (active !== 'second' || first.accountExhausted !== true) {
+                        throw new Error(`The first refusal did not move the pool: ${JSON.stringify({ active, first })}`);
+                    }
+                    const second = await report();
+                    if (second.accountExhausted !== true) throw new Error(`The last account's refusal was not recorded: ${JSON.stringify(second)}`);
+                    return new Response(response.body, { status: response.status });
+                };
+            }
+            /** The vendor refuses the pool's current key; the request owner reports it. */
             const refuseCurrentAccount = async (resetsAtMs?: number, { sessionId = 'pool-session', accountId = active, withoutPool, fromRun, httpStatus = 403,
                 limitCategory = 'usage_limit' }: RefusedRequest = {}) => {
+                if (piSignIn) {
+                    vendorRefusal = { status: 429, resetAtMs: null, body: JSON.stringify({ error: {
+                        type: 'usage_limit_reached', message: 'Usage limit reached',
+                    } }) };
+                    return;
+                }
                 if (gatewayAgent) {
                     const status = 429;
                     vendorRefusal = { status, resetAtMs: resetsAtMs ?? null, body: JSON.stringify({ error: {
@@ -8817,13 +8863,18 @@ describe('startDaemonSessionControlRuntime', () => {
                 if (runner && vendorRefusal && requestVendor) {
                     const response = vendorRefusal;
                     await runner.prompt(input ?? { text: 'Reply briefly', localId: `turn-${turn}` });
-                    const refused = await requestVendor();
+                    const refused = await requestVendor().catch(async error => {
+                        if (piSignIn) await runner!.refuse(response);
+                        throw error;
+                    });
                     const actual = [refused.status, await refused.text()];
                     vendorRefusal = undefined;
                     runtimeIssue = await runner.refuse(response);
                     expect(actual).toEqual([response.status, response.body]);
-                    expect(runtimeIssue.source).toBe('usage_limit');
-                    expect(runtimeIssue.usageLimit?.resetAtMs ?? null).toBe(response.resetAtMs);
+                    if (!piSignIn) {
+                        expect(runtimeIssue.source).toBe('usage_limit');
+                        expect(runtimeIssue.usageLimit?.resetAtMs ?? null).toBe(response.resetAtMs);
+                    }
                     await expect.poll(() => failedReports[turn - 1]).toMatchObject({
                         request: {
                             modelSourceFailure: { runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(runtimeIssue) },
@@ -9071,6 +9122,34 @@ describe('startDaemonSessionControlRuntime', () => {
             await rm(requestAuthDirectory, { recursive: true, force: true });
         }
     };
+
+    it.each(['auto_wait', 'ask'] as const)('uses the owner’s %s setting when Pi’s ChatGPT sign-in pool runs out', async mode => {
+        getActiveAccountSettingsSnapshotMock.mockImplementation(() => ({
+            settings: { usageLimitRecoverySettingsV1: { mode, resumePromptMode: 'standard' } },
+        }) as never);
+        try {
+            await withSessionsOnPool('direct', true, async ({ refuseCurrentAccount, reportFailedTurn, readActive, readLimitWait, readRecoveryStatus }) => {
+                await refuseCurrentAccount();
+                const result = await reportFailedTurn();
+                const expectedStatus = mode === 'auto_wait' ? 'waiting' : 'cancelled';
+                const diagnostics = () => JSON.stringify({
+                    result,
+                    warnings: vi.mocked(logger.warn).mock.calls.filter(([message]) => /recovery|runtime.auth/i.test(message)),
+                    recovery: vi.mocked(logger.debug).mock.calls.filter(([message]) => message === '[DAEMON RUN] Connected-service runtime-auth recovery diagnostic'),
+                });
+                expect(result, diagnostics()).toMatchObject({ status: 'pool_used_up', resetsAtMs: null });
+                expect(readActive()).toBe('second');
+                expect(readRecoveryStatus(), diagnostics()).toBe(expectedStatus);
+                await vi.waitFor(() => expect(readLimitWait(), diagnostics()).toMatchObject({
+                    status: expectedStatus,
+                    resetAtMs: null,
+                }), { timeout: 5000 });
+                expect(sendSessionMessageMock).not.toHaveBeenCalled();
+            }, true, undefined, undefined, true);
+        } finally {
+            getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
+        }
+    });
 
     it.each<ClaudePoolIdentity>(['OAuth with distinct organizations', 'setup without organization row', 'setup with organization row',
         'OAuth with shared organization', 'OAuth with distinct organizations, the second refused before its row'])('uses each spent Claude pool member once (%s)', async identity => {

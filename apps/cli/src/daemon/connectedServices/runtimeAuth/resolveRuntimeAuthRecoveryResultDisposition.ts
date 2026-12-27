@@ -120,7 +120,7 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: ClassifiedPro
     }
     if (outer?.status === 'pool_used_up') {
         const nextRetryAtMs = resolveEarliestFutureWaitCandidateMs([readNonNegativeNumber(outer.resetsAtMs)], input.nowMs);
-        if (input.preservePoolWait) return { kind: 'durable_wait', reason: 'pool_used_up', nextRetryAtMs };
+        if (input.preservePoolWait || outer.preservePoolWait === true) return { kind: 'durable_wait', reason: 'pool_used_up', nextRetryAtMs };
         return { kind: 'terminal', reason: 'pool_used_up', ...(nextRetryAtMs === null ? {} : { nextRetryAtMs }) };
     }
     if (outer?.status === 'multi_provider_pool_exhausted' || outer?.status === 'multi_provider_pool_blocked') {

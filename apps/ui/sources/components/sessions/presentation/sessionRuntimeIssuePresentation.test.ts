@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import {
@@ -445,6 +445,22 @@ describe('model recovery', () => {
 });
 
 describe('closed startup-failure recovery copy', () => {
+    it('only gives a retry time after the present minute for a startup quota reset', async () => {
+        await useLanguage('en');
+        const now = Math.floor(Date.now() / 60_000) * 60_000 + 100;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        try {
+            const failure = { code: 'usage_limit', phase: 'client_start', failureReason: 'usage_limit' } as const;
+            const title = t('session.usageLimitRecovery.banner.title');
+            for (const resetAtMs of [now - 60_000, now + 1_000]) {
+                expect(presentSessionStartupFailureCause(failure.code, undefined, { ...failure, resetAtMs })).toBe(title);
+            }
+            expect(presentSessionStartupFailureCause(failure.code, undefined, { ...failure, resetAtMs: now + 60 * 60_000 }))
+                .toContain('Try again after');
+        } finally {
+            clock.mockRestore();
+        }
+    });
     it('retains the captured OpenCode turn cause and redacts its diagnostic text in both details projections', () => {
         // QUEUE-REPLAY-14-1203/row19-signed-history-28d.jsonl: accepted input, provider 404.
         const presented = presentSessionRuntimeIssue(issue({ code: 'opencode_provider_session_error',

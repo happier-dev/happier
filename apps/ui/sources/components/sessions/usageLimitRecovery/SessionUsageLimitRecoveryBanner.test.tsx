@@ -161,8 +161,9 @@ describe('overload recovery countdown', () => {
         vi.useFakeTimers();
         vi.setSystemTime(Math.max(Date.now(), sessionListRuntimeClock.getNowMs()));
         const screen = await renderScreen(<SessionUsageLimitRecoveryBanner testID="quota" title="Usage limit"
-            body="Waiting for quota" quotaRetryAtMs={Date.now() + 2_000} />);
+            body="Waiting for quota" resetAtMs={null} quotaRetryAtMs={Date.now() + 2_000} />);
         expect(screen.getTextContent()).toContain('(2 s)');
+        expect(screen.getTextContent().toLocaleLowerCase()).not.toContain(t('usage.board.plans.resetNotGiven').toLocaleLowerCase());
         await act(async () => { vi.advanceTimersByTime(1_000); });
         expect(screen.getTextContent()).toContain('(1 s)');
         await act(async () => { vi.advanceTimersByTime(1_000); });

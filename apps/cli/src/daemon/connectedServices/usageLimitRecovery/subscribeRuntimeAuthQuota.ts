@@ -25,7 +25,6 @@ export function subscribeRuntimeAuthQuota(input: Readonly<{
     if (!trigger) return;
     const { creditOnly, matchesAllowance } = trigger;
     const bindings = readQuotaRecoveryProviderBindings(snapshot.providerId);
-    const organization = snapshot.recordKey.quotaScope === 'organization' ? snapshot.recordKey.quotaScopeId ?? null : null;
     // Every matched Session uses this store's Account, so one read per pool serves them all.
     const usableMembersByPool = new Map<string, Promise<readonly string[]>>();
     const readUsablePoolMembers = (serviceId: ConnectedAccountServiceKey, groupId: string, sessionId: string) => {
@@ -46,32 +45,17 @@ export function subscribeRuntimeAuthQuota(input: Readonly<{
     void input.wakeMatchingQuotaRecoveries({
       fetchedAtMs: snapshot.fetchedAtMs,
       matches: async ({ classification: failure, sessionId }) => {
-        if (!failure.profileId || (creditOnly && !failure.groupId)) return false;
         const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(failure.serviceId);
         if (!service) return false;
         const serviceId = buildQualifiedPluginContributionKey(service);
-        if (failure.groupId && (snapshot.providerId === serviceId || bindings.includesService(serviceId))) {
-          // Another account of the pool can end the wait; the failed account must match exactly, below.
-          const members = await readUsablePoolMembers(serviceId, failure.groupId, sessionId);
-          if (members.length > 0 && !members.includes(failure.profileId)) return true;
-          if (snapshot.accountSubject.kind === 'provisionalLocalSubject') {
-            return members.includes(failure.profileId) && !failure.sourceProviderAccountId
-              && snapshot.recordKey.quotaScope === 'account'
-              && (failure.quotaScope === 'account' || (failure.quotaScope === 'unknown' && Boolean(failure.providerLimitId)))
-              && matchesAllowance(failure.providerLimitId ?? null);
-          }
-        }
-        if (!matchesAllowance(failure.providerLimitId ?? null)) return false;
+        const allowanceRecovered = matchesAllowance(failure.providerLimitId ?? null);
         if (failure.groupId) {
-          return failure.groupGeneration != null && Boolean(failure.sourceProviderAccountId)
-            && snapshot.accountSubject.kind === 'providerSubject'
-            && failure.sourceProviderAccountId === snapshot.recordKey.accountSubjectId
-            && (failure.sourceProviderOrganizationId ?? null) === organization
-            && (failure.quotaScope !== 'organization' || organization !== null)
-            && store.resolveBySource({ serviceId, profileId: failure.profileId, bindingKind: 'group_member',
-              groupId: failure.groupId, groupGeneration: failure.groupGeneration })?.recordId === snapshot.recordId;
+          if ((!creditOnly && !allowanceRecovered)
+            || (snapshot.providerId !== serviceId && !bindings.includesService(serviceId))) return false;
+          // This only wakes a check. Selection decides whether the Session can continue.
+          return (await readUsablePoolMembers(serviceId, failure.groupId, sessionId)).length > 0;
         }
-        if (failure.quotaScope !== 'account') return false;
+        if (!failure.profileId || !allowanceRecovered || failure.quotaScope !== 'account') return false;
         const linked = store.resolveBySource({ serviceId, profileId: failure.profileId, bindingKind: 'profile' });
         return linked ? linked.recordId === snapshot.recordId : bindings.includesService(serviceId);
       },

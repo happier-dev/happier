@@ -820,9 +820,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           ?? (params.opts.modelSelection?.v === 2 ? params.opts.modelSelection.ref : undefined);
         const connectedModel = activeModel !== undefined && 'source' in activeModel && activeModel.source === 'connected_account';
         const providerFailure = issue.failureCause;
-        const requestAuthFailure = issue.source === 'usage_limit' || providerFailure?.failureReason === 'unclassified_provider_error'
+        const requestAuthFailure = issue.source === 'usage_limit' || providerFailure?.failureReason === 'usage_limit'
+          || providerFailure?.failureReason === 'unclassified_provider_error'
           || providerFailure?.failureReason === 'rate_limit' || providerFailure?.httpStatus === 402;
-        // The request-auth owner has the original refusal for a connected model.
+        // The request-auth owner has the original refusal for a model using its credentials.
         // An Agent can surface a generic rate limit or name its own login service.
         if (connectedModel && !requestAuthFailure) return;
         const parsed = connectedModel ? null : (() => {
@@ -835,7 +836,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             readDeclaredCatalogConnectedAccountServiceIds(catalogEntry),
           );
         })();
-        if (connectedModel || (!parsed && issue.source === 'usage_limit')) {
+        if (connectedModel || (!parsed && requestAuthFailure)) {
           try {
             await notifyDaemonConnectedServiceRuntimeAuthFailure({
               reportId: runtimeIssueFingerprint, sessionId: params.session.sessionId, modelSourceFailure: { runtimeIssueFingerprint },

@@ -2956,7 +2956,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     { scenario: 'backup credit is unchanged', previousCredit: 5, currentCredit: 5, wakes: false },
     { scenario: 'backup still has no credit', previousCredit: 0, currentCredit: 0, wakes: false },
     { scenario: 'backup is still rate limited', previousCredit: 0, currentCredit: 5, rateLimited: true, wakes: false },
-    { scenario: 'the refused account adds credit', previousCredit: 0, currentCredit: 5, refusedAccount: true, wakes: false },
+    { scenario: 'the refused account becomes usable on credit', previousCredit: 0, currentCredit: 5, refusedAccount: true, wakes: true },
     { scenario: 'a single-account wait adds credit', previousCredit: 0, currentCredit: 5, single: true, wakes: false },
     { scenario: 'backup was already usable on allowance', previousCredit: 0, currentCredit: 5, hasAllowance: true, wakes: false },
   ])('wakes on an advanced quota observation only when $scenario', async ({
@@ -2989,7 +2989,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       nowMs: () => now,
       recover: async ({ sessionId }) => {
         recoveries.push(sessionId);
-        return { status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'backup', generation: 2 } };
+        return { status: 'switch_attempted', result: { status: 'switched', activeProfileId: observedProfile, generation: 2 } };
       },
     });
     const work: Promise<void>[] = [];
@@ -3022,7 +3022,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     await Promise.all(work);
     expect(recoveries).toEqual(wakes ? [sessionId] : []);
     expect(scheduler.read(sessionId)).toMatchObject(wakes
-      ? { status: 'resumed_awaiting_proof', pendingTargetProfileId: 'backup' }
+      ? { status: 'resumed_awaiting_proof', pendingTargetProfileId: observedProfile }
       : { status: 'waiting', nextRetryAtMs: resetsAtMs });
   });
 

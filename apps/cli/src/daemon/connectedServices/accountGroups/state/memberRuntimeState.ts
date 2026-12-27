@@ -9,6 +9,7 @@ import {
   connectedServiceAuthGroupSnapshotProvesRateLimitUsable as snapshotProvesRateLimitUsable,
   isConnectedServiceAuthGroupRateLimitMeter as isRateLimitMeter,
   isConnectedServiceAuthGroupUsageMeter as isQuotaMeter,
+  resolveConnectedServiceAuthGroupQuotaUsability,
 } from '../quotas/quotaUsability';
 import type {
   ConnectedServiceAuthGroupMemberRuntimeState,
@@ -81,9 +82,11 @@ export function reconcileMemberRuntimeStateWithFreshQuotaEvidence(params: Readon
   const failureLimitId = lastFailureWasUsage ? state.lastFailureProviderLimitId?.trim() : null;
   const matchingQuotaMeters = (quotaSnapshot.meters ?? []).filter(meter => isQuotaMeter(meter)
     && (!failureLimitId || meter.providerLimitId === failureLimitId));
-  // Once the usage observation loses its window, a partial quota snapshot cannot replace its deadline.
+  // Included quota must prove headroom on the refused window. Provider credits can pay for spent usage allowances.
   const quotaUsable = lastFailureWasUsage
-    ? !capturedDuringCooldown && !quotaSnapshot.exhausted && metersProveRemainingQuota(matchingQuotaMeters)
+    ? !capturedDuringCooldown && !quotaSnapshot.exhausted && (
+      metersProveRemainingQuota(matchingQuotaMeters) || resolveConnectedServiceAuthGroupQuotaUsability(quotaSnapshot) === 'credits_only'
+    )
     : (noFailureKind || (lastFailureWasRate && quotaRetryAtMs !== null))
       && (quotaRetryAtMs === null || quotaSnapshot.capturedAtMs >= quotaRetryAtMs)
       && snapshotProvesQuotaUsable(quotaSnapshot);

@@ -2815,9 +2815,8 @@ export async function startDaemonSessionControlRuntime(
   const readSessionApplicationScope = (tracked: TrackedSession | null, serviceId: ConnectedAccountServiceKey, ownerId: string | null = null) =>
     resolveConnectedServiceGenerationApplicationScope(serviceId, (resolveTrackedSessionCatalogAgentId(tracked) ?? ownerId) as CatalogAgentId | null,
       tracked?.spawnOptions?.runtimeDescriptorV1?.agent.source === 'cloud' ? 'cloud' : 'local');
-  /** Other cloud Sessions keep the account they opened with, so for them a moved pool still has to be applied. */
-  const readsPoolForEveryCloudRequest = async (tracked: TrackedSession | null, serviceId: ConnectedAccountServiceKey): Promise<boolean> => {
-    if (tracked?.spawnOptions?.runtimeDescriptorV1?.agent.source !== 'cloud') return false;
+  const readsPoolForEveryRequest = async (tracked: TrackedSession | null, serviceId: ConnectedAccountServiceKey): Promise<boolean> => {
+    if (!tracked) return false;
     const application = await readSessionApplicationScope(tracked, serviceId);
     return application.status === 'supported' && application.scope === 'request_time_auth';
   };
@@ -2840,16 +2839,16 @@ export async function startDaemonSessionControlRuntime(
     }
     const { accountContext, parentSessionId, refusedSessionId } = input;
     const serviceKey = buildQualifiedPluginContributionKey(input.service);
-    // A Session that signs its Agent in with this service reports its failed turn itself,
-    // and that recovery writes the notice. A pool used as its model source has no such report, and the report
-    // of a cloud Session that reads its pool for every request ends here.
-    const refusedInCloud = refusedSessionId !== null
-      && await readsPoolForEveryCloudRequest(findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), refusedSessionId), serviceKey);
-    const noticeSessionId = refusedSessionId && (refusedInCloud || !(accountContext?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry)
+    // A per-Session sign-in reports its failed turn with the account included.
+    // Request-time sign-ins and model sources need the refusal from the request owner.
+    const reportingSession = refusedSessionId === null
+      ? null : findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), refusedSessionId);
+    const readsOnRequest = await readsPoolForEveryRequest(reportingSession, serviceKey);
+    const refusedInCloud = readsOnRequest && reportingSession?.spawnOptions?.runtimeDescriptorV1?.agent.source === 'cloud';
+    const noticeSessionId = refusedSessionId && (readsOnRequest || !(accountContext?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry)
       .getBySessionId(refusedSessionId)?.connectedServiceSelections.some(selection => selection.serviceId === serviceKey))
       ? refusedSessionId : null;
-    const refusedSession = noticeSessionId && !refusedInCloud
-      ? findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), noticeSessionId) : null;
+    const refusedSession = noticeSessionId && !refusedInCloud ? reportingSession : null;
     const refusal = refusedSession && isConnectedServiceAuthGroupLimiterFailureKind(input.failure.reason)
       ? sanitizeConnectedServiceRuntimeFailureClassification({
           ...input.failure, kind: input.failure.reason, serviceId: serviceKey, profileId: input.failure.observedProfileId,
@@ -3186,7 +3185,8 @@ export async function startDaemonSessionControlRuntime(
     const { kind, profileId, groupId, groupGeneration, expectedCredentialRevision } = classification;
     if (!tracked || tracked.scopedSessionRequester || !service || !profileId || !groupId
       || typeof groupGeneration !== 'number' || !expectedCredentialRevision || (kind !== 'usage_limit' && kind !== 'auth_expired')
-      || !await readsPoolForEveryCloudRequest(tracked, buildQualifiedPluginContributionKey(service))) return false;
+      || tracked.spawnOptions?.runtimeDescriptorV1?.agent.source !== 'cloud'
+      || !await readsPoolForEveryRequest(tracked, buildQualifiedPluginContributionKey(service))) return false;
     await recoverConnectedAccountRequestAuthFailure({
       subject: { parentSessionId: sessionId, modelSourceSessionId: sessionId,
         bindingAuthority: { accountId: params.externalActionAccountId ?? undefined },
@@ -9465,11 +9465,20 @@ export async function startDaemonSessionControlRuntime(
       : () => false;
     const admittedSource = input.sourceAuthorization?.status === 'authorized' ? input.sourceAuthorization : null;
     const modelSourceRefusal = readModelSourceRefusal(input.sessionId, input.classification.serviceId);
-    // Once the turn has tried the pool, a matching quota observation can wake its wait.
-    if (modelSourceRefusal?.usedUp && !input.requestedSwitch && !input.quotaObserved) {
-      return { status: 'pool_used_up' as const, resetsAtMs: modelSourceRefusal.resetsAtMs };
-    }
     return await withSessionAccountContext(input.sessionId, async (accountContext) => {
+      // A request-time sign-in uses the Session's own wait setting when its pool runs out.
+      // Other model sources can keep an already armed wait through the scheduler.
+      if (modelSourceRefusal?.usedUp && !input.requestedSwitch && !input.quotaObserved) {
+        const signInPool = admittedSource && (accountContext?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry)
+          .getBySessionId(input.sessionId)?.connectedServiceSelections.some(selection =>
+            selection.kind === 'group' && selection.serviceId === input.classification.serviceId
+              && selection.groupId === input.classification.groupId);
+        const accountSettings = accountContext
+          ? accountContext.readAccountSettingsSnapshot().settings : getActiveAccountSettingsSnapshot()?.settings;
+        return { status: 'pool_used_up' as const, resetsAtMs: modelSourceRefusal.resetsAtMs,
+          ...(signInPool && input.classification.kind === 'usage_limit'
+            && accountSettings?.usageLimitRecoverySettingsV1?.mode === 'auto_wait' ? { preservePoolWait: true as const } : {}) };
+      }
       const sessionCredentials =
         accountContext?.bootstrap.credentials ?? params.credentials;
       return await withSessionAccountHome(accountContext, async () => {

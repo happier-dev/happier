@@ -92,7 +92,7 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
         : temporaryThrottle || isSessionProviderCreditExhausted(runtimeIssue) ? accountLabel
         : t('session.usageLimitRecovery.banner.accountReached', { account: accountLabel });
     const accountLine = [accountCopy,
-        resetAtMs === undefined || resetElapsed ? null : resetAtMs === null ? t('usage.board.plans.resetNotGiven')
+        resetAtMs === undefined || resetElapsed ? null : resetAtMs === null ? (quotaDuration === null ? t('usage.board.plans.resetNotGiven') : null)
             : t('usage.board.plans.capacityResets', { time: formatMoment(resetAtMs, nowMs) })]
         .filter(Boolean).join(' · ');
     const body = [localizedCause !== props.title ? localizedCause : null,
