@@ -616,12 +616,12 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         if (!workspaceKey) return null;
         let selected: ActionOperationProjection | null = null;
         for (const [key, operation] of state.operationsByKey) {
-            const snapshot = operation.snapshot;
-            if (operation.serverId !== serverId || !matches(snapshot)) continue;
+            if (operation.serverId !== serverId) continue;
             const source = readProjectOperationWorkspace(operation, query.accountId);
             if (!source || projectOperationWorkspaceKey(source) !== workspaceKey) continue;
             // Activity dismissal affects Activity, not the checkout's last/current run.
             const projection = readProjection(state, key, operation);
+            if (!matches(projection.snapshot)) continue;
             const order = selected ? compare(projection, selected) : -1;
             if (!selected || order < 0 || (order === 0 && key < actionOperationAddressKey({ serverId: selected.serverId, operationId: selected.snapshot.operationId }))) selected = projection;
         }
@@ -679,10 +679,11 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         const workspaceKeys = new Set(workspaces.map(projectOperationWorkspaceKey).filter(key => key !== null));
         const reviews: ActionOperationProjection[] = [];
         for (const [key, operation] of state.operationsByKey) {
-            if (!isProjectSetupReviewHeld(operation.snapshot)) continue;
             const source = readProjectOperationWorkspace(operation, accountId);
             const workspaceKey = source && projectOperationWorkspaceKey(source);
-            if (workspaceKey && workspaceKeys.has(workspaceKey)) reviews.push(readProjection(state, key, operation));
+            if (!workspaceKey || !workspaceKeys.has(workspaceKey)) continue;
+            const projection = readProjection(state, key, operation);
+            if (isProjectSetupReviewHeld(projection.snapshot)) reviews.push(projection);
         }
         return reviews.sort(compareOperations);
     };
