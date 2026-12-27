@@ -113,8 +113,10 @@ even when paused; its messages do not fall through to the parent binding.
 Otherwise, messages in Email, Discord, Slack and Telegram threads use the
 mailbox or channel binding. Session, Discussion and Workflow targets receive
 those messages in the same target, with replies sent to the original thread.
-A thread router creates a separate Session and child binding for each thread.
-It ignores top-level channel messages that have no child-thread identity.
+For Email, an enabled mailbox link to a single Session takes precedence over
+the mailbox's thread router for senders allowed by that Session link.
+A thread router creates a separate Session and child binding for each thread
+it receives. It ignores top-level channel messages that have no child-thread identity.
 
 In 0.3 development, open a linked Session or thread router's binding and
 choose **Approval profile** under **Messages**. Choose a saved profile from the

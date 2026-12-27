@@ -1770,18 +1770,31 @@ async function bindingsForThreadObservation(input: Readonly<{
   const all = input.source.kind === 'checkpointedPoll' && input.source.bindingRows !== undefined
     ? input.source.bindingRows
     : await readBindingsForConnection({ context, connectionId: connection.value.id });
+  const candidates = bindingsForEndpoint(all, shell.endpoint);
+  const principalId = shell.actor.principalId;
+  const isDirectThread = shell.endpoint.kind === 'thread' && shell.endpoint.audience === 'direct';
+  const directSession = (binding: ChannelBindingRecord) => binding.payload.endpoint.kind === 'direct'
+    && binding.payload.target.kind === 'session';
+  const senderConfigured = (binding: ChannelBindingRecord) => principalId !== null
+    && binding.payload.allowedPrincipalIds.includes(principalId);
+  const hasActiveRouter = isDirectThread && candidates.some(({ value: { payload } }) => (
+    payload.target.kind === 'threadRouter' && payload.enabled && payload.deletionState === 'none'
+  ));
+  const hasDirectSessionForSender = hasActiveRouter && candidates.some(({ value }) => (
+    directSession(value) && value.payload.enabled && value.payload.deletionState === 'none' && senderConfigured(value)
+  ));
   const matches: ThreadObservationBinding[] = [];
-  for (const router of bindingsForEndpoint(all, shell.endpoint)) {
+  for (const router of candidates) {
     if (!(router.value.payload.enabled || isRetainedPullRequestTerminalObservation(router.value, ingress))
       || router.value.payload.deletionState !== 'none') continue;
     if (router.value.payload.target.kind !== 'threadRouter') {
-      matches.push(router);
+      if (!hasActiveRouter || !directSession(router.value) || senderConfigured(router.value)) matches.push(router);
       continue;
     }
-    if (shell.endpoint.kind !== 'thread' || shell.endpoint.parentId !== router.value.payload.endpoint.id) continue;
+    if (hasDirectSessionForSender || shell.endpoint.kind !== 'thread'
+      || shell.endpoint.parentId !== router.value.payload.endpoint.id) continue;
     const decision = threadRouterAdmission(router.value, ingress);
     if (decision.kind === 'rejected') { matches.push({ ...router, routingRejection: decision.reason }); continue; }
-    const principalId = shell.actor.principalId;
     if (principalId === null) throw pluginError('channels_thread_actor_unavailable', 'Thread admission requires a verified originating principal.');
     if (!isChannelSessionSpawnRecipeAuthorableV1(decision.route.recipe)) {
       throw pluginError('channels_session_recipe_attestation_forbidden', 'Session recipes cannot supply host-attested birth facts.');
