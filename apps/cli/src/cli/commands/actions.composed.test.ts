@@ -831,6 +831,52 @@ describe('actions root command', () => {
     expect(operationInputs).toEqual([{ serverId: 'home', machineId: 'controller', operationId: 'operation', waitForTerminal: true }]);
   });
 
+  it.each(['failed', 'setup'] as const)('waits on the recorded Project worker and reports %s', async outcome => {
+    let output = '';
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+      output += String(chunk);
+      const callback = args.find(argument => typeof argument === 'function');
+      if (typeof callback === 'function') callback();
+      return true;
+    });
+    const workspace = { serverId: 'home', workspaceId: 'workspace', machineId: 'checkout-host', rootPath: '/repo' };
+    const scope = { accountId: 'account', machineId: 'project-worker' };
+    const actionId = 'projects.script.run';
+    const operationId = 'project-command';
+    const store = createActionOperationStore();
+    store.create({ operationId, actionId, scope, title: 'Run script', cancellation: 'supported',
+      domainRef: { kind: 'projectCommand', purpose: 'script', serverId: workspace.serverId,
+        machineId: scope.machineId, workspaceRefId: workspace.workspaceId, cwd: workspace.rootPath } });
+    const launched = store.get(scope, operationId);
+    const execute = vi.fn(async (id: string, _input: unknown, _options: unknown) => {
+      if (id === actionId) return { ok: true as const, result: { operation: launched } };
+      if (id !== 'action.operations.get') throw new Error(`Unexpected Action: ${id}`);
+      store.markRunning(operationId);
+      if (outcome === 'setup') {
+        store.updateProgress(operationId, { kind: 'phase', phase: 'setup', label: 'Setup' });
+        store.updateSetupReview(operationId, { kind: 'pendingApproval', code: 'project_setup_consent_required',
+          reviewedEffectDigest: 'reviewed-effect', reviewedEffect: { commands: ['setup'] } });
+      } else {
+        store.fail(operationId, { errorCode: 'command_failed', error: 'Script failed' });
+      }
+      return { ok: true as const, result: { kind: 'found', operation: store.get(scope, operationId) } };
+    });
+    await handleActionsCommand(['invoke', actionId, '--input-json', JSON.stringify({
+      workspace, selection: { kind: 'named', name: 'test' },
+    }), '--wait', '--json'], {
+      readCredentialsFn: async () => credentials('stored_session'),
+      createExecutorFn: () => ({ execute, resolveSessionTarget: async () => { throw new Error('No Session'); } }),
+    });
+    expect(process.exitCode ?? 0, output).toBe(outcome === 'setup' ? 3 : 1);
+    expect(JSON.parse(output)).toMatchObject({ ok: false,
+      error: { code: outcome === 'setup' ? 'approval_waiting' : 'command_failed' } });
+    expect(execute.mock.calls).toEqual([
+      [actionId, expect.anything(), expect.anything()],
+      ['action.operations.get', { serverId: workspace.serverId, machineId: scope.machineId, operationId,
+        waitForTerminal: true, includeSetupReview: true }, expect.anything()],
+    ]);
+  });
+
   it.each(['succeeded', 'held', 'missing', 'mismatched', 'home-alias', 'foreign-home', 'rollback'] as const)('finite pending submission observes its recorded host for %s', async outcome => {
     let output = '';
     vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {

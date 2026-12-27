@@ -792,7 +792,8 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   }
   let classifyImmediateResult = !wait;
   if (wait) {
-    const address = invocation.actionId === 'action.operations.get' ? null : await readFiniteActionOperationAddress(resolvedInput, data);
+    const address = invocation.actionId === 'action.operations.get' ? null
+      : await readFiniteActionOperationAddress(resolvedInput, data, localInvocation?.spec.completion);
     if (address) {
       // Environment-token admission consumes the submitted protected scope;
       // operation custody remains the exact returned address, not placement.

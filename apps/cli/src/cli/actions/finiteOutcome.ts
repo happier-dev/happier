@@ -6,6 +6,7 @@ export type FiniteActionOperationAddress = Readonly<{
   serverId: string;
   machineId: string;
   operationId: string;
+  includeSetupReview?: true;
 }>;
 
 /** Actions whose CLI invocation can wait for a finite settlement (`--wait`). */
@@ -23,8 +24,24 @@ export function finiteActionExitCode(code: string, unexpected = false): SessionC
 }
 
 /** Observe returned custody, never reconstruct a host from current placement. */
-export async function readFiniteActionOperationAddress(input: unknown, result: unknown): Promise<FiniteActionOperationAddress | null> {
+export async function readFiniteActionOperationAddress(
+  input: unknown,
+  result: unknown,
+  completion?: ActionSpec['completion'],
+): Promise<FiniteActionOperationAddress | null> {
   if (!result || typeof result !== 'object' || !('operation' in result)) return null;
+  if (completion?.awaits === 'action_operations') {
+    const { ProjectCommandActionOutputV1Schema } = await import('@happier-dev/protocol/actions/actionCompletion');
+    const project = ProjectCommandActionOutputV1Schema.safeParse(result).data;
+    if (project?.operation.domainRef?.kind === 'projectCommand') {
+      const { operation } = project;
+      if (operation.state !== 'accepted' && operation.state !== 'running') return null;
+      const [address] = completion.launched(project, { serverId: project.operation.domainRef.serverId }).operations;
+      if (!address) return null;
+      const { serverId, machineId, operationId } = address;
+      return { serverId, machineId, operationId, includeSetupReview: true };
+    }
+  }
   const [{ ActionOperationAddressV1Schema }, { isServerProfileHomeIdentity }] = await Promise.all([
     import('@happier-dev/protocol/actions/specs/actionOperations'),
     import('@/server/serverProfiles'),
@@ -46,11 +63,15 @@ export async function readFiniteActionOutcome(params: Readonly<{
     { DeploymentReceiptResultV1Schema },
     { loadSignedRootActionSpecAsync },
     { ActionOperationGetV1ResponseSchema },
+    { ProjectCommandActionOutputV1Schema },
+    { readProjectSetupConsentHoldV1 },
     { throwCliActionFailure },
   ] = await Promise.all([
     import('@happier-dev/protocol/deployments/deploymentActionsV1'),
     import('@happier-dev/protocol/actions/actionSpecsAsync'),
     import('@happier-dev/protocol/actions/operations/v1'),
+    import('@happier-dev/protocol/actions/actionCompletion'),
+    import('@happier-dev/protocol/actions/projectActionFamily'),
     import('@/cli/commands/session/shared/normalizeActionExecuteResult'),
   ]);
   const refuse = (code: string, details: unknown, message: string): never =>
@@ -59,18 +80,26 @@ export async function readFiniteActionOutcome(params: Readonly<{
   if (isApprovalRequestCreatedResult(data)) {
     return refuse('approval_waiting', data, 'Action is waiting for approval. Open the approval in Happier.');
   }
-  if (params.actionId === 'action.operations.get') {
-    const observed = ActionOperationGetV1ResponseSchema.safeParse(data);
-    if (!observed.success || observed.data.kind === 'not_found') {
+  const isObservation = params.actionId === 'action.operations.get';
+  const spec = isObservation ? undefined : await loadSignedRootActionSpecAsync(params.actionId);
+  const observed = isObservation ? ActionOperationGetV1ResponseSchema.safeParse(data).data : undefined;
+  const submitted = spec?.completion?.awaits === 'action_operations'
+    ? ProjectCommandActionOutputV1Schema.safeParse(data).data?.operation : undefined;
+  const operation = observed?.kind === 'found' ? observed.operation
+    : submitted?.domainRef?.kind === 'projectCommand' ? submitted : undefined;
+  if (isObservation) {
+    if (!operation) {
       return refuse('outcome_unknown', { input: params.input },
         'Operation outcome is unavailable. Inspect the existing operation in Happier before retrying.');
     }
-    const operation = observed.data.operation;
     const input = params.input && typeof params.input === 'object' ? params.input : {};
     if (!('operationId' in input) || operation.operationId !== input.operationId
       || 'machineId' in input && operation.scope.machineId !== input.machineId) {
       return refuse('outcome_unknown', { input: params.input }, 'Operation result does not match the requested address.');
     }
+  }
+  const hold = readProjectSetupConsentHoldV1(operation?.actionId ?? params.actionId, operation ? { operation } : data);
+  if (operation) {
     if (operation.state === 'failed') {
       const { errorCode, error, failureCause } = operation.error!;
       return throwCliActionFailure({ ok: false, errorCode, error, details: { operation },
@@ -78,7 +107,7 @@ export async function readFiniteActionOutcome(params: Readonly<{
     }
     if (operation.state === 'cancelled') return refuse('cancelled', { operation }, 'Operation was cancelled.');
     if (operation.state !== 'succeeded') {
-      if (operation.progress?.kind === 'phase' && operation.progress.phase === 'waiting_for_approval') {
+      if (hold || operation.progress?.kind === 'phase' && operation.progress.phase === 'waiting_for_approval') {
         return refuse('approval_waiting', { operation }, 'Operation is waiting for approval. Open the approval in Happier.');
       }
       return refuse('outcome_unknown', { operation }, 'Operation has not settled. Inspect the existing operation in Happier.');
@@ -89,7 +118,10 @@ export async function readFiniteActionOutcome(params: Readonly<{
     const action = await loadSignedRootActionSpecAsync(operation.actionId);
     if (action?.outputSchema !== DeploymentReceiptResultV1Schema) return data;
     data = operation.result;
-  } else if ((await loadSignedRootActionSpecAsync(params.actionId))?.outputSchema !== DeploymentReceiptResultV1Schema) return data;
+  } else {
+    if (hold) return refuse('approval_waiting', data, 'Action is waiting for approval. Open the approval in Happier.');
+    if (spec?.outputSchema !== DeploymentReceiptResultV1Schema) return data;
+  }
   const receipt = DeploymentReceiptResultV1Schema.safeParse(data);
   if (!receipt.success) return refuse('outcome_unknown', data, 'Deployment outcome is unavailable. Inspect its receipt in Happier before retrying.');
   if (!receipt.data.ok) return refuse(receipt.data.error, receipt.data, receipt.data.error);
