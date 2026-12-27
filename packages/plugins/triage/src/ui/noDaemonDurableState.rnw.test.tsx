@@ -308,7 +308,11 @@ function createDurableAdapter(
 
 const mounted: PluginUiTestkit[] = [];
 
-async function mountProbe(harness: DurableHarness, surfaceContext = createSurfaceContextFixture({})): Promise<PluginUiTestkit> {
+async function mountProbe(
+    harness: DurableHarness,
+    surfaceContext = createSurfaceContextFixture({}),
+    writeRefusal?: Readonly<{ error: PluginError; notifications: string[] }>,
+): Promise<PluginUiTestkit> {
     let fixture!: PluginUiTestkit;
     const calls = harness.actionCalls as string[];
     await act(async () => {
@@ -324,11 +328,13 @@ async function mountProbe(harness: DurableHarness, surfaceContext = createSurfac
                     return true;
                 },
                 confirm: async () => true,
+                ...(writeRefusal ? { notify: async ({ message }) => { writeRefusal.notifications.push(message); } } : {}),
                 // Account Actions remain reachable without a Machine. Their
                 // real handlers run over the persistence boundary testkit.
                 executeAction: async ({ action, input }) => {
-                    if (action === TRIAGE_ADMINISTER_SAVED_VIEW_ACTION_LOCAL_ID_V1 && harness.admissionDenied) {
-                        throw new PluginError({ code: 'denied' });
+                    if (action === TRIAGE_ADMINISTER_SAVED_VIEW_ACTION_LOCAL_ID_V1) {
+                        if (harness.admissionDenied) throw new PluginError({ code: 'denied' });
+                        if (writeRefusal) throw writeRefusal.error;
                     }
                     if (harness.client !== null && ['entries/read-detail-v1', 'sessions/unlink-entry-v1'].includes(String(action))) {
                         (harness.accountActionCalls as string[]).push(String(action));
@@ -515,6 +521,28 @@ describe('durable Account state with no daemon reachable', () => {
         await expect(fixture.getByText(CUSTOM_AND_DEFAULT_ACTION_LABELS))
             .resolves.toEqual({ content: CUSTOM_AND_DEFAULT_ACTION_LABELS });
         expect(harness.actionCalls).toEqual([]);
+    });
+
+    it('presents the Home Machine-readiness refusal when a mounted saved-view write gets no receiver', async () => {
+        const harness = createDurableHarness();
+        const requestId = '104b0bec-827f-420f-832a-1c32a7136a25';
+        const notifications: string[] = [];
+        const fixture = await mountProbe(harness, undefined, {
+            error: new PluginError({
+                code: 'target_unavailable',
+                message: 'That Machine is still getting ready. Try again in a moment.',
+                details: { requestId, reason: 'machine_operation_capability_unconfirmed',
+                    requiredFact: 'machine_operation_capability', remedy: 'reconnect_machine' },
+            }),
+            notifications,
+        });
+        await expect(fixture.getByText('views:absent:[]')).resolves.toBeDefined();
+        await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'probe-create-view' })); });
+
+        expect(notifications.join(' ')).toContain('target_unavailable');
+        expect(notifications.join(' ')).toContain(requestId);
+        await expect(fixture.getByText('views:absent:[]')).resolves.toBeDefined();
+        expect(harness.accountKv.read(TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1)).toBeUndefined();
     });
 
     it('retains reachable pins, saved views and sources after mutation policy refusals', async () => {

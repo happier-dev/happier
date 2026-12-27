@@ -7,6 +7,7 @@ import type { TriageAdministerSavedViewInputV1 } from '../../actions/savedViewsP
 import { TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1 } from '../../settings/savedViews.js';
 import type { CorpusSavedViewsReadV1 } from '../../settings/savedViews.js';
 import { useTriageDurableAccount } from '../durable/accountDurableState.js';
+import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
 import {
   createTriageSavedViewsTransport,
   readTriageSavedViewsProjectionV1,
@@ -176,8 +177,12 @@ export function useTriageSavedViews(): TriageMountedSavedViewsV1 {
       }
       return null;
     } catch (error) {
-      if (isPluginError(error) && error.code === 'denied') {
-        setNotice({ tone: 'warning', message: text('happier.plugin-ui.action.error.denied', 'This isn’t allowed here.') });
+      if (isPluginError(error)) {
+        if (error.code === 'denied') {
+          setNotice({ tone: 'warning', message: text('happier.plugin-ui.action.error.denied', 'This isn’t allowed here.') });
+        } else {
+          await presentTriageMountedUiActionFailure(hostApi, error, text);
+        }
         return null;
       }
       setUnavailable(true);
@@ -185,7 +190,7 @@ export function useTriageSavedViews(): TriageMountedSavedViewsV1 {
     } finally {
       setBusy(false);
     }
-  }, [busy, read, revision, text, transport, unavailable]);
+  }, [busy, hostApi, read, revision, text, transport, unavailable]);
   const unavailableReason = unavailable ? text('plugins.triage.surface.views.unavailable', UNAVAILABLE_REASON) : null;
 
   return useMemo(() => Object.freeze({
