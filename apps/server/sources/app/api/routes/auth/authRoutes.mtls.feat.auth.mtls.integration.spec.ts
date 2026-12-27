@@ -1656,8 +1656,8 @@ describe("authRoutes (mTLS) (integration)", () => {
         const unlinked = await app.inject({
             method: "POST", url: "/v1/auth/mtls/claim", payload: { code: returningCode, proof },
         });
-        expect(unlinked.statusCode, unlinked.body).toBe(401);
-        expect(unlinked.json()).toEqual({ error: "invalid-code" });
+        expect(unlinked.statusCode, unlinked.body).toBe(403);
+        expect(unlinked.json()).toEqual({ error: "not-eligible" });
         expect(await db.account.count()).toBe(0);
 
         query.set("purpose", purpose);
@@ -2007,7 +2007,7 @@ describe("authRoutes (mTLS) (integration)", () => {
             url: "/v1/auth/mtls/claim",
             payload: { proof, code, admissionReference: preparation.admissionReference },
         });
-        expect(deniedClaim.statusCode, deniedClaim.body).toBe(401);
+        expect(deniedClaim.statusCode, deniedClaim.body).toBe(403);
         expect(await db.repeatKey.findUnique({
             where: { key: `mtls_claim_${code}` },
         })).not.toBeNull();
@@ -2037,7 +2037,7 @@ describe("authRoutes (mTLS) (integration)", () => {
             url: "/v1/auth/mtls/claim",
             payload: { proof, code, admissionReference: preparation.admissionReference },
         });
-        expect(deniedByCurrentAdmission.statusCode, deniedByCurrentAdmission.body).toBe(401);
+        expect(deniedByCurrentAdmission.statusCode, deniedByCurrentAdmission.body).toBe(403);
         expect(await db.accountIdentity.findFirst({
             where: { provider: "mtls", providerUserId: "native-joiner@example.com" },
         })).toBeNull();

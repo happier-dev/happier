@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol";
@@ -79,12 +80,22 @@ describe("saved certificate gateway withdrawal (integration)", () => {
             const app = createTestApp();
             registerMtlsAuthRoutes(app);
             await app.ready();
-            return (subject: string) => app.inject({
-                method: "POST",
-                url: "/v1/auth/mtls",
-                headers: { "x-happier-client-cert-email": subject },
-                remoteAddress: "127.0.0.1",
+            const certificate = (subject: string) => ({
+                headers: { "x-happier-client-cert-email": subject }, remoteAddress: "127.0.0.1",
             });
+            const enter = (subject: string) => app.inject({ method: "POST", url: "/v1/auth/mtls", ...certificate(subject) });
+            const enterInBrowser = async (subject: string) => {
+                const proof = `browser proof of ${subject}`;
+                const query = new URLSearchParams({
+                    returnTo: "happier://auth/return", proofHash: createHash("sha256").update(proof).digest("hex"),
+                });
+                const start = await app.inject({ url: `/v1/auth/mtls/start?${query}`, ...certificate(subject) });
+                const complete = await app.inject({ url: String(start.headers.location), ...certificate(subject) });
+                const code = new URL(String(complete.headers.location)).searchParams.get("code");
+                expect(code).toEqual(expect.any(String));
+                return app.inject({ method: "POST", url: "/v1/auth/mtls/claim", payload: { code, proof } });
+            };
+            return Object.assign(enter, { inBrowser: enterInBrowser });
         };
         const enter = await restart();
         expect(await setHomeGovernancePolicy({
@@ -124,6 +135,9 @@ describe("saved certificate gateway withdrawal (integration)", () => {
         if (fallback) {
             expect(signup.statusCode).toBe(403);
             expect(signup.json()).toMatchObject({ error: "not-eligible" });
+            const browserSignup = await enter.inBrowser(fresh);
+            expect(browserSignup.statusCode, browserSignup.body).toBe(403);
+            expect(browserSignup.json()).toEqual({ error: "not-eligible" });
             expect(await db.account.count()).toBe(before);
         } else {
             expect(signup.statusCode).toBe(200);

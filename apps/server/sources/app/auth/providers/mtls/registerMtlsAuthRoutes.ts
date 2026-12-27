@@ -920,7 +920,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 if (error.code === "restore-required") return reply.code(409).send({ error: "restore-required" });
                 if (error.code === "account-disabled") return reply.code(403).send({ error: "account-disabled" });
                 if (error.code === "e2ee-required") return reply.code(403).send({ error: "e2ee-required" });
-                if (error.code === "not-eligible" && "purpose" in body) return reply.code(403).send({ error: "not-eligible" });
+                if (error.code === "not-eligible") return reply.code(403).send({ error: "not-eligible" });
                 if (isIdentityPurpose(body)) return reply.code(403).send({ error: "invalid-code" });
                 return reply.code(401).send({ error: "invalid-code" });
             }
