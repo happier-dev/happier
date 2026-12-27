@@ -20,7 +20,7 @@ import * as machineDisplayNames from '@/utils/sessions/machineDisplayNames';
 
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from './selectionPreferences';
 import { useMachineAdministrationExecutionTargetBinding } from './useExecutionTargetBinding';
-import { useMachineAdministrationSelectedTarget, useMachineAdministrationTargetSelection } from './useTargetSelection';
+import { useMachineAdministrationSelectedTarget, useMachineAdministrationTargetSelection, useOpenTargetSelectionChoices } from './useTargetSelection';
 import { useManagedControllerScope } from '@/components/settings/machines/managed/useManagedControllerScope';
 import { createManagedControllerMachineFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
@@ -585,6 +585,63 @@ describe('machine administration target demand', () => {
             await restored.unmount();
         } finally { storage.setState(previous); await removeServerProfile(profile.id); }
     });
+    it.each(['automatic own', 'only shared', 'remembered shared'] as const)('limits own-Machine selection: %s', async scenario => {
+        const previous = storage.getState();
+        const url = 'https://administration-own-machines.example.test';
+        await upsertServerProfile({ serverUrl: url });
+        const profile = await setServerProfileIdentityForUrl(url, 'srv_own_machines');
+        if (!profile) throw new Error('Expected Home');
+        const scope = { serverId: profile.id, accountId: 'picker-guest' };
+        const selectionKey = MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory;
+        const own = createPublishedMachineFixture({ id: 'guest-machine', activeAt: Date.now() });
+        const shared = createPublishedMachineFixture({
+            id: 'owner-shared-machine', activeAt: Date.now(), isShared: true,
+            access: { custodian: { accountId: 'picker-owner', displayName: 'Owner' },
+                role: 'use', resourceMode: 'e2ee', accessState: 'ready' },
+        });
+        const ownTarget = { serverIdentityId: 'srv_own_machines', machineId: own.id };
+        const sharedTarget = { ...ownTarget, machineId: shared.id };
+        const machines = scenario === 'only shared' ? [shared] : [shared, own];
+        await network.addHome(url, scope.accountId);
+        await setActiveServerId(profile.id);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        try {
+            const preferences = scenario === 'remembered shared' ? { [selectionKey]: sharedTarget } : {};
+            storage.setState(state => ({
+                profileScope: scope, settingsScope: scope,
+                machineListByServerId: { [profile.id]: machines },
+                machineListStatusByServerId: { [profile.id]: 'idle' },
+                settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture(preferences, scope) },
+            }));
+            const control = await renderHook(() => useMachineAdministrationTargetSelection('agents', {
+                rows: 'choices', allowSoleCandidate: false, initialTarget: sharedTarget,
+            }));
+            try {
+                expect(control.getCurrent().pickerRows.map(row => row.candidate.target)).toContainEqual(sharedTarget);
+                expect(control.getCurrent().resolveExecutionTarget()?.target).toEqual(sharedTarget);
+            } finally { await control.unmount(); }
+
+            const options = { machines: 'own', rows: 'selected' } as const;
+            const hook = await renderHook((open: boolean) => {
+                const selection = useMachineAdministrationTargetSelection(selectionKey, options);
+                return { selection, choices: useOpenTargetSelectionChoices(selection, { enabled: open }) };
+            }, { initialProps: false });
+            try {
+                const target = scenario === 'automatic own' ? ownTarget : null;
+                const current = hook.getCurrent().selection;
+                expect(current.selectedTarget).toEqual(target);
+                expect(current.state.kind).toBe(target ? 'online' : 'unselected');
+                expect(current.resolveExecutionTarget()?.target ?? null).toEqual(target);
+                expect(current.candidates.map(candidate => candidate.target)).not.toContainEqual(sharedTarget);
+                const { choices } = await hook.rerender(true);
+                const availableTargets = scenario === 'only shared' ? [] : [ownTarget];
+                expect(choices.selectedTarget).toEqual(target);
+                expect(choices.candidates.map(candidate => candidate.target)).toEqual(availableTargets);
+                expect(choices.pickerRows.map(row => row.candidate.target)).toEqual(availableTargets);
+            } finally { await hook.unmount(); }
+        } finally { storage.setState(previous); await removeServerProfile(profile.id); }
+    });
+
     it.each(['select', 'clear'] as const)('admits explicit %s through Settings Actions before changing an unavailable route', async (intent) => {
         const previous = storage.getState();
         const saved = { serverIdentityId: 'srv_route_recovery', machineId: 'chosen-machine' };

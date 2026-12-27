@@ -66,13 +66,9 @@ export function useMachineMemorySettings(
   const enabled = options.enabled && presented;
   const administrationTargetSelection = useMachineAdministrationTargetSelection(
     MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory,
+    { machines: 'own' },
   );
-  const resolveSelectedTarget = administrationTargetSelection.resolveExecutionTarget;
-  // Memory on a shared Machine is its owner's, so somebody else's Machine is no Machine to manage here.
-  const resolveExecutionTarget = React.useCallback(() => {
-    const target = resolveSelectedTarget();
-    return target?.machine.isShared === true ? null : target;
-  }, [resolveSelectedTarget]);
+  const { resolveExecutionTarget } = administrationTargetSelection;
   const executionTarget = resolveExecutionTarget();
   const executionTargetKey = resolveExecutionTargetKey(executionTarget);
   const hasExecutionTarget = executionTarget !== null;

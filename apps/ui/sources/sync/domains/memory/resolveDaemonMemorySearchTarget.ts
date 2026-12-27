@@ -55,5 +55,5 @@ export function resolveDaemonMemorySearchTarget(
 
 /** Live binding of {@link resolveDaemonMemorySearchTarget} to the selection owner. */
 export function useDaemonMemorySearchTargetSelection(enabled = true): MachineAdministrationTargetSelectionV1 {
-    return useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory, { enabled });
+    return useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory, { enabled, machines: 'own' });
 }
