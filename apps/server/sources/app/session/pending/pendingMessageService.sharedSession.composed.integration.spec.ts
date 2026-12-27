@@ -76,7 +76,6 @@ import { createAuthenticatedFakeSocket, createFakeSocket, createSocketRoomDiscov
 import { sessionUpdateHandler } from "@/app/api/socket/sessionUpdateHandler";
 import { createRouteTestBuilder } from "@/app/api/testkit/routeTestBuilder";
 import { eventRouter } from "@/app/events/eventRouter";
-import { activityCache } from "@/app/presence/sessionCache";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { drainHomeCloudPendingInputs } from "@/app/session/cloud/drainHomeCloudPendingInputs";
 import { freshHomeCloudPendingClaim } from "./materializeNextPendingMessage";

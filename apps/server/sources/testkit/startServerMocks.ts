@@ -28,9 +28,6 @@ vi.mock('@/app/monitoring/metrics/index', async () => ({
 
 vi.mock('@/app/auth/auth', () => ({ auth: { init: vi.fn(async () => {}), verifyToken: vi.fn() } }))
 
-vi.mock('@/app/presence/sessionCache', () => ({
-  activityCache: { shutdown: vi.fn() },
-}))
 
 vi.mock('@/flavors/light/env', async () => {
   const actual = await vi.importActual<typeof import('@/flavors/light/env')>('@/flavors/light/env')

@@ -86,11 +86,6 @@ describe("resolveSessionScopedSocketBinding", () => {
                 machineId: "m1",
                 proof: "machine-access-key",
             },
-            cacheWarmState: {
-                session: {
-                    active: true,
-                },
-            },
         });
         expect(observeSessionScopedBindingStageMock).toHaveBeenCalledWith(
             expect.objectContaining({
@@ -119,11 +114,6 @@ describe("resolveSessionScopedSocketBinding", () => {
                 sessionId: "s1",
                 machineId: null,
                 proof: "owner-session",
-            },
-            cacheWarmState: {
-                session: {
-                    active: true,
-                },
             },
         });
         expect(accessKeyFindUniqueMock).not.toHaveBeenCalled();

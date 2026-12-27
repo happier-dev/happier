@@ -610,10 +610,6 @@ vi.doMock("@/storage/prisma", async (importOriginal) => {
     return { ...original, getActivePrismaRuntime: () => original.prismaRuntime };
 });
 
-export const markSessionInactive = vi.fn();
-vi.mock("@/app/presence/sessionCache", () => ({
-    activityCache: { markSessionInactive },
-}));
 export const scheduleTrackedSessionBadgeRefresh = vi.fn(async () => {});
 export const scheduleAccountActivityBadgeRefresh = vi.fn(() => {});
 vi.mock("@/app/activity/refreshAccountActivityBadgePushes", () => ({
@@ -742,7 +738,6 @@ export function resetSessionRouteMocks(): void {
     });
     emitEphemeral.mockReset();
     buildSessionActivityEphemeral.mockClear();
-    markSessionInactive.mockReset();
     scheduleTrackedSessionBadgeRefresh.mockClear();
     scheduleAccountActivityBadgeRefresh.mockClear();
     didSessionActivityBadgeSignalChange.mockReturnValue(false);

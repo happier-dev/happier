@@ -121,7 +121,6 @@ import {
 } from "./socket/restrictedSocketAdmission";
 import { createMachineSocketOwnershipRegistry } from "./socket/machineSocketOwnershipRegistry";
 import { createPeerMediationViewerSocketOwnershipVerifier, createPeerMediationViewerSessionAuthenticationReader } from "./socket/viewerSocketOwnership";
-import { activityCache } from "@/app/presence/sessionCache";
 import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, type PeerTcpTunnelRelayEnvelope } from '@happier-dev/protocol/machines/peer/mediation/tunnel/relay';
 import { EXTERNAL_SESSION_OPERATION_SOCKET_MAX_BATCH_ITEMS_V1, resolveExternalSessionOperationSocketBatchLimitsV1, type ExternalSessionOperationSocketBatchLimitResolutionV1 } from '@happier-dev/protocol/sessions/external/operationActionsV1';
 import { resolvePeerRouteFeatureId } from '@happier-dev/protocol/machines/peer/mediation/routeFeature';
@@ -787,11 +786,6 @@ export function startSocket(app: Fastify, options: Readonly<{
                 }
                 observeHandshakeStage("ok");
 
-                activityCache.seedSessionValidity({
-                    sessionId: binding.binding.sessionId,
-                    userId: sessionAccountId,
-                    active: binding.cacheWarmState.session.active,
-                });
                 socket.data.sessionScopedBinding = binding.binding;
             }
 

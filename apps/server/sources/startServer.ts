@@ -1,6 +1,5 @@
 import { startMetricsServer } from '@/app/monitoring/metrics';
 import { enableDatabaseRecordCountsOnScrape, setSocketAdapterModeInfo } from '@/app/monitoring/metrics/index';
-import { activityCache } from '@/app/presence/sessionCache';
 import { initEncrypt } from '@/modules/encrypt';
 import { readServerKeyrings } from '@/modules/serverKeyring';
 import {
@@ -482,9 +481,6 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             });
         }
 
-        onShutdown('keepAlive:activity-cache', async () => {
-            await activityCache.shutdown();
-        });
         const shouldRunPresenceTimeouts = role !== 'worker' || workerRoles.has('connection_worker');
         let presenceTimeouts: ReturnType<(typeof import('@/app/presence/timeout'))['preparePresenceTimeouts']> | null = null;
         if (shouldRunPresenceTimeouts) {

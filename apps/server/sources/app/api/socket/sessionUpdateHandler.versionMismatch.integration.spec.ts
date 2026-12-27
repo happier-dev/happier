@@ -24,9 +24,6 @@ vi.mock("@/app/monitoring/metrics/index", () => ({
     socketMessageAckCounter: { inc: vi.fn() },
     websocketEventsCounter: { inc: vi.fn() },
 }));
-vi.mock("@/app/presence/sessionCache", () => ({
-    activityCache: { isSessionValid: vi.fn(async () => true), queueSessionUpdate: vi.fn() },
-}));
 
 describe("sessionUpdateHandler version-mismatch responses", () => {
     beforeEach(() => {

@@ -12,11 +12,6 @@ vi.mock("@/app/monitoring/metrics/index", () => ({
     websocketEventsCounter: { inc: websocketEventsCounterInc },
 }));
 
-vi.mock("@/app/presence/sessionCache", () => ({
-    activityCache: {
-        isSessionValid: vi.fn(async () => true),
-    },
-}));
 
 vi.mock("@/app/session/sessionWriteService", () => ({
     createSessionMessage: vi.fn(async () => ({ ok: false, error: "not-implemented" })),

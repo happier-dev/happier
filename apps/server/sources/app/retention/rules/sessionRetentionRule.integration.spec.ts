@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { activityCache } from '@/app/presence/sessionCache';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { runRetentionSweep } from '@/app/retention/runtime/runRetentionSweep';
 import { recordDeliveredSessionRetentionNotice } from '@/app/retention/sessionRetentionNoticeDelivery';
@@ -30,13 +29,11 @@ describe('sessionRetentionRule', () => {
     });
 
     afterAll(async () => {
-        activityCache.shutdown();
         await harness.close();
     });
 
     beforeEach(async () => {
         emitUpdate.mockReset();
-        activityCache.shutdown();
         harness.resetEnv();
         await harness.resetDbTables([
             () => db.publicShareAccessLog.deleteMany(),
@@ -345,39 +342,6 @@ describe('sessionRetentionRule', () => {
         }));
     });
 
-    it('skips sessions that are currently observed as active by the runtime cache', async () => {
-        await db.account.create({
-            data: { id: 'owner' },
-        });
-
-        await db.session.create({
-            data: {
-                id: 's1',
-                tag: 'retention-active-cache',
-                accountId: 'owner',
-                metadata: '{}',
-                active: false,
-                lastActiveAt: new Date('2025-01-01T00:00:00.000Z'),
-                updatedAt: new Date('2025-01-01T00:00:00.000Z'),
-            },
-        });
-
-        activityCache.seedSessionValidity({ sessionId: 's1', userId: 'owner', active: true });
-
-        const { pruneInactiveSessionsOnce } = await import('./sessionRetentionRule');
-        const result = await pruneInactiveSessionsOnce({
-            mode: 'delete_inactive',
-            notice: null,
-            cutoff: new Date('2027-02-01T00:00:00.000Z'),
-            batchSize: 10,
-            dryRun: false,
-        });
-
-        expect(result.deleted).toBe(0);
-        expect(await db.session.findUnique({ where: { id: 's1' } })).toBeTruthy();
-        expect(emitUpdate).not.toHaveBeenCalled();
-    });
-
     it('skips sessions that are still marked active even when timestamps are stale', async () => {
         await db.account.create({
             data: { id: 'owner' },
@@ -404,12 +368,12 @@ describe('sessionRetentionRule', () => {
             dryRun: false,
         });
 
-        expect(result.deleted).toBe(0);
+        expect(result).toMatchObject({ deleted: 0, candidatesExamined: 0 });
         expect(await db.session.findUnique({ where: { id: 's1' } })).toBeTruthy();
         expect(emitUpdate).not.toHaveBeenCalled();
     });
 
-    it('continues after the last examined session so an observed-active row cannot hide later candidates', async () => {
+    it('continues after the last examined session to reach later candidates', async () => {
         await db.account.create({ data: { id: 'owner' } });
         for (const id of ['s1', 's2']) {
             await db.session.create({

@@ -12,7 +12,6 @@ import {
     type ClientConnection,
     eventRouter,
 } from "@/app/events/eventRouter";
-import { activityCache } from "@/app/presence/sessionCache";
 import { markSessionProjectionRecipientsChanged } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import {
@@ -180,9 +179,6 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
 
     if (result.status !== "applied") return result;
     const skipSenderConnection = resolveSessionTurnUpdateSkipSenderConnection(params.connection);
-    if (result.activeChanged) {
-        activityCache.markSessionInactive(params.sessionId, params.accountId, params.observedAt);
-    }
     const session = await loadSessionTranscriptPublicationRecipientProjection(params.sessionId);
     if (session) {
         await Promise.all(result.recipientCursors.map(async ({ accountId, cursor }) => {

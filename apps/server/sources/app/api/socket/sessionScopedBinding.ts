@@ -74,14 +74,8 @@ export type SessionScopedSocketBinding = Readonly<{
     proof: SessionScopedBindingProof;
 }>;
 
-export type SessionScopedSocketBindingCacheWarmState = Readonly<{
-    session: Readonly<{
-        active: boolean;
-    }>;
-}>;
-
 type SessionScopedBindingResolution =
-    | Readonly<{ ok: true; binding: SessionScopedSocketBinding; cacheWarmState: SessionScopedSocketBindingCacheWarmState }>
+    | Readonly<{ ok: true; binding: SessionScopedSocketBinding }>
     | Readonly<{ ok: false; statusCode: number; error: "invalid-session" | "invalid-session-access-key" }>;
 
 /**
@@ -248,7 +242,7 @@ export async function resolveSessionScopedSocketBinding(params: Readonly<{
         const startedAt = Date.now();
         const session = await db.session.findUnique({
             where: { id: sessionId },
-            select: { accountId: true, active: true },
+            select: { accountId: true },
         });
         if (!session || session.accountId !== params.userId) {
             observeSessionScopedBindingStage({
@@ -270,11 +264,6 @@ export async function resolveSessionScopedSocketBinding(params: Readonly<{
                 machineId: null,
                 proof: "owner-session",
             },
-            cacheWarmState: {
-                session: {
-                    active: session.active,
-                },
-            },
         };
     }
 
@@ -291,7 +280,6 @@ export async function resolveSessionScopedSocketBinding(params: Readonly<{
                 machineId: true,
                 session: {
                     select: {
-                        active: true,
                         accountId: true,
                         originKind: true,
                         originRunId: true,
@@ -331,11 +319,6 @@ export async function resolveSessionScopedSocketBinding(params: Readonly<{
             sessionId,
             machineId,
             proof: "machine-access-key",
-        },
-        cacheWarmState: {
-            session: {
-                active: accessKey.session.active,
-            },
         },
     };
 }

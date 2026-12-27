@@ -21,7 +21,6 @@ import {
     writeExternalSessionHistoricalImportRecordInTx,
     type ExactHostSessionSystemRecordLookup,
 } from "@/app/session/systemRecords/sessionSystemRecordService";
-import { activityCache } from "@/app/presence/sessionCache";
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { deleteMessageReactionsForMessageIdsInTx } from "@/app/expressions/deleteMessageReactions";
@@ -1275,7 +1274,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
         if (
             isNewBegin
             && session.currentStorageState !== "snapshot_complete"
-            && (session.active || activityCache.isSessionObservedActive(session.id))
+            && session.active
         ) {
             return errorResponse("session_active", "Stop the Session before importing its conversation.");
         }

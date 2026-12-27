@@ -35,8 +35,6 @@ const sessionFindUnique = vi.fn();
 const sessionUpdate = vi.fn();
 const emitEphemeral = vi.fn();
 const emitUpdate = vi.fn();
-const activityCacheIsSessionValid = vi.fn(async () => true);
-const activityCacheMarkSessionInactive = vi.fn();
 const publishSessionTurnMutationUpdate = vi.fn(async () => {});
 const buildPendingChangedUpdate = vi.fn();
 const buildPendingResolvedMessageUpdate = vi.fn(() => ({
@@ -79,12 +77,6 @@ vi.mock("@/app/session/sessionWriteService", () => ({
     updateSessionRuntimeActivityProjection,
     applySessionTurnMutation,
     clearSessionRuntimeActivityProjectionInTx,
-}));
-vi.mock("@/app/presence/sessionCache", () => ({
-    activityCache: {
-        isSessionValid: activityCacheIsSessionValid,
-        markSessionInactive: activityCacheMarkSessionInactive,
-    },
 }));
 vi.mock("@/app/session/turns/publishSessionTurnMutationUpdate", async () => ({
     publishSessionTurnMutationUpdate,
@@ -220,8 +212,6 @@ describe("sessionUpdateHandler", () => {
         sessionUpdate.mockReset();
         emitEphemeral.mockClear();
         emitUpdate.mockClear();
-        activityCacheIsSessionValid.mockClear();
-        activityCacheMarkSessionInactive.mockClear();
         buildUpdateSessionUpdate.mockClear();
         buildPendingChangedUpdate.mockClear();
         buildPendingResolvedMessageUpdate.mockClear();
@@ -803,7 +793,6 @@ describe("sessionUpdateHandler", () => {
         expect(updateSessionMetadata).not.toHaveBeenCalled();
         expect(updateSessionAgentState).not.toHaveBeenCalled();
         expect(createSessionMessage).not.toHaveBeenCalled();
-        expect(activityCacheIsSessionValid).not.toHaveBeenCalled();
     });
 
 

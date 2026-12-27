@@ -1,5 +1,4 @@
 import { db } from '@/storage/db';
-import { activityCache } from '@/app/presence/sessionCache';
 import type { Prisma } from '@prisma/client';
 import { deleteOwnedSession } from '@/app/session/delete/deleteOwnedSession';
 import { removeSessionCloudCopyInTx } from '@/app/session/delete/removeSessionCloudCopyInTx';
@@ -73,9 +72,6 @@ export async function pruneInactiveSessionsOnce(params: SessionRetentionBatch): 
         nextSessionId = candidate.id;
         if (!elapsedNoticeAccounts.has(candidate.accountId)) continue;
         if (entitlements && entitlements.get(candidate.accountId)?.resolved.graceEndsAt !== null) continue;
-        if (activityCache.isSessionObservedActive(candidate.id)) {
-            continue;
-        }
         const removed = params.mode === 'remove_cloud_copy'
             ? await inTx(tx => removeSessionCloudCopyInTx(tx, {
                 sessionId: candidate.id, eligible, now,
