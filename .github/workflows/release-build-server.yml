@@ -72,6 +72,8 @@ jobs:
     needs: [prepare_ui]
     runs-on: ${{ matrix.runner }}
     permissions: {}
+    env:
+      HAPPIER_EMBEDDED_POLICY_ENV: ${{ fromJSON(inputs.request).embeddedPolicy }}
     strategy:
       fail-fast: false
       matrix:
@@ -134,11 +136,15 @@ jobs:
           rustc --version | grep -F 'rustc 1.94.1 '
       - name: Install dependencies
         env:
+          # The program is compiled from source, so the packages a source Server loads are not needed.
+          HAPPIER_INSTALL_SCOPE: cli,release-runtime
           HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
           cross-target-optionals: 'true'
+      - name: Generate the sources the program embeds
+        run: node scripts/pipeline/release/generate-embedded-sources.mjs
       - name: Build and load the target Iroh lifecycle addon
         shell: bash
         env:
@@ -172,7 +178,6 @@ jobs:
           MINISIGN_SECRET_KEY: ""
           MINISIGN_PASSPHRASE: ""
           HAPPIER_SERVER_REQUIRE_IROH_NATIVE: "1"
-          HAPPIER_EMBEDDED_POLICY_ENV: ${{ fromJSON(inputs.request).embeddedPolicy }}
           RELEASE_CHANNEL: ${{ fromJSON(inputs.request).channel }}
           RELEASE_VERSION: ${{ fromJSON(inputs.request).version }}
           SERVER_TARGET: ${{ matrix.server_target }}

@@ -61,18 +61,31 @@ test('the weekly build does not stop because v0.3 has a source before its genera
   assert.equal(workflow('release-build-dry-run').jobs.cli.env.HAPPIER_PROTOCOL_EXPORTS_REFRESH, '1');
 });
 
-test('the weekly build does not compile the packages of the source Server during install', () => {
-  const { steps } = workflow('release-build-dry-run').jobs.cli;
-  const install = steps.findIndex(({ name }) => name === 'Install dependencies');
-  assert.equal(steps[install].env.HAPPIER_INSTALL_SCOPE, 'cli,release-runtime');
-  // That install does not write the generated sources the programs embed.
-  const server = steps.findIndex(({ run }) => run?.includes('build-server-binaries.mjs'));
-  for (const generator of ['generate-embedded-feature-policies.mjs', 'preparePublicRendererAssets.mjs']) {
-    const at = steps.findIndex(({ run }) => run?.includes(generator));
-    assert.ok(at > install && at < server, generator);
-  }
-  // The start check reads cli-common, which that install does not build either.
-  assert.match(steps.find(({ run }) => run?.includes('smokeTestArchive')).run, /--conditions=happier-source --import \.\/packages\/cli-common\/registerSourceRuntime\.mjs/u);
+// The programs are compiled from source, so building the packages a source Server loads only costs time.
+for (const [name, file, job, program] of [
+  ['weekly', 'release-build-dry-run', 'cli', /build-server-binaries\.mjs/u],
+  ['CLI release', 'release', 'cli_node_build_native', /release-build-cli-binaries/u],
+  ['Server release', 'release-build-server', 'build_native', /build-server-binaries\.mjs/u],
+]) {
+  test(`the ${name} build does not compile the packages of the source Server during install`, () => {
+    const { env, steps } = workflow(file).jobs[job];
+    // Every step that writes the embedded policies must write the ones of this release.
+    assert.ok(env?.HAPPIER_EMBEDDED_POLICY_ENV);
+    const install = steps.findIndex((step) => step.name === 'Install dependencies');
+    assert.equal(steps[install].env.HAPPIER_INSTALL_SCOPE, 'cli,release-runtime');
+    // That install does not write the generated sources the programs embed.
+    const generate = steps.findIndex(({ run }) => run?.includes('generate-embedded-sources.mjs'));
+    assert.ok(generate > install && generate < steps.findIndex(({ run }) => program.test(run ?? '')));
+    // The start check reads cli-common, which that install does not build either.
+    for (const { run } of steps.filter((step) => step.run?.includes('smokeTestArchive'))) {
+      assert.match(run, /node --conditions=happier-source --import \.\/packages\/cli-common\/registerSourceRuntime\.mjs/u);
+    }
+  });
+}
+
+test('the weekly build starts the Server program too', () => {
+  const start = workflow('release-build-dry-run').jobs.cli.steps.find(({ run }) => run?.includes('smokeTestArchive'));
+  assert.match(start.run, /dist\/release-assets\/\{server,cli\}\//u);
 });
 
 test('Docker uses the dispatched SHA or the weekly v0.3 ref without a source-resolution job', () => {

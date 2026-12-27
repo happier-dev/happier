@@ -983,12 +983,17 @@ jobs:
 
       - name: Install dependencies
         env:
+          # The programs are compiled from source, so the packages a source Server loads are not needed.
+          HAPPIER_INSTALL_SCOPE: cli,release-runtime
           npm_config_production: "false"
           HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
           cross-target-optionals: 'true'
+
+      - name: Generate the sources the programs embed
+        run: node scripts/pipeline/release/generate-embedded-sources.mjs
 
       - name: Build and load the target Iroh lifecycle addon
         shell: bash
@@ -1111,7 +1116,7 @@ jobs:
           set -euo pipefail
           for PRODUCT in $CLI_RELEASE_PRODUCTS; do
             ARCHIVE="${GITHUB_WORKSPACE}/dist/release-assets/cli/${PRODUCT}-v${RELEASE_VERSION}-${CLI_TARGET}.tar.gz"
-            node --input-type=module -e '
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e '
               import { smokeTestArchive } from "./scripts/pipeline/release/verify-artifacts.mjs";
               await smokeTestArchive({ archivePath: process.argv[1] });
             ' "$ARCHIVE"

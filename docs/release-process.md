@@ -1323,7 +1323,12 @@ currently registers this workflow for manual dispatch only.
 
 It also builds the CLI programs for all five release targets with
 the release's own command, unsigned, and starts each one. A green Docker job says
-nothing about the CLI. The same jobs build the Server program without the App's files.
+nothing about the CLI. The same jobs build and start the Server program without the App's files.
+
+The CLI and Server release builds install with `HAPPIER_INSTALL_SCOPE: cli,release-runtime`:
+the programs are compiled from source, so the packages a source Server loads aren't built.
+`scripts/pipeline/release/generate-embedded-sources.mjs` then writes the untracked sources
+the programs embed.
 
 Packing a Server or CLI archive stops when one of its files is over 256 MiB, because
 an installed 0.2 refuses to update to it. The log names the largest file and its size.
