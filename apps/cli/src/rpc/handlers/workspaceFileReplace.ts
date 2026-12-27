@@ -118,7 +118,7 @@ export async function previewWorkspaceFileReplace(
     const matcher = { query: request.query, replacement: request.replacement, matchCase: request.matchCase ?? false, regex: request.regex ?? false };
     const files: PreviewSuccess['files'] = [];
     const skipped = { notText: 0 };
-    let coverage: PreviewSuccess['coverage'] = 'complete';
+    let coverage: PreviewSuccess['coverage'] = request.cursor?.omitted ? 'partial' : 'complete';
     let lastPath = request.cursor?.path;
     const { signal: scanSignal, dispose: disposeScanSignal } = linkReplaceDeadlineSignal(context);
     try {
@@ -149,7 +149,7 @@ export async function previewWorkspaceFileReplace(
       const longestCursor = paths.reduce((longest, path) => responseBytes(path) > responseBytes(longest) ? path : longest, '');
       // Reserve the largest envelope produced by this scan. Measure each
       // bounded match once, never stringify an oversized repeated-line page.
-      const envelopeBytes = responseBytes({ ok: true, files: [], skipped: { notText: paths.length }, hasMore: false, coverage: 'complete', binaryFilesSkipped: true, cursor: { path: longestCursor } });
+      const envelopeBytes = responseBytes({ ok: true, files: [], skipped: { notText: paths.length }, hasMore: false, coverage: 'complete', binaryFilesSkipped: true, cursor: { path: longestCursor, omitted: true } });
       let filesBytes = 0;
       for (const path of paths) {
         scanSignal.throwIfAborted();
@@ -187,7 +187,8 @@ export async function previewWorkspaceFileReplace(
         const additionBytes = fileBytes + (files.length ? 1 : 0);
         if (envelopeBytes + filesBytes + additionBytes > WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES) {
           scanSignal.throwIfAborted();
-          return { ok: true, files, skipped, hasMore: true, coverage: 'partial', binaryFilesSkipped: true, cursor: { path: lastPath! } };
+          return { ok: true, files, skipped, hasMore: true, coverage: 'partial', binaryFilesSkipped: true,
+            cursor: { path: lastPath!, ...(coverage === 'partial' ? { omitted: true as const } : {}) } };
         }
         files.push(file); filesBytes += additionBytes; lastPath = path;
       }

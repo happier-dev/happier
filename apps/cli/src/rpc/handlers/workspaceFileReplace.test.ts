@@ -885,10 +885,13 @@ describe('registered workspace replace transport', () => {
     expect(await readFile(join(root, 'a.txt'))).toEqual(bytes);
   });
 
-  it('continues bounded previews without losing or reselecting matches across pages', async () => {
+  it.each([false, true])('continues bounded previews and reports final coverage (early omission: %s)', async (omitEarlyFile) => {
+    const omittedPath = '00-oversized.txt';
+    const omittedText = 'old '.repeat(3000);
+    if (omitEarlyFile) await writeFile(join(root, omittedPath), omittedText);
     const text = `old ${'é'.repeat(Math.floor(WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES / 6))}\n`;
     for (const path of ['a.txt', 'b.txt', 'c.txt', 'd.txt']) await writeFile(join(root, path), text);
-    const paths: string[] = [];
+    const files: { path: string; expectedHash: string }[] = [];
     let pages = 0;
     let cursor: { path: string } | undefined;
     do {
@@ -897,12 +900,16 @@ describe('registered workspace replace transport', () => {
       if (!page.ok) return;
       pages++;
       expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES);
-      paths.push(...page.files.map(file => file.path));
+      files.push(...page.files.map(({ path, hash }) => ({ path, expectedHash: hash })));
       cursor = page.cursor;
       expect(page.hasMore).toBe(Boolean(cursor));
+      if (!cursor) expect(page.coverage).toBe(omitEarlyFile ? 'partial' : 'complete');
     } while (cursor);
     expect(pages).toBeGreaterThan(1);
-    expect(paths).toEqual(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
+    expect(files.map(file => file.path)).toEqual(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
+    const result = await apply({ kind: 'replace', matcher, files });
+    expect(result).toMatchObject({ ok: true, results: files.map(({ path }) => ({ path, status: 'replaced' })) });
+    if (omitEarlyFile) expect(await readFile(join(root, omittedPath), 'utf8')).toBe(omittedText);
   });
 
   it('skips invalid UTF8 and binary bytes while preserving text preview/apply parity', async () => {

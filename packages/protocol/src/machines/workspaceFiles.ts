@@ -189,6 +189,8 @@ export const WorkspaceFileReplaceSelectionSchema = lazyZodSchema(() => z.strictO
 }));
 export const WorkspaceFileReplaceCursorSchema = lazyZodSchema(() => z.strictObject({
   path: z.string().check(z.minLength(1)),
+  /** An earlier page left out files, so the last page is not the whole answer either. */
+  omitted: z.optional(z.literal(true)),
 }));
 export const DaemonWorkspaceFileReplacePreviewRequestSchema = lazyZodSchema(() => z.strictObject({
   ...WorkspaceFileReplaceMatcherSchema.shape,
