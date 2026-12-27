@@ -661,6 +661,7 @@ describe('TeamCredentialUsageScreen', () => {
                 limits: [
                     { id: 'limit-group', subjectKind: 'team_group', subjectId: 'group-devs', period: 'month', metric: 'inference_requests', maximum: '100', enabled: true, currentWindow: window },
                     { id: 'limit-member', subjectKind: 'team_member', subjectId: 'account-grace', period: 'month', metric: 'inference_requests', maximum: '12', enabled: true, currentWindow: window },
+                    { id: 'limit-each', subjectKind: 'each_member', subjectId: '', period: 'month', metric: 'inference_requests', maximum: '1', enabled: true, currentWindow: { ...window, recorded: '0' } },
                     { id: 'limit-resource', subjectKind: 'resource', subjectId: '', period: 'month', metric: 'inference_requests', maximum: '1000', enabled: true, currentWindow: window },
                 ],
             }),
@@ -680,10 +681,14 @@ describe('TeamCredentialUsageScreen', () => {
         expect(String(declaredRow('team-credential-usage-limit:limit-member')?.props.subtitle))
             .not.toContain('teams.credentials.limits.groupShared');
 
-        // Most restrictive first: 2 remaining, then 90, then 990.
+        expect(String(declaredRow('team-credential-usage-limit:limit-each')?.props.subtitle)).toContain('common.you');
+        expect(String(groupRow?.props.subtitle)).not.toContain('common.you');
+
+        // Most restrictive first: 1 remaining, then 2, 90 and 990.
         const order = collectRenderedTestIds(screen.tree.toJSON())
             .filter((testID) => testID.startsWith('team-credential-usage-limit:'));
         expect(order).toEqual([
+            'team-credential-usage-limit:limit-each',
             'team-credential-usage-limit:limit-member',
             'team-credential-usage-limit:limit-group',
             'team-credential-usage-limit:limit-resource',
