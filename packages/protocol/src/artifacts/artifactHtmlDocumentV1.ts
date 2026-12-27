@@ -338,10 +338,22 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
     for (const attribute of element.attrs) {
       if (['src', 'poster', 'background'].includes(attribute.name)
         || (attribute.name === 'href' && ['link', 'use', 'image'].includes(element.tagName))) attribute.value = assetUrl(attribute.value, bundle.entrypoint);
-      if (attribute.name === 'srcset') attribute.value = attribute.value.split(',').map(part => {
-        const [path, ...descriptor] = part.trim().split(/\s+/u);
-        return [assetUrl(path, bundle.entrypoint), ...descriptor].join(' ');
-      }).join(', ');
+      if (attribute.name === 'srcset') {
+        // HTML collects the URL up to ASCII whitespace. Only trailing commas
+        // delimit a descriptorless URL, so commas inside data URLs survive.
+        const urls = /[^,\t\n\f\r ][^\t\n\f\r ]*/gu;
+        const descriptors = /(?:[^,(]|\([^)]*(?:\)|$))*/uy;
+        const sources: string[] = [];
+        for (let match = urls.exec(attribute.value); match; match = urls.exec(attribute.value)) {
+          const url = match[0];
+          const path = url.replace(/,+$/u, '');
+          descriptors.lastIndex = urls.lastIndex;
+          const descriptor = path === url ? descriptors.exec(attribute.value)?.[0] ?? '' : '';
+          urls.lastIndex += descriptor.length;
+          sources.push(assetUrl(path, bundle.entrypoint) + descriptor.trimEnd());
+        }
+        attribute.value = sources.join(', ');
+      }
       if (attribute.name === 'style') attribute.value = rewriteCss(attribute.value, bundle.entrypoint);
     }
     if (scriptNonce !== undefined) element.attrs.push({ name: 'nonce', value: scriptNonce });

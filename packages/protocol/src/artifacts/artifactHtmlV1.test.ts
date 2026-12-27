@@ -86,6 +86,21 @@ describe('Artifact HTML bundle V1', () => {
       expect(() => buildArtifactHtmlDocumentV1(bundle, { generatedArtifactNonce })).toThrow();
     }
   });
+  it('opens a source set with inline and bundled images and preserves their descriptors', () => {
+    const inline = 'data:image/svg+xml,%3Csvg%20viewBox=%220,0,1,1%22%2F%3E';
+    const local = { mime: 'image/png', contentBase64: 'AQID' };
+    const source = (path: string) => artifactHtmlBundleFromBodyV1(
+      `<img srcset="${inline} 1x, ${path} 2x">`,
+    );
+    const input = source('picture.png');
+    input.files['picture.png'] = local;
+
+    expect(buildArtifactHtmlDocumentV1(input)).toContain(
+      `srcset="${inline} 1x, data:image/png;base64,${local.contentBase64} 2x"`,
+    );
+    expect(() => buildArtifactHtmlDocumentV1(source('missing.png'))).toThrow('missing.png');
+  });
+
   it('carries a page module once: the entry script imports the copy local reads use', () => {
     const input = artifactHtmlBundleFromBodyV1('<script type="module" src="assets/app.js"></script>');
     const contentBase64 = encodeBase64(new TextEncoder().encode('export const start = () => document.title = "Studio"; start();'));
