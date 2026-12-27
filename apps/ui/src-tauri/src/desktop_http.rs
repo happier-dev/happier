@@ -146,7 +146,13 @@ fn build_clients() -> Result<Clients, String> {
 fn report_request_error(error: reqwest::Error) -> String {
     let error = error.without_url();
     log::warn!("Desktop HTTP request failed: {error:?}");
-    server_trust::untrusted_server_code(&error).unwrap_or_else(|| error.to_string())
+    server_trust::untrusted_server_code(&error).unwrap_or_else(|| {
+        if error.is_connect() {
+            "desktop_http_connect_failed".to_owned()
+        } else {
+            error.to_string()
+        }
+    })
 }
 
 // Forbidden request headers per https://fetch.spec.whatwg.org/#terminology-headers; the host
@@ -476,6 +482,19 @@ mod tests {
         frame.extend_from_slice(&head);
         frame.extend_from_slice(body);
         frame
+    }
+
+    #[test]
+    fn classifies_a_refused_connection_for_the_fetch_bridge() {
+        tauri::async_runtime::block_on(async {
+            let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+            socket.bind("127.0.0.1:0".parse().expect("loopback")).expect("bind without listening");
+            let url = format!("http://{}/probe", socket.local_addr().expect("addr"));
+            let http = DesktopHttp::default();
+            let refusal = http.fetch(("main".into(), 1), None, config(&url), None).await.expect_err("connection refusal");
+            assert_eq!(refusal, "desktop_http_connect_failed");
+            assert!(http.requests().is_empty(), "a refusal leaves nothing held");
+        });
     }
 
     #[test]
