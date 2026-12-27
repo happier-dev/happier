@@ -13,6 +13,7 @@ import { buildSessionListRowFilterFacts, buildWorkflowRunFilterFacts, matchSessi
 import { matchSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { buildSessionSectionGroupKey } from '../organization/sections';
 import { applySessionFolderTreeToSessionListIndex } from '../folders/sessionListFolders';
+import { filterCollapsedSessionListItems } from '@/components/sessions/shell/filterCollapsedSessionListItems';
 
 const fixtureViewers = new Map([['home', 'account-1']]);
 function computeVisibleSessionListIndex(input: Parameters<typeof computeSessionListIndex>[0]) {
@@ -59,6 +60,44 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
         type: 'header', headerKind: 'folder', serverId, title: folderId, folderId, folderDepth,
         groupKey: buildSessionSectionGroupKey({ serverId, sectionId: folderId }),
     } as const);
+
+    it('keeps filed Sessions and Runs in collapsible Sections above unfiled recent activity', () => {
+        const folder = section('Delivery');
+        const definitionId = '10000000-0000-4000-8000-000000000001';
+        const project = (workflowRuns: NonNullable<Parameters<typeof computeVisibleSessionListIndex>[0]['workflowRuns']>) =>
+            computeVisibleSessionListIndex({
+                source: [
+                    folder,
+                    { type: 'session', sessionId: 'filed', serverId: 'home', groupKey: folder.groupKey,
+                        groupKind: 'folder', folderId: folder.folderId, folderDepth: 1 },
+                    ...source.slice(0, 2),
+                ],
+                resolveSessionRow, hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
+                sessionListLayoutChoice: 'recent_activity',
+                presentation: { enabled: true, presentation: 'grouped', selectedServerIds: ['home'] },
+                workFilter: normalizeSessionListFilterV1({ show: ['sessions', 'runs'], homeServerIds: ['home'] }),
+                workflowRuns,
+                workflowFolderAssignments: { serverId: 'home', assignments: { [definitionId]: folder.folderId } },
+            })!;
+        const timeline = [
+            expect.objectContaining({ type: 'header', headerKind: 'date' }),
+            expect.objectContaining({ type: 'session', sessionId: 'lead', groupKind: 'date' }),
+        ];
+        const filedRows = [
+            expect.objectContaining({ type: 'header', headerKind: 'folder', groupKey: folder.groupKey }),
+            expect.objectContaining({ type: 'session', sessionId: 'filed', groupKey: folder.groupKey }),
+        ];
+        expect(project([])).toEqual([...filedRows, ...timeline]);
+
+        const mixed = project([{ serverId: 'home', summary: { ...summary('manual', 'user'), sourceArtifactId: definitionId } }]);
+        expect(mixed).toHaveLength(5);
+        expect(mixed.slice(0, 3)).toEqual(expect.arrayContaining([
+            ...filedRows,
+            expect.objectContaining({ type: 'workflow_run', runId: 'manual', groupKey: folder.groupKey }),
+        ]));
+        expect(mixed.slice(3)).toEqual(timeline);
+        expect(filterCollapsedSessionListItems(mixed, { [folder.groupKey]: true })).toEqual([filedRows[0], ...timeline]);
+    });
 
     it('hides an empty folder for a saved Sessions-only kind and restores it with All', () => {
         const empty = section('empty');

@@ -1780,7 +1780,7 @@ function projectWorkflowRunRows(
         (inPlacedBand ? placed : ordinary).push(item);
     }
     let arranged = output;
-    if (params.sessionListLayoutChoice === 'recent_activity') {
+    if (params.sessionListLayoutChoice === 'recent_activity' && runs.length > 0) {
         // Read each row's activity once per projection, not once per sort comparison.
         const activityByItem = new Map<Exclude<SessionListIndexItem, { type: 'header' }>, number>();
         const activity = (item: Exclude<SessionListIndexItem, { type: 'header' }>) => {
@@ -1793,11 +1793,17 @@ function projectWorkflowRunRows(
             }
             return value;
         };
-        const loading = ordinary.filter((item) => item.type === 'header'
-            ? item.headerKind === 'loading' : item.groupKind === 'loading');
-        const work = ordinary.filter((item): item is Exclude<SessionListIndexItem, { type: 'header' }> => item.type !== 'header' && item.groupKind !== 'loading')
-            .sort((a, b) => activity(b) - activity(a));
-        arranged = [...placed, ...buildSessionListDateGroups({ items: work, readMeaningfulActivityAt: activity, nowMs: params.nowMs })
+        const sections: SessionListIndexItem[] = [];
+        const loading: SessionListIndexItem[] = [];
+        const work: Array<Exclude<SessionListIndexItem, { type: 'header' }>> = [];
+        for (const item of ordinary) {
+            const kind = item.type === 'header' ? item.headerKind : item.groupKind;
+            if (kind === 'folder') sections.push(item);
+            else if (kind === 'loading') loading.push(item);
+            else if (item.type !== 'header') work.push(item);
+        }
+        work.sort((a, b) => activity(b) - activity(a));
+        arranged = [...placed, ...sections, ...buildSessionListDateGroups({ items: work, readMeaningfulActivityAt: activity, nowMs: params.nowMs })
             .flatMap((group): SessionListIndexItem[] => [{ type: 'header', headerKind: 'date', groupKey: buildRecentSessionListDateGroupKey(group.dateKey), title: group.title },
                 ...group.items.map((item) => ({ ...item, groupKey: buildRecentSessionListDateGroupKey(group.dateKey), groupKind: 'date' as const }))]), ...loading];
     }
