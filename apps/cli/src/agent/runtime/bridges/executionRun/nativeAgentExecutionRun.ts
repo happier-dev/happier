@@ -1399,11 +1399,10 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     }
 
     function settleEvent(normalizedEvent: Exclude<AgentExecutionRunEvent, { kind: 'usage-observed' }>, refusedTurn?: Error,
-        failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, autonomousReportTurnId?: string,
+        failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>,
         completedWithLimit?: PluginDiagnosticData): void {
         const message = toHostMessage(normalizedEvent, sanitizeProviderDiagnosticText);
-        if (message) emit(message.type === 'model-output' && autonomousReportTurnId
-            ? { ...message, autonomousReportTurnId } : message);
+        if (message) emit(message);
         if (normalizedEvent.kind === 'run-complete' || normalizedEvent.kind === 'run-cancelled') {
             if (!usesSharedConversation) turnInteraction.retire();
             // A retained conversation settles this input, while its host Run
@@ -1535,7 +1534,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     }
 
     function handleEvent(event: AgentExecutionRunEvent, allowRecovery = true, refusedTurn?: Error,
-        failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, autonomousReportTurnId?: string,
+        failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>,
         completedWithLimit?: PluginDiagnosticData): void {
         const parsed = AgentExecutionRunEventSchema.safeParse(event);
         if (!parsed.success) {
@@ -1601,7 +1600,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             recoverySettled = recoverNativeFailure(normalizedEvent, checkpointId, attempt, failedTurn);
             return;
         }
-        settleEvent(normalizedEvent, refusedTurn, failedTurn, autonomousReportTurnId, completedWithLimit);
+        settleEvent(normalizedEvent, refusedTurn, failedTurn, completedWithLimit);
     }
 
     function handleConversationEvent(
@@ -1633,7 +1632,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 'stopped_by_person',
             ) : undefined);
             handleEvent({ ...value, runId, sequence: lastSequence + 1, emittedAtMs }, allowRecovery,
-                turnEndError, failedTurn, reportTurnId, event.kind === 'turn-complete' ? event.lengthStop : undefined);
+                turnEndError, failedTurn, event.kind === 'turn-complete' ? event.lengthStop : undefined);
         };
         if (event.kind === 'usage-observed') {
             emitRunEvent(event);
@@ -1669,31 +1668,25 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             emitRunEvent({ kind: 'run-failed', diagnostic: event.kind === 'input-rejected' ? event.diagnostic : event.issue }, false);
             return;
         }
+        if (event.kind === 'message-delta' && event.sidechainId !== undefined) {
+            if (event.turnId !== undefined) emit({ type: 'native-subagent-chunk',
+                launchToolCallId: event.sidechainId, channel: event.channel, text: event.text });
+            return;
+        }
         switch (event.kind) {
             case 'tool-call':
             case 'tool-progress':
             case 'tool-result':
+            case 'message-delta':
+            case 'transcript-message-committed':
             case 'transcript-message-retracted': {
                 const message = sessionEventToHostMessage(event, sanitizeProviderDiagnosticText);
-                if (message) emit(message.type === 'model-output-retracted' && reportTurnId
+                if (!message) return;
+                if (event.kind === 'message-delta' || event.kind === 'transcript-message-committed') providerWorkObserved = true;
+                emit(reportTurnId && (message.type === 'model-output' || message.type === 'model-output-retracted')
                     ? { ...message, autonomousReportTurnId: reportTurnId } : message);
                 return;
             }
-            case 'message-delta':
-                if (event.sidechainId !== undefined) {
-                    if (event.turnId !== undefined) emit({ type: 'native-subagent-chunk',
-                        launchToolCallId: event.sidechainId, channel: event.channel, text: event.text });
-                    return;
-                }
-                emitRunEvent({ kind: 'output-delta', channel: event.channel, text: event.text,
-                    ...(event.messageId ? { messageId: event.messageId } : {}),
-                    ...(event.phase ? { phase: event.phase } : {}) });
-                return;
-            case 'transcript-message-committed':
-                if (event.sidechainId !== undefined || event.role !== 'assistant') return;
-                emitRunEvent({ kind: 'output-message-committed', channel: 'assistant', text: event.text, messageId: event.messageId,
-                    ...(event.phase ? { phase: event.phase } : {}) });
-                return;
             case 'turn-start': {
                 const autonomous = event.startedBy === 'provider';
                 if (autonomous) autonomousTurnId = event.turnId;

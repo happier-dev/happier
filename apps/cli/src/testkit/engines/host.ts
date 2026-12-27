@@ -651,6 +651,8 @@ export async function startRun(
     requesterAccountId?: string;
     machineId?: string;
     sessionTitle?: true;
+    resultContract?: Parameters<ExecutionRunHostBridge['start']>[0]['resultContract'];
+    notifyParentOnCompletion?: boolean;
     attached?: ReturnType<typeof createRunParentSession>;
     exposeDrafts?: true }>,
 ) {
@@ -733,6 +735,7 @@ export async function startRun(
   const nextInput = () => `input-${++inputs}`;
   const written: unknown[] = [];
   const host = openHost(written);
+  const startsWithPendingInput = session !== undefined && !runOptions?.bounded;
   const { runId } = await host.start({ localInputId: nextInput(), sessionId: session?.sessionId ?? null, admittedAccountId: requesterAccountId,
     ...(runOptions?.sessionTitle
       ? { intent: 'task', intentInput: { taskId: 'session_title', input: { userText: text, currentTitle: null } } } as const
@@ -750,7 +753,9 @@ export async function startRun(
     ...(runOptions?.bounded
       ? { retentionPolicy: 'ephemeral', runClass: 'bounded' } as const
       : { retentionPolicy: 'resumable', runClass: 'long_lived' } as const),
-    ...(session ? { initialInput: { kind: 'deferred_session_pending' as const } } : {}),
+    ...(startsWithPendingInput ? { initialInput: { kind: 'deferred_session_pending' as const } } : {}),
+    ...(runOptions?.resultContract ? { resultContract: runOptions.resultContract } : {}),
+    notifyParentOnCompletion: runOptions?.notifyParentOnCompletion,
     ioMode: 'request_response',
     ...(homeUrl ? { requesterWorkAttributionV1: attribution } : {}),
     // The guest explicitly starts with no Connected Account defaults.
@@ -760,7 +765,7 @@ export async function startRun(
       [launchSecret.name]: { ref: `happier:shared-secret:v1:${secretId}`, revision },
     } } } : {}),
     getPermissionRequestStore: readAskStore });
-  if (session) {
+  if (startsWithPendingInput) {
     // This send comes from the person who started the Run and carries its admitted mode.
     const admittedMode = executionRunPermissionIntentV1(runOptions?.permissionMode ?? 'default');
     const result = await host.send(runId, { message: text, localInputId: nextInput(), permissionRequestStore: readAskStore(),
@@ -804,7 +809,7 @@ export async function startRun(
       const reopened = converse(next, rows);
       try {
         await reopened.send(message);
-        return reopened;
+        return Object.assign(reopened, { readRun: () => next.getPublic(runId) });
       } catch (error) {
         await reopened.dispose();
         throw error;

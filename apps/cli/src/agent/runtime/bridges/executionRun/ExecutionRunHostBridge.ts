@@ -158,7 +158,8 @@ import { createRetainedExecutionRunInputDelivery, observeRetainedExecutionRunTur
 import { publishExecutionRunTurn } from './publishExecutionRunTurn';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
-import { commitRuntimeTurnCancellationMarker, commitRuntimeTurnFailureMarker } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
+import { commitRuntimeTurnCancellationMarker, commitRuntimeTurnFailureMarker, projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
+import { isSessionScopedRuntimeTranscriptEvent } from '@happier-dev/agent-session-host/runtimeTranscriptScope';
 import { buildExecutionRunProfileStartParams } from './profileStart';
 import { buildExecutionRunResultContractPrompt } from '@happier-dev/protocol/execution/runs/resultContract';
 import { projectExecutionRunTranscriptBody } from './sidechainStreamText';
@@ -1000,7 +1001,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             }).enqueueAgentMessageCommitted;
             if (!projected) throw createExecutionRunTranscriptCustodyError();
             const terminal = body.type === 'task_complete' || body.type === 'turn_failed' || body.type === 'turn_cancelled';
-            const requiresDeliveredResult = terminal || isExecutionRunCommittedAssistantResult(body, runScopedOpts);
+            const requiresDeliveredResult = terminal || (inputTurn !== undefined && isExecutionRunCommittedAssistantResult(body, runScopedOpts));
             const publicationOptions = requiresDeliveredResult ? { ...runScopedOpts, admission: {
               ...readExecutionRunAnswerAdmission(controller),
               ...runScopedOpts.admission,
@@ -1032,13 +1033,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   private registerRunOccurrence(params: Parameters<RegisterExecutionRunOccurrence>[0]): () => void {
     const { runId, sidechainId, controller } = params;
+    const transcript = controller.kind === 'backend' ? this.createSessionOwnedRunScope(runId)?.projectRunTranscriptSession() : undefined;
     // Voice has one controller occurrence across its chat/isolated-commit
     // runtimes. Its existing terminal fact owns this registration's lifetime;
     // the manager must also prove an actual current runtime on every read.
     let runtimeLifetimeSignal: AbortSignal;
     if (controller.kind === 'backend') {
       runtimeLifetimeSignal = controller.backend.getRuntimeLifetimeSignal();
-      const transcript = this.createSessionOwnedRunScope(runId)?.projectRunTranscriptSession();
       if (transcript && controller.streamWriter) {
         controller.streamWriter = joinStreamedAnswersToTranscript({
           writer: controller.streamWriter, session: transcript, sidechainId, streamedSoFar: async () => await controller.pendingHostBarrier,
@@ -1063,7 +1064,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     });
     const unsubscribeRuntimeEvents = controller.kind === 'backend'
       ? controller.backend.subscribeRuntimeEvents?.(event => {
-        if (event.kind === 'runtime-ended') {
+        if (transcript && event.kind === 'transcript-message-committed' && event.role === 'assistant'
+          && event.sidechainId === undefined && isSessionScopedRuntimeTranscriptEvent(event)) {
+          void runInExecutionRunTranscriptSecretScope(this.readRunTranscriptSecrets(runId), () => projectRuntimeTranscriptEvent({
+            session: transcript, provider: this.parentProvider, event: { ...event, sidechainId },
+          })).catch(() => {
+            logger.warnLocalFile('[EXECUTION RUN] Could not write native transcript message', { runId });
+          });
+        } else if (event.kind === 'runtime-ended') {
           void this.handleBackendRuntimeEnded(runId, controller, event).catch(() => {
             logger.warnLocalFile('[EXECUTION RUN] Native termination settlement failed', { runId, code: 'execution_run_settlement_failed' });
           });
