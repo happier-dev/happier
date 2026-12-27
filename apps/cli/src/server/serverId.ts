@@ -1,4 +1,4 @@
-import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 
 import { isServerIdFilesystemSafe } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
 export { isServerIdFilesystemSafe };
@@ -40,7 +40,7 @@ export function deriveServerIdFromUrl(url: string): string {
   if (!raw) return 'env_0';
   const value = (() => {
     try {
-      return createServerUrlComparableKey(raw) || raw;
+      return createServerAddressComparableKey(raw) || raw;
     } catch {
       return raw;
     }

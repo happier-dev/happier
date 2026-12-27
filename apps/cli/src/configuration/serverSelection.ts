@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerAddressComparableKey, createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { resolveBuildDefaultProfile, resolveDefaultWebappUrl, type BuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
@@ -88,7 +88,7 @@ export function resolveServerProfileApiUrl(
   // the credential audience. A route saved for another canonical URL cannot follow it.
   if (target) {
     return localServerUrl
-      && createServerUrlComparableKey(profile.serverUrl) === createServerUrlComparableKey(target.canonicalAuthUrl)
+      && createServerAddressComparableKey(profile.serverUrl) === createServerAddressComparableKey(target.canonicalAuthUrl)
       ? localServerUrl
       : normalizeServerUrl(target.applicationUrl);
   }
@@ -99,10 +99,22 @@ function safeCreateComparableServerUrlKey(url: string | null | undefined): strin
   const value = String(url ?? '').trim();
   if (!value) return '';
   try {
-    return createServerUrlComparableKey(value);
+    return createServerAddressComparableKey(value);
   } catch {
     return '';
   }
+}
+
+export function resolveInvocationUrlServerId(settingsFile: string, serverUrl: string): string {
+  const addressId = deriveServerIdFromUrl(serverUrl);
+  const legacyId = deriveServerIdFromUrl(createServerUrlComparableKey(serverUrl));
+  if (addressId === legacyId) return addressId;
+
+  // Released URL-only sign-ins used the origin ID. A saved endpoint can establish
+  // which Home owns that ID. A bare credential file cannot.
+  const legacyProfile = readActiveServerFromSettingsFile(settingsFile)?.servers[legacyId];
+  const addressKey = createServerAddressComparableKey(serverUrl);
+  return safeCreateComparableServerUrlKey(legacyProfile?.serverUrl) === addressKey ? legacyId : addressId;
 }
 
 export type RecoveryHomeAddress = Readonly<{ serverUrl: string; apiServerUrl: string }>;
@@ -125,7 +137,7 @@ export function resolveServerSelection(params: Readonly<{
   const policyHome = params.organizationPolicy?.status === 'loaded' ? params.organizationPolicy.policy.home : undefined;
   const buildDefaultProfile = params.buildDefaultProfile ?? resolveBuildDefaultProfile();
   if (policyHome?.locked) {
-    const comparableKey = createServerUrlComparableKey(policyHome.url);
+    const comparableKey = createServerAddressComparableKey(policyHome.url);
     const matchingProfile = Object.values(params.persisted?.servers ?? {}).find((profile) => safeCreateComparableServerUrlKey(profile.serverUrl) === comparableKey);
     return {
       activeServerId: matchingProfile?.id ?? deriveServerIdFromUrl(policyHome.url),

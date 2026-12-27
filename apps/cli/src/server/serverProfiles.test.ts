@@ -62,6 +62,43 @@ describe('server profiles', () => {
     });
   });
 
+  it.each([false, true])('saves sibling Home paths without overwriting the first profile (local routes: %s)', async (localRoutes) => {
+    await withTempDir('happier-cli-gateway-homes-', async homeDir => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+      reloadConfiguration();
+      const { getServerProfile, upsertServerProfileByUrl } = await import('./serverProfiles');
+      const firstUrl = 'https://gw.example.test/a';
+      const secondUrl = localRoutes ? 'https://other.example.test/b' : 'https://gw.example.test/b';
+      const first = await upsertServerProfileByUrl({ name: 'first', serverUrl: firstUrl,
+        webappUrl: firstUrl, ...(localRoutes ? { localServerUrl: 'http://localhost:3005/a' } : {}) });
+      await writeStoredCredentialsForServerId(first.id, { token: 'home-a-token', encryption: null });
+      const second = await upsertServerProfileByUrl({ name: 'second', serverUrl: secondUrl,
+        webappUrl: secondUrl, ...(localRoutes ? { localServerUrl: 'http://localhost:3005/b' } : {}), use: true });
+      expect(second.id).not.toBe(first.id);
+      expect((await getServerProfile(first.id)).serverUrl).toBe(firstUrl);
+      await expect(readStoredCredentialsForServerId(first.id)).resolves.toMatchObject({ token: 'home-a-token' });
+      await expect(readStoredCredentialsForServerId(second.id)).resolves.toBeNull();
+    });
+  });
+
+  it('adopts an address-specific preview sign-in and leaves an ambiguous origin-only sign-in out', async () => {
+    await withTempDir('happier-cli-gateway-legacy-', async homeDir => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+      reloadConfiguration();
+      const { upsertServerProfileByUrl } = await import('./serverProfiles');
+      await writeStoredCredentialsForServerId('env_38d98eea', { token: 'unbound-origin-token', encryption: null });
+      await writeStoredCredentialsForServerId('env_e6f02791', { token: 'preview-home-a-token', encryption: null });
+      const firstUrl = 'https://GW.example.test:443/a';
+      const first = await upsertServerProfileByUrl({ name: 'first', serverUrl: firstUrl, webappUrl: firstUrl, use: true });
+      await expect(readStoredCredentialsForServerId(first.id)).resolves.toMatchObject({ token: 'preview-home-a-token' });
+      const secondUrl = 'https://gw.example.test/b';
+      const second = await upsertServerProfileByUrl({ name: 'second', serverUrl: secondUrl, webappUrl: secondUrl, use: true });
+      await expect(readStoredCredentialsForServerId(second.id)).resolves.toBeNull();
+    });
+  });
+
   it('does not retain deliberate sign-out when the credential cannot be removed', async () => {
     await withTempDir('happier-cli-failed-sign-out-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
@@ -864,7 +901,7 @@ describe('server profiles', () => {
 
       const updated = await upsertServerProfileByUrl({
         name: 'custom',
-        serverUrl: 'https://stack.example.test/api',
+        serverUrl: 'https://STACK.example.test:443/relay/',
         localServerUrl: 'http://127.0.0.1:3012',
         webappUrl: 'https://app.example.test',
         use: true,

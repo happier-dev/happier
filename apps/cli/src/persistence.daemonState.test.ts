@@ -241,7 +241,10 @@ describe('readDaemonState', () => {
         });
     });
 
-    it('falls back to a daemon state file under another server dir only when it matches the active server selection', async () => {
+    it.each([
+        { aliasPath: '/a', expectedPid: 456 },
+        { aliasPath: '/b', expectedPid: null },
+    ])('only reads daemon state from a saved alias on the active Home path ($aliasPath)', async ({ aliasPath, expectedPid }) => {
         await withTempDir('happier-cli-daemon-state-fallback-', async (homeDir) => {
             const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: number | NodeJS.Signals) => {
                 if (signal === 0 && pid === 456) return true;
@@ -262,7 +265,7 @@ describe('readDaemonState', () => {
                                 'localhost-53288': {
                                     id: 'localhost-53288',
                                     name: 'Current',
-                                    serverUrl: 'http://127.0.0.1:53288',
+                                    serverUrl: 'http://127.0.0.1:53288/a',
                                     webappUrl: 'http://127.0.0.1:53288',
                                     createdAt: 0,
                                     updatedAt: 0,
@@ -271,7 +274,7 @@ describe('readDaemonState', () => {
                                 'stack_test__id_default': {
                                     id: 'stack_test__id_default',
                                     name: 'Legacy alias',
-                                    serverUrl: 'http://127.0.0.1:53288',
+                                    serverUrl: `http://127.0.0.1:53288${aliasPath}`,
                                     webappUrl: 'http://127.0.0.1:53288',
                                     createdAt: 0,
                                     updatedAt: 0,
@@ -289,7 +292,7 @@ describe('readDaemonState', () => {
                 envScope.patch({
                     HAPPIER_HOME_DIR: homeDir,
                     HAPPIER_ACTIVE_SERVER_ID: 'localhost-53288',
-                    HAPPIER_SERVER_URL: 'http://127.0.0.1:53288',
+                    HAPPIER_SERVER_URL: 'http://127.0.0.1:53288/a',
                     HAPPIER_WEBAPP_URL: 'http://127.0.0.1:53288',
                 });
 
@@ -321,7 +324,7 @@ describe('readDaemonState', () => {
                 expect(configuration.daemonStateFile).not.toBe(fallbackPath);
 
                 const state = await readDaemonState();
-                expect(state?.pid).toBe(456);
+                expect(state?.pid ?? null).toBe(expectedPid);
 
                 rmSync(dirname(fallbackPath), { recursive: true, force: true });
                 const stalePath = join(homeDir, 'servers', 'stack_test__id_stale', 'daemon.state.json');

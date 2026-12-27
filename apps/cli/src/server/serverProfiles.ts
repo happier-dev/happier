@@ -2,7 +2,7 @@ import { clearCredentials, clearDeliberateHomeSignOut, clearServerProfileObserva
 import { adoptMachineRegistrationIfMissing } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { deriveServerIdFromName, deriveServerIdFromUrl, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { resolveObservedServerProfileUrls } from '@/server/serverProfileObservationsFile';
-import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { createHomeCredentialDestinationV1, HomeApplicationOriginV1Schema, HomeConnectionDescriptorV1Schema, isHomeCredentialDestinationAllowedV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 import { existsSync } from 'node:fs';
@@ -413,7 +413,7 @@ function findProfileIdByComparableUrl(
 
   let comparableKey: string;
   try {
-    comparableKey = createServerUrlComparableKey(serverUrl);
+    comparableKey = createServerAddressComparableKey(serverUrl);
   } catch {
     return null;
   }
@@ -423,10 +423,10 @@ function findProfileIdByComparableUrl(
     if (!profile) continue;
     if (options.identityFreeOnly && profile.homeConnectionDescriptor) continue;
     try {
-      if (createServerUrlComparableKey(profile.serverUrl) === comparableKey) {
+      if (createServerAddressComparableKey(profile.serverUrl) === comparableKey) {
         return id;
       }
-      if (profile.localServerUrl && createServerUrlComparableKey(profile.localServerUrl) === comparableKey) {
+      if (profile.localServerUrl && createServerAddressComparableKey(profile.localServerUrl) === comparableKey) {
         return id;
       }
     } catch {
@@ -442,7 +442,7 @@ function urlsReferToSameServer(leftRaw: string, rightRaw: string): boolean {
   const right = String(rightRaw ?? '').trim();
   if (!left || !right) return false;
   try {
-    if (createServerUrlComparableKey(left) === createServerUrlComparableKey(right)) return true;
+    if (createServerAddressComparableKey(left) === createServerAddressComparableKey(right)) return true;
   } catch {
     // Fall through to normalized string comparison.
   }

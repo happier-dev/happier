@@ -1,8 +1,7 @@
 import { reloadConfiguration, configuration } from '@/configuration';
-import { deriveServerIdFromUrl } from '@/server/serverId';
 import { getServerProfile, selectServerProfileByUrl, useServerProfile } from '@/server/serverProfiles';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
-import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
+import { resolveInvocationUrlServerId, resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { resolveDefaultWebappUrl } from '@happier-dev/cli-common/happierCloud';
 import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
@@ -222,7 +221,7 @@ export async function applyEphemeralServerSelectionFromPrefixArgs(
       homeTarget: await resolveCliHomeTarget({ kind: 'https_url', url: normalizedServerUrl }),
       serverUrl: normalizedServerUrl,
       webappUrl: normalizedWebappUrl,
-      activeServerId: deriveServerIdFromUrl(normalizedServerUrl),
+      activeServerId: resolveInvocationUrlServerId(configuration.settingsFile, normalizedServerUrl),
       localServerUrl: localServerUrl ? normalizeUrlOrThrow(localServerUrl, '--local-server-url') : null,
       application: { kind: 'ephemeralEnv' },
     };
@@ -371,7 +370,7 @@ export async function resolveServerSelectionFromArgs(argsRaw: string[]): Promise
         serverUrl: normalizedServerUrl,
         localServerUrl: normalizedLocalServerUrl,
         webappUrl: normalizedWebappUrl ?? deriveDefaultWebappUrl(normalizedServerUrl),
-        activeServerId: deriveServerIdFromUrl(normalizedServerUrl),
+        activeServerId: resolveInvocationUrlServerId(configuration.settingsFile, normalizedServerUrl),
         application: shouldPersistServerUrlSelection
           ? { kind: 'upsertServerProfile', name: deriveProfileNameFromServerUrl(normalizedServerUrl) }
           : { kind: 'ephemeralEnv' },

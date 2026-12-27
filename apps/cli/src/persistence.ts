@@ -41,7 +41,7 @@ import { isPidPresent, isPidProvablyAbsent, parseDaemonLockSnapshot, probeProces
 export type { DaemonLockSnapshot } from '@happier-dev/cli-common/process';
 import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 import { processGenerationProvesReuse } from '@happier-dev/cli-common/processInstance';
-import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { DaemonHomeRouteObservationSchema, type DaemonHomeRouteObservation } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import * as z from 'zod/mini';
 import { ProcessBirthWitnessSchema } from './processes/census/decodeHelperCensus';
@@ -1943,7 +1943,7 @@ async function readDaemonStateFallbackFromServersDir(): Promise<DaemonLocallyPer
       const raw = String(configuration.publicServerUrl || configuration.serverUrl || '').trim();
       if (!raw) return null;
       try {
-        return createServerUrlComparableKey(raw);
+        return createServerAddressComparableKey(raw);
       } catch {
         return null;
       }
@@ -1959,7 +1959,7 @@ async function readDaemonStateFallbackFromServersDir(): Promise<DaemonLocallyPer
         const profileServerUrl = String((profile as { serverUrl?: unknown }).serverUrl ?? '').trim();
         if (!profileServerUrl) continue;
         try {
-          if (createServerUrlComparableKey(profileServerUrl) === currentServerComparableKey) {
+          if (createServerAddressComparableKey(profileServerUrl) === currentServerComparableKey) {
             allowedServerIds.add(serverId);
           }
         } catch {

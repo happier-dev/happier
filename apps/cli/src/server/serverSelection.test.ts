@@ -55,6 +55,38 @@ describe('server selection flags', () => {
     });
   });
 
+  it.each(['prefix', 'command'] as const)('retains a URL-only sign-in bound to the exact saved Home path (%s flags)', async (mode) => {
+    await withTempDir('happier-cli-server-select-legacy-path-', async (homeDir) => {
+      envScope.patch({
+        HAPPIER_HOME_DIR: homeDir,
+        HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_SERVER_URL: undefined,
+        HAPPIER_LOCAL_SERVER_URL: undefined,
+        HAPPIER_PUBLIC_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: undefined,
+      });
+
+      vi.resetModules();
+      const { applyEphemeralServerSelectionFromPrefixArgs, applyServerSelectionFromArgs } = await import('./serverSelection');
+      const { setServerProfileEndpointsById } = await import('./serverProfiles');
+      const { readStoredCredentials, writeCredentialsTokenOnlyForServerId } = await import('@/persistence');
+      const legacyId = 'env_38d98eea';
+      const url = 'https://gw.example.test/a';
+      await setServerProfileEndpointsById({ id: legacyId, serverUrl: url, webappUrl: url, use: false });
+      await writeCredentialsTokenOnlyForServerId(legacyId, { token: 'home-a-token' });
+
+      const apply = mode === 'prefix' ? applyEphemeralServerSelectionFromPrefixArgs : applyServerSelectionFromArgs;
+      await apply(['--server-url', 'https://GW.example.test:443/a/']);
+      expect((await readStoredCredentials())?.token).toBe('home-a-token');
+
+      await apply(['--server-url', url, '--local-server-url', 'http://127.0.0.1:3005']);
+      expect((await readStoredCredentials())?.token).toBe('home-a-token');
+
+      await apply(['--server-url', 'https://gw.example.test/b']);
+      expect(await readStoredCredentials()).toBeNull();
+    });
+  });
+
   it('supports --local-server-url to keep deep links canonical while using local API (no persist)', async () => {
     await withTempDir('happier-cli-server-select-local-', async (homeDir) => {
       envScope.patch({
