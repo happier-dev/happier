@@ -957,11 +957,7 @@ export async function mountDesignPage(context: RenderContext) {
             ...(composer ? { explore: {
                 active: composer.active,
                 open: composer.write,
-                async restore(value, note) {
-                    if (!await composer.write(value, { note, restore: true })) {
-                        throw new Error(say('plugins.design.ui.openTheSessionComposerTo', 'Open the Session composer to explore again.'));
-                    }
-                },
+                restore: (value, note) => composer.write(value, { note, restore: true }),
             } } : {}),
             async prepareMix(parts, candidates, controls) {
                 const sources = parts.flatMap(part => part.source ? [part.source] : []);

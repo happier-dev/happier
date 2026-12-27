@@ -613,6 +613,7 @@ export function DesignPanelCardStatus(props: Readonly<{
   text: string;
   heading?: string;
   children?: ReactNode;
+  notice?: ReactNode;
 }>) {
   return (
     <section className="dce dpc dpc-b norun" data-appearance={props.appearance} aria-label={props.title}>
@@ -629,6 +630,7 @@ export function DesignPanelCardStatus(props: Readonly<{
           {props.children}
         </div>
       )}
+      {props.notice}
     </section>
   );
 }
@@ -693,9 +695,20 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
     else if (from + tab.offsetWidth > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = from + tab.offsetWidth - strip.clientWidth;
   }, [tabInView, props.mixParts]);
   const stylesheet = <DesignStylesheet css={panelCardStylesheet()} />;
+  const notice = props.notice ? (
+    <div className="dce dpc-below" role={props.notice.tone === 'failed' ? 'alert' : 'status'}>
+      {props.notice.tone !== 'waiting' ? (
+        <DesignIcon name={props.notice.tone === 'failed' ? 'alert' : 'checkCircle'} size={14} className={props.notice.tone} />
+      ) : null}
+      <span>{props.notice.text}</span>
+      {props.notice.action ? (
+        <button type="button" className="dpc-link" onClick={props.notice.action.onPress}>{props.notice.action.label}</button>
+      ) : null}
+    </div>
+  ) : null;
   if (props.tooLarge) {
     return (
-      <DesignPanelCardStatus title={props.title} appearance={props.appearance} tone="failed"
+      <DesignPanelCardStatus title={props.title} appearance={props.appearance} tone="failed" notice={notice}
         heading={say('plugins.design.ui.thesePartsAreTooLarge', 'These parts are too large to explore from')} text={say('plugins.design.ui.nothingWasDrawnUseFewer', 'Nothing was drawn. Use fewer parts, or Mix them exactly in the first card.')}>
         <button type="button" className="dce-btn secondary" onClick={props.tooLarge.onChangeParts}>
           <DesignIcon name="parts" />
@@ -1166,17 +1179,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
             <span><b>{rounds.ended.text}</b>{rounds.ended.detail ? ` · ${rounds.ended.detail}` : ''}</span>
           </div>
         ) : null}
-        {props.notice ? (
-          <div className="dce dpc-below" role={props.notice.tone === 'failed' ? 'alert' : 'status'}>
-            {props.notice.tone !== 'waiting' ? (
-              <DesignIcon name={props.notice.tone === 'failed' ? 'alert' : 'checkCircle'} size={14} className={props.notice.tone} />
-            ) : null}
-            <span>{props.notice.text}</span>
-            {props.notice.action ? (
-              <button type="button" className="dpc-link" onClick={props.notice.action.onPress}>{props.notice.action.label}</button>
-            ) : null}
-          </div>
-        ) : null}
+        {notice}
       </>
     );
   }

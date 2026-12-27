@@ -93,7 +93,7 @@ type MountInput = Readonly<{
     explore?: {
         active: (previous: DesignPanelPrevious) => Promise<boolean>;
         open: (value: DesignExploreAttachmentValue) => Promise<DesignExploreAttachmentValue | undefined>;
-        restore: (value: DesignExploreAttachmentValue, note: string) => Promise<void>;
+        restore: (value: DesignExploreAttachmentValue, note: string) => Promise<DesignExploreAttachmentValue | undefined>;
     };
 }>;
 
@@ -408,10 +408,8 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         setRefusal(undefined);
     }
 
-    async function explore(parts: DesignExploreAttachmentValue['parts']) {
-        setNotice(undefined);
-        const value = await input.explore?.open({ intent: 'explore', previous: current, mode, parts });
-        if (signal.aborted) return;
+    function finishExplore(value: DesignExploreAttachmentValue | undefined) {
+        if (signal.aborted) return false;
         if (!value) {
             const openSession = input.onOpenSession;
             setNotice({
@@ -421,10 +419,16 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
                     onPress: () => { void runControl(openSession); },
                 } } : {}),
             });
-            return;
+            return false;
         }
         setActiveExplore(value.previous.runId === current.runId);
-        if (parts.length) cancelSelection();
+        return true;
+    }
+
+    async function explore(parts: DesignExploreAttachmentValue['parts']) {
+        setNotice(undefined);
+        const value = await input.explore?.open({ intent: 'explore', previous: current, mode, parts });
+        if (finishExplore(value) && parts.length) cancelSelection();
     }
 
     function togglePart(part: DesignMixPart, openSelection = false) {
@@ -511,8 +515,8 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
                 }); } } : {}) }}
             explore={input.explore || input.onOpenSession ? { active: activeExplore, onOpen: () => { void runControl(() => explore([])); } } : undefined}
             tooLarge={tooLarge && input.explore ? { onChangeParts: () => { void runControl(async () => {
-                await input.explore!.restore(tooLarge.value, tooLarge.note);
-                setActiveExplore(tooLarge.value.previous.runId === current.runId);
+                setNotice(undefined);
+                finishExplore(await input.explore!.restore(tooLarge.value, tooLarge.note));
             }); } } : undefined}
             onRegenerate={regenerate ? () => { void runControl(regenerate); } : undefined}
             onRetry={retry ? id => { void runControl(() => retry(Number(id))); } : undefined}
@@ -550,7 +554,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
                 },
                 refusal,
             } : undefined}
-            notice={panelNotice(failure, focusedReviewFailure ?? observationFailure, reviewFailure) ?? notice} />
+            notice={panelNotice(failure, notice, focusedReviewFailure ?? observationFailure, reviewFailure)} />
         <DesignImproveSheetHost setup={improving} models={models} onClose={() => setImproving(undefined)} />
         {input.feedbackPresentation && feedbackOn ? <DesignFeedbackSheet presentation={input.feedbackPresentation} sessionId={input.session.sessionId}
             subject={{ ref: { serverId: feedbackOn.ref.serverId, artifactId: feedbackOn.ref.artifactId }, revision: feedbackOn.ref.revision, frameId: feedbackOn.frameId,
@@ -564,9 +568,10 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
  * Show the relevant failure and its recovery in the card’s existing notice. The person's own refused press is the
  * newest thing to say, so it comes first; a standing notice returns when their next press clears it.
  */
-function panelNotice(actionFailure: string | null, observation: { message: string; reload?: () => void } | undefined,
+function panelNotice(actionFailure: string | null, actionNotice: DesignPanelNotice | undefined, observation: { message: string; reload?: () => void } | undefined,
     reviewFailure: string | undefined): DesignPanelNotice | undefined {
     if (actionFailure) return { tone: 'failed', text: actionFailure };
+    if (actionNotice) return actionNotice;
     if (observation) return { tone: 'failed', text: observation.message,
         ...(observation.reload ? { action: { label: say('plugins.design.ui.loadAgain', 'Load again'), onPress: observation.reload } } : {}) };
     return reviewFailure ? { tone: 'failed', text: reviewFailure } : undefined;

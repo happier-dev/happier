@@ -648,7 +648,7 @@ describe('mounted Design panel result', () => {
         const request = { brief: 'Generated instructions', references: [{ ...frame, nodeIds: ['headline'] }],
             partLines: [{ ...name, text: 'Keep Header' }], content: [] };
         const failed = (index: number) => ({ index, status: 'failed', reason: 'workflow_input_too_large' });
-        const explore = { active: vi.fn(async () => false), open: vi.fn(), restore: vi.fn(async () => {}) };
+        const explore = { active: vi.fn(async () => false), open: vi.fn(), restore: vi.fn(async (value: ReturnType<typeof DesignExploreAttachmentValueSchema.parse>) => value) };
         const engines = ['codex', 'claude'].map(name => ({
             agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${name}`, localId: name } },
         }));
@@ -1464,6 +1464,60 @@ describe('Design Panel journeys from the mounted card', () => {
         await returned.click('Mix');
         expect([...returned.element.querySelectorAll('button')].map(button => button.textContent?.trim())).toContain('Back to parts');
         expect(native.sends).toHaveLength(0);
+    });
+
+    it.each(['unavailable', 'conflict'] as const)('shows the %s composer refusal from Change parts and restores the accepted selection on retry', async cause => {
+        const previous = { runId: 'c0dd63be-eb6b-47b6-9c75-4f1439f529ac', round: 1 };
+        const address = pinned('destination');
+        const { nodeId, name, designName } = { nodeId: 'headline', name: 'Header', designName: 'Earlier design' };
+        const selection = { intent: 'explore', previous, mode: 'styles', parts: [{ ...address, nodeId, name, designName }] };
+        const note = 'Keep the comparison';
+        const inputs = { previous, mode: selection.mode, note, engines: [{}],
+            request: { brief: 'Explore the header', references: [{ ...address, nodeIds: [nodeId] }],
+                partLines: [{ name, designName, text: 'Keep Header' }], content: [] } };
+        const snapshot: ComposerSnapshotV1 = {
+            revision: 1, text: cause === 'conflict' ? 'My newer draft' : '',
+            ref: { kind: 'session', sessionId: targetSession.sessionId }, references: [], attachments: [], layout: 'wrap',
+            capabilities: { text: true, references: true, attachments: true, submit: true },
+            state: { focused: false, editable: true, submittable: true, submitting: false, running: false },
+        };
+        let refusing: boolean = true;
+        const openSideChat = vi.fn(async () => {});
+        const applyComposer = vi.fn<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['applyComposer']>()
+            .mockImplementation(async () => refusing ? { status: 'conflict', currentRevision: 2 } : { status: 'applied', revision: 2 });
+        const executeAction = vi.fn<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>(async id => {
+            if (id !== WORKFLOW_RUN_GET_ACTION_ID_V1) throw new Error(id);
+            if (cause === 'unavailable') {
+                const loaded = get({ finished: true, inputs });
+                return { ...loaded, run: { ...loaded.run, state: 'failed', errorCode: 'workflow_input_too_large' } };
+            }
+            return get({ finished: true, inputs, output: { variants: [{ index: 0, status: 'failed', reason: 'workflow_input_too_large' }] } });
+        });
+        const card = await mountJourney(runId, {
+            executeAction, openSideChat, applyComposer,
+            readComposer: async () => refusing && cause === 'unavailable'
+                ? { status: 'unavailable', reason: 'notFound' } : { status: 'ready', snapshot },
+            focusComposer: async () => ({ status: 'focused' }),
+        });
+        await card.click('Change parts');
+        const alerts = () => [...card.element.querySelectorAll('[role=alert]')].map(alert => alert.textContent);
+        const reason = cause === 'unavailable' ? 'Open the Session composer to explore again.' : 'The composer changed. Try adding these parts again.';
+        expect(alerts().some(text => text?.includes(reason))).toBe(true);
+        if (cause === 'unavailable') {
+            expect(applyComposer).not.toHaveBeenCalled();
+            await card.click('Open Session');
+            expect(openSideChat).toHaveBeenCalledExactlyOnceWith({ kind: 'existing', ...targetSession }, expect.anything());
+        }
+        refusing = false;
+        await card.click('Change parts');
+        const transaction = ComposerTransactionV1Schema.parse(applyComposer.mock.lastCall?.[1]);
+        expect(transaction.expectedRevision).toBe(snapshot.revision);
+        expect(transaction.operations).toEqual([
+            expect.objectContaining({ kind: 'attachment.add', value: expect.objectContaining({ value: selection }) }),
+            ...(snapshot.text ? [] : [{ kind: 'text.set', text: note }]),
+        ]);
+        expect(alerts().some(text => text?.includes(reason))).toBe(false);
+        expect(executeAction.mock.calls.map(([id]) => id)).toEqual([WORKFLOW_RUN_GET_ACTION_ID_V1]);
     });
 
     it('opens the exact Session when Explore cannot reach its composer and keeps the selected parts', async () => {
