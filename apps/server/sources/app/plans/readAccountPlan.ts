@@ -155,13 +155,17 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         candidate.source === "polar" && candidate.planId === resolved.plan?.id
         && (candidate.endsAt?.getTime() ?? null) === endsAt) : undefined;
     const personalSubscriptions = planCandidates?.candidates.flatMap(candidate => {
+        let source: "app_store" | "play" | "polar";
         if (candidate.source === "polar") {
             const periodEnded = candidate.endsAt !== null && candidate.endsAt <= now;
             if (candidate === effectivePolarContract || (periodEnded && !candidate.renews && !candidate.voiceBillingBlocked)) return [];
-        } else if (!revenueCat || !isLiveProductionStorePlan(candidate, now)) {
+            source = candidate.source;
+        } else if (revenueCat && isLiveProductionStorePlan(candidate, now)) {
+            source = candidate.source;
+        } else {
             return [];
         }
-        const { planId: id, source, renews } = candidate;
+        const { planId: id, renews } = candidate;
         const endsAt = candidate.endsAt?.getTime() ?? null;
         return [{
             id, name: table.ok ? table.plans.get(id)?.name ?? id : id, source, endsAt, renews,
