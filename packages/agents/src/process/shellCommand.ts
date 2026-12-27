@@ -48,7 +48,7 @@ export function buildWindowsCmdCommand(args: readonly string[]): string {
 
 function quoteForPowerShell(arg: string): string {
   assertRepresentableArgument(arg);
-  return `'${arg.replaceAll("'", "''")}'`;
+  return `'${arg.replace(/['\u2018-\u201b]/g, '$&$&')}'`;
 }
 
 export function buildPowerShellCommand(args: readonly string[]): string {

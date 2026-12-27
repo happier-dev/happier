@@ -61,6 +61,15 @@ describe('POSIX shell command serialization', () => {
 });
 
 describe('PowerShell command serialization', () => {
+  it('preserves all five single quote characters in plain and encoded commands', () => {
+    const args = ['recorder.exe', "a'b", 'a\u2018b', 'a\u2019b', 'a\u201ab', 'a\u201bb'];
+    const script = "& 'recorder.exe' 'a''b' 'a\u2018\u2018b' 'a\u2019\u2019b' 'a\u201a\u201ab' 'a\u201b\u201bb'";
+
+    expect(buildPowerShellCommand(args)).toBe(script);
+    const encoded = buildEncodedPowerShellCommand(args).split(' ').at(-1)!;
+    expect(Buffer.from(encoded, 'base64').toString('utf16le')).toBe(script);
+  });
+
   it('uses the call operator and preserves every argv token as a single-quoted literal', () => {
     expect(buildPowerShellCommand([
       String.raw`C:\Program Files\Happier\node.exe`,
