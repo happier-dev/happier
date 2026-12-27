@@ -26,15 +26,22 @@ function providerPresentation(failed: boolean) {
     };
 }
 
-async function chipName(props: Readonly<Record<string, unknown>>) {
+async function composer(props: Readonly<Record<string, unknown>>) {
     const { AgentInput } = await import('./AgentInput');
-    const screen = await renderScreen(<AgentInput value="" placeholder="Message" onChangeText={() => undefined}
+    return <AgentInput value="" placeholder="Message" onChangeText={() => undefined}
         onSend={() => undefined} autocompleteKinds={[]} autocompleteSuggestions={async () => []} voiceAffordance="none"
         agentType="codex" permissionMode="default" onPermissionModeChange={() => undefined}
         onModelModeChange={() => undefined} agentPickerOptions={[{ key: 'codex', title: 'Codex', onSelect: () => undefined } as never]}
-        modelMode="gpt-6-luna" modelOptionsOverride={defaultOnly} {...props} />);
+        modelMode="gpt-6-luna" modelOptionsOverride={defaultOnly} {...props} />;
+}
+
+function readChipName(screen: Awaited<ReturnType<typeof renderScreen>>) {
     const chip = screen.findHostByTestId('agent-input-agent-chip');
     return chip?.props.accessibilityLabel ?? chip?.props['aria-label'];
+}
+
+async function chipName(props: Readonly<Record<string, unknown>>) {
+    return readChipName(await renderScreen(await composer(props)));
 }
 
 describe('AgentInput engine chip model name', () => {
@@ -70,6 +77,40 @@ describe('AgentInput engine chip model name', () => {
                 acpConfigOptionOverridesOverride: { v: 1, overrides: { reasoning_effort: { value: chosenEffort, updatedAt: 1 } } },
             }),
         })).toBe(label);
+    });
+
+    it('names the actually running CLI-default model, without replacing an explicit selection or presenting stale history as running', async () => {
+        const runner = { pid: 42, processStartTimeMs: 10 };
+        const modelOptionsOverride = [
+            ...defaultOnly,
+            { value: 'model-a', label: 'Model A', description: '' },
+            { value: 'model-b', label: 'Model B', description: '' },
+        ];
+        const props = { sessionId: 'running-session', modelMode: 'default', modelOptionsOverride, sessionActive: true, currentRunnerProcessIdentity: runner };
+        const observed = (modelId: string, updatedAt: number) => ({
+            flavor: 'codex',
+            sessionModelsV1: {
+                v: 1, agentId: 'codex', updatedAt, currentModelId: modelId,
+                activeSelectionV1: {
+                    v: 1, source: 'runtime_readback',
+                    selection: { agentTargetKey, providerConnectionId: null, modelId },
+                    runner,
+                },
+                availableModels: [{ id: 'model-a', name: 'Model A' }, { id: 'model-b', name: 'Model B' }],
+            },
+        });
+        const screen = await renderScreen(await composer(props));
+        expect(readChipName(screen)).toBe('Codex');
+        const update = async (overrides: Readonly<Record<string, unknown>>, label: string) => {
+            await screen.update(await composer({ ...props, ...overrides }));
+            expect(readChipName(screen)).toBe(label);
+        };
+        await update({ metadata: observed('model-a', 11) }, 'Model A');
+        await update({ metadata: observed('model-b', 12) }, 'Model B');
+        await update({ metadata: observed('model-b', 12), modelMode: 'model-a' }, 'Model A');
+        await update({ metadata: observed('model-b', 12), sessionActive: false }, 'Codex');
+        await update({ metadata: observed('model-b', 12),
+            currentRunnerProcessIdentity: { pid: 43, processStartTimeMs: 13 } }, 'Codex');
     });
 
     it('uses a retained row before the current catalog has answered', async () => {

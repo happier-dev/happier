@@ -3488,12 +3488,16 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         if (armedComposerTarget) {
             return armedComposerTarget.modelLabel ?? armedComposerTarget.label;
         }
-        return hasAgentPickerOptions && selectedModelLabel ? withEffort(selectedModelLabel) : resolvedAgentLabel;
+        if (hasAgentPickerOptions && selectedModelLabel) return withEffort(selectedModelLabel);
+        if (hasAgentPickerOptions && effectiveModelPolicy.selectedModelId === 'default' && appliedModelPresentation?.status === 'running') {
+            return appliedModelPresentation.label;
+        }
+        return resolvedAgentLabel;
         // A named model carries its effort step ("Muse 1 · high", D23); the Agent's own name never does.
         function withEffort(modelName: string): string {
             return selectedEffortLabel ? `${modelName} · ${selectedEffortLabel}` : modelName;
         }
-    }, [props.engineLabel, props.modelPickerPresentation, armedComposerTarget, engineChipMarkAgentId, hasAgentPickerOptions, resolvedAgentLabel, selectedModelLabel, selectedEffortLabel]);
+    }, [props.engineLabel, props.modelPickerPresentation, appliedModelPresentation, armedComposerTarget, effectiveModelPolicy.selectedModelId, engineChipMarkAgentId, hasAgentPickerOptions, resolvedAgentLabel, selectedModelLabel, selectedEffortLabel]);
     const engineRole = props.profilePopover?.selectionAgentRole;
     const engineChipLabel = engineRole ? `${engineRole} · ${engineName}` : engineName;
     /**

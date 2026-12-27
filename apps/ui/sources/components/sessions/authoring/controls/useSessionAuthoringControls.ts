@@ -79,6 +79,7 @@ export type SessionAuthoringSessionModeChipControl = Readonly<{
 
 export type SessionAuthoringAppliedModelPresentation = Readonly<{
     optionValue: string;
+    label: string;
     status: ReportedModelStatus;
     summary: string;
 }>;
@@ -228,6 +229,7 @@ export function useSessionAuthoringControls(
             : resolveSessionModelLabel(agentId, composerOptionsInput, appliedModelId) ?? findBundledModelName(appliedModelId) ?? appliedModelId;
         return {
             optionValue: found?.value ?? appliedModelId,
+            label,
             status,
             summary: reportedModelSummary(status, label),
         };
