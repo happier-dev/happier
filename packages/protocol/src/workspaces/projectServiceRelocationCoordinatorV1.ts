@@ -37,7 +37,7 @@ export interface ProjectServiceRelocationPorts {
   }>>;
   saveDesiredPlacement(input: ProjectServiceRelocateInputV1['desiredPlacement'], signal?: AbortSignal): Promise<ProjectServicePlacementMutationResultV1>;
   stopService(target: ManagedTarget, signal?: AbortSignal): Promise<ServiceStopResult | ActionExecuteFailure>;
-  reviewDestinationSetup(input: ProjectServiceRelocateInputV1, destination: WorkspaceRefV1, signal?: AbortSignal): Promise<Refusal | Readonly<{ status: 'admitted' }>>;
+  reviewDestinationSetup(input: ProjectServiceRelocateInputV1, destination: WorkspaceRefV1, signal?: AbortSignal): Promise<Refusal | ActionExecuteFailure | Readonly<{ status: 'admitted' }>>;
   /** Must be production handoffPrepareBetween: it routes to the real Sync controller. */
   handoffPrepareBetween(request: WorkspaceSyncPrepareBetweenRequestV1, signal?: AbortSignal): Promise<WorkspaceSyncPrepareBetweenResultV1>;
   startService(input: ProjectServiceRelocateInputV1 & Readonly<{
@@ -65,7 +65,7 @@ export function createProjectServiceMoveChildPorts(request: ProjectServiceReloca
   host: Readonly<{
     readIncumbentWorkspace(signal?: AbortSignal): Promise<WorkspaceRefV1 | undefined>;
     readSetupInspectionInput(signal: AbortSignal | undefined, destination: WorkspaceRefV1): Promise<unknown>;
-    reviewSetupConsent?(destination: WorkspaceRefV1, consent: ProjectSetupConsentFailureDetailsV1, signal?: AbortSignal): Promise<boolean>;
+    reviewSetupConsent?(destination: WorkspaceRefV1, consent: ProjectSetupConsentFailureDetailsV1, signal?: AbortSignal): Promise<boolean | ActionExecuteFailure>;
     onObservationFailure?(error: unknown): void;
   }>): Pick<ProjectServiceRelocationPorts, 'readService' | 'saveDesiredPlacement' | 'stopService' | 'reviewDestinationSetup' | 'startService'> {
   const refuse = refuseProjectServiceMove;
@@ -142,8 +142,9 @@ export function createProjectServiceMoveChildPorts(request: ProjectServiceReloca
           kind: 'pendingApproval', code: consent.code, ...inspected.data.setupReview,
         });
         if (review.success) {
-          const accepted = await host.reviewSetupConsent(destination, review.data, signal);
-          return accepted ? { status: 'admitted' } : refuse('cancelled');
+          const result = await host.reviewSetupConsent(destination, review.data, signal);
+          if (typeof result !== 'boolean') return result;
+          return result ? { status: 'admitted' } : refuse('cancelled');
         }
       }
       return refuse(consent?.code ?? 'project_setup_review_unavailable');
@@ -234,6 +235,7 @@ export function createProjectServiceRelocation(ports: ProjectServiceRelocationPo
         declaration: current.currentTarget.declaration, currentTarget: current.currentTarget } });
       if (!sameTarget) {
         const setup = await ports.reviewDestinationSetup(input, selected, signal);
+        if ('ok' in setup) return setup;
         if (setup.status === 'refused') return failure(setup.reasonCode, setup.error, setup.failureCause);
         if (signal?.aborted) return failure('cancelled');
       }

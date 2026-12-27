@@ -33,7 +33,7 @@ export type ReviewProjectServiceMoveSetup = (review: Readonly<{
     targetId: string;
     consent: ProjectSetupConsentFailureDetailsV1;
     signal?: AbortSignal;
-}>) => Promise<boolean>;
+}>) => Promise<boolean | ActionExecuteFailure>;
 
 /** Each step is a request the person can already make; each computer receives only its own folder rows. */
 export async function moveServiceFromDevice(account: LazyActionAccountContext, move: ProjectServiceRelocateInputV1,

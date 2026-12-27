@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { FrontDoorRuntimeActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { readFiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
 import { ProjectPrepareNoLaunchResultV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
 
 import type { ProjectSetupScope } from '@/components/projects/projectSetup/ProjectSetupReview';
@@ -17,7 +18,7 @@ import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/u
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 
-import type { LocalServiceSetupConsentReview } from './localServiceActionAdmission';
+import type { LocalServiceSetupConsentResult, LocalServiceSetupConsentReview } from './localServiceActionAdmission';
 import { LocalServiceSetupConsentCard } from './LocalServiceSetupConsentCard';
 
 const NO_CHANGE = () => {};
@@ -33,7 +34,7 @@ export function LocalServiceSetupConsentContinuation(props: Readonly<{
     review: LocalServiceSetupConsentReview;
     binding: ServerCredentialAccountScopeBinding;
     runtimeActionExecute: FrontDoorRuntimeActionExecutor;
-    onComplete: (accepted: boolean) => void;
+    onComplete: (result: LocalServiceSetupConsentResult) => void;
     testID: string;
 }>): React.ReactElement | null {
     const source = props.review.target.workspace;
@@ -66,6 +67,10 @@ function RetainedSetupContinuation(props: Parameters<typeof LocalServiceSetupCon
                 setOperationId(result.operation.operationId);
                 return;
             }
+            if (result && 'kind' in result && result.kind === 'cancelled') {
+                decline();
+                return;
+            }
             const settled = ProjectPrepareNoLaunchResultV1Schema.safeParse(result);
             if (settled.success) props.onComplete(settled.data.kind !== 'skippedForInvocation');
             else {
@@ -78,7 +83,19 @@ function RetainedSetupContinuation(props: Parameters<typeof LocalServiceSetupCon
     React.useEffect(() => {
         if (!operation || !props.binding.isCurrent() || props.review.signal?.aborted
             || operation.snapshot.scope.accountId !== props.binding.accountId) return;
-        if (operation.snapshot.state === 'failed' || operation.snapshot.state === 'cancelled') {
+        if (operation.snapshot.state === 'failed' && operation.snapshot.error) {
+            const error = operation.snapshot.error;
+            const details = readFiniteCommandFailureDetailsV1(error.errorCode, error.details);
+            props.onComplete({
+                ...error,
+                ok: false,
+                ...(details && !details.failedSetupOperation ? { details: { ...details, failedSetupOperation: {
+                    serverId: operation.serverId,
+                    machineId: operation.snapshot.scope.machineId,
+                    operationId: operation.snapshot.operationId,
+                } } } : {}),
+            });
+        } else if (operation.snapshot.state === 'failed' || operation.snapshot.state === 'cancelled') {
             decline();
         } else if (operation.snapshot.state === 'succeeded' && operation.observation === 'available') {
             const result = ProjectPrepareNoLaunchResultV1Schema.safeParse(operation.snapshot.result);
@@ -101,12 +118,16 @@ function RetainedSetupContinuation(props: Parameters<typeof LocalServiceSetupCon
             setOperationId(result.operation.operationId);
             return;
         }
+        if (result && 'kind' in result && result.kind === 'cancelled') {
+            decline();
+            return;
+        }
         // Remembered results carry an operation and are handled above; continued waits for its completion.
         if (result && 'kind' in result && result.kind === 'continued') return;
         const settled = ProjectPrepareNoLaunchResultV1Schema.safeParse(result);
         if (settled.success) props.onComplete(settled.data.kind !== 'skippedForInvocation');
         else Modal.alert(t('common.error'), t('approvals.decisionError'));
-    }, [controller.prepare, props.binding, props.onComplete, props.review.signal]);
+    }, [controller.prepare, decline, props.binding, props.onComplete, props.review.signal]);
     // What waits on the person, with its one way in: the shared approval-pending notice the Service entry's own
     // approvals use (PATTERN-AUDIT-UI-1111 E), not a local banner.
     if (controller.approvalId) return <ActionApprovalPendingNotice

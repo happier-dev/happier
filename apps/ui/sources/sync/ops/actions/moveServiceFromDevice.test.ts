@@ -47,7 +47,7 @@ const selection = { kind: 'manifest' as const, name: 'web' };
 
 type Fault = 'copy_conflict' | 'stop_refused' | 'start_refused' | 'start_failed' | 'setup_failed' | 'setup_uncertain' | 'left_the_page' | undefined;
 
-async function moveWeb(fault?: Fault, setupChoice?: 'accept' | 'decline') {
+async function moveWeb(fault?: Fault, setupChoice?: 'accept' | 'decline' | 'fail') {
     const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
     const encryption = await createEncryptionFromAuthCredentials(credentials);
     const projects = createProjectAccountRowCipherV1({ mode: 'e2ee', randomBytes: getRandomBytes,
@@ -158,7 +158,7 @@ async function moveWeb(fault?: Fault, setupChoice?: 'accept' | 'decline') {
         const result = await createDefaultActionExecutor({
             reviewProjectServiceMoveSetup: async ({ workspace }) => {
                 steps.push(`review @ ${workspace.machineId}`);
-                return setupChoice === 'accept';
+                return setupChoice === 'fail' ? setupFailure : setupChoice === 'accept';
             },
         }).executeConfirmed('projects.service.relocate', move,
             { surface: 'ui', authority: 'present_user', serverId: scope.serverId, signal: page.signal });
@@ -167,6 +167,14 @@ async function moveWeb(fault?: Fault, setupChoice?: 'accept' | 'decline') {
         await connection.dispose();
     }
 }
+const setupFailure = {
+    ok: false,
+    errorCode: 'project_setup_step_failed',
+    error: 'project_setup_step_failed',
+    details: { kind: 'finiteCommand', phase: 'setup', exitCode: 3, signal: null,
+        failedSetupOperation: { serverId: 'home', machineId: TO, operationId: 'receiver-setup' } },
+} as const;
+
 type Ref = Readonly<{ id: string; serverId: string; machineId: string; rootPath: string; createdAtMs: number }>;
 
 /** The computer a request names: in its signed target, or in its own body before it has one. */
@@ -191,6 +199,12 @@ describe("an encrypted person moves a service between somebody else's computers"
     it('leaves the running service and its placement alone when the person declines setup', async () => {
         const { result, steps } = await moveWeb(undefined, 'decline');
         expect(result).toMatchObject({ ok: false, errorCode: 'cancelled' });
+        expect(steps).toEqual([`workspace.sync.relationship.flush @ ${FROM}`, `projects.inspect @ ${TO}`, `review @ ${TO}`]);
+    });
+
+    it('returns the receiver Setup failure before saving placement or stopping the origin', async () => {
+        const { result, steps } = await moveWeb(undefined, 'fail');
+        expect(result).toMatchObject(setupFailure);
         expect(steps).toEqual([`workspace.sync.relationship.flush @ ${FROM}`, `projects.inspect @ ${TO}`, `review @ ${TO}`]);
     });
 

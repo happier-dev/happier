@@ -12,7 +12,7 @@ import type {
 } from '@happier-dev/protocol/workspaces/projectServicePlacementV1';
 import { readLocalServiceActionOutcome, readLocalServiceFailureOutcome, describeLocalServiceActionFailure, type LocalServiceActionOutcome } from '@/components/sessions/localServices/localServiceActionOutcome';
 import { LocalServiceSetupConsentContinuation } from '@/components/sessions/localServices/LocalServiceSetupConsentContinuation';
-import type { LocalServiceSetupConsentReview } from '@/components/sessions/localServices/localServiceActionAdmission';
+import type { LocalServiceSetupConsentResult, LocalServiceSetupConsentReview } from '@/components/sessions/localServices/localServiceActionAdmission';
 import { useLocalServiceReview } from '@/components/sessions/localServices/useLocalServiceReview';
 import { movesServiceFromDevice, type ReviewProjectServiceMoveSetup } from '@/sync/ops/actions/moveServiceFromDevice';
 import { executeServiceRelocationAction, type ServiceRelocationOutcome } from './serviceRelocationAction';
@@ -191,7 +191,8 @@ type MoveState =
   | Readonly<{ phase: 'confirm'; destination: ProjectExecutionChoiceV1; selectedMachineId: string; setupReview?: ProjectSetupReviewV1; showSetup: boolean }>
   | Readonly<{ phase: 'requesting'; destination: ProjectExecutionChoiceV1; selectedMachineId: string }>
   | Readonly<{ phase: 'approval'; destination: ProjectExecutionChoiceV1; selectedMachineId: string; artifactId: string }>
-  | Readonly<{ phase: 'refused'; text: string; description?: string; code?: string; details?: readonly string[] }>
+  | Readonly<{ phase: 'refused'; text: string; description?: string; code?: string; details?: readonly string[];
+      setupOutput?: ReturnType<typeof describeLocalServiceActionFailure>['setupOutput'] }>
   | null;
 
 /**
@@ -335,7 +336,7 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
   });
   const move = observation.attachment ? { phase: 'operation' as const, ...observation.attachment } : requestedMove;
   const { binding } = useServerCredentialAccountScopeBinding(props.source.serverId);
-  const moveSetup = useLocalServiceReview<LocalServiceSetupConsentReview>(managedScopeKey);
+  const moveSetup = useLocalServiceReview<LocalServiceSetupConsentReview, LocalServiceSetupConsentResult>(managedScopeKey);
   const [managedMove, setManagedMove] = React.useState<'confirm' | 'acquiring' | null>(null);
   const managed = { draft: observation.managed?.draft ?? null, progress: observation.managed?.progress ?? null,
     busy: observation.managed?.busy ?? false, acquire: observation.managed?.acquire ?? (async () => null),
@@ -612,7 +613,7 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
     const failure = describeLocalServiceActionFailure(known);
     const details = 'failure' in known ? known.failure?.details : undefined;
     const stopped = details !== null && typeof details === 'object' && 'serviceStopped' in details && details.serviceStopped === true;
-    setMove({ phase: 'refused', details: failure.details, ...(code ? { code } : {}),
+    setMove({ phase: 'refused', details: failure.details, setupOutput: failure.setupOutput, ...(code ? { code } : {}),
       ...(stopped ? { text: t('projectServices.moveFailedStopped'), description: failure.body } : { text: failure.body }) });
     if (stopped) refresh();
   }
@@ -812,6 +813,7 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
           title={move.text}
           description={move.description}
           {...(move.details ? { details: move.details } : move.code ? { details: [move.code] } : {})}
+          action={move.setupOutput}
           secondaryAction={{ label: t('common.ok'), onPress: () => setMove(null) }}
         />
       ) : null}

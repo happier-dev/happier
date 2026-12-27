@@ -26,6 +26,7 @@ export function LocalServiceActionFailureNotice(
   }>,
 ): React.ReactElement {
   const { failure } = props;
+  const nextAction = props.nextAction ?? failure.setupOutput;
   return (
     <View style={styles.root}>
       <AttentionBanner
@@ -36,10 +37,10 @@ export function LocalServiceActionFailureNotice(
         description={failure.body}
         details={failure.details}
         action={
-          props.nextAction
+          nextAction
             ? {
-                label: props.nextAction.label,
-                onPress: props.nextAction.onPress,
+                label: nextAction.label,
+                onPress: nextAction.onPress,
                 testID: `${props.testID}.action`,
               }
             : failure.retry ? {

@@ -21,6 +21,7 @@ import {
 import type {
   LocalServiceActionAdmission,
   LocalServiceActionInvocationOptions,
+  LocalServiceSetupConsentResult,
   LocalServiceSetupConsentReview,
 } from './localServiceActionAdmission';
 import { useLocalServiceActionExecutor } from './localServiceActionAdmission';
@@ -144,7 +145,7 @@ export function useLocalServiceEntryActions(
     }, [cancellation, isActionScopeCurrent]);
   const dismissServiceLogs = React.useCallback(() => setSelectedLogs(null), []);
   const effectReview = useLocalServiceEffectReview({ serverId, machineId, testID: input.testID });
-  const setupReview = useLocalServiceReview<LocalServiceSetupConsentReview>();
+  const setupReview = useLocalServiceReview<LocalServiceSetupConsentReview, LocalServiceSetupConsentResult>();
   const actionAdmission: LocalServiceActionAdmission = {
     expectedAccountId: credentialBinding?.accountId,
     signal: cancellation.signal,

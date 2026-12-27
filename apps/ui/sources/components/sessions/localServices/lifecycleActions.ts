@@ -14,7 +14,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { readLocalServiceActionOutcome } from './localServiceActionOutcome';
-import { executeLocalServiceActionWithAdmission, isLocalServiceActionAdmissionCurrent, readLocalServiceSetupConsentReview, useLocalServiceActionExecutor, type LocalServiceActionAdmission, type LocalServiceActionInvocationOptions } from './localServiceActionAdmission';
+import { cancelLocalServiceAction, executeLocalServiceActionWithAdmission, isLocalServiceActionAdmissionCurrent, readLocalServiceSetupConsentReview, useLocalServiceActionExecutor, type LocalServiceActionAdmission, type LocalServiceActionInvocationOptions } from './localServiceActionAdmission';
 
 /** History is a scoped presentation mutation, never a process lifecycle control. */
 export function useLocalServiceLauncherHistoryClearAction(context: LocalServiceActionAdmission & Readonly<{
@@ -228,7 +228,8 @@ export function useManagedLocalServiceControlAction(context: Readonly<{
             if (consent && context.reviewSetupConsent) {
                 const prepared = await context.reviewSetupConsent({ actionId, target, consent,
                     ...(context.signal ? { signal: context.signal } : {}) });
-                if (!prepared || !isLocalServiceActionAdmissionCurrent(context)) break;
+                if (!isLocalServiceActionAdmissionCurrent(context)) break;
+                if (prepared !== true) return prepared || cancelLocalServiceAction();
                 result = await dispatch();
                 continue;
             }

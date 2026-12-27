@@ -11,7 +11,7 @@ import type {
     LocalServiceLauncherSnapshot,
     LocalServiceLaunchTarget,
 } from '@/sync/domains/local/services/launch';
-import { executeLocalServiceActionWithAdmission, isLocalServiceActionAdmissionCurrent, readLocalServiceSetupConsentReview, type LocalServiceActionAdmission } from './localServiceActionAdmission';
+import { cancelLocalServiceAction, executeLocalServiceActionWithAdmission, isLocalServiceActionAdmissionCurrent, readLocalServiceSetupConsentReview, type LocalServiceActionAdmission } from './localServiceActionAdmission';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useProjectServiceStartDestination } from '@/components/projects/detail/services/projectServicePlacementObservation';
 import { executeProjectWorkerActionV1, ProjectWorkerActionError } from '@/sync/ops/actions/projectWorkerActions';
@@ -110,7 +110,8 @@ export async function executeLocalServiceLauncherStartWithReview(input: Readonly
         if (consent && context.reviewSetupConsent && isLocalServiceActionAdmissionCurrent(context)) {
             const prepared = await context.reviewSetupConsent({ actionId: 'localServices.launcher.start', target, consent,
                 ...(context.signal ? { signal: context.signal } : {}) });
-            if (!prepared || !isLocalServiceActionAdmissionCurrent(context)) break;
+            if (!isLocalServiceActionAdmissionCurrent(context)) break;
+            if (prepared !== true) return prepared || cancelLocalServiceAction();
             result = await dispatch();
             continue;
         }

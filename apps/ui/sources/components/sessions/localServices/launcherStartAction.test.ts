@@ -145,7 +145,7 @@ describe('launcher start action helpers', () => {
         const reviewSetupConsent = vi.fn(async (_review: unknown) => false);
         const context = { runtimeActionExecute, reviewSetupConsent };
         const hook = await renderHook(() => useLocalServiceLauncherStartAction(context));
-        expect(await hook.getCurrent()!(startableTarget)).toBe(failure);
+        expect(await hook.getCurrent()!(startableTarget)).toMatchObject({ ok: false, errorCode: 'cancelled' });
         expect(reviewSetupConsent).toHaveBeenCalledWith(expect.objectContaining({ consent }));
         expect(runtimeActionExecute).toHaveBeenCalledOnce();
     });

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { ActionApprovalRequestCreatedResultSchema, projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, projectUnexpectedActionFailureV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readProjectSetupConsentFailureV1, type ProjectSetupConsentFailureDetailsV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 
 import { awaitActionApprovalResult, createActionApprovalContinuation, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
@@ -33,6 +33,8 @@ export type LocalServiceSetupConsentReview = Readonly<{
     signal?: AbortSignal;
 }>;
 
+export type LocalServiceSetupConsentResult = boolean | ActionExecuteFailure;
+
 /** Translate only a schema-validated, request-bound Local Services refusal to the Setup owner's failure. */
 export function readLocalServiceSetupConsentReview(value: unknown, response?: Readonly<{
     status: string;
@@ -56,14 +58,14 @@ export type LocalServiceActionAdmission = Readonly<{
     isCurrent?: () => boolean;
     onApprovalPending?: (approval: ActionApprovalRegistration) => void;
     reviewEffect?: (review: LocalServiceEffectReview) => Promise<boolean>;
-    reviewSetupConsent?: (review: LocalServiceSetupConsentReview) => Promise<boolean>;
+    reviewSetupConsent?: (review: LocalServiceSetupConsentReview) => Promise<LocalServiceSetupConsentResult>;
 }>;
 
 export function isLocalServiceActionAdmissionCurrent(admission: LocalServiceActionAdmission): boolean {
     return !admission.signal?.aborted && (admission.isCurrent?.() ?? true);
 }
 
-const cancelled = () => ({ ok: false as const, errorCode: 'cancelled', error: 'cancelled' });
+export const cancelLocalServiceAction = () => ({ ok: false as const, errorCode: 'cancelled', error: 'cancelled' });
 
 export function useLocalServiceActionExecutor(context: LocalServiceActionAdmission & Readonly<{
     runtimeActionExecute?: LocalServiceRuntimeActionExecute | null;
@@ -80,7 +82,7 @@ export async function executeLocalServiceActionWithAdmission(input: Readonly<{
     admission: LocalServiceActionAdmission;
 }> & LocalServiceActionInvocationOptions): Promise<unknown> {
     const { admission, request } = input;
-    if (!isLocalServiceActionAdmissionCurrent(admission)) return cancelled();
+    if (!isLocalServiceActionAdmissionCurrent(admission)) return cancelLocalServiceAction();
     const context: UiActionExecutorContext = { ...request.context,
         ...(admission.expectedAccountId ? { expectedAccountId: admission.expectedAccountId } : {}),
         // Closing the issuing view retires its reviews/receipt observation, not a
@@ -90,7 +92,7 @@ export async function executeLocalServiceActionWithAdmission(input: Readonly<{
     };
     let dispatched = false;
     const retired = () => dispatched && request.actionId === 'localServices.launcher.start'
-        ? projectUnexpectedActionFailureV1(null, context.actionRequestId ?? undefined) : cancelled();
+        ? projectUnexpectedActionFailureV1(null, context.actionRequestId ?? undefined) : cancelLocalServiceAction();
     const outcome = await awaitActionApprovalResult<unknown, Readonly<{ value: unknown }>>({
         async execute(callbacks) {
             const args = { ...request, context };

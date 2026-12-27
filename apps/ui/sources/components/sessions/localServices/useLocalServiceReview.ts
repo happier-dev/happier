@@ -2,24 +2,25 @@ import * as React from 'react';
 
 import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
 
-type PendingReview<T> = Readonly<{
+type PendingReview<T, TResult> = Readonly<{
   review: T;
-  settle: (accepted: boolean) => void;
+  settle: (result: TResult | false) => void;
 }>;
 
 /** A pending service review settles on decision, replacement, cancellation or unmount. */
 export function useLocalServiceReview<
   T extends Readonly<{ signal?: AbortSignal }>,
+  TResult = boolean,
 >(scopeKey?: string): Readonly<{
-  pending: PendingReview<T> | null;
-  request: (review: T) => Promise<boolean>;
+  pending: PendingReview<T, TResult> | null;
+  request: (review: T) => Promise<TResult | false>;
 }> {
   const isMounted = useMountedShouldContinue();
-  const [pending, setPending] = React.useState<PendingReview<T> | null>(null);
-  const current = React.useRef<PendingReview<T> | null>(null);
+  const [pending, setPending] = React.useState<PendingReview<T, TResult> | null>(null);
+  const current = React.useRef<PendingReview<T, TResult> | null>(null);
   const request = React.useCallback(
     (review: T) =>
-      new Promise<boolean>((resolve) => {
+      new Promise<TResult | false>((resolve) => {
         current.current?.settle(false);
         if (!isMounted() || review.signal?.aborted) {
           resolve(false);
@@ -27,9 +28,9 @@ export function useLocalServiceReview<
         }
         let settled = false;
         const onAbort = () => entry.settle(false);
-        const entry: PendingReview<T> = {
+        const entry: PendingReview<T, TResult> = {
           review,
-          settle: (accepted) => {
+          settle: (result) => {
             if (settled) return;
             settled = true;
             review.signal?.removeEventListener('abort', onAbort);
@@ -37,7 +38,7 @@ export function useLocalServiceReview<
               current.current = null;
               setPending(null);
             }
-            resolve(accepted);
+            resolve(result);
           },
         };
         current.current = entry;

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readFiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { MachineServiceControlResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -7,6 +8,7 @@ import { LocalServiceNativePrerequisiteV1Schema, type LocalServiceNativePrerequi
 import { LocalServiceEstablishmentFailureV1Schema, type LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 
+import { openActionOperationDetail } from '@/components/inbox/actionOperations/openActionOperationDetail';
 import { Modal } from '@/modal';
 import { isLocalServiceActionRefusedByPolicy, resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { t } from '@/text';
@@ -149,24 +151,43 @@ type LocalServiceFailureDescriptionInput = LocalServiceFailureFacts & Readonly<{
     servicesActionOffered?: boolean;
 }>;
 
-export function describeLocalServiceActionFailure(input: LocalServiceFailureDescriptionInput): Readonly<{ title: string; body: string; details: readonly string[]; refusal: boolean; recovery?: LocalServiceOutputRecovery }> {
+type LocalServiceFailureDescription = Readonly<{
+    title: string;
+    body: string;
+    details: readonly string[];
+    refusal: boolean;
+    recovery?: LocalServiceOutputRecovery;
+    setupOutput?: Readonly<{ label: string; onPress: () => void }>;
+}>;
+
+export function describeLocalServiceActionFailure(input: LocalServiceFailureDescriptionInput): LocalServiceFailureDescription {
     const copy = resolveReasonCopy({ reasonCode: input.reasonCode, kind: 'localServiceAction', serviceName: input.serviceName,
         serviceNamedByTitle: Boolean(input.serviceName && input.title?.includes(input.serviceName)),
         servicesActionOffered: input.servicesActionOffered, prerequisite: input.prerequisite,
         establishmentFailure: input.establishmentFailure });
     const failure = input.establishmentFailure;
+    const setupFailure = readFiniteCommandFailureDetailsV1(input.failure?.errorCode, input.failure?.details);
+    const setupExitCode = setupFailure?.exitCode;
+    const setupOperation = setupFailure?.failedSetupOperation;
     const startFailure = input.reasonCode === 'plugin_managed_service_establishment_failed';
     const recovery = startFailure && input.serviceTarget ? resolveLocalServiceStartFailure(input.serviceTarget)?.recovery : null;
     const errorCode = input.reasonCode ?? 'action_failed';
     const presentation = presentActionExecutionFailure(input.failure ?? { ok: false, errorCode, error: errorCode },
         copy.body, { closedCodesOnly: true });
+    const showCopy = setupExitCode != null || isLocalServiceActionRefusedByPolicy(input.reasonCode)
+        || (input.failure?.errorCode === 'runtime_action_disabled' && input.reasonCode === 'browser_view_unavailable');
+    const body = showCopy ? copy.body : presentation.reason;
     return {
         title: copy.title,
         ...(recovery ? { recovery } : {}),
+        ...(setupOperation ? { setupOutput: {
+            label: t('projects.scripts.setup.openOutput'),
+            onPress: () => openActionOperationDetail(setupOperation),
+        } } : {}),
         // The Browser wrapper and this surface use the same refusal copy. Services adds the name when needed.
-        body: isLocalServiceActionRefusedByPolicy(input.reasonCode)
-            || (input.failure?.errorCode === 'runtime_action_disabled' && input.reasonCode === 'browser_view_unavailable')
-            ? copy.body : presentation.reason,
+        body: setupExitCode != null
+            ? `${body} ${t('localServices.actions.failure.exitCode', { code: String(setupExitCode) })}`
+            : body,
         details: [
             ...(input.serviceName && failure?.cause === 'port_in_use' && failure.port !== undefined
                 ? [resolveReasonCopy({ kind: 'localServiceAction', reasonCode: input.reasonCode, establishmentFailure: failure }).body] : []),
@@ -189,20 +210,16 @@ export function describeLocalServiceActionFailure(input: LocalServiceFailureDesc
  * in a deliberate Details action. Private transport messages are never displayed.
  */
 export function presentLocalServiceActionFailure(input: LocalServiceFailureDescriptionInput & Readonly<{ title: string }>): void {
-    const { body, details } = describeLocalServiceActionFailure(input);
+    const { body, details, setupOutput } = describeLocalServiceActionFailure(input);
     Modal.alert(input.title, body, details.length > 0 ? [
         { text: t('common.ok'), style: 'cancel' },
+        ...(setupOutput ? [{ text: setupOutput.label, onPress: setupOutput.onPress }] : []),
         { text: t('common.details'), onPress: () => Modal.alert(input.title, details.join('\n')) },
     ] : undefined);
 }
 
 /** An action needing attention, drawn in place (see `LocalServiceActionFailureNotice`). */
-export type LocalServiceActionFailure = LocalServiceFailureFacts & Readonly<{
-    title: string;
-    body: string;
-    details: readonly string[];
-    refusal: boolean;
-    recovery?: LocalServiceOutputRecovery;
+export type LocalServiceActionFailure = LocalServiceFailureFacts & LocalServiceFailureDescription & Readonly<{
     /** This Start can settle when its real native binding is observed. Other actions cannot. */
     awaitingNativeStart?: boolean;
     /** Repeats a definitively failed action; unknown outcomes must be inspected instead. */
@@ -211,7 +228,7 @@ export type LocalServiceActionFailure = LocalServiceFailureFacts & Readonly<{
 
 // Keep the cause, not a superseded sentence: a retained notice follows the
 // controls currently offered without dispatching the action again.
-type LocalServiceActionFailureState = Omit<LocalServiceActionFailure, 'body' | 'details' | 'refusal'>
+type LocalServiceActionFailureState = LocalServiceFailureFacts & Pick<LocalServiceActionFailure, 'title' | 'awaitingNativeStart' | 'retry'>
     & Readonly<{ serviceName?: string; serviceTarget?: LocalServiceLaunchTarget }>;
 
 type LocalServiceActionRunInput = Readonly<{

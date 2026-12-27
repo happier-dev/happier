@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { useEffect } from 'react';
+import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
+import type { LocalServiceSetupConsentResult, LocalServiceSetupConsentReview } from './localServiceActionAdmission';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 
 import { installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
@@ -51,6 +55,14 @@ const { createFrontDoorRuntimeActionExecutor } =
 const { LocalServiceSetupConsentContinuation } =
   await import('./LocalServiceSetupConsentContinuation');
 
+const { executeLocalServiceLauncherStartWithReview } = await import('./launcherStartAction');
+const { useManagedLocalServiceControlAction } = await import('./lifecycleActions');
+const { useLocalServiceReview } = await import('./useLocalServiceReview');
+const { useLocalServiceActionRunner } = await import('./localServiceActionOutcome');
+const { LocalServiceActionFailureNotice } = await import('./LocalServiceActionFailureNotice');
+const { Modal } = await import('@/modal');
+const { t } = await import('@/text');
+
 afterEach(() => {
   standardCleanup();
   actionOperationStore.reset();
@@ -93,7 +105,7 @@ function setupOperation(
   } as ActionOperationSnapshotV1;
 }
 
-async function mountContinuation() {
+async function mountContinuation(caller?: 'start' | 'restart', declineActionReview = false) {
   const trustMutations: unknown[] = [];
   const serverIdentityId = 'srv_service_setup_consent';
   const workspaceRef = {
@@ -186,6 +198,7 @@ async function mountContinuation() {
       expect(actionId).toBe('projects.prepare');
       prepares.push(input);
       confirmations.push(confirmed);
+      if (declineActionReview) return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' };
       return {
         ok: true,
         result: {
@@ -205,12 +218,47 @@ async function mountContinuation() {
     execute: answerPrepare(false),
     executeConfirmed: answerPrepare(true),
   });
-  const settled: boolean[] = [];
+  const settled: unknown[] = [];
+  const serviceRequests: unknown[] = [];
+  const startOrRestart = createFrontDoorRuntimeActionExecutor({
+    async execute(actionId, input) {
+      serviceRequests.push({ actionId, input });
+      if (serviceRequests.length > 1) return { ok: true, result: { status: 'succeeded' } };
+      return { ok: false, errorCode: 'project_setup_consent_required', error: 'project_setup_consent_required',
+        details: { kind: 'pendingApproval', code: 'project_setup_consent_required',
+          reviewedEffectDigest: 'a'.repeat(64), reviewedEffect: { v: 1, purpose: 'setup' } } };
+    },
+  });
+  const target: LocalServiceLaunchTarget = {
+    id: 'web', title: 'Web', machineId: 'devbox', workspace, workspaceId: workspace.workspaceId,
+    cwd: workspace.rootPath, confidence: 'high', state: 'available', serviceState: 'running',
+    source: 'managed_service', sourceClass: { kind: 'managed_service', managedServiceId: 'web-instance' },
+    declaration: { workspaceRefId: workspace.workspaceId, selection: { kind: 'manifest', name: 'web' } },
+    actions: ['manage'],
+  };
+  function ServiceAction({ binding }: { binding: ServerCredentialAccountScopeBinding }) {
+    const review = useLocalServiceReview<LocalServiceSetupConsentReview, LocalServiceSetupConsentResult>();
+    const context = { runtimeActionExecute: startOrRestart, serverId, reviewSetupConsent: review.request };
+    const restart = useManagedLocalServiceControlAction(context);
+    const { run, failure } = useLocalServiceActionRunner({ presentation: 'inline' });
+    useEffect(() => {
+      void run({ id: 'web', failureTitle: 'Could not start Web', action: () => caller === 'restart'
+        ? restart!(target, 'localServices.actions.restartManaged')
+        : executeLocalServiceLauncherStartWithReview({ target, context, request: { targetId: 'web', machineId: 'devbox' } }),
+      }).then(value => settled.push(value));
+    }, [restart, review.request, run]);
+    return <>
+      {review.pending && <LocalServiceSetupConsentContinuation review={review.pending.review} binding={binding}
+        runtimeActionExecute={runtimeActionExecute} testID={TEST_ID} onComplete={review.pending.settle} />}
+      {failure && <LocalServiceActionFailureNotice failure={failure} testID="service-failure" />}
+    </>;
+  }
   function Harness() {
     const binding = useServerCredentialAccountScopeBindings([serverId]).get(
       serverId,
     );
     if (!binding?.isCurrent()) return <Text testID="resolving">resolving</Text>;
+    if (caller) return <ServiceAction binding={binding} />;
     return (
       <LocalServiceSetupConsentContinuation
         review={{
@@ -230,7 +278,7 @@ async function mountContinuation() {
     );
   }
   const screen = await renderScreen(<Harness />);
-  await vi.waitFor(() => expect(screen.findByTestId(REVIEW)).not.toBeNull());
+  if (!declineActionReview) await vi.waitFor(() => expect(screen.findByTestId(REVIEW)).not.toBeNull());
   return {
     screen,
     serverId,
@@ -239,11 +287,74 @@ async function mountContinuation() {
     confirmations,
     trustMutations,
     settled,
+    serviceRequests,
     connection,
   };
 }
 
 describe('Service Start setup consent', () => {
+  describe.each(['start', 'restart'] as const)('%s through retained Setup', caller => {
+    it.each(['failed', 'declined', 'succeeded'] as const)('presents the outcome when Setup is %s', async decision => {
+      const { screen, serverId, workspace, prepares, settled, connection, serviceRequests } = await mountContinuation(caller);
+      try {
+        expect(serviceRequests).toHaveLength(1);
+        if (decision === 'declined') {
+          machineTransport.read.mockResolvedValue({ kind: 'requested' });
+          await act(async () => { await screen.pressByTestIdAsync(`${REVIEW}-reject`); });
+        } else {
+          await act(async () => { await screen.pressByTestIdAsync(`${REVIEW}-approve`); });
+          await vi.waitFor(() => expect(prepares).toHaveLength(2));
+          await act(async () => {
+            publishActionOperationObservation({
+              serverId, machineId: 'devbox', observation: 'available',
+              snapshots: [setupOperation(serverId, workspace, {
+                operationId: 'held-setup', revision: 3, startedAt: 101, settledAt: 102,
+                ...(decision === 'failed' ? { state: 'failed', error: {
+                  errorCode: 'project_setup_step_failed', error: 'Process exited',
+                  details: { kind: 'finiteCommand', phase: 'setup', step: 0, exitCode: 3, signal: null },
+                } } : { state: 'succeeded', result: { kind: 'success', reviewedEffectDigest: DIGEST } }),
+              })],
+            });
+          });
+        }
+        await vi.waitFor(() => expect(settled).toEqual([decision === 'succeeded']));
+        if (decision === 'failed') {
+          expect(screen.getTextContent()).toContain(t('projects.scripts.setup.failed'));
+          expect(screen.getTextContent()).toContain(t('localServices.actions.failure.exitCode', { code: '3' }));
+          expect(screen.getTextContent()).toContain(t('projects.scripts.setup.openOutput'));
+          const show = vi.spyOn(Modal, 'show').mockImplementation(() => 'test-modal');
+          try {
+            await act(async () => { await screen.pressByTestIdAsync('service-failure.action'); });
+            expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: { serverId, machineId: 'devbox', operationId: 'held-setup' } }));
+          } finally {
+            show.mockRestore();
+          }
+        } else {
+          expect(screen.findByTestId('service-failure')).toBeNull();
+        }
+        expect(serviceRequests).toEqual(decision === 'succeeded' ? [serviceRequests[0], serviceRequests[0]] : [serviceRequests[0]]);
+      } finally {
+        await screen.unmount();
+        await connection.dispose();
+      }
+    });
+  });
+
+  it('ends Start quietly when the person cancels the initial Setup Action review', async () => {
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    const { screen, settled, connection, serviceRequests } = await mountContinuation('start', true);
+    try {
+      await vi.waitFor(() => expect(settled).toEqual([false]));
+      expect(screen.findByTestId('service-failure')).toBeNull();
+      expect(alert).not.toHaveBeenCalled();
+      expect(serviceRequests).toHaveLength(1);
+    } finally {
+      alert.mockRestore();
+      await screen.unmount();
+      await connection.dispose();
+    }
+  });
+
   it.each(['thisTime', 'skip'] as const)('consumes the Service setup %s decision on its held operation without remembering trust', async choice => {
     const {
       screen,

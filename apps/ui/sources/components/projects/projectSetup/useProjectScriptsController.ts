@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { t } from '@/text';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import {
   ProjectWorkerNoAcceptanceFailureDetailsV1Schema,
@@ -347,6 +348,7 @@ export function useProjectScriptsController(
     async (expectedEffectDigest?: string, consentScope?: ProjectSetupDecision) => {
       if (!client) return null;
       const skipForInvocation = consentScope === 'skip';
+      let approvalDeclined = false;
       const result = await dispatch('setup', async () => {
         // Remember remeasures and resumes the exact held invocation through its existing owner.
         // It must not launch a separate preparation after deciding the Script's setup review.
@@ -370,9 +372,12 @@ export function useProjectScriptsController(
           // Only a held run can be remembered; before one exists, the answer counts for this run.
           ...(expectedEffectDigest && consentScope === 'thisTime' ? { consentScope } : {}),
         // Run in the review of exactly these commands is the person's one decision.
-        }, expectedEffectDigest && consentScope ? { confirmed: true } : undefined);
+        }, expectedEffectDigest && consentScope ? { confirmed: true } : undefined).catch((error: unknown) => {
+          approvalDeclined = isActionApprovalDeclinedErrorCode(readErrorCode(error));
+          throw error;
+        });
       });
-      if (!result) return null;
+      if (!result) return approvalDeclined ? { kind: 'cancelled' } as const : null;
       if ('kind' in result && result.kind === 'pendingApproval') {
         setConsent({
           scopeKey,
