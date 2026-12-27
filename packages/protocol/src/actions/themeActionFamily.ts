@@ -121,7 +121,7 @@ export const ThemeActionInputSchemas = {
     group: z.optional(z.string()), transition: z.optional(z.literal('none')) }),
   [THEME_ACTION_IDS.revert]: z.strictObject({ previewRef: identifier }),
   [THEME_ACTION_IDS.keep]: z.strictObject({ previewRef: identifier }),
-  [THEME_ACTION_IDS.save]: z.strictObject({ document: ThemeProfileDocumentSchema, ref: z.optional(ThemeReferenceSchema) }),
+  [THEME_ACTION_IDS.save]: z.strictObject({ document: ThemeProfileDocumentSchema, ref: z.optional(ThemeReferenceSchema), useInMode: z.optional(mode) }),
   [THEME_ACTION_IDS.duplicate]: referenceInput,
   [THEME_ACTION_IDS.apply]: z.strictObject({ ref: z.nullable(ThemeReferenceSchema), mode, clientId: z.optional(identifier) }),
   [THEME_ACTION_IDS.undo]: z.strictObject({ undoHandle: identifier }),

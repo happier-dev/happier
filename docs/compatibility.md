@@ -6280,6 +6280,13 @@ rewriting the saved choice. Pure light/dark/adaptive changes retain both mode
 references. Startup can apply bundled built-ins immediately; Artifact and plugin
 presentation arrives through the source owner's demand hydration.
 
+In 0.3 development, the editor sends optional `useInMode` on `theme.save`.
+The Action saves the document and selects the acknowledged theme in that mode.
+Undo restores the prior selection and removes a newly created theme. For an
+existing theme, Undo restores the prior selection and retains the saved edit.
+Requests using the option require matching strict Action readers. Requests that
+omit it save the document with the existing behavior.
+
 The released 0.2 Account `themeProfiles` array, device-local legacy library and
 scoped pending envelope are one-shot migration inputs. They are excluded from
 writable effective Account Settings. The migration owner transfers raw documents

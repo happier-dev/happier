@@ -46,7 +46,7 @@ export type ThemeProfileEditorViewProps = Readonly<{
     /** A blocking fact about saving (the theme limit), said under the header. */
     error?: string;
     /** Absent on a theme that cannot be edited here (built-in, Store, plugin). */
-    save?: Readonly<{ disabled: boolean; onPress: () => void }>;
+    save?: Readonly<{ disabled: boolean; onPress: () => Promise<void> }>;
     menu: readonly PageHeaderMenuAction[];
     /** Share as plugin, drawn in the "…" after Export file (present when the theme can be shared). */
     onShare?: () => void;

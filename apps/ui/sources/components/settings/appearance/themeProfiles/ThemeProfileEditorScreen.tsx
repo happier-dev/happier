@@ -317,12 +317,12 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
 
     const saveAndActivate = React.useCallback(async () => {
         if (!draft || readonly || saveDisabled) return;
-        // The code field's latest bytes, even when its debounced change has not reached the draft yet.
-        await codeEditorRef.current?.flushPendingChange();
-        const css = codeEditorRef.current?.getValue() ?? draft.css;
-        const profile = { ...draft, ...(css !== undefined ? { css } : {}), assetAppearance };
-        const document = draftDocument(profile);
         try {
+            // The code field's latest bytes, even when its debounced change has not reached the draft yet.
+            await codeEditorRef.current?.flushPendingChange();
+            const css = codeEditorRef.current?.getValue() ?? draft.css;
+            const profile = { ...draft, ...(css !== undefined ? { css } : {}), assetAppearance };
+            const document = draftDocument(profile);
             const reference = savedReference.current ?? (!isNewProfile ? initialSource.current : null);
             const saved = await editorActions.saveAndUse({ document, mode: assetAppearance,
                 ...(reference ? { reference } : {}) });
@@ -492,7 +492,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
                 : 'settingsAppearance.themeProfiles.editorDescription'),
             meta,
             mark: preview,
-            ...(!readonly ? { save: { disabled: saveDisabled, onPress: () => { void saveAndActivate(); } } } : {}),
+            ...(!readonly ? { save: { disabled: saveDisabled, onPress: saveAndActivate } } : {}),
             menu: menuActions,
             ...(cssEditor.error ? { error: resolveActionExecutionErrorMessage(cssEditor.error, t('common.requestFailed')) } : {}),
             ...(persisted && !readonly && reference ? { onShare: () => share([reference]) } : {}),

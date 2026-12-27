@@ -17,7 +17,7 @@ function fixture() {
 }
 
 /** Real Action adapter, library and preview; only the Artifact storage is in memory. */
-function actionBoundary(options: { keepDefault?: boolean } = {}) {
+function actionBoundary() {
     const calls: { id: ThemeActionId; input: unknown }[] = [];
     const document = fixture();
     const harness = createThemeActionHarness();
@@ -30,9 +30,7 @@ function actionBoundary(options: { keepDefault?: boolean } = {}) {
         calls.push({ id, input: admitted });
         // The schema-admitted discriminant/input pair crosses the Action boundary.
         const result = await action({ actionId: id, input: admitted, context: { surface: 'ui' } } as ThemeActionRequest);
-        // The Keep wire contract also serves default-theme previews, which return no entry.
-        const response = options.keepDefault && id === THEME_ACTION_IDS.keep ? { ...result, entry: null } : result;
-        return ThemeActionOutputSchemas[id].parse(response) as ThemeActionOutput<Id>;
+        return ThemeActionOutputSchemas[id].parse(result) as ThemeActionOutput<Id>;
     };
     return { calls, execute, document, ...harness };
 }
@@ -64,34 +62,46 @@ describe('themeProfileEditorActions', () => {
         } } });
     });
 
-    it('saves one existing addressed theme before keeping its shared try-on', async () => {
-        const { calls, execute, document, rows, selection, writes, owner } = actionBoundary();
-        rows.set(document.profile.id, { document, revision: 1, headerVersion: 1 });
+    it.each([
+        { route: 'an addressed edit', addressed: true },
+        { route: 'a new draft', addressed: false },
+    ])('saves and selects $route even while another preview is active', async ({ addressed }) => {
+        const { execute, document, rows, selection, writes, owner, library } = actionBoundary();
+        if (addressed) rows.set(document.profile.id, { document, revision: 1, headerVersion: 1 });
         const editor = createThemeProfileEditorActions(execute);
         const edited = mergeThemeProfileDocumentEdit(document, { name: 'Saved edit' });
-        await editor.saveAndUse({ document: edited, mode: 'light', reference: { kind: 'artifact', id: document.profile.id } });
-        expect(calls.map(call => call.id)).toEqual([THEME_ACTION_IDS.save, THEME_ACTION_IDS.tryOn, THEME_ACTION_IDS.keep]);
-        expect(calls[0]?.input).toMatchObject({ ref: { kind: 'artifact', id: document.profile.id }, document: { raw: { name: 'Saved edit', futurePresentation: { texture: 'paper' } } } });
-        expect(writes()).toBe(1);
-        expect(selection.light).toEqual({ kind: 'artifact', id: document.profile.id });
-        expect(selection.dark).toBeNull();
-        expect(rows.get(document.profile.id)?.document.raw).toMatchObject({ name: 'Saved edit', schemaVersion: 2, futurePresentation: { texture: 'paper' } });
-        expect(owner.read()).toBeNull();
+        const activePreview = owner.begin({ document, mode: 'dark', origin: { kind: 'agent' } });
+        const stop = owner.subscribe(() => {
+            if (owner.read()?.origin.kind === 'editor') {
+                // A concurrent preview replaces the editor's temporary reference before Keep can use it.
+                owner.begin({ document, mode: 'light', origin: { kind: 'agent' } });
+            }
+        });
+        try {
+            await editor.saveAndUse({
+                document: edited, mode: 'light',
+                ...(addressed ? { reference: { kind: 'artifact', id: document.profile.id } as const } : {}),
+            });
+            expect(writes()).toBe(1);
+            expect(selection.light).toEqual({ kind: 'artifact', id: document.profile.id });
+            expect(selection.dark).toBeNull();
+            expect(rows.get(document.profile.id)?.document.raw).toMatchObject({ name: 'Saved edit', schemaVersion: 2, futurePresentation: { texture: 'paper' } });
+            expect(owner.read()).toBe(activePreview);
+            await execute(THEME_ACTION_IDS.undo, { undoHandle: library.lastUndo()! });
+            expect(selection.light).toBeNull();
+            expect(rows.has(document.profile.id)).toBe(addressed);
+        } finally {
+            stop();
+        }
     });
 
-    it('reports a Keep response without a saved theme as a save failure', async () => {
-        const { execute, document } = actionBoundary({ keepDefault: true });
-        const editor = createThemeProfileEditorActions(execute);
-        await expect(editor.saveAndUse({ document, mode: 'light' }))
-            .rejects.toMatchObject({ code: 'theme_not_found' });
-    });
-
-    it('keeps a new draft without a preliminary save', async () => {
-        const { calls, execute, document, writes, rows } = actionBoundary();
-        const editor = createThemeProfileEditorActions(execute);
-        await editor.saveAndUse({ document, mode: 'light' });
-        expect(calls.map(call => call.id)).toEqual([THEME_ACTION_IDS.tryOn, THEME_ACTION_IDS.keep]);
-        expect(writes()).toBe(1);
-        expect(rows.size).toBe(1);
+    it('reports a draft identity conflict without overwriting or selecting the saved theme', async () => {
+        const { execute, document, rows, selection } = actionBoundary();
+        rows.set(document.profile.id, { document, revision: 1, headerVersion: 1 });
+        const edited = mergeThemeProfileDocumentEdit(document, { name: 'Conflicting draft' });
+        await expect(createThemeProfileEditorActions(execute).saveAndUse({ document: edited, mode: 'light' }))
+            .rejects.toMatchObject({ code: 'theme_already_saved' });
+        expect(rows.get(document.profile.id)?.document).toBe(document);
+        expect(selection.light).toBeNull();
     });
 });

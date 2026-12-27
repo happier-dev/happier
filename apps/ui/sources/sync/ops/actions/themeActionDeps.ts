@@ -161,19 +161,23 @@ export function createThemeActionExecute(host: ThemeActionHost): NonNullable<Act
                     return { applied: { mode: request.input.mode, ...(clientId ? { clientId } : {}) }, undoHandle: result.undo! };
                 }
                 case THEME_ACTION_IDS.save: {
-                    if (request.input.ref && request.input.ref.kind !== 'artifact') {
+                    const { ref, useInMode } = request.input;
+                    if (ref && ref.kind !== 'artifact') {
                         return { ok: false as const, errorCode: 'theme_immutable_source', error: 'theme_immutable_source' };
                     }
                     // A save that names a theme changes that theme; it never creates one, also when this client had not opened it.
-                    if (request.input.ref && !await library.get(request.input.ref)) {
+                    if (ref && !await library.get(ref)) {
                         return { ok: false as const, errorCode: 'theme_not_found', error: 'theme_not_found' };
                     }
-                    const document = request.input.ref
-                        ? mergeThemeProfileDocumentEdit(request.input.document, { id: request.input.ref.id })
-                        : request.input.document;
-                    const result = await library.save({ document });
+                    const document = ref ? mergeThemeProfileDocumentEdit(request.input.document, { id: ref.id }) : request.input.document;
+                    const result = !ref && useInMode
+                        ? await library.keep({ document, mode: useInMode })
+                        : await library.save({ document });
                     if (!result.entry) return { ok: false as const, errorCode: 'theme_not_found', error: 'theme_not_found' };
-                    return { entry: result.entry, ...(result.undo ? { undoHandle: result.undo } : {}) };
+                    const undo = ref && useInMode
+                        ? (await library.select({ reference: result.entry.reference, mode: useInMode })).undo
+                        : result.undo;
+                    return { entry: result.entry, ...(undo ? { undoHandle: undo } : {}) };
                 }
                 case THEME_ACTION_IDS.undo:
                     await library.undo(request.input.undoHandle);

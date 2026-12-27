@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { installBrowserClipboardBoundary } from '@/dev/testkit';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
 import 'fake-indexeddb/auto';
 
@@ -1329,19 +1330,48 @@ describe('Theme profile editor', () => {
         expect(shared.routerBack).toHaveBeenCalled();
     });
 
-    it('saves and keeps its addressed theme through the shared runtime owner', async () => {
-        setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: [baseProfile('ocean')] });
-        const screen = await renderEditorScreen('ocean');
-
-        await act(async () => {
-            screen.changeTextByTestId('settings-theme-color-input-light-background.canvas', '#123456');
+    it('shows Save and use as busy until one press saves and selects a built-in duplicate', async () => {
+        setThemeProfiles({ activeProfileIds: { light: null, dark: 'premiumDark' }, profiles: [] });
+        const themes = await renderProfilesScreen();
+        const params = { profileId: 'new', from: 'premiumDark' };
+        const duplicate = findTileMenuAction(themes, params.from, 'duplicate');
+        await act(async () => { await duplicate!.onSelect(); });
+        expect(shared.routerPush).toHaveBeenLastCalledWith({
+            pathname: '/settings/appearance/themes/[profileId]',
+            params,
         });
-        await saveEditor(screen);
+        expect(getThemeProfiles().profiles).toEqual([]);
+        await themes.unmount();
 
+        shared.params = params;
+        const screen = await renderSettingsView(<><ThemeProfileRuntimeSync /><ThemeProfileEditorScreen /></>, { flushOptions: { cycles: 0 } });
+        await act(async () => {
+            screen.changeTextByTestId('settings-theme-color-input-dark-background.canvas', '#193954');
+        });
+
+        const createStarted = createDeferred<void>();
+        const releaseCreate = createDeferred<void>();
+        account.artifacts.afterNextCreate(() => {
+            createStarted.resolve();
+            return releaseCreate.promise;
+        });
+        try {
+            await screen.pressByTestIdAsync('settings-theme-profile-save');
+            await createStarted.promise;
+            expect(screen.findByTestId('settings-theme-profile-save')?.props.accessibilityState).toMatchObject({
+                busy: true, disabled: true,
+            });
+            expect(shared.routerDismissTo).not.toHaveBeenCalled();
+            expect(getThemeProfiles().activeProfileIds.dark).toBe('premiumDark');
+        } finally {
+            await act(async () => { releaseCreate.resolve(); });
+        }
+        await vi.waitFor(() => expect(shared.routerDismissTo).toHaveBeenCalledWith('/settings/appearance/themes'));
+        expect(Modal.alert).not.toHaveBeenCalled();
         const saved = getThemeProfiles();
-        expect(saved.activeProfileIds).toEqual({ light: 'ocean', dark: null });
-        expect(saved.profiles[0]?.overrides.light['background.canvas']).toBe('#123456');
-        expect(shared.updateTheme).toHaveBeenCalled();
+        expect(saved.profiles).toHaveLength(1);
+        expect(saved.activeProfileIds).toEqual({ light: null, dark: saved.profiles[0]?.id });
+        expect(saved.profiles[0]?.overrides.dark['background.canvas']).toBe('#193954');
     });
 
     it('previews a saved dark asset temporarily and switches the explicit mode when kept', async () => {
