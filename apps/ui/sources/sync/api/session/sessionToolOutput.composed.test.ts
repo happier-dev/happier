@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { createSessionToolOutputBindingV1 } from '@happier-dev/protocol/sessions/messages/sessionToolOutputBindingV1';
 import { standardCleanup } from '@/dev/testkit';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 const homes = createHomeGovernanceHarness();
 const boundary = { ...homes, request: createSessionReadBatchFetchBoundary(homes.request) };
@@ -52,4 +54,62 @@ it('expands only a bound result on the captured Home and leaves an expired row e
     expect(queries.map(query => Object.fromEntries(query))).toEqual(Array(4).fill({
         scope: 'all', messageId: row.id, includeToolOutput: 'true',
     }));
+});
+
+async function prepareRetainedSession() {
+    const { TokenStorage, withAccountE2eeCustody } = await import('@/auth/storage/tokenStorage');
+    const { encodeBase64 } = await import('@/encryption/base64');
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+    const secret = new Uint8Array(32).fill(17);
+    const accountId = 'retained-viewer';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
+    const serverUrl = 'https://retained-source.test';
+    const serverId = await homes.addHome({ name: 'Source', serverUrl, accountId, credentials, accountEncryptionMode: 'e2ee' });
+    homes.answer(serverId, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
+    await homes.addHome({ name: 'Focused', serverUrl: 'https://retained-focused.test', accountId: 'other', currentAccount: true });
+    const sessionId = 'retained-session';
+    const fixture = createSessionFixture({ id: sessionId, encryptionMode: 'plain', access: createSessionAccessFixture('view') });
+    const encryption = await Encryption.create(secret);
+    const key = new Uint8Array(32).fill(19);
+    await encryption.initializeSessions(new Map([[sessionId, key]]));
+    const cipher = encryption.getSessionEncryption(sessionId)!;
+    const { session } = createPlainSessionByIdResponseFixture(fixture);
+    homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session: {
+        ...session, encryptionMode: 'e2ee', metadataLayoutVersion: 0,
+        metadata: await cipher.encryptRaw({ path: '/shared/project', host: 'shared-host' }),
+        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })),
+    } } });
+    return { scope: { serverId, accountId }, sessionId, cipher, keepKeys: async () => {
+        homes.answer(serverId, '/v1/account/encryption', { body: { mode: 'plain', updatedAt: 1 } });
+        homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        invalidateAccountEncryptionModeCache({ serverId });
+        await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, withAccountE2eeCustody(credentials, 'historical'));
+    } };
+}
+
+it('opens bound encrypted output after the viewer keeps keys on a Plain Account', async () => {
+    const { scope, sessionId, cipher, keepKeys } = await prepareRetainedSession();
+    const localId = 'retained-local';
+    const toolUseId = 'retained-shell';
+    const part = { t: 'encrypted' as const, c: await cipher.encryptRaw({
+        v: 1, fields: { stdout: 'retained stdout', stderr: 'retained stderr' }, textBlocks: [],
+    }) };
+    const row = { id: 'retained-result', seq: 2, localId, createdAt: 100, content: {
+        t: 'encrypted', c: await cipher.encryptRaw({
+            role: 'agent', content: { type: 'acp', data: { type: 'tool-result', callId: toolUseId, output: { exitCode: 0 } } },
+            meta: { happierToolOutputV1: createSessionToolOutputBindingV1(sessionId, localId, part) },
+        }),
+    } };
+    let expired = false;
+    homes.answer(scope.serverId, `/v1/sessions/${sessionId}/messages`, { select: () => ({ body: { hasMore: false, messages: [expired
+        ? { ...row, toolOutputAvailability: { status: 'expired', days: 7 } }
+        : { ...row, toolOutputAvailability: { status: 'available' }, toolOutputPart: part }] } }) });
+    const target = { scope, sessionId, messageId: row.id, toolUseId, signal: new AbortController().signal };
+    const available = { status: 'available', result: { exitCode: 0, stdout: 'retained stdout', stderr: 'retained stderr' } };
+    await expect(readSessionToolOutput(target)).resolves.toEqual(available);
+    await keepKeys();
+    await expect(readSessionToolOutput(target)).resolves.toEqual(available);
+    expired = true;
+    await expect(readSessionToolOutput(target)).resolves.toEqual({ status: 'expired', days: 7 });
 });

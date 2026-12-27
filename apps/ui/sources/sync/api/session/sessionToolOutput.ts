@@ -9,6 +9,7 @@ import { fetchSessionMessagesPage } from '@happier-dev/sync-client';
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { resolveSessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
 import type { SessionToolOutputOpenResult } from '@/sync/encryption/sessionEncryption';
 import { serverFetch } from '@/sync/http/client';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -98,7 +99,8 @@ export async function readSessionToolOutput(
                 if (row.content.t !== 'plain') return { status: 'corrupt' };
                 return readResult(row.content.v, openPlainToolOutput(sessionId, row, row.content.v), toolUseId);
             }
-            const encryption = authority.context.encryption?.getSessionEncryption(sessionId);
+            const { encryption: accountEncryption, targetServerId } = authority.context;
+            const encryption = resolveSessionContentReader(accountEncryption, targetServerId)?.getSessionEncryption(sessionId);
             if (!encryption) return unavailable;
             const opened = await encryption.decryptMessage(row, { toolOutput: true, signal: guard.signal });
             guard.check();
