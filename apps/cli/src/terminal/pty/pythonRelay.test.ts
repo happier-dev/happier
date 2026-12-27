@@ -1,11 +1,15 @@
 import { EventEmitter } from 'node:events';
+import { constants } from 'node:os';
 import { Buffer } from 'node:buffer';
 import { spawn as spawnChildProcess } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { readDaemonTerminalPtyConfig } from './config';
+import { executeHostFiniteTerminalProcess } from './finiteProcess';
 import type { PtySpawnParams } from './provider';
+import { createTerminalPtySessionManager } from './sessions';
 import {
   buildPythonPtyRelaySpawnCommand,
   createPythonPtyRelayProvider,
@@ -119,6 +123,49 @@ describe('buildPythonPtyRelaySpawnCommand', () => {
         } finally {
           pty.kill();
         }
+      });
+
+      it('accepts a configured exit 241 and rejects SIGTERM after draining command output', async () => {
+        const provider = createPythonPtyRelayProvider({ pythonExecutable });
+        if (!provider) throw new Error('Python PTY relay unavailable');
+        const run = async (script: string, terminate = false) => {
+          let output = '';
+          const manager = createTerminalPtySessionManager({
+            config: readDaemonTerminalPtyConfig({}).sessionManager,
+            ptyProvider: { spawn(input) {
+              const pty = provider.spawn(input);
+              pty.onData((chunk) => {
+                const wasReady = output.includes('ready');
+                output += chunk;
+                if (terminate && !wasReady && output.includes('ready')) process.kill(pty.pid, 'SIGTERM');
+              });
+              return pty;
+            } },
+          });
+          const cwd = process.cwd();
+          try {
+            const outcome = await executeHostFiniteTerminalProcess({
+              operation: { signal: new AbortController().signal }, terminalSessions: manager,
+              requesterAccountId: 'fixture', terminalKey: 'python-relay-status',
+              launch: { command: pythonExecutable, args: ['-c', script], cwd, env: {} },
+              progress: { phase: 'script', label: 'Running command' }, failureCode: 'project_command_step_failed',
+              successExitCodes: [241],
+              attachment: ({ terminalId }) => ({ kind: 'projectCommand', purpose: 'script', serverId: 'home',
+                machineId: 'machine', workspaceRefId: 'workspace', cwd, terminalId }),
+            });
+            return { outcome, output };
+          } finally {
+            manager.dispose();
+          }
+        };
+        expect(await run('import sys; print("ready"); sys.exit(241)')).toMatchObject({
+          outcome: { kind: 'process_settled', result: { ok: true } }, output: 'ready\r\n',
+        });
+        expect(await run('import signal; print("ready", flush=True); signal.pause()', true)).toMatchObject({
+          outcome: { kind: 'process_settled', result: { ok: false, errorCode: 'project_command_step_failed',
+            details: { exitCode: null, signal: constants.signals.SIGTERM, signalName: 'SIGTERM' } } },
+          output: 'ready\r\n',
+        });
       });
 
       it('creates a controlling terminal for the child process', async () => {

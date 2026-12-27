@@ -4,6 +4,7 @@ import { accessSync, constants as fsConstants } from 'node:fs';
 import { delimiter, join } from 'node:path';
 
 import { createUtf8StreamDecoder } from './decode';
+import { readPtyExitSignalNumber } from './exitSignalName';
 import type { Disposable, PtyExitEvent, PtyProcess, PtyProvider, PtySpawnParams } from './provider';
 
 type PythonSpawnProcess = (
@@ -136,13 +137,22 @@ while True:
         break
 
 try:
-    raise SystemExit(child.wait(timeout=2))
+    status = child.wait(timeout=2)
 except subprocess.TimeoutExpired:
     try:
         child.kill()
     except ProcessLookupError:
         pass
-    raise SystemExit(child.wait())
+    status = child.wait()
+
+# Keep a signalled death distinct from an ordinary exit with the same low byte.
+if status < 0:
+    sig = -status
+    if sig != signal.SIGKILL:
+        signal.signal(sig, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {sig})
+    os.kill(os.getpid(), sig)
+raise SystemExit(status)
 `.trim();
 
 function normalizeNonEmptyString(value: unknown): string | null {
@@ -287,10 +297,9 @@ function childToPtyProcess(child: ChildProcessWithoutNullStreams): PtyProcess {
     relayInputClosed = true;
   });
   child.once('close', (exitCode: number | null, signal: NodeJS.Signals | null) => {
-    const numericSignal = typeof signal === 'string' ? null : signal;
     emitExit({
       exitCode: typeof exitCode === 'number' ? exitCode : -1,
-      ...(typeof numericSignal === 'number' ? { signal: numericSignal } : {}),
+      ...(signal ? { signal: readPtyExitSignalNumber(signal) } : {}),
     } satisfies PtyExitEvent);
   });
 

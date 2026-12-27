@@ -4,3 +4,7 @@ import { constants } from 'node:os';
 export function readPtyExitSignalName(signal: number): string {
   return Object.entries(constants.signals).find(([, value]) => value === signal)?.[0] ?? String(signal);
 }
+
+export function readPtyExitSignalNumber(signal: NodeJS.Signals): number {
+  return constants.signals[signal];
+}
