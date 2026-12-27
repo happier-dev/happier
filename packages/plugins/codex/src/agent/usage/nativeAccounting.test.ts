@@ -341,6 +341,20 @@ it('leaves out the history an older Codex copied into a forked conversation, how
   expect(observations).toHaveLength(4);
 });
 
+it('leaves out the end of a history that Codex copied into a helper without saying whose it is', async () => {
+  const parent = idMadeAt(0), fork = idMadeAt(100);
+  const observations = await readRollouts([
+    { type: 'session_meta', payload: { id: fork, forked_from_id: parent, parent_thread_id: parent }, timestamp: atSecond(100) },
+    // The copy begins in the middle of a turn of the parent.
+    totalAt(100, usageOf(9_000, 400), usageOf(800, 40)),
+    { type: 'event_msg', payload: { type: 'task_started', turn_id: idMadeAt(50) }, timestamp: atSecond(100) },
+    totalAt(100, usageOf(9_500, 450), usageOf(500, 50)),
+    { type: 'event_msg', payload: { type: 'task_started', turn_id: idMadeAt(101) }, timestamp: atSecond(100) },
+    totalAt(105, usageOf(9_600, 470), usageOf(100, 20)),
+  ]);
+  expect(observations).toMatchObject([{ nativeSessionId: fork, observation: { tokens: { input: 100, output: 20, total: 120 } } }]);
+});
+
 it('goes on counting when Codex continues from an earlier running total', async () => {
   const observations = await readRollouts([
     { type: 'session_meta', payload: { id: idMadeAt(0) }, timestamp: atSecond(0) },

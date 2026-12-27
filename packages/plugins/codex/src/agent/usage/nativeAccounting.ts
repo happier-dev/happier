@@ -28,7 +28,8 @@ const codexAccountingFileFormat = {
 };
 
 /** Codex ids are UUIDv7: up to the second dash they are the time they were made. Some older turns have another id. */
-const isMadeSince = (turnId: string, sessionId: string) => turnId[14] === '7' && turnId.slice(0, 13) >= sessionId.slice(0, 13);
+const isTimed = (id: string) => id[14] === '7';
+const isMadeSince = (turnId: string, sessionId: string) => isTimed(turnId) && turnId.slice(0, 13) >= sessionId.slice(0, 13);
 
 const tokenFacets = ['total', 'input', 'output', 'cacheRead', 'cacheWrite', 'reasoning'] as const;
 
@@ -81,9 +82,12 @@ export async function readCodexNativeAccounting(request: AgentExternalSessionsRe
         if (id && state.sessionId && id !== state.sessionId) {
           return { state: { ...state, copying: 'true' }, observations: [] };
         }
-        const parent = readString(payload.forked_from_id) ?? readString(payload.parent_thread_id);
+        const forkedFrom = readString(payload.forked_from_id);
+        const parent = forkedFrom ?? readString(payload.parent_thread_id);
         const cwd = readString(payload.cwd);
-        return { state: { ...state, ...(id ? { sessionId: id } : {}), ...(cwd ? { cwd } : {}), ...(parent ? { parentSessionId: parent } : {}) }, observations: [] };
+        return { state: { ...state, ...(id ? { sessionId: id } : {}), ...(cwd ? { cwd } : {}), ...(parent ? { parentSessionId: parent } : {}),
+          // Codex can copy only the end of the parent's history, without its header.
+          ...(id && !state.sessionId && forkedFrom && isTimed(id) ? { copying: 'true' } : {}) }, observations: [] };
       }
       const startedTurnId = record.type === 'turn_context' || (record.type === 'event_msg' && payload?.type === 'task_started')
         ? readString(payload?.turn_id) : null;
