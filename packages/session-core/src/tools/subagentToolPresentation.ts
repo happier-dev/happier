@@ -3,6 +3,7 @@ import { readBackendTargetRefV2, type BackendTargetRefV2Input } from '@happier-d
 import type { ToolCall } from '../messages/index.js';
 import type { Metadata } from '../state/index.js';
 import type { ToolTitleTranslator } from './toolTitleTranslations.js';
+import { readNativeSubagentType } from './readNativeSubagentType.js';
 
 export type SubagentTitleContext = Readonly<{
     getAgentCore: (id: string) => { displayNameKey: string } | null;
@@ -115,7 +116,7 @@ export function createSubagentToolPresenter(context: SubagentTitleContext) {
     }
 
     function resolveNativeAgentType(input: Record<string, unknown>): string | null {
-        const raw = readFirstString(input, ['subagent_type', 'agent_type', 'role', 'nickname']);
+        const raw = readNativeSubagentType(input) ?? readFirstString(input, ['role', 'nickname']);
         return raw ? humanizeAgentType(raw) : null;
     }
 

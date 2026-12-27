@@ -53,7 +53,7 @@ describe('Claude canonical tool-result bodies', () => {
       expect(card.children).toEqual([]);
       const [child] = deriveSubAgentSidechainSubagents({ messages });
       expect(child?.status).toBe(status);
-      expect(child?.display.subtitle).toBe(expectedModel);
+      expect(child?.display.subtitle).toBe([expectedModel, 'general-purpose'].filter(Boolean).join(' · '));
     };
     const launch = background ? [call, start] : [call];
     const state = createReducer();
