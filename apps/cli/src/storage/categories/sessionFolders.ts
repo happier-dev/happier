@@ -53,7 +53,7 @@ function sessionFolderCanGoForSession(
     context: StorageCategoryContext,
 ): StorageCategoryVerdict {
     if (!session) return check;
-    if (session.running) return { ...inUse, categoryGroup: { id: 'recent' } };
+    if (session.running) return { ...inUse, loses: [{ code: 'in_use' }, { code: 'recent' }], categoryGroup: { id: 'recent' } };
     if (session.stoppedAt === undefined) return check;
     if (session.stoppedAt > context.unusedBefore) return { verdict: 'keep', reason: { code: 'recent' }, collectable: true, categoryGroup: { id: 'recent' } };
     return { verdict: 'caution', reason: { code: 'attachments_go' }, collectable: true, loses: [{ code: 'attachments_go' }],

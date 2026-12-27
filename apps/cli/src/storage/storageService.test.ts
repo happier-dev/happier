@@ -1450,6 +1450,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect(category.groups![1]!.itemIds).toHaveLength(2);
             const recipient = await service.categoryList('sessionFolders', { sessionIds: new Set(['old']) });
             expect(recipient.groups).toEqual([{ id: 'stopped', olderThanDays: 7, itemIds: [id('old')] }]);
+            expect(category.items.find(item => item.itemId === id('running'))?.loses).toContainEqual({ code: 'recent' });
             const logs = await service.categoryList('logs');
             expect(logs.groups).toEqual([{ id: 'old', olderThanDays: 30, itemIds: [logs.items.find(item => item.path === oldLog)!.itemId] },
                 { id: 'recent', itemIds: [logs.items.find(item => item.path === recentLog)!.itemId] }]);
@@ -1741,6 +1742,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             const review = PileReviewV1Schema.parse(await service.itemsCheck(collected.items, { actor }));
             expect(review.items.map(item => item.verdict)).toEqual(['caution', 'keep', 'keep', 'caution']);
             expect(review.items[1]?.loses).toContainEqual({ code: 'in_use', detail: { path: paths[1], sessionId: 'original-session' } });
+            expect(review.items[1]?.loses, 'Review discloses the disk folder loss before stopping').toContainEqual({ code: 'not_rebuildable' });
             sessions = [{ path: paths[0]!, sessionId: 'new-session' }, { path: paths[1]!, sessionId: 'replacement-session' },
                 { path: paths[2]!, sessionId: 'stable-session-b' }, { path: paths[2]!, sessionId: 'stable-session-a' }];
             const result = PileApplyResultV1Schema.parse(mode === 'trash'

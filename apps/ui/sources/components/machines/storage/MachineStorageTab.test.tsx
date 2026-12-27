@@ -2042,10 +2042,12 @@ describe('MachineStorageTab', () => {
     it.each([
         ['removes it after the one question', []],
         ['leaves it when the sheet is cancelled meanwhile', 'cancelled'],
+        ['pauses Delete now when the file is replaced at the same path', 'replaced'],
         ['asks again when more would be lost than was shown', [{ code: 'changed_files', detail: { count: 3 } }]],
     ] as const)('stops the session holding an in-use worktree and %s (R42.1)', async (_name, meanwhile) => {
         const cancelled = meanwhile === 'cancelled';
-        const foundAfterStop = cancelled ? [] : meanwhile;
+        const replaced = meanwhile === 'replaced';
+        const foundAfterStop = cancelled || replaced ? [] : meanwhile;
         const asksAgain = foundAfterStop.length > 0;
         const path = '/Users/leeroy/dev/happier/.dev/worktree/live';
         const pile = [resolved({ itemId: 'wt-live', path }), resolved({ itemId: 'wt-kept', path: `${path}-kept` })];
@@ -2065,11 +2067,15 @@ describe('MachineStorageTab', () => {
                 case RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK:
                     if (stopped) order.push('check-stopped');
                     return {
-                    items: [{ ref: pile[0], expect: stopped ? 'expect-stopped' : 'expect-live', verdict: stopped && !asksAgain ? 'safe' : 'keep',
+                    items: [{ ref: stopped && replaced ? { ...pile[0], identity: { ...pile[0]!.identity, ino: 'replacement' } } : pile[0],
+                        expect: stopped ? 'expect-stopped' : 'expect-live', verdict: stopped && !asksAgain ? 'safe' : 'keep',
                         reason: stopped ? foundAfterStop[0] ?? { code: 'stopped' } : { code: 'in_use', detail: { sessionId: 'sess-1' } },
                         loses: stopped ? foundAfterStop : [{ code: 'in_use', detail: { sessionId: 'sess-1' } }], size: size(2 * GB), absorbs: [] },
                         { ref: pile[1], expect: 'expect-kept', verdict: 'safe', reason: { code: 'stopped' }, size: size(2 * GB), absorbs: [] }],
                     staying: [], countedOnceBytes: 0, totalFreesBytes: 4 * GB, trashVolumes: [{ volumeId: 'mac', trashAvailable: true }] };
+                case RPC_METHODS.DAEMON_STORAGE_DELETE_NOW:
+                    order.push('delete');
+                    return { batchId: 'batch-replaced', mode: 'delete', inTrashBytes: 0, freedBytes: 2 * GB, outcomes: [{ itemId: 'wt-live', status: 'deleted' }] };
                 case RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE:
                     expect(input.items).toMatchObject([{ ref: { itemId: 'wt-live' }, expect: 'expect-stopped' }]);
                     expect(input.items).toHaveLength(1);
@@ -2092,6 +2098,7 @@ describe('MachineStorageTab', () => {
         await act(async () => { sheet.pressByTestId('machine-storage-review-row-wt-live'); });
         expect(sheet.getTextContent()).toContain('Stop the session and remove');
         await act(async () => { sheet.pressByTestId('machine-storage-review-row-wt-kept'); });
+        if (replaced) await act(async () => { sheet.pressByTestId('machine-storage-review-mode:delete'); });
         await act(async () => {
             sheet.pressByTestId('machine-storage-review-confirm');
             if (cancelled) sheet.pressByTestId('machine-storage-review-cancel');
@@ -2100,6 +2107,12 @@ describe('MachineStorageTab', () => {
             await vi.waitFor(async () => { await act(async () => {}); expect(order).toEqual(['stop:sess-1', 'check-stopped']); });
             await act(async () => {});
             expect(order).toEqual(['stop:sess-1', 'check-stopped']);
+            return;
+        }
+        if (replaced) {
+            expect(order).toEqual(['stop:sess-1', 'check-stopped']);
+            expect(close).not.toHaveBeenCalled();
+            expect(sheet.findByTestId('machine-storage-review-cancel')).not.toBeNull();
             return;
         }
         if (asksAgain) {

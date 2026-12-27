@@ -203,7 +203,7 @@ export function selectStorageReviewApply(
 
 /**
  * "Stop the session and remove" is one answer: what to take once the sessions have stopped, or null when
- * the fresh check shows more than the person confirmed (a new loss, an item that stays, a session still in it).
+ * the fresh check shows a different item, a new loss, an item that stays, or a session still in it.
  */
 export function selectStorageReviewApplyAfterStop(
   reviewed: StorageReview,
@@ -216,10 +216,20 @@ export function selectStorageReviewApplyAfterStop(
   if (next.count !== confirmed.count || next.holders.length > 0) return null;
   const lossesOf = (row: StorageReviewRow) =>
     (row.loses.length > 0 ? row.loses : row.verdict !== 'safe' ? [row.reason] : []).map((reason) => JSON.stringify(reason));
-  const before = new Map(reviewed.going.map((row) => [row.itemId, lossesOf(row)]));
+  const before = new Map(reviewed.going.map((row) => [row.itemId, row]));
   const taken = new Set(next.items.map((item) => item.ref.itemId));
-  return refreshed.going.every((row) => !taken.has(row.itemId)
-    || lossesOf(row).every((loss) => before.get(row.itemId)?.includes(loss))) ? next : null;
+  for (const row of refreshed.going) {
+    if (!taken.has(row.itemId)) continue;
+    const previous = before.get(row.itemId);
+    if (!previous) return null;
+    const oldIdentity = previous.check.ref.identity;
+    const newIdentity = row.check.ref.identity;
+    if (oldIdentity.dev !== newIdentity.dev || oldIdentity.ino !== newIdentity.ino
+      || oldIdentity.fileId !== newIdentity.fileId || oldIdentity.kind !== newIdentity.kind) return null;
+    const confirmedLosses = lossesOf(previous);
+    if (!lossesOf(row).every((loss) => confirmedLosses.includes(loss))) return null;
+  }
+  return next;
 }
 
 /** What happened, per item: the count shown is the set acted on (STO-13). */

@@ -78,12 +78,14 @@ function classifiedItemVerdict(item: StorageCleanupItem, classification: Storage
     const verdict = item.verdict === 'forbidden' || classification.tier === 'forbidden' ? 'forbidden'
         : item.verdict === 'keep' || classification.tier === 'keep' ? 'keep'
         : item.verdict === 'check' ? 'check' : classification.tier === 'caution' ? 'caution' : item.verdict;
+    const itemLosses = item.loses ?? (classification.inUse && verdict === 'keep' && item.verdict === 'caution'
+        ? [item.reason] : undefined);
     return { verdict, reason: classification.tier === verdict ? classification.reason! : item.reason,
         collectable: item.collectable && verdict !== 'forbidden',
-        ...(classification.loses === undefined && item.loses === undefined ? {}
+        ...(classification.loses === undefined && itemLosses === undefined ? {}
             // Protection refines category losses with paths/Session holders. Drop the
             // category's generic or identical copy, preserving every distinct detail.
-            : { loses: [...(item.loses ?? []).filter(loss => !classification.loses?.some(protectedLoss =>
+            : { loses: [...(itemLosses ?? []).filter(loss => !classification.loses?.some(protectedLoss =>
                 protectedLoss.code === loss.code && (loss.detail === undefined
                     || sameStrictJsonValue(loss.detail, protectedLoss.detail)))), ...(classification.loses ?? [])] }) };
 }

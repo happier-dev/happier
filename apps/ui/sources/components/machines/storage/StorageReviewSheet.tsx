@@ -215,7 +215,7 @@ function StorageReviewBody(props: ReviewProps) {
         return;
       }
       // Stopping changes the reviewed facts and their tokens. The person already
-      // answered for these items; only a loss they were not shown asks again.
+      // answered for these items. Continue only while their identity and losses match that answer.
       const refreshed = await check([...refs]);
       if (closed.current) return;
       if (!refreshed.ok) {
