@@ -3,6 +3,8 @@ import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier
 import { lookupSha256 } from '@happier-dev/release-runtime/checksums';
 import { DEFAULT_MINISIGN_PUBLIC_KEY, verifyMinisign } from '@happier-dev/release-runtime/minisign';
 import { fetchGitHubReleaseByTag, GitHubReleaseRateLimitError } from '@happier-dev/release-runtime/github';
+import { formatGuestCliLibatomicFailure, GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS, GUEST_CLI_LIBATOMIC_MISSING,
+  readGuestCliLibatomicInstallCommand } from '@happier-dev/protocol/ssh/commandFailure';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 
 import {
@@ -52,6 +54,7 @@ export async function executeRemoteSelfDownloadFirstPartyInstallPlan(params: Rea
   const prune = () => pruneRemoteFirstPartyVersions({ layout, runRemoteText: params.runRemoteText });
   const preRetainedVersionCount = params.versionsDirKnownAbsent ? 0 : (await prune()).retainedVersionCount;
   const result = await params.runRemoteText(params.plan.command);
+  throwIfGuestCliLibatomicMissing(result);
   if (params.onPromotionBranch) {
     const metadata = readRemoteFirstPartyPromotionMetadata(result.stdout);
     if (metadata) params.onPromotionBranch(metadata);
@@ -59,6 +62,17 @@ export async function executeRemoteSelfDownloadFirstPartyInstallPlan(params: Rea
   // Installing 1 version onto <= 1 retained version leaves at most current + previous, both always retained.
   if (result.status === 0 && preRetainedVersionCount > 1) await prune();
   return result;
+}
+
+/** Rebuild the refusal from the installer's fixed messages. Never pass guest stderr through. */
+export function throwIfGuestCliLibatomicMissing(result: Readonly<{ status: number; stderr: string }>): void {
+  if (result.status !== 1) return;
+  for (const line of result.stderr.split(/\r?\n/u)) {
+    const command = readGuestCliLibatomicInstallCommand(line);
+    if (command || line === formatGuestCliLibatomicFailure()) {
+      throw new SystemTaskExecutionError(GUEST_CLI_LIBATOMIC_MISSING, formatGuestCliLibatomicFailure(command));
+    }
+  }
 }
 
 type FetchImpl = typeof fetch;
@@ -154,7 +168,9 @@ export function buildRemoteSelfDownloadFirstPartyInstallCommand(params: Readonly
       ? [
           `if [ "$(id -u)" -eq 0 ]; then ${buildLinuxGuestCliLibrarySetupCommand()}; `
           + 'elif LC_ALL=C ldd "$payload_root"/happier 2>/dev/null | grep -Fq "libatomic.so.1 => not found"; then '
-          + 'echo "Happier needs the system library libatomic, which this machine doesn\'t have. Install it (on Debian or Ubuntu: sudo apt-get install -y libatomic1), then run this command again." >&2; exit 1; fi',
+          + Object.entries(GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS).map(([manager, command], index) =>
+            `${index === 0 ? 'if' : 'elif'} command -v ${manager} >/dev/null 2>&1; then printf '%s\\n' ${safeBashSingleQuote(formatGuestCliLibatomicFailure(command))} >&2; `).join('')
+          + `else printf '%s\\n' ${safeBashSingleQuote(formatGuestCliLibatomicFailure())} >&2; fi; exit 1; fi`,
         ]
       : []),
     buildRemoteFirstPartyPromotionCommand({

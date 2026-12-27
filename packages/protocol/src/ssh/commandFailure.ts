@@ -7,6 +7,17 @@ import { formatHomeAuthorityMismatchFacts, readHomeAuthorityMismatchFacts, split
 export { formatHomeAuthorityMismatchFacts, formatHomeAuthorityMismatchFailure, readHomeAuthorityMismatchFacts,
     readHomeAuthorityMismatchFailure, type HomeAuthorityMismatchFacts } from './homeAuthorityMismatch.js';
 
+export const GUEST_CLI_LIBATOMIC_MISSING = 'guest_cli_libatomic_missing';
+export const GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS = {
+    'apt-get': 'sudo apt-get install -y libatomic1',
+    dnf: 'sudo dnf install -y libatomic',
+    yum: 'sudo yum install -y libatomic',
+    zypper: 'sudo zypper --non-interactive install libatomic1',
+    apk: 'sudo apk add libatomic',
+} as const;
+
+type GuestCliLibatomicInstallCommand = typeof GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS[keyof typeof GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS];
+
 /** Closed, content-free SSH failures shared by the host and Action settlement. */
 export const SSH_COMMAND_FAILURE_MESSAGES = {
     ssh_password_expired: 'The SSH login account requires a password change.',
@@ -16,11 +27,22 @@ export const SSH_COMMAND_FAILURE_MESSAGES = {
     ssh_host_key_unverified: 'The SSH host key could not be verified.',
     ssh_command_failed: 'The SSH command failed.',
     ssh_invalid_response: 'The SSH command returned an invalid response.',
+    [GUEST_CLI_LIBATOMIC_MISSING]: 'Install libatomic.so.1 on the remote computer and then run this command again.',
 } as const;
 
 export type SshCommandFailureCode = keyof typeof SSH_COMMAND_FAILURE_MESSAGES;
 
 export const SSH_HOST_KEY_UNAVAILABLE_MESSAGE = 'Could not read the SSH host key. Check that the SSH server is running and reachable.';
+
+export function formatGuestCliLibatomicFailure(command?: GuestCliLibatomicInstallCommand): string {
+    return command
+        ? `Happier needs libatomic.so.1, so run ${command} on the remote computer and then run this command again.`
+        : SSH_COMMAND_FAILURE_MESSAGES[GUEST_CLI_LIBATOMIC_MISSING];
+}
+
+export function readGuestCliLibatomicInstallCommand(message: unknown): GuestCliLibatomicInstallCommand | undefined {
+    return Object.values(GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS).find(command => message === formatGuestCliLibatomicFailure(command));
+}
 
 // Presentation vocabulary only; these labels cannot select or execute a command.
 const phases = ['ssh.command', 'preflight.platform', 'server.configure', 'auth.status', 'daemon.status',
@@ -249,6 +271,9 @@ export function formatSshCommandFailure(code: SshCommandFailureCode,
 export function readSshCommandFailure(code: unknown, message?: unknown): Readonly<{ code: SshCommandFailureCode; message: string }> | null {
     if (typeof code !== 'string' || !Object.hasOwn(SSH_COMMAND_FAILURE_MESSAGES, code)) return null;
     const known = code as SshCommandFailureCode;
+    if (known === GUEST_CLI_LIBATOMIC_MISSING) {
+        return { code: known, message: formatGuestCliLibatomicFailure(readGuestCliLibatomicInstallCommand(message)) };
+    }
     const base = SSH_COMMAND_FAILURE_MESSAGES[known];
     const suffix = typeof message === 'string' && message.startsWith(base) ? message.slice(base.length) : '';
     const match = /^ \(phase ([a-zA-Z.]+); exitStatus (-?\d+|unknown); stdoutPresent (true|false|unknown); stderrPresent (true|false|unknown)(?:; reason ([a-z_]+))?(?:; guestCliCode ([A-Za-z][A-Za-z0-9_.-]{1,63})(?:; serviceStep ([a-z_]+); serviceStepStatus ([a-z_]+)(?:; serviceReason ([a-z_]+))?)?)?\)$/u.exec(suffix);

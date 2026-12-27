@@ -14,6 +14,7 @@ import { FIRST_PARTY_ACTIVATION_LOCK_TARGET } from '../../firstPartyRuntime/inst
 
 import {
   buildRemoteSelfDownloadFirstPartyInstallCommand,
+  executeRemoteSelfDownloadFirstPartyInstallPlan,
   resolveRemoteSelfDownloadFirstPartyInstallPlan,
 } from './remoteSelfDownloadFirstPartyInstallCommand.js';
 
@@ -32,14 +33,32 @@ describe('remote self-download first-party installer command', () => {
       const archivePath = join(root, 'archive.tar.gz');
       await promisify(execFile)('tar', ['-czf', archivePath, '-C', dirname(payload), basename(payload)]);
       const command = buildRemoteSelfDownloadFirstPartyInstallCommand({
-        componentId: 'happier-cli', channel: 'stable', versionId: '1.2.3', os: 'linux', archivePath,
+        componentId: 'happier-cli', channel: 'stable', versionId: '1.2.3', os: 'linux', archivePath, remoteHomeDir: join(root, 'install'),
         expectedSha256: createHash('sha256').update(await readFile(archivePath)).digest('hex'),
       });
-      const failure = await promisify(execFile)('/bin/bash', ['-c', command], {
-        env: { ...process.env, HOME: root, PATH: `${tools}:${process.env.PATH}` },
-      }).catch((error: unknown) => error);
-      expect(failure).toMatchObject({ code: 1, stderr: expect.stringContaining('sudo apt-get install -y libatomic1') });
-      expect(failure).not.toMatchObject({ stderr: expect.stringContaining('error while loading') });
+      await writeFile(join(tools, 'apt-get'), '#!/bin/sh\nexit 99\n', { mode: 0o755 });
+      const runRemoteText = async (command: string) => {
+        try {
+          return { status: 0, ...await promisify(execFile)('/bin/bash', ['-c', command], {
+            env: { ...process.env, HOME: root, PATH: `${tools}:${process.env.PATH}` },
+          }) };
+        } catch (error) {
+          if (!(error instanceof Error) || !('code' in error) || !('stdout' in error) || !('stderr' in error)) throw error;
+          return { status: Number(error.code), stdout: String(error.stdout), stderr: String(error.stderr) };
+        }
+      };
+      expect(await runRemoteText(command)).toMatchObject({
+        status: 1, stderr: 'Happier needs libatomic.so.1, so run sudo apt-get install -y libatomic1 on the remote computer and then run this command again.\n',
+      });
+      await expect(executeRemoteSelfDownloadFirstPartyInstallPlan({
+        componentId: 'happier-cli', channel: 'stable', remoteHomeDir: join(root, 'install'), versionsDirKnownAbsent: true,
+        plan: { command, binaryPath: join(root, 'install', 'cli', 'current', 'happier'), source: 'home-payload', versionId: '1.2.3' },
+        runRemoteText,
+      })).rejects.toMatchObject({
+        code: 'guest_cli_libatomic_missing',
+        message: 'Happier needs libatomic.so.1, so run sudo apt-get install -y libatomic1 on the remote computer and then run this command again.',
+      });
+      await expect(lstat(join(root, 'install', 'cli', 'current'))).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       await rm(root, { recursive: true, force: true });
     }

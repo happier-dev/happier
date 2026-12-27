@@ -38,7 +38,7 @@ export function resolveSystemTaskFailureMessage(
 ): string | undefined {
     const code = error.code === 'bootstrap.home_not_guest_reachable' ? 'home_not_guest_reachable' : error.code;
     if (isMachineLimitRefusal(error)) return `${t('session.usageLimitRecovery.banner.title')} · ${t('planSurface.quotaLive.machines')}`;
-    const sshFailure = resolveSshSignInFailureCopy(code);
+    const sshFailure = resolveSshSignInFailureCopy(code, error.message);
     if (sshFailure) return sshFailure;
     const acquisitionFailure = code ? resolveCliAcquisitionFailureMessage(code) : undefined;
     if (acquisitionFailure) return acquisitionFailure;

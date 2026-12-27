@@ -18646,6 +18646,8 @@ settingsSession: {
           },
           remoteSshChecklist: {
             remoteCliUpdateRequired: 'Atualiza a CLI Happier na máquina remota para a ligar a este Home e tenta configurar novamente.',
+            guestCliLibatomicMissing: 'Instala libatomic.so.1 no computador remoto e volta a executar este comando.',
+            guestCliLibatomicInstall: ({ command }: { command: string }) => `O Happier precisa de libatomic.so.1, por isso executa ${command} no computador remoto e volta a executar este comando.`,
               planTitle: 'Revisar o plano de configuração',
               planSubtitleMachine: 'Este plano instala a CLI remota, liga-a à Home selecionada e instala o serviço em segundo plano.',
               planSubtitleRelayHost: 'Este plano instala a CLI remota e cria uma Home pessoal através do runtime gerido.',

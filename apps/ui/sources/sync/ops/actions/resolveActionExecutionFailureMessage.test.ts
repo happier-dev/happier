@@ -1,3 +1,4 @@
+import { GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS, GUEST_CLI_LIBATOMIC_MISSING, formatGuestCliLibatomicFailure } from '@happier-dev/protocol/ssh/commandFailure';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { describeProviderRefusalV1, describeUnreadableConnectionKeyV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
@@ -25,6 +26,24 @@ import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolve
 import { resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('keeps the guest package manager command when localizing a library refusal', async () => {
+        await preloadTranslations('de');
+        const previous = getPreferredLanguage();
+        const command = GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS['apt-get'];
+        const result = normalizeActionExecutorThrownError(Object.assign(new Error(formatGuestCliLibatomicFailure(command)), {
+            code: GUEST_CLI_LIBATOMIC_MISSING,
+        }));
+
+        try {
+            setPreferredLanguageFromSettings('de');
+            const reason = presentActionExecutionFailure({ ok: false, ...result }).reason;
+            expect(reason).toBe(t('setupOnboarding.remoteSshChecklist.guestCliLibatomicInstall', { command }));
+            expect(reason).toContain(command);
+        } finally {
+            setPreferredLanguageFromSettings(previous);
+        }
+    });
+
     it('explains a refused Team reasoning effort for direct and Action writes', () => {
         const code = 'reasoning_effort_not_allowed';
         const expected = t('teams.credentials.share.reasoningEffortNotAllowed');

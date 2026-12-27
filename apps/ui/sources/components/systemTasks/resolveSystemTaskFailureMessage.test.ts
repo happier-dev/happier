@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { t } from '@/text';
 
 describe('resolveSystemTaskFailureMessage', () => {
+    it('replaces a guest library diagnostic with localized recovery copy', async () => {
+        const { resolveSystemTaskFailureMessage } = await import('./resolveSystemTaskFailureMessage');
+        const message = resolveSystemTaskFailureMessage({
+            code: 'guest_cli_libatomic_missing', message: 'private native diagnostic',
+        });
+        expect(message).toContain('libatomic.so.1');
+        expect(message).not.toBe('private native diagnostic');
+    });
     it.each(['home_not_guest_reachable', 'bootstrap.home_not_guest_reachable'])(
         'keeps authored-network recovery visible for %s', async code => {
         const { resolveSystemTaskFailureMessage } = await import('./resolveSystemTaskFailureMessage');

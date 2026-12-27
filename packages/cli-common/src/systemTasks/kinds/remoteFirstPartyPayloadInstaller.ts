@@ -42,6 +42,7 @@ import {
   buildRemoteSelfDownloadFirstPartyInstallCommand,
   executeRemoteSelfDownloadFirstPartyInstallPlan,
   resolveRemoteSelfDownloadFirstPartyInstallPlan,
+  throwIfGuestCliLibatomicMissing,
   type RemoteSelfDownloadFirstPartyInstallPlan,
 } from '../ssh/remoteSelfDownloadFirstPartyInstallCommand.js';
 import { normalizeScpRemotePath } from '../ssh/scpRemotePath.js';
@@ -474,6 +475,7 @@ export async function installRemoteFirstPartyComponentPayload(
         const metadata = readRemoteFirstPartyPromotionMetadata(promotionResult.stdout);
         if (metadata) params.onPromotionBranch(metadata);
       }
+      throwIfGuestCliLibatomicMissing(promotionResult);
       assertRemotePayloadCommandSucceeded(promotionResult, 'promotion');
       // Finalized CLI payloads start from an empty version inventory in the
       // shell path, or prune through the embedded installer on fallback.

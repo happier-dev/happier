@@ -20926,6 +20926,8 @@ const enSetupOnboarding = {
   },
   remoteSshChecklist: {
     remoteCliUpdateRequired: 'Update Happier CLI on the remote machine to connect it to this Home, then retry setup.',
+    guestCliLibatomicMissing: 'Install libatomic.so.1 on the remote computer and then run this command again.',
+    guestCliLibatomicInstall: ({ command }: { command: string }) => `Happier needs libatomic.so.1, so run ${command} on the remote computer and then run this command again.`,
     planTitle: 'Review the setup plan',
     planSubtitleMachine:
       'This plan installs the remote CLI, connects it to the selected Home, and installs the background service.',

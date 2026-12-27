@@ -18827,6 +18827,8 @@ settingsSession: {
           },
           remoteSshChecklist: {
             remoteCliUpdateRequired: 'リモートマシンの Happier CLI を更新してこの Home に接続し、セットアップを再試行してください。',
+            guestCliLibatomicMissing: 'リモートコンピューターに libatomic.so.1 をインストールし、このコマンドをもう一度実行してください。',
+            guestCliLibatomicInstall: ({ command }: { command: string }) => `Happier には libatomic.so.1 が必要なため、リモートコンピューターで ${command} を実行してから、このコマンドをもう一度実行してください。`,
               planTitle: 'セットアップ計画を確認',
               planSubtitleMachine: 'この計画では、リモート CLI をインストールし、選択した Home に接続して、バックグラウンドサービスをインストールします。',
               planSubtitleRelayHost: 'この計画では、リモート CLI をインストールし、管理対象ランタイムを通じてパーソナル Home を作成します。',

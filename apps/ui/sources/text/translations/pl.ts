@@ -18368,6 +18368,8 @@ settingsSession: {
           },
           remoteSshChecklist: {
             remoteCliUpdateRequired: 'Zaktualizuj Happier CLI na zdalnej maszynie, aby połączyć ją z tym Home, a następnie ponów konfigurację.',
+            guestCliLibatomicMissing: 'Zainstaluj libatomic.so.1 na komputerze zdalnym, a następnie ponownie uruchom to polecenie.',
+            guestCliLibatomicInstall: ({ command }: { command: string }) => `Happier wymaga libatomic.so.1, więc uruchom ${command} na komputerze zdalnym, a następnie ponownie uruchom to polecenie.`,
               planTitle: 'Sprawdź plan konfiguracji',
               planSubtitleMachine: 'Ten plan instaluje zdalny CLI, łączy go z wybranym Home i instaluje usługę w tle.',
               planSubtitleRelayHost: 'Ten plan instaluje zdalny CLI i tworzy osobisty Home za pomocą zarządzanego środowiska uruchomieniowego.',
