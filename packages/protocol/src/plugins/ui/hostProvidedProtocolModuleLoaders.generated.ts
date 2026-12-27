@@ -2045,6 +2045,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/plugins/actions/subjectProjectionV1': () => require('@happier-dev/protocol/plugins/actions/subjectProjectionV1'),
     '@happier-dev/protocol/plugins/actions/v2': () => require('@happier-dev/protocol/plugins/actions/v2'),
     '@happier-dev/protocol/plugins/actions/vocabulary': () => require('@happier-dev/protocol/plugins/actions/vocabulary'),
+    '@happier-dev/protocol/plugins/actions/weakContentMap': () => require('@happier-dev/protocol/plugins/actions/weakContentMap'),
     '@happier-dev/protocol/plugins/agentDefinitionV1': () => require('@happier-dev/protocol/plugins/agentDefinitionV1'),
     '@happier-dev/protocol/plugins/agents': () => require('@happier-dev/protocol/plugins/agents'),
     '@happier-dev/protocol/plugins/availability': () => require('@happier-dev/protocol/plugins/availability'),

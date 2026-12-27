@@ -2044,6 +2044,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/plugins/actions/subjectProjectionV1',
     '@happier-dev/protocol/plugins/actions/v2',
     '@happier-dev/protocol/plugins/actions/vocabulary',
+    '@happier-dev/protocol/plugins/actions/weakContentMap',
     '@happier-dev/protocol/plugins/agentDefinitionV1',
     '@happier-dev/protocol/plugins/agents',
     '@happier-dev/protocol/plugins/availability',

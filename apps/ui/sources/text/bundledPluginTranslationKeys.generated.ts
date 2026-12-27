@@ -8806,6 +8806,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.conversionGoalEvent'
     | 'plugins.seo.ui.conversions'
     | 'plugins.seo.ui.coreWebVitals'
+    | 'plugins.seo.ui.couldNotPrepareChromeOnThisMachine'
+    | 'plugins.seo.ui.couldNotPrepareLighthouseOnThisMachine'
     | 'plugins.seo.ui.couldntBeReadInThis'
     | 'plugins.seo.ui.country'
     | 'plugins.seo.ui.crawl'
@@ -8941,8 +8943,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.inspectInSearchConsole'
     | 'plugins.seo.ui.install'
     | 'plugins.seo.ui.install2'
-    | 'plugins.seo.ui.installChromeOrChromiumOn'
-    | 'plugins.seo.ui.installLighthouseOnThisMachine'
     | 'plugins.seo.ui.installed'
     | 'plugins.seo.ui.installed2'
     | 'plugins.seo.ui.investigateAndDraftFixPr'
@@ -20549,6 +20549,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.conversionGoalEvent",
   "plugins.seo.ui.conversions",
   "plugins.seo.ui.coreWebVitals",
+  "plugins.seo.ui.couldNotPrepareChromeOnThisMachine",
+  "plugins.seo.ui.couldNotPrepareLighthouseOnThisMachine",
   "plugins.seo.ui.couldntBeReadInThis",
   "plugins.seo.ui.country",
   "plugins.seo.ui.crawl",
@@ -20684,8 +20686,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.inspectInSearchConsole",
   "plugins.seo.ui.install",
   "plugins.seo.ui.install2",
-  "plugins.seo.ui.installChromeOrChromiumOn",
-  "plugins.seo.ui.installLighthouseOnThisMachine",
   "plugins.seo.ui.installed",
   "plugins.seo.ui.installed2",
   "plugins.seo.ui.investigateAndDraftFixPr",
