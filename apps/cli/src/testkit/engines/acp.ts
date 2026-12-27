@@ -72,6 +72,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     vendor: {
       emitStdout(line: string): void;
       refuseStart(message: string, code?: number, data?: object): void;
+      loseConversation(): void;
     };
     writePreflightExecutable(name: string): string;
   }) => Promise<void>,
@@ -86,6 +87,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     let stops = 0;
     let calls = 0;
     let refusal: { code: number; message: string; data?: object } | null = null;
+    let conversationLost = false;
     let answerLost = false;
     let messageRefusal: string | null = null;
     let conversations = 0;
@@ -220,6 +222,10 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             }
             write(socket, { id, result: { sessionId, ...describe() } });
           } else if (method === 'session/load' || method === 'session/resume') {
+            if (conversationLost) {
+              write(socket, { id, error: { code: -32002, message: `Resource not found: ${params.sessionId}` } });
+              continue;
+            }
             const file = geminiChat(params.sessionId);
             if (wire.journal === 'gemini' && (!file || !existsSync(file))) {
               write(socket, { id, error: { code: -32000, message: 'Gemini native conversation is missing' } });
@@ -459,6 +465,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
               content: [{ type: 'diff', path, oldText, newText }] });
           },
           refuseStart(message, code = -32603, data) { refusal = { code, message, ...(data === undefined ? {} : { data }) }; },
+          loseConversation() { conversationLost = true; },
           loseNextAnswer() { answerLost = true; },
           refuseNextMessage(reason) { messageRefusal = reason; },
           async refusePlan(message) {

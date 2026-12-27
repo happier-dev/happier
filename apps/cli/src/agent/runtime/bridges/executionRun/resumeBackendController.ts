@@ -24,7 +24,7 @@ import type { ExecutionRunPermissionRequestStoreProvider } from './executionRunP
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import type { ExecutionRunEnsureResult } from './ensureExecutionRun';
 import type { ExecutionRunConnectedServicesSelectionReport } from './runtime/create';
-import { projectExecutionRunError, readExecutionRunErrorCode } from './errors';
+import { projectExecutionRunError } from './errors';
 import type { finishExecutionRun } from './finishExecutionRun';
 
 export type ExecutionRunResumeMaterializationHooks = Readonly<{
@@ -187,11 +187,13 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
       runId: args.runId, controller: resumeCtrl, controllers: args.controllers,
     }),
   });
-  const isMissingProviderState = (error: unknown) => error instanceof Error
-    && 'code' in error && error.code === 'AGENT_RESUME_PROVIDER_STATE_MISSING';
-  const resumeFailure = async (error: unknown, publishFailure = false): Promise<ExecutionRunEnsureResult> => {
-    const missing = isMissingProviderState(error);
-    const projected = projectExecutionRunError(error, { runId: args.runId });
+  const projectResumeFailure = (error: unknown) =>
+    projectExecutionRunError(error, { runId: args.runId, openingAgentId: args.run.backendId });
+  const isMissingProviderState = (failure: ReturnType<typeof projectResumeFailure>) =>
+    failure.runtimeIssueV1?.code === 'AGENT_RESUME_PROVIDER_STATE_MISSING';
+  const resumeFailure = async (error: unknown, projected: ReturnType<typeof projectResumeFailure>,
+    publishFailure = false): Promise<ExecutionRunEnsureResult> => {
+    const missing = isMissingProviderState(projected);
     const errorCode = missing ? 'execution_run_provider_state_missing' : projected.code;
     const { message } = projected;
     const details = readAgentStartupFailureDetails(error) ?? projected.details;
@@ -199,7 +201,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     // Keep its provider identity for inspection; an unavailable handle never
     // authorizes substitution of a new provider thread.
     if (missing && args.runs.get(args.runId) === retainedRun && !args.controllers.has(args.runId)) {
-      args.runs.set(args.runId, { ...retainedRun, error: { code: errorCode, message } });
+      args.runs.set(args.runId, { ...retainedRun, error: { ...projected, code: errorCode } });
       args.onPublicStateUpdated?.(args.runId);
     }
     if (!missing && publishFailure && args.finishRun) {
@@ -232,7 +234,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     });
   } catch (error: unknown) {
     args.budgetRegistry?.releaseExecutionRun(args.runId);
-    return resumeFailure(error);
+    return resumeFailure(error, projectResumeFailure(error));
   }
   const wantsReplayCapture = args.requireReplayCapture === true;
   let resolveTerminal!: () => void;
@@ -415,13 +417,14 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     args.onPublicStateUpdated?.(args.runId);
     return { ok: true };
   } catch (error: unknown) {
-    if (isMissingProviderState(error) || readExecutionRunErrorCode(error) === 'execution_run_protocol_unsupported') {
+    const projected = projectResumeFailure(error);
+    if (isMissingProviderState(projected) || projected.code === 'execution_run_protocol_unsupported') {
       rollbackProvisionalResume();
       await retireResumeOccurrence();
-      return resumeFailure(error);
+      return resumeFailure(error, projected);
     }
     try {
-      return await resumeFailure(error, isCurrentResumeOccurrence());
+      return await resumeFailure(error, projected, isCurrentResumeOccurrence());
     } finally {
       await retireResumeOccurrence();
     }

@@ -188,6 +188,7 @@ export function readExecutionRunRuntimeIssue(
  */
 function classifyExecutionRunOpeningFailure(error: unknown, agentId: string): ReturnType<typeof readExecutionRunRuntimeIssue> {
   const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start', provider: agentId, error });
+  if (issue.code === 'AGENT_RESUME_PROVIDER_STATE_MISSING') return issue;
   const cause = issue.failureCause;
   if (issue.source === 'agent_session_error' && (!cause || cause.failureReason === 'unknown'
     || cause.failureReason === 'unclassified_provider_error')) return undefined;
@@ -240,7 +241,7 @@ function readExecutionRunFiniteCommandFailure(code: string | null, error: unknow
 
 export function projectExecutionRunError(
   error: unknown,
-  context?: Readonly<{ runId: string; requestId?: string | null; inputRejected?: true }>,
+  context?: Readonly<{ runId: string; requestId?: string | null; inputRejected?: true; openingAgentId?: string }>,
 ): NonNullable<ExecutionRunState['error']> & Readonly<{ message: string }> {
   recordExecutionRunHttpFailure(error, value => value, context);
   // A guest's own Agents stay encrypted on somebody else's computer: trying again can't open them.
@@ -248,7 +249,7 @@ export function projectExecutionRunError(
     return { code: EXECUTION_RUN_OWN_AGENT_UNAVAILABLE,
       message: 'This computer can’t read the settings of an Agent you set up yourself. Start a new Run, or choose another Agent.' };
   }
-  const issue = readExecutionRunRuntimeIssue(error);
+  const issue = readExecutionRunRuntimeIssue(error, context?.openingAgentId, context?.openingAgentId ? 'client_start' : undefined);
   const metadataIssue = issue ? projectRuntimeIssueForServer(context?.inputRejected ? { ...issue, inputRejected: true } : issue) : undefined;
   const authentication = issue?.source === 'auth_error' ? projectNativeAcpAuthenticationFailureMessage(issue.failureCause) : undefined;
   const native = authentication ? { reason: authentication, line: authentication }

@@ -684,6 +684,7 @@ export function classifyPrimarySessionRuntimeIssue(
   const startupFailureCode = (!teamCredentialDenial && input.cause === 'session_error'
     && errorCode.kind === 'string' ? readAgentStartupFailureCode(errorCode.value) : null)
     ?? (nativeConstructionFailure?.code === 'agent_startup_model_reconciliation_failed' ? nativeConstructionFailure.code : null);
+  const providerStateMissing = startupFailureCode === 'AGENT_RESUME_PROVIDER_STATE_MISSING';
   // The effect-boundary code only says a refusal came before any effect; a
   // closed cause it carries is what the person can act on.
   const carriedPreparationCode = errorCode.kind === 'string'
@@ -801,7 +802,7 @@ export function classifyPrimarySessionRuntimeIssue(
         ? readSessionStartupFailurePreview(sessionPreparationFailureCode, agentId ? resolveAgentDisplayTitle(agentId) : null) : null)
       // Only the Agent knows which version is missing and how to update it.
       ?? (startupFailureCode === 'agent_cli_update_required' ? nativeFailurePreview ?? diagnosticPreview : null)
-      ?? (startupFailureCode ? nativeFailurePreview
+      ?? (startupFailureCode ? (providerStateMissing ? null : nativeFailurePreview)
         ?? readSessionStartupFailurePreview(startupFailureCode, null, nativeConstructionFailure ?? (failureCause.success ? failureCause.data : undefined)) : null)
       ?? (teamCredentialReason ? presentSessionTeamCredentialRefusalPreview(teamCredentialReason, teamCredential?.usageLimit?.resetsAtUtc) : null)
       ?? (sessionPreparationFailureCode ? readSessionStartupFailurePreview(sessionPreparationFailureCode) : null)
@@ -825,6 +826,7 @@ export function classifyPrimarySessionRuntimeIssue(
       ...(nativeFailureMessage === undefined ? {} : { providerErrorMessage: nativeFailureMessage }),
     } } : reLinkRequired ? { failureCause: { phase: input.startupPhase ?? 'turn' as const,
       code: PAIRING_CONTENT_RELINK_REQUIRED, failureReason: 'unknown' as const } }
+    : providerStateMissing ? { failureCause: { phase: 'client_start', failureReason: 'unknown' } }
     : nativeConstructionFailure ? { failureCause: { phase: 'client_start' as const,
       ...(nativeConstructionFailure.failureCauseCode ? { code: nativeConstructionFailure.failureCauseCode } : {}),
       ...(requestErrorCode === null ? {} : { providerErrorCode: requestErrorCode }),

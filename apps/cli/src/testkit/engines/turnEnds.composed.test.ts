@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
+import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import * as acp from './acp';
 import { withClaudeEngine } from './claude';
@@ -137,5 +138,19 @@ it.each([true, false])('Pi does not hand the Workflow partial output (bounded=%s
     expect(observation).toMatchObject({ kind: 'failed', message: outputLimit });
     expect(observation).not.toHaveProperty('result');
     expect(publicRun.inputTurns?.last?.result).toEqual({ kind: 'text', value: partial });
+  } finally { await run.dispose(); }
+}));
+
+it('explains a missing ACP conversation using the Session startup reason', () => acp.withCustomAcpEngine(async engine => {
+  const run = await startRun(engine, 'First prompt');
+  try {
+    await waitForPrompt(engine);
+    await engine.vendor.say('First answer');
+    await engine.vendor.finishTurn();
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    engine.vendor.loseConversation();
+    const reason = readSessionStartupFailurePreview('AGENT_RESUME_PROVIDER_STATE_MISSING');
+    await expect(run.reopenAfterHostExit('Second prompt')).rejects.toThrow('execution_run_provider_state_missing: ' + reason);
+    expect(engine.vendor.prompts).toHaveLength(1);
   } finally { await run.dispose(); }
 }));
