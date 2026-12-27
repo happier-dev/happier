@@ -12,10 +12,10 @@ async function readProjectDesignPrompt(account: LazyActionAccountContext, projec
   signal?: AbortSignal): Promise<string | null> {
   if (!project.designSystem || !project.sourceId) return null;
   const { ref: { artifactId }, revision: { bodyVersion } } = project.designSystem;
-  const opened = await account.readArtifactContent(artifactId, { projectSourceId: project.sourceId, revision: { bodyVersion }, signal });
-  if (opened?.header.kind !== DESIGN_SYSTEM_ARTIFACT_KIND_V1) return null;
-  const { body } = opened.artifact;
-  const bytes = body && typeof body !== 'string' ? await account.readArtifactBinary(artifactId, body, signal, opened.artifact) : undefined;
+  const artifact = await account.readArtifact(artifactId, { projectSourceId: project.sourceId, revision: { bodyVersion }, signal });
+  if (!artifact?.isDecrypted || artifact.rawHeader?.kind !== DESIGN_SYSTEM_ARTIFACT_KIND_V1) return null;
+  const { body } = artifact;
+  const bytes = body && typeof body !== 'string' ? await account.readArtifactBinary(artifactId, body, signal, artifact) : undefined;
   const { projectDesignPromptText } = await import('@happier-dev/plugins-design/project-prompt');
   return projectDesignPromptText(body, bytes, project.designBreakpoints);
 }
