@@ -21,6 +21,7 @@ import {
   ReviewCommentV1Schema, type ReviewCommentV1,
   ResolvedRoleV1Schema,
 } from '@happier-dev/protocol';
+import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -53,6 +54,7 @@ import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import {
   getWorkflowStarterExamplesV1, materializeWorkflowAcceptedSnapshotV1,
+  normalizePluginWorkflowContributionV1, projectWorkflowPluginSourceV1,
   resolveBuiltinWorkflowDefinitionV1, type WorkflowDefinitionV1, type WorkflowAcceptedAuthorizationV1, type WorkflowStep,
   WorkflowDefinitionV1Schema,
   captureWorkflowDiscussionV1,
@@ -82,6 +84,8 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { AutomationSessionLifecycleTriggerSchema, projectAutomationSessionLifecycleStructuralTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { openAutomationTriggerDefinitionStoredEnvelopeV1, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
+import { createCommittedContributedActionSchemaReader } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { readWorkflowTriggerActorConsentSteps } from '@happier-dev/protocol/actions/executor/workflowTriggerConsent';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -213,6 +217,9 @@ type Fixtures = {
   readApprovalProfile?: ActionExecutorDeps['readApprovalProfile'];
   approvalsGet?: ActionExecutorDeps['approvalsGet'];
   workflowAction?: ActionExecutorDeps['workflowAction'];
+  readPluginWorkflows?: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['readPluginWorkflows'];
+  contributedActions?: readonly ActionDefinitionV1[];
+  invokeContributedAction?: ActionExecutorDeps['invokeContributedAction'];
   prepareWorkspace?: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['prepareWorkspace'];
   reviewSessionAccess?: (observation: number) => boolean;
   freshSessionId?: string;
@@ -267,6 +274,7 @@ function harness(fixtures: Fixtures = {}) {
     randomBytes: () => { throw new Error('plain_account_needs_no_keys'); },
     definitions: { get: async () => { throw new Error('unexpected_definition_read'); } },
     resolveRunReportPolicy: async () => ({ preset: 'important' }),
+    readPluginWorkflows: fixtures.readPluginWorkflows,
     resolveMaterializationContext: async () => ({
       roleSelection: { defaultEngine: { agentTargetKey: engine }, availableAgentTargetKeys: [engine, otherEngine] },
       effects: {
@@ -276,7 +284,9 @@ function harness(fixtures: Fixtures = {}) {
           ? { address: { serverId: value.serverId, sessionId: value.sessionId }, machineId: workspace.machineId } : null,
         readActionContract: async id => {
           const parsed = ActionIdSchema.safeParse(id);
-          return parsed.success ? freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(parsed.data))) : null;
+          if (parsed.success) return freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(parsed.data)));
+          const action = fixtures.contributedActions?.find(definition => definition.id === id);
+          return action ? freezeWorkflowActionContractV1(action) : null;
         },
       },
     }),
@@ -379,8 +389,14 @@ function harness(fixtures: Fixtures = {}) {
   const sentPermissions: unknown[] = [];
   let enqueueIndex = 0;
   let sessionAccessObservations = 0;
+  const listContributedActionDefinitions = () => fixtures.contributedActions ?? [];
   const nativeDeps: Partial<ActionExecutorDeps> = {
     reviewRecords: () => reviewRecords,
+    ...(fixtures.invokeContributedAction ? {
+      listContributedActionDefinitions,
+      readContributedActionSchemas: createCommittedContributedActionSchemaReader(listContributedActionDefinitions),
+      invokeContributedAction: fixtures.invokeContributedAction,
+    } : {}),
     ...(fixtures.approvalsCreate ? { approvalsCreate: fixtures.approvalsCreate } : {}),
     ...(fixtures.readApprovalProfile ? { readApprovalProfile: fixtures.readApprovalProfile } : {}),
     ...(fixtures.approvalsGet ? { approvalsGet: fixtures.approvalsGet } : {}),
@@ -1481,6 +1497,64 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     return { h, review, step, inputs, defaults,
       evidence: { reviewers: engineReviewers([engine]), then: 'fix' } };
   }
+
+  it.each([false, true])('runs plugin catalog handlers on their own path (main fails=%s)', async (fail) => {
+    const pluginId = 'com.acme.workflows';
+    const version = '1.0.0';
+    const action = ActionDefinitionV1Schema.parse({
+      kindVersion: 1, id: 'com.acme.workflows/actions/record', title: 'Record', description: null, safety: 'safe',
+      placements: [], slash: null, bindings: null, examples: null, surfaces: { agent: true }, inputHints: null,
+      inputSchema: { type: 'object', properties: { phase: { type: 'string' } },
+        required: ['phase'], additionalProperties: false },
+      outputSchema: { type: 'object', additionalProperties: false },
+    });
+    const record = (phase: string) => ({
+      kind: 'action' as const, id: phase, actionId: 'record', input: { phase: { kind: 'literal' as const, value: phase } },
+    });
+    const document = { text: 'Review the cleanup in read-only mode', references: [], attachments: [] };
+    const calls: unknown[] = [];
+    const h = harness({
+      agentResult: 'Cleanup reviewed',
+      readPluginWorkflows: () => [projectWorkflowPluginSourceV1({ pluginId, pluginVersion: version,
+        definition: normalizePluginWorkflowContributionV1({ id: 'with-handlers', title: 'With handlers',
+          definition: { version: 1, blocks: [record('main')], onRunFailure: [record('failure')],
+            alwaysAtEnd: [record('cleanup'), { kind: 'step', id: 'agent-check', document, result: { kind: 'text' },
+              execution: { agentTarget, permissionMode: 'read-only', executionTarget: { kind: 'detached_run' },
+                conversation: { kind: 'fresh' } } }],
+          },
+        }, pluginId),
+      })],
+      contributedActions: [action],
+      invokeContributedAction: async ({ action: identity, input }) => {
+        calls.push({ identity, input });
+        return fail && input && typeof input === 'object' && 'phase' in input && input.phase === 'main'
+          ? { ok: false, errorCode: 'record_failed', error: 'Could not record main phase' } : { ok: true, result: {} };
+      },
+    });
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'read-only', serverId: 'home',
+      externalActionTarget: { kind: 'machine', machineId: workspace.machineId, project: workspace },
+    } as const;
+    const runId = '00000000-0000-4000-8000-000000000bef';
+    const start = await h.executeAction('workflow.run.start', {
+      runId, source: { kind: 'catalog', workflow: 'plugin:com.acme.workflows/with-handlers', pluginVersion: version },
+    }, context);
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    const snapshot = h.openRetainedSnapshot(runId);
+    const consent = await readWorkflowTriggerActorConsentSteps({ definition: snapshot.authoredDefinition,
+      context: { executionTarget: { kind: 'detached_run' } }, project: workspace, placement: { project: workspace },
+      triggerId: 'cleanup-trigger', resolveWorkflow: async () => { throw new Error('Unexpected child Workflow'); },
+      materializer: { effects: { readActionContract: async id => id === action.id ? freezeWorkflowActionContractV1(action) : null } },
+    });
+    expect(consent.agentSteps).toMatchObject([{ sourceKey: '$root', blockId: 'agent-check', document,
+      selection: { agentTarget, permissionMode: 'read-only' }, executionTarget: { kind: 'detached_run' } }]);
+    expect(await h.runRetained(runId)).toMatchObject({ state: fail ? 'failed' : 'succeeded' });
+    expect(calls).toEqual((fail ? ['main', 'failure', 'cleanup'] : ['main', 'cleanup']).map(phase => ({
+      identity: { pluginId, localId: 'record' }, input: { phase },
+    })));
+    expect(h.store.list().find(row => row.blockId === 'agent-check')).toMatchObject({
+      lifecycle: 'completed', result: 'Cleanup reviewed',
+    });
+  });
 
   it('passes the previous Run handler result to the next round', async () => {
     const { step } = authoredEmptyReviewFixture();
