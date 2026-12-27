@@ -1,9 +1,11 @@
 /** @vitest-environment jsdom */
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
+import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { ArtifactDetailContent } from '@/app/(app)/artifacts/[id]';
 import { EditArtifactContent } from '@/app/(app)/artifacts/edit/[id]';
@@ -11,7 +13,12 @@ import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/Markdow
 
 // Native/navigation adapters only; the real route content receives its selected Artifact, not a store mock.
 installApprovalCommonModuleMocks();
-afterEach(standardCleanup);
+let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
+afterEach(async () => {
+    await standardCleanup();
+    await home?.dispose();
+    home = undefined;
+});
 
 function artifact(kind?: string): DecryptedArtifact {
     return { id: 'board-one', ownerAccountId: 'board-owner', access: 'owner',
@@ -32,6 +39,9 @@ describe('Board Artifact front doors', () => {
     });
 
     it('keeps ordinary note editing available', async () => {
+        onTestFinished(installWebLockManagerMock().restore);
+        // A Document opens for editing only while its owner is signed in to the Home.
+        home = await createPlainArtifactHomeFixture('https://board-artifact-doors.test', { accountId: 'board-owner', currentAccount: true });
         const note = artifact();
         const rendered = await renderScreen(<EditArtifactContent id={note.id} artifact={note} />);
         expect(rendered.findAllByType('Redirect')).toHaveLength(0);
