@@ -1544,7 +1544,8 @@ export function createClaudeAgentSdkTurnOperations(
     }
 
     const localTerminalTurn = createClaudeLocalTerminalTurn({
-        nextTurnId: () => `claude-agent-sdk-turn-${turnSequence += 1}`,
+        // Resumed terminal processes can publish turns to the same Session.
+        nextTurnId: () => `claude-agent-sdk-turn-${randomUUID()}`,
         readSessionId: readRuntimeEventSessionId,
         publish: publishRuntimeEvent,
     });

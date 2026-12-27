@@ -446,7 +446,7 @@ export function createSessionHolderAdoption(input: Readonly<{
             // it could resolve an unrelated local request with the same id.
             if (!reportedForeign) {
                 reportedForeign = true;
-                logger.warn('[SessionHolder] Dropped an Agent response to an unknown request id after adopt');
+                logger.warnLocalFile('[SessionHolder] Dropped an Agent response to an unknown request id after adopt');
             }
             if (range) input.acceptResponse?.(range);
             return null;

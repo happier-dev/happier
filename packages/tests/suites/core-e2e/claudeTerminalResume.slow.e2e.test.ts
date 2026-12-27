@@ -8,12 +8,15 @@ import { resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/se
 import { sanitizeDaemonSpawnEnv } from '@happier-dev/cli-common/process';
 import { readConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
 import { ConnectedAccountServiceKeyIngressSchema, ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { MachineResourcesPolicyGetResultV1Schema, MachineResourcesPolicyMutationResultV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
+import { MACHINE_RESOURCES_ACTION_IDS } from '@happier-dev/protocol/actions/specs/machineResourcesActionIdsV1';
 import { expect, it, onTestFinished } from 'vitest';
 
 import {
   createConnectedServiceProfile,
   createQualifiedConnectedAccountGroup,
   fetchQualifiedConnectedAccountGroup,
+  readRuntimeAuthRecoveryIntent,
   startConnectedServicesClaudeDaemon,
 } from '../../src/testkit/connectedServicesRecovery';
 import {
@@ -22,6 +25,9 @@ import {
 } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents } from '../../src/testkit/fakeClaude';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
+import { createCliActionExecutorFromCredentials } from '../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
+import { readTestHomeServerIdentityId } from '../../src/testkit/cliAuth';
 import { fetchChanges, fetchCursor } from '../../src/testkit/changes';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
@@ -156,6 +162,33 @@ async function startClaudeTerminal(testName: string, groupId?: string) {
   return {
     initial, sessionId, enqueue, readPending, readSession, readTranscript, waitForResumeIdentity, startTerminal,
     readPool: () => fetchQualifiedConnectedAccountGroup(pool),
+    openSession,
+    readPoolRecovery: () => readRuntimeAuthRecoveryIntent({
+      fixture, sessionId, serviceId, profileId: null, groupId: pool.groupId,
+    }),
+    enableIdleStop: async () => {
+      const { ownerMetadata } = await openSession();
+      const machineId = ownerMetadata?.machineId;
+      if (typeof machineId !== 'string') throw new Error('Expected the terminal Session to identify its computer');
+      const serverIdentityId = await readTestHomeServerIdentityId(home.baseUrl);
+      const cli = createCliActionExecutorFromCredentials({
+        credentials: { token: home.token, encryption: { type: 'legacy', secret: fixture.accountSecret },
+          credentialProvenance: 'stored_session' },
+        externalActionClient: true, serverId: fixture.serverId, serverIdentityId, serverApiUrl: home.baseUrl,
+      });
+      const context = { surface: 'cli', externalActionTarget: { kind: 'machine', machineId } } as const;
+      const [getPolicy, setPolicy] = MACHINE_RESOURCES_ACTION_IDS;
+      const read = await runWithServerHttpBaseUrl(home.baseUrl, () => cli.execute(getPolicy, { machineId }, context));
+      if (!read.ok) throw new Error('Idle policy read refused: ' + read.errorCode);
+      const policy = MachineResourcesPolicyGetResultV1Schema.parse(read.result);
+      if (policy.status !== 'ready') throw new Error('Idle policy unavailable: ' + policy.status);
+      const saved = await runWithServerHttpBaseUrl(home.baseUrl, () => cli.execute(setPolicy, {
+        machineId, expectedRevision: policy.revision,
+        patch: { guard: { idleSessions: { enabled: true, afterMs: 60_000, warnBeforeMs: 0 } } },
+      }, { ...context, presentUserConfirmation: { actionId: setPolicy } }));
+      if (!saved.ok) throw new Error('Idle policy write refused: ' + saved.errorCode);
+      expect(MachineResourcesPolicyMutationResultV1Schema.parse(saved.result).status).toBe('applied');
+    },
     createOtherPool: async () => {
       const { cursor: before } = await fetchCursor(home.baseUrl, home.token);
       const group = await createQualifiedConnectedAccountGroup({
@@ -240,10 +273,11 @@ it('answers Home input when another pool is created with the same Claude account
 it.each([
   { name: 'exhausted credits', prompt: 'test exhausted credits', dated: false },
   { name: 'dated usage limit', prompt: 'test dated usage limit', dated: true },
-])('moves the pool after a native Claude turn is refused for $name', async ({ name, prompt, dated }) => {
+  { name: 'exhausted credits followed by a new terminal turn', prompt: 'test exhausted credits', dated: false, newTerminalTurn: true },
+])('moves the pool after a native Claude turn is refused for $name', async ({ name, prompt, dated, newTerminalTurn }) => {
   const {
     initial, sessionId, enqueue, readPending, readPool, readSession, readTranscript,
-    waitForResumeIdentity, startTerminal, fakeClaudeLogPath,
+    waitForResumeIdentity, startTerminal, fakeClaudeLogPath, openSession, enableIdleStop, readPoolRecovery,
   } = await startClaudeTerminal(name, 'native-terminal-pool');
   expect((await readPool()).activeConnectedAccountId).toBe('terminal-test');
 
@@ -274,7 +308,7 @@ it.each([
   expect(await readResumeNotices()).toHaveLength(1);
   expect(await readPending()).toEqual([]);
   expect(initial.isRunning()).toBe(true);
-  if (!dated) {
+  if (!dated && !newTerminalTurn) {
     const localId = await enqueue('a Home prompt after the selected pool changes accounts');
     expect(await readPending()).toEqual([expect.objectContaining({ localId, status: 'queued' })]);
   }
@@ -282,7 +316,7 @@ it.each([
   expect((await readFakeClaudeLogEvents(fakeClaudeLogPath)).filter(event => event.type === 'sdk_stdin' && event.hasUserText === true))
     .toEqual([]);
 
-  if (!dated) {
+  if (!dated && !newTerminalTurn) {
     expect(await readPending()).toHaveLength(1);
     await startTerminal('resumed-after-pool-move', ['resume', sessionId]);
     await waitFor(async () => (await readTranscript()).some(row => row.includes('FAKE_CLAUDE_OK')), {
@@ -290,4 +324,34 @@ it.each([
     });
     expect(await readPending()).toEqual([]);
   }
-}, 240_000);
+
+  if (newTerminalTurn) {
+    await waitFor(async () => (await readPoolRecovery())?.status === 'waiting', {
+      timeoutMs: 30_000, context: 'the refused turn still has an armed retry after the terminal leaves',
+    });
+    const resumed = await startTerminal('resumed-after-pool-move', ['resume', sessionId]);
+    const newPrompt = 'a new message typed after the pool moved';
+    const reply = fakeClaudeEchoResponseText(newPrompt);
+    resumed.terminal.write(newPrompt + '\r');
+    await waitFor(() => resumed.hasOutput(reply), {
+      timeoutMs: 20_000, context: 'the resumed terminal answers the new typed message',
+    });
+    await waitFor(async () => (await readTranscript()).some(row => row.includes(reply)), {
+      timeoutMs: 30_000, context: 'Home receives the new terminal answer',
+    });
+    await waitFor(async () => (await readSession()).latestTurnStatus === 'completed', {
+      timeoutMs: 15_000, context: 'Home accepts the resumed terminal turn as a completion after the refusal',
+    });
+    await enableIdleStop();
+    await waitFor(() => !resumed.isRunning(), {
+      timeoutMs: 120_000, context: 'the computer stops the idle terminal',
+    });
+    await waitFor(async () => {
+      const { ownerMetadata } = await openSession();
+      const guard = ownerMetadata?.sessionGuardStateV1;
+      return typeof guard === 'object' && guard !== null && 'kind' in guard && guard.kind === 'stopped';
+    }, { timeoutMs: 30_000, context: 'Home receives the computer idle stop' });
+    expect((await readSession()).latestTurnStatus).toBe('completed');
+    expect((await readTranscript()).some(row => row.includes('Continue where you left off'))).toBe(false);
+  }
+}, 330_000);
