@@ -581,8 +581,7 @@ describe('session host launch', () => {
       const sibling = await harness.spawnSession('s4-live-sibling', { HAPPIER_TEST_HOSTED_WEBHOOK_ROLE: 'sibling' });
       expect(sibling.result).toMatchObject({ type: 'success', sessionId: 's4-live-sibling' });
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      let firstResponse: Awaited<ReturnType<typeof spawn>> | undefined;
-      const first = spawn(lateNonce).then((response) => { firstResponse = response; return response; });
+      const first = spawn(lateNonce);
       const late = await waitForRegistered(lateNonce, 1);
       await vi.advanceTimersByTimeAsync(DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS);
       vi.useRealTimers();
@@ -607,10 +606,11 @@ describe('session host launch', () => {
       expect.soft(resolution.json()).toEqual({ success: true, status: 'pending' });
       const replay = await spawn(lateNonce);
       expect.soft(replay.statusCode, replay.body).toBe(202);
-      expect(firstResponse).toBeUndefined();
+      expect(late.hostedSession!.hasReportedCommandEnd()).toBe(false);
+      expect(harness.tracked.get(late.trackingKey)).toBe(late);
 
       finishLateCommand.resolve();
-      const timedOut = await first;
+      const [timedOut] = await Promise.all([first, late.hostedSession!.observed]);
       expect(timedOut.statusCode, timedOut.body).toBe(202);
       expect(timedOut.json()).toMatchObject({ status: 'pending', errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT });
       expect(late.hostedSession!.hasReportedCommandEnd()).toBe(true);
