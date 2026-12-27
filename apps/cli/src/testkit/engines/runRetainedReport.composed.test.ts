@@ -9,7 +9,7 @@ import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { withClaudeEngine } from './claude';
 import { withCodexEngine } from './codex';
-import { startRun } from './host';
+import { openSession, startRun } from './host';
 
 it.each([
     { failed: false, immediate: false }, { failed: true, immediate: false },
@@ -81,6 +81,62 @@ it.each([false, true])('shows an immediate Claude background report as its own t
             }));
             expectReportInTranscript(run.shown(), report);
         } finally { await run.dispose(); }
+    });
+}, 60_000);
+
+it.each(['Session', 'detached kept Run'] as const)('shows a rejected background report after the %s is idle', async surface => {
+    await withClaudeEngine(async engine => {
+        const { vendor } = engine;
+        const run = surface === 'Session' ? null : await startRun(engine, 'Tell me when the tests are done');
+        const conversation = run ?? await openSession(engine, 'Tell me when the tests are done');
+        const reason = 'The provider could not process the background report.';
+        const emit = (...rows: ReadonlyArray<Record<string, unknown>>) =>
+            vendor.replay(rows.map(row => ({ session_id: '$conversation', ...row })));
+        try {
+            await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+            await emit(
+                { type: 'assistant', message: { role: 'assistant', content: [
+                    { type: 'tool_use', id: 'toolu_tests', name: 'Bash', input: { command: 'run-tests', run_in_background: true } },
+                ] } },
+                { type: 'system', subtype: 'task_started', task_id: 'tests', tool_use_id: 'toolu_tests', task_type: 'local_bash' },
+                { type: 'user', message: { role: 'user', content: [
+                    { type: 'tool_result', tool_use_id: 'toolu_tests', content: 'Running in background.' },
+                ] } },
+            );
+            await vendor.say('I will report back.');
+            await vendor.finishTurn();
+            expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+            expect(conversation.working).toBe(false);
+
+            const refusal = { api_error_status: 400, api_error_type: 'invalid_request_error' };
+            await emit(
+                { type: 'system', subtype: 'task_notification', task_id: 'tests', tool_use_id: 'toolu_tests', status: 'completed' },
+                { ...refusal, type: 'assistant', error: 'invalid_request', is_api_error_message: true, parent_tool_use_id: null,
+                    message: { role: 'assistant', content: [{ type: 'text', text: `API Error: 400 ${reason}` }] } },
+                { ...refusal, type: 'result', subtype: 'success', is_error: true, result: `API Error: 400 ${reason}` },
+            );
+            if (run) {
+                await vi.waitFor(async () => expect(await run.readRunResponse()).toMatchObject({
+                    run: { status: 'running', turnInFlight: false, inputTurns: { last: {
+                        state: 'failed', error: { message: expect.stringContaining(reason) },
+                    } } },
+                }));
+            } else {
+                expect(await conversation.outcome()).toMatchObject({ status: 'failed', reason: expect.stringContaining(reason) });
+                expect(conversation.readAppTranscriptSources().rows).toContainEqual(expect.objectContaining({
+                    content: expect.arrayContaining([expect.objectContaining({ type: 'text', text: expect.stringContaining(reason) })]),
+                }));
+            }
+
+            await conversation.send('Please investigate the failure');
+            await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+            expect(vendor.prompts[1]?.conversation).toBe(vendor.prompts[0]?.conversation);
+            await vendor.say('I have the results now.');
+            await vendor.finishTurn();
+            expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+            if (run) expect(run.readRun()?.inputTurns?.last?.result).toEqual({ kind: 'text', value: 'I have the results now.' });
+            else expect(conversation.shown()).toContain('I have the results now.');
+        } finally { await conversation.dispose(); }
     });
 }, 60_000);
 
