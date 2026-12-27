@@ -79,7 +79,10 @@ import {
 } from "@happier-dev/protocol/deployments/healthCheckSourceV1";
 import { createHealthCheckSourceInstanceIdV1 } from "@happier-dev/protocol/deployments/healthCheckSubjectV1";
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, DeploymentFailedEventV1Schema, DeploymentReceiptEventSourceConfigV1Schema } from "@happier-dev/protocol/deployments/deploymentReceiptEventsV1";
-import { projectTriageEntryAutomationSubjectV1, type AutomationSubjectV1, type AutomationSubjectContextV1 } from "@happier-dev/protocol/automations/automationSubjectV1";
+import type { AutomationSubjectV1, AutomationSubjectContextV1 } from "@happier-dev/protocol/automations/automationSubjectV1";
+
+import { GITHUB_AUTOMATION_EVENT_CATALOG } from "../../../../../packages/plugins/scm-github/src/githubAutomationEvents";
+import { normalizeGithubWebhookDelivery } from "../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization";
 
 import { eventRouter } from "@/app/events/eventRouter";
 import { readStoredPluginManifestV2 } from "@/app/plugins/availability/currentDeclaration";
@@ -3580,69 +3583,92 @@ describe("Automation Event admission", () => {
         })).resolves.toEqual({ automationId: SECOND_AUTOMATION_ID });
     });
 
-    it("retains distinct qualified Event subjects while a scoped Session is busy and coalesces its active subject", async () => {
-        await seed({ payloadSchema: { type: "object", properties: { reviewTarget: { type: "object" } },
-            required: ["reviewTarget"], additionalProperties: false } });
-        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2(
-            createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Review change" }));
-        if (recipe.kind !== "available") throw new Error("Expected a Workflow fixture");
-        await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
-            templateCiphertext: recipe.serialized, targetType: null,
-        } });
-        const session = await db.session.create({ data: {
-            accountId: ACCOUNT_ID, tag: randomUUID(), encryptionMode: "plain", metadata: "{}",
-        } });
-        await db.automation.update({ where: { id: AUTOMATION_ID }, data: { scopeSessionId: session.id } });
-        const entryRef = { source: { pluginId: PLUGIN_ID, localId: "forge" },
-            kindId: "pull-request", collisionScope: "repository:77", entryId: "12" };
-        await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller,
-            input: input({ payload: { reviewTarget: { entryRef: { ...entryRef, entryId: "11" } } }, occurrenceId: "busy-entry" }) });
-        const busy = await claimAutomationRun({ accountId: ACCOUNT_ID, machineId: MACHINE_ID,
-            leaseDurationMs: 30_000, expectedTriggerKind: "pluginEvent" });
-        expect(busy.run).not.toBeNull();
-        const event = input({ payload: { reviewTarget: { entryRef } } });
-        const request = { accountId: ACCOUNT_ID, caller, input: event };
-        const result = await admitAutomationEventV1(request);
-        const first = result.results[0];
-        expect(first).toMatchObject({ kind: "admitted" });
-        if (first?.kind !== "admitted") throw new Error("Expected the Event to create a Workflow Run");
-        const index = projectTriageEntryAutomationSubjectV1(SERVER_IDENTITY_ID, entryRef);
-        const subjectWhere = { id: first.runId, accountId: ACCOUNT_ID };
-        const readSubject = () => db.automationRun.findUniqueOrThrow({
-            where: subjectWhere, select: { subjectKind: true, subjectKey: true },
-        });
-        await expect(readSubject()).resolves.toEqual(index);
-        await expect(admitAutomationEventV1(request)).resolves.toMatchObject({
-            results: [{ kind: "rejoined", runId: first.runId }],
-        });
-        await expect(readSubject()).resolves.toEqual(index);
-
-        await expect(admitAutomationEventV1({
-            ...request, input: input({ payload: event.payload, occurrenceId: "another-delivery-for-the-same-entry" }),
-        })).resolves.toMatchObject({ results: [{ kind: "skipped", reason: "overlap_coalesced" }] });
-        const otherEntry = { ...entryRef, entryId: "13" };
-        await expect(admitAutomationEventV1({
-            ...request, input: input({ payload: { reviewTarget: { entryRef: otherEntry } }, occurrenceId: "different-entry" }),
-        })).resolves.toMatchObject({ results: [{ kind: "admitted" }] });
-        await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID, state: "queued" } })).resolves.toBe(2);
-        await expect(claimAutomationRun({ accountId: ACCOUNT_ID, machineId: MACHINE_ID,
-            leaseDurationMs: 30_000, expectedTriggerKind: "pluginEvent" })).resolves.toMatchObject({ run: null });
-        await db.automationRun.update({ where: { id: busy.run!.id }, data: { state: "succeeded", finishedAt: new Date() } });
-        const claimedIds = new Set<string>();
-        for (const _ of [entryRef, otherEntry]) {
-            const claimed = await claimAutomationRun({ accountId: ACCOUNT_ID, machineId: MACHINE_ID,
+    it.each(["pullRequestMerged", "issueOpened", "issueLabeled"] as const)(
+        "keeps distinct GitHub %s deliveries queued for a busy Session and rejoins exact redelivery",
+        async (kind) => {
+            const catalog = GITHUB_AUTOMATION_EVENT_CATALOG.find(event => event.kind === kind)!;
+            const occurredAt = "2024-08-10T00:00:00.000Z";
+            const receivedAtMs = Date.parse(occurredAt) + 1_000;
+            const repository = { id: 77, full_name: "acme/widgets" };
+            const normalize = (number: number, providerDeliveryId: string) => {
+                const item = { id: 100 + number, number, title: "Review change" };
+                const body = kind === "pullRequestMerged"
+                    ? { action: "closed", repository, pull_request: {
+                        ...item, merged: true, merged_at: occurredAt, merge_commit_sha: "b".repeat(40),
+                        head: { sha: "a".repeat(40), ref: "change", repo: repository },
+                        base: { ref: "main", repo: repository },
+                        user: { id: 99, login: "octocat", type: "User" },
+                    } }
+                    : { action: kind === "issueOpened" ? "opened" : "labeled", repository,
+                        issue: { ...item, created_at: occurredAt, updated_at: occurredAt },
+                        label: { name: "triage" } };
+                const { automationEvent } = normalizeGithubWebhookDelivery({
+                    rawBody: new TextEncoder().encode(JSON.stringify(body)),
+                    eventType: kind === "pullRequestMerged" ? "pull_request" : "issues",
+                    providerDeliveryId,
+                    receivedAtMs,
+                });
+                if (automationEvent === null || automationEvent.eventRef.localId !== catalog.localId) {
+                    throw new Error("Expected the subscribed GitHub Event");
+                }
+                return automationEvent;
+            };
+            const { eventRef } = normalize(11, "incumbent");
+            await seed({ eventRef, payloadSchema: catalog.payloadSchema });
+            const admit = (number: number, deliveryId: string) => {
+                const event = normalize(number, deliveryId);
+                return admitAutomationEventV1({
+                    accountId: ACCOUNT_ID,
+                    caller: { ...caller, pluginId: event.eventRef.pluginId, occurrenceId: event.occurrenceId },
+                    input: {
+                        ...input({ payload: event.payload, occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs }),
+                        eventRef: event.eventRef,
+                        observationReceivedAt: receivedAtMs,
+                    },
+                });
+            };
+            const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2(
+                createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Review change" }));
+            if (recipe.kind !== "available") throw new Error("Expected a Workflow fixture");
+            await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
+                templateCiphertext: recipe.serialized, targetType: null,
+            } });
+            const session = await db.session.create({ data: {
+                accountId: ACCOUNT_ID, tag: randomUUID(), encryptionMode: "plain", metadata: "{}",
+            } });
+            await db.automation.update({ where: { id: AUTOMATION_ID }, data: { scopeSessionId: session.id } });
+            await expect(admit(11, "incumbent")).resolves.toMatchObject({ results: [{ kind: "admitted" }] });
+            const busy = await claimAutomationRun({ accountId: ACCOUNT_ID, machineId: MACHINE_ID,
                 leaseDurationMs: 30_000, expectedTriggerKind: "pluginEvent" });
-            expect(claimed.run).not.toBeNull();
-            claimedIds.add(claimed.run!.id);
-            await db.automationRun.update({ where: { id: claimed.run!.id }, data: { state: "succeeded", finishedAt: new Date() } });
-        }
-        expect(claimedIds.size).toBe(2);
-        expect(claimedIds.has(first.runId)).toBe(true);
-        const dispositions = await listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID });
-        expect(dispositions.filter(item => item.reasonCode === "overlap_coalesced"))
-            .toEqual([expect.objectContaining({ disposition: "no_matching_event" })]);
-        expect(dispositions.filter(item => item.disposition === "admitted_ran")).toHaveLength(3);
-    });
+            expect(busy.run).not.toBeNull();
+
+            const [first] = (await admit(12, "first")).results;
+            const [second] = (await admit(13, "second")).results;
+            if (first?.kind !== "admitted" || second?.kind !== "admitted") throw new Error("Expected two admitted Events");
+            await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID, state: "queued" } })).resolves.toBe(2);
+
+            await expect(admit(12, "another-delivery-for-the-first-item")).resolves.toMatchObject({
+                results: [{ kind: "skipped", reason: "overlap_coalesced" }],
+            });
+            await expect(admit(12, "first")).resolves.toMatchObject({ results: [{ kind: "rejoined", runId: first.runId }] });
+            await expect(claimAutomationRun({ accountId: ACCOUNT_ID, machineId: MACHINE_ID,
+                leaseDurationMs: 30_000, expectedTriggerKind: "pluginEvent" })).resolves.toMatchObject({ run: null });
+            await db.automationRun.update({ where: { id: busy.run!.id }, data: { state: "succeeded", finishedAt: new Date() } });
+            const claimedIds = new Set<string>();
+            for (const _ of [first, second]) {
+                const claimed = await claimAutomationRun({ accountId: ACCOUNT_ID, machineId: MACHINE_ID,
+                    leaseDurationMs: 30_000, expectedTriggerKind: "pluginEvent" });
+                expect(claimed.run).not.toBeNull();
+                claimedIds.add(claimed.run!.id);
+                await db.automationRun.update({ where: { id: claimed.run!.id }, data: { state: "succeeded", finishedAt: new Date() } });
+            }
+            expect(claimedIds).toEqual(new Set([first.runId, second.runId]));
+            const dispositions = await listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID });
+            expect(dispositions.filter(item => item.reasonCode === "overlap_coalesced"))
+                .toEqual([expect.objectContaining({ disposition: "no_matching_event" })]);
+            expect(dispositions.filter(item => item.disposition === "admitted_ran")).toHaveLength(3);
+        },
+    );
 
     it("commits an Event Run wake and hands its initial revision to the incumbent claim owner", async () => {
         await seed();

@@ -2144,7 +2144,14 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     const merges = admissions.filter(({ payload }) => JSON.stringify(payload).includes('mergeCommitSha'));
     const fact = { id: '455', number: 33, mergeCommitSha: 'c'.repeat(40) };
     expect(merges.map(({ payload }) => payload)).toEqual(sources.map(() => eventLocalId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged
-      ? { repository: { repositoryId: '77', nameWithOwner: 'acme/widgets' }, pullRequest: fact }
+      ? {
+        repository: { repositoryId: '77', nameWithOwner: 'acme/widgets' },
+        pullRequest: fact,
+        reviewTarget: { entryRef: {
+          source: { pluginId: 'happier.scm.forge.github', localId: 'github-forge' },
+          kindId: 'pull-request', collisionScope: 'github:77', entryId: '33',
+        } },
+      }
       : expect.objectContaining({ pullRequest: expect.objectContaining({ ...fact, action: 'merged' }) })));
     const admitted = admissions.length;
     expect(pullReads).toEqual(['/repos/acme/widgets/pulls/33']);

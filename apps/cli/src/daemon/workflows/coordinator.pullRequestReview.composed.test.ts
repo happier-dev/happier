@@ -240,9 +240,10 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
       v: 1, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets',
     }, GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle).observation;
     if (!normalized || !('pullRequest' in normalized.payload)) throw new Error('Provider emitted no PR lifecycle occurrence');
-    if (!('reviewTarget' in normalized.payload)) throw new Error('Provider emitted no Review target');
-    const sourceTarget = normalized.payload.reviewTarget;
-    if (sourceTarget.comparisonSource.kind !== 'pullRequest') throw new Error('Provider emitted no PR comparison');
+    const sourceTarget = 'reviewTarget' in normalized.payload ? normalized.payload.reviewTarget : undefined;
+    if (!sourceTarget || !('comparisonSource' in sourceTarget) || sourceTarget.comparisonSource.kind !== 'pullRequest') {
+      throw new Error('Provider emitted no PR comparison');
+    }
     const catalogSource = catalog ? await resolveWorkflowDefinitionRefV1('builtin:review-pull-request', { event }) : null;
     if (catalog && !catalogSource) throw new Error('Missing built-in for the admitted Event');
     const authored = historical ? WorkflowDefinitionV1Schema.parse(preManualPrEvent.recipe) : catalogSource?.definition ?? definition;

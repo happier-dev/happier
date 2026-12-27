@@ -1,7 +1,12 @@
 import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } from '@happier-dev/plugin-sdk/events';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { ScmHostingPullRequestLifecycleActionV1ProtocolSchema, ScmHostingPullRequestLifecycleV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
-import { TriagePullRequestReviewTargetV1Schema, type TriagePullRequestReviewTargetV1 } from '@happier-dev/triage-protocol/v1';
+import {
+  TriageEntryRefV1Schema,
+  TriagePullRequestReviewTargetV1Schema,
+  type TriageEntryRefV1,
+  type TriagePullRequestReviewTargetV1,
+} from '@happier-dev/triage-protocol/v1';
 
 import { GITHUB_PLUGIN_ID } from './observations/githubProviderContracts.js';
 import type { GithubWorkItemEventMetadata } from './observations/githubWorkItemEventMetadata.js';
@@ -108,11 +113,13 @@ export type GithubAutomationEventPayloadV1 =
       repository: GithubAutomationEventRepositoryV1;
       issue: GithubTitledEventItem;
       label?: string;
+      reviewTarget?: Readonly<{ entryRef: TriageEntryRefV1 }>;
     }>
   | Readonly<{ repository: GithubAutomationEventRepositoryV1; pullRequest: GithubPullRequestLifecycleV1 }>
   | Readonly<{
       repository: GithubAutomationEventRepositoryV1;
       pullRequest: GithubMergedPullRequestEventItem;
+      reviewTarget?: Readonly<{ entryRef: TriageEntryRefV1 }>;
     }>;
 
 export type GithubAutomationEventFactsV1 =
@@ -200,6 +207,13 @@ function payloadSchema(
   };
 }
 
+const ENTRY_REVIEW_TARGET_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: { entryRef: TriageEntryRefV1Schema.jsonSchema },
+  required: ['entryRef'],
+} satisfies PluginJsonSchema;
+
 export const GITHUB_CHECKS_SNAPSHOT_SCHEMA = {
   type: 'object', additionalProperties: false,
   properties: {
@@ -238,7 +252,7 @@ export const GITHUB_AUTOMATION_EVENT_CATALOG = Object.freeze([
     localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueOpened,
     title: { key: 'plugins.scmGithub.text.githubIssueOpened', fallback: 'GitHub issue opened' },
     description: { key: 'plugins.scmGithub.text.aNewIssueWasOpenedInA', fallback: 'A new issue was opened in a GitHub repository.' },
-    payloadSchema: payloadSchema({ issue: TITLED_ITEM_SCHEMA }, ['issue']),
+    payloadSchema: payloadSchema({ issue: TITLED_ITEM_SCHEMA, reviewTarget: ENTRY_REVIEW_TARGET_SCHEMA }, ['issue']),
   }),
   Object.freeze({
     kind: 'issueLabeled' as const,
@@ -246,14 +260,15 @@ export const GITHUB_AUTOMATION_EVENT_CATALOG = Object.freeze([
     localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueLabeled,
     title: { key: 'plugins.scmGithub.text.githubIssueLabeled', fallback: 'GitHub issue labeled' },
     description: { key: 'plugins.scmGithub.text.aLabelWasAddedToAnIssue', fallback: 'A label was added to an issue in a GitHub repository.' },
-    payloadSchema: payloadSchema({ issue: TITLED_ITEM_SCHEMA, label: { type: 'string', minLength: 1 } }, ['issue']),
+    payloadSchema: payloadSchema({ issue: TITLED_ITEM_SCHEMA, label: { type: 'string', minLength: 1 },
+      reviewTarget: ENTRY_REVIEW_TARGET_SCHEMA }, ['issue']),
   }),
   Object.freeze({
     kind: 'pullRequestMerged' as const,
     localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged,
     title: { key: 'plugins.scmGithub.text.githubPullRequestMerged', fallback: 'GitHub pull request merged' },
     description: { key: 'plugins.scmGithub.text.aPullRequestWasMergedInA', fallback: 'A pull request was merged in a GitHub repository.' },
-    payloadSchema: payloadSchema({ pullRequest: PULL_REQUEST_MERGED_SCHEMA }, ['pullRequest']),
+    payloadSchema: payloadSchema({ pullRequest: PULL_REQUEST_MERGED_SCHEMA, reviewTarget: ENTRY_REVIEW_TARGET_SCHEMA }, ['pullRequest']),
   }),
   Object.freeze({
     kind: 'pullRequestOpened' as const,
@@ -292,6 +307,17 @@ export function githubAutomationEventRef(kind: GithubAutomationEventKindV1): Git
   });
 }
 
+function buildGithubAutomationEntryRef(
+  kindId: 'issue' | 'pull-request',
+  repositoryId: string,
+  nativeItemId: number,
+): TriageEntryRefV1 | null {
+  const localRef = buildGithubEntryLocalRef({ kindId, repositoryId, nativeItemId });
+  return localRef === null
+    ? null
+    : { source: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 }, ...localRef };
+}
+
 export function normalizeGithubAutomationEvent(input: GithubAutomationEventFactsV1): Readonly<{
   eventRef: GithubAutomationEventRefV1;
   payload: GithubAutomationEventPayloadV1;
@@ -315,21 +341,25 @@ export function normalizeGithubAutomationEvent(input: GithubAutomationEventFacts
         }),
       });
     case 'issueOpened':
-      return Object.freeze({ eventRef, payload: Object.freeze({ repository: input.repository, issue: input.issue }) });
-    case 'issueLabeled':
-      return Object.freeze({ eventRef, payload: Object.freeze({ repository: input.repository, issue: input.issue,
-        ...(input.label === undefined ? {} : { label: input.label }) }) });
+    case 'issueLabeled': {
+      const entryRef = buildGithubAutomationEntryRef('issue', input.repository.repositoryId, input.issue.number);
+      return Object.freeze({ eventRef, payload: Object.freeze({
+        repository: input.repository,
+        issue: input.issue,
+        ...(input.kind === 'issueLabeled' && input.label !== undefined ? { label: input.label } : {}),
+        ...(entryRef === null ? {} : { reviewTarget: { entryRef } }),
+      }) });
+    }
     case 'pullRequestOpened':
     case 'pullRequestLifecycle': {
-      const entry = buildGithubEntryLocalRef({ kindId: 'pull-request', repositoryId: input.repository.repositoryId,
-        nativeItemId: input.pullRequest.number });
+      const entryRef = buildGithubAutomationEntryRef('pull-request', input.repository.repositoryId, input.pullRequest.number);
       const repository = parseGithubRoutingToken(input.repository.nameWithOwner);
       const locator = repository === null ? null : buildGithubEntryLocator({ ...repository,
         entryNumber: String(input.pullRequest.number), webUrl: undefined });
-      if (entry === null || locator === null) throw new TypeError('GitHub pull request occurrence has no representable Review target');
+      if (entryRef === null || locator === null) throw new TypeError('GitHub pull request occurrence has no representable Review target');
       const { baseSha, ...pullRequest } = input.pullRequest;
       const reviewTarget = TriagePullRequestReviewTargetV1Schema.parse({
-        entryRef: { source: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 }, ...entry },
+        entryRef,
         lastKnownLocator: toTriageLocator(locator),
         comparisonSource: { kind: 'pullRequest', locator: { providerId: 'github',
           repository: input.repository.nameWithOwner, number: pullRequest.number, headOid: pullRequest.headSha,
@@ -341,10 +371,16 @@ export function normalizeGithubAutomationEvent(input: GithubAutomationEventFacts
         payload: Object.freeze({ repository: input.repository, pullRequest, reviewTarget }),
       });
     }
-    case 'pullRequestMerged':
+    case 'pullRequestMerged': {
+      const entryRef = buildGithubAutomationEntryRef('pull-request', input.repository.repositoryId, input.pullRequest.number);
       return Object.freeze({
         eventRef,
-        payload: Object.freeze({ repository: input.repository, pullRequest: input.pullRequest }),
+        payload: Object.freeze({
+          repository: input.repository,
+          pullRequest: input.pullRequest,
+          ...(entryRef === null ? {} : { reviewTarget: { entryRef } }),
+        }),
       });
+    }
   }
 }
