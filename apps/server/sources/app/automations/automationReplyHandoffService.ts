@@ -18,6 +18,7 @@ import { emitAutomationReplyHandoffWake } from "./automationScheduleWake";
 import { publishManagedReplyHandoffWakeInTx } from "@/app/machines/managed/managedWake";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { serializeMachinePresence } from "@/app/machines/machineSerialization";
+import { workerLeaseExpiredWhere } from "@/app/workers/workerLeaseContract";
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import {
     automationAccountCurrentnessSelect,
@@ -179,7 +180,7 @@ function dueReplyHandoffWhere(now: Date): Prisma.AutomationRunWhereInput {
         causeKind: "conversation",
         OR: [
             { replyHandoffState: "ready", replyHandoffDueAt: { lte: now } },
-            { replyHandoffState: "handingOff", replyHandoffDueAt: { lt: now } },
+            { replyHandoffState: "handingOff", replyHandoffDueAt: workerLeaseExpiredWhere(now) },
         ],
     };
 }

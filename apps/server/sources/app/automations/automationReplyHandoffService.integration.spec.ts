@@ -751,13 +751,15 @@ describe("Automation reply handoff service", () => {
         });
     });
 
-    it("reclaims an expired handing-off attempt with the same stable handoff id", async () => {
+    it("reclaims a handing-off attempt exactly at lease expiry with the same stable handoff id", async () => {
         await seedReadyHandoff({
             state: "handingOff",
             attempt: 4,
-            dueAt: new Date(NOW.getTime() - 1),
+            dueAt: NOW,
         });
 
+        await expect(claimNextAutomationReplyHandoff({ now: new Date(NOW.getTime() - 1) }))
+            .resolves.toBeNull();
         const claim = await claimNextAutomationReplyHandoff({ now: NOW });
 
         expect(claim).toMatchObject({
