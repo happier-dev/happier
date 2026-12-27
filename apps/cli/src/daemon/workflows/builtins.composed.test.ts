@@ -165,6 +165,7 @@ async function accepted(definition: WorkflowDefinitionV1, evidence: Record<strin
 
 type NativeRun = { localInputId: string; value: JsonValue; intent: string; failed?: boolean };
 type Fixtures = {
+  emptyReviewComparison?: boolean;
   reviewCreateFailure?: ActionExecuteFailure;
   workDepthLimit?: number;
   reviewCounts?: { total: number; needsDecision: number } | (() => { total: number; needsDecision: number });
@@ -521,7 +522,7 @@ function harness(fixtures: Fixtures = {}) {
         const source = capture.source ?? { kind: 'workingTree' as const };
         const id = capture.comparisonId ?? 'c'.repeat(64);
         return ScmComparisonCaptureOutputSchema.parse({ success: true, comparison: { id, source,
-          repository: { rootPath: capture.cwd }, endpoints: {}, inventory: { state: 'complete', files: [{ path: 'a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
+          repository: { rootPath: capture.cwd }, endpoints: {}, inventory: { state: 'complete', files: fixtures.emptyReviewComparison ? [] : [{ path: 'a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
           evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] }], reasons: [] } },
           metadata: { source, sourceKey: id } });
       }
@@ -672,6 +673,7 @@ function harness(fixtures: Fixtures = {}) {
   let goalInitialized = false;
   return { get store() { return store; }, events, launches, notifications, goals, removedTriggers, scmRequests, reviewReads, commentReads, sessionTargets, sessionInputs, sentMessages, sentPermissions, aggregateReads, pendingVerification, reviewInventoryReads,
     readReviewMetadata: reviewRecords.readMetadata,
+    readReviewTransportCounts: reviewRecords.readTransportCounts,
     readReview: (reviewId: string) => reviewRecords.read(reviewId),
     readRunUsage, executeAction: executor.execute.bind(executor), readGoal: () => goalControl('get'),
     admitReview: (reviewInput: ReviewStartInput) => reviewRecords.start({ reviewId: 'review', title: 'Review',
@@ -1366,6 +1368,109 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.events).not.toContain('verify');
     expect(h.commentReads).toEqual([]);
   });
+  it('finishes Review changes quietly when the comparison is empty', async () => {
+    const snapshot = await accepted(builtin('review-and-converge'), {
+      reviewers: [{ kind: 'engine', engineId: engine }], then: 'fix',
+    });
+    const h = harness({ emptyReviewComparison: true });
+
+    const run = await h.runAccepted(snapshot);
+    expect(run).toMatchObject({ state: 'skipped', skippedReason: 'no_work' });
+    expect(run).not.toHaveProperty('finalOutput');
+    expect(run).not.toHaveProperty('finalResult');
+    const review = h.store.list().find(row => row.blockId === 'review');
+    expect(review).toMatchObject({ lifecycle: 'skipped', reason: 'no_changes_in_scope' });
+    expect(review).not.toHaveProperty('result');
+    expect(review?.execution?.kind === 'action' ? review.execution.output : undefined).toBeUndefined();
+    expect(h.store.list().find(row => row.blockId === 'review-composition'))
+      .toMatchObject({ lifecycle: 'skipped', reason: 'no_work' });
+
+    await expect(h.runAccepted(snapshot)).resolves.toEqual(run);
+    expect(h.launches).toEqual([]);
+    expect(h.readReviewTransportCounts().creates).toBe(0);
+  });
+  function authoredEmptyReviewFixture() {
+    const { inputs, defaults, blocks } = builtin('review-and-converge');
+    const composition = blocks[0];
+    const review = composition?.kind === 'if' ? composition.otherwise[0] : undefined;
+    if (review?.kind !== 'action') throw new Error('Missing built-in Review action');
+    const step = (id: string): WorkflowStep => ({
+      kind: 'step', id, document: { text: id, references: [], attachments: [] },
+      input: [], result: { kind: 'text' },
+      execution: { conversation: { kind: 'origin_session' }, permissionMode: 'read-only' },
+    });
+    const h = harness({ emptyReviewComparison: true, session: () => 'done' });
+    return { h, review, step, inputs, defaults,
+      evidence: { reviewers: engineReviewers([engine]), then: 'fix' } };
+  }
+
+  it.each(['step', 'run', 'successor'] as const)('honors authored %s failure handling after an empty Review', async (owner) => {
+    const { h, review, step, inputs, defaults, evidence } = authoredEmptyReviewFixture();
+    const handler = step('handle-empty');
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1, inputs, defaults,
+      blocks: [
+        owner === 'step' ? { ...review, onFailure: { then: 'continue', steps: [handler] } } : review,
+        ...(owner === 'successor' ? [{ ...handler, runWhen: 'failure' }] : []),
+        step('run-tests'),
+      ],
+      ...(owner === 'run' ? { onRunFailure: [handler] } : {}),
+    });
+
+    const run = await h.runAccepted(await accepted(definition, evidence));
+    expect(h.store.list().find(row => row.blockId === 'review'))
+      .toMatchObject({ lifecycle: 'failed', reason: 'no_changes_in_scope' });
+    expect(h.store.list().find(row => row.blockId === handler.id)).toMatchObject({ lifecycle: 'completed' });
+    if (owner !== 'run') {
+      expect(run).toMatchObject({ state: 'succeeded', completedWithFailures: true });
+      expect(h.store.list().find(row => row.blockId === 'run-tests')).toMatchObject({ lifecycle: 'completed' });
+    } else {
+      expect(run).toMatchObject({ state: 'failed', reason: 'no_changes_in_scope' });
+      expect(h.store.list().some(row => row.blockId === 'run-tests')).toBe(false);
+    }
+  });
+
+  it('explains why an unhandled empty Review ends a sequence with unrun successors', async () => {
+    const { h, review, step, inputs, defaults, evidence } = authoredEmptyReviewFixture();
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1, inputs, defaults, blocks: [step('setup'), review, step('run-tests')],
+    });
+    const snapshot = await accepted(definition, evidence);
+
+    const run = await h.runAccepted(snapshot);
+    expect(run).toMatchObject({
+      state: 'skipped', skippedReason: 'no_work', skippedSummary: 'There are no changes to review.',
+    });
+    expect(h.store.list().find(row => row.blockId === 'setup')).toMatchObject({ lifecycle: 'completed' });
+    expect(h.store.list().find(row => row.blockId === 'review')).toMatchObject({
+      lifecycle: 'skipped', reason: 'no_changes_in_scope',
+    });
+    expect(h.store.list().some(row => row.blockId === 'run-tests')).toBe(false);
+    await expect(h.runAccepted(snapshot)).resolves.toEqual(run);
+  });
+
+  it.each(['parallel', 'loop'] as const)('keeps processing the other %s member after an empty Review', async (kind) => {
+    const { h, review, step, inputs, defaults, evidence } = authoredEmptyReviewFixture();
+    const otherMember = step('run-tests');
+    const collection = kind === 'parallel'
+      ? { kind, id: 'projects', failurePolicy: 'collect_outcomes', maxConcurrent: 1, branches: [
+        { id: 'clean', blocks: [review] }, { id: 'other', blocks: [otherMember] },
+      ] }
+      : { kind, id: 'projects', repetition: { kind: 'items', execution: 'parallel', maxConcurrent: 1,
+        failurePolicy: 'collect_outcomes', items: { kind: 'literal', value: ['clean', 'other'] } }, body: [{
+        kind: 'if', id: 'project-work', when: { kind: 'compare', operator: 'eq',
+          left: { kind: 'item', field: 'value' }, right: { kind: 'literal', value: 'clean' } },
+        then: [review], otherwise: [otherMember],
+      }] };
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs, defaults, blocks: [collection] });
+
+    const run = await h.runAccepted(await accepted(definition, evidence));
+    expect(h.store.list().find(row => row.blockId === 'review'))
+      .toMatchObject({ lifecycle: 'failed', reason: 'no_changes_in_scope' });
+    expect(h.store.list().find(row => row.blockId === otherMember.id)).toMatchObject({ lifecycle: 'completed' });
+    expect(run).toMatchObject({ state: 'succeeded', completedWithFailures: true });
+  });
+
   it('interrupts Review & converge with the reviewer refusal when every leg was denied', async () => {
     const h = harness({ reviewCounts: { total: 0, needsDecision: 0 }, reviewerFailureCode: 'resource_forbidden' });
     const reviewers = [{ kind: 'engine', engineId: engine }];

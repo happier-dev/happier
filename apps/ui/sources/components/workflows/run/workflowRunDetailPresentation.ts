@@ -982,6 +982,7 @@ export function describeWorkflowInvocationCause(params: Readonly<{
     if (params.reasonDetails && (params.reasonDetails.code === params.reasonCode || params.reasonCode === 'conversation_workspace_mismatch')) {
         return formatWorkflowConversationProblem(params.reasonDetails);
     }
+    if (params.lifecycle === 'skipped' && params.reasonCode === 'no_changes_in_scope') return t('reviewWalkthrough.detail.noChangesToReview');
     if (params.lifecycle === 'skipped' && params.reasonCode === 'condition_false' && params.blockLabel !== null) {
         return t('workflows.condition.skippedReason', { block: params.blockLabel });
     }

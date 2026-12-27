@@ -471,6 +471,8 @@ class WorkflowLeafFailure extends Error {
   }
 }
 
+const EMPTY_REVIEW_REASON = 'no_changes_in_scope';
+
 class WorkflowFinishNoWorkTermination extends Error {
   constructor(
     readonly skippedReason: WorkflowSkippedReasonV1,
@@ -2152,6 +2154,10 @@ async function recordFailedLeaf(
   return new WorkflowLeafFailure('failed', failure.reason, true);
 }
 
+function runsAfterWorkflowFailure(block: WorkflowBlock | undefined): boolean {
+  return block?.runWhen === 'failure' || block?.runWhen === 'always';
+}
+
 /** One status predicate and failure progression for every ordered Workflow list. */
 async function executeSequenceBlock(
   blocks: readonly WorkflowBlock[],
@@ -2186,15 +2192,15 @@ async function executeSequenceBlock(
       }
     }
   }
-  const nextRunWhen = blocks[index + 1]?.runWhen;
+  const nextBlock = blocks[index + 1];
   try {
-    await executeBlock(block, scope, frame, context, parentKey, String(index), nextRunWhen === 'always');
+    await executeBlock(block, scope, frame, context, parentKey, String(index), nextBlock?.runWhen === 'always');
   } catch (error) {
     if (error instanceof WorkflowInputResolutionError && error.code === 'referenced_step_did_not_run') {
       throw await recordUnrunWorkflowReference(block, scope, context, parentKey, String(index), error);
     }
     if (!(error instanceof WorkflowLeafFailure && error.collectable) || context.signal?.aborted
-      || (nextRunWhen !== 'failure' && nextRunWhen !== 'always')) throw error;
+      || !runsAfterWorkflowFailure(nextBlock)) throw error;
     const failed = await context.deps.store.readCurrent({ ...coordinate, blockId: block.id, memberOrdinal: String(index) });
     if (failed?.lifecycle !== 'failed') throw error;
     // A failure handler can recover; an always block only runs cleanup.
@@ -2202,7 +2208,7 @@ async function executeSequenceBlock(
     return;
   }
 
-  if (block.runWhen !== 'always' || nextRunWhen === 'always') return;
+  if (block.runWhen !== 'always' || nextBlock?.runWhen === 'always') return;
   // Inspect the current facts for this cleanup sequence, including when reclaim
   // starts at its last block. Earlier failure handlers have their own sequence.
   let firstCleanup = index;
@@ -2229,7 +2235,9 @@ async function executeBlock(
   const current = await context.deps.store.readCurrent({ runId: context.runId, blockId: block.id, scope, memberOrdinal,
     ...(parentKey ? { parentKey } : {}) });
   if (current?.lifecycle === 'skipped') {
-    const skippedReason = WorkflowSkippedReasonV1Schema.safeParse(current.reason);
+    const skippedReason = WorkflowSkippedReasonV1Schema.safeParse(
+      current.reason === EMPTY_REVIEW_REASON ? 'no_work' : current.reason,
+    );
     if (skippedReason.success) {
       const persistedSummary = typeof current.reasonMessage === 'string' && current.reasonMessage.length > 0
         ? current.reasonMessage
@@ -3250,6 +3258,15 @@ async function executeActionBlock(
     result?: WorkflowJsonValue, failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'], message?: string,
     refusalBeforeEffect?: WorkflowJsonValue) => {
     if (!persisted) await ensurePersisted();
+    if (actionId === REVIEW_START_ACTION_ID_V1 && code === EMPTY_REVIEW_REASON && scope.length === 0
+      && !leaf.onFailure && !context.definition.onRunFailure?.length && !frame.readsPriorOutcomes
+      && !runsAfterWorkflowFailure(leaf) && !runsAfterWorkflowFailure(frame.blocks[Number(memberOrdinal) + 1])) {
+      // An unhandled empty Review can finish the Run before downstream steps
+      // or the final output try to read a Review result that never existed.
+      await context.deps.store.commitFact({ key: row!.key, lifecycle: 'skipped', reason: code,
+        ...(message ? { reasonMessage: message } : {}) });
+      throw new WorkflowFinishNoWorkTermination('no_work', message);
+    }
     row = await context.deps.store.commitFact({ key: row!.key, lifecycle: state, reason: code,
       ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}),
       ...(refusalBeforeEffect !== undefined && row!.execution?.kind === 'action'

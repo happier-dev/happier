@@ -4219,6 +4219,52 @@ describe('WorkflowRunContent', () => {
     ).toBe('workflows.problem.executionNotStarted');
   });
 
+  it('shows why an empty Review was skipped without offering recovery or Stop', async () => {
+    const root = createWorkflowInvocationIndexFixture({
+      id: 'root', sequence: '0', parentRecordId: null, lifecycle: 'skipped',
+    });
+    const run = createWorkflowRunSummaryFixture({
+      state: 'skipped',
+      skippedReason: 'no_work',
+      finishedAt: '2026-09-08T10:00:00.000Z',
+      availability: { cancel: false, pause: false },
+    });
+    const rootProgress = WorkflowProgressEnvelopeV1Schema.parse({
+      kind: 'happier.workflow-progress.v1',
+      invocationPath: { blockId: '$root', scope: [] },
+      blockKind: 'root',
+      attempt: '0',
+      logicalInvocationRecordId: root.id,
+      reason: { code: 'no_work', message: 'There are no changes to review.' },
+    });
+    const header = await renderContent({
+      run, invocations: [root], invocationProgressById: new Map([[root.id, rootProgress]]),
+    });
+    expect(header.findByTestId('workflow-run-quiet-skipped-summary')?.props.children)
+      .toBe('There are no changes to review.');
+    await header.unmount();
+
+    const screen = await renderContent({
+      run,
+      invocations: [createWorkflowInvocationIndexFixture({ id: 'inv-1', lifecycle: 'skipped' })],
+      selectedInvocationId: 'inv-1',
+      selectedInvocationProgress: WorkflowProgressEnvelopeV1Schema.parse({
+        kind: 'happier.workflow-progress.v1',
+        invocationPath: { blockId: 'review', scope: [] },
+        blockKind: 'action',
+        attempt: '0',
+        logicalInvocationRecordId: 'inv-1',
+        reason: { code: 'no_changes_in_scope' },
+      }),
+    });
+
+    expect(screen.findByTestId('workflow-run-invocation-cause')?.props.children)
+      .toBe('reviewWalkthrough.detail.noChangesToReview');
+    expect(screen.findByTestId('workflow-run-recovery-card')).toBeNull();
+    expect(screen.findByTestId('workflow-run-needs-you')).toBeNull();
+    expect(screen.findByTestId('workflow-run-cancel')).toBeNull();
+  });
+
   /**
    * UX-26: per-step usage is explicitly unavailable when the provider
    * supplied none — never omitted as if it were zero or simply not loaded.
