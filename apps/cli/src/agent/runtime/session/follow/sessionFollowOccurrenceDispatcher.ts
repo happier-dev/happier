@@ -978,7 +978,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
       if (!await current()) continue;
       checkpoint(diagnostic, 'range_transport', 'started', { sourceSessionId, afterSeq: range.afterSeq });
       const transport = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => resolveSessionTransportContext({ reason: 'follow-occurrence',
-        credentials: input.credentials, idOrPrefix: sourceSessionId, signal: input.signal, usage: 'read',
+        credentials: input.credentials, idOrPrefix: sourceSessionId, exact: true, signal: input.signal, usage: 'read',
         serverFeaturesSnapshot: await input.resolveServerFeaturesSnapshot?.() }));
       if (!transport.ok || !await current()) {
         checkpoint(diagnostic, 'range_transport', 'held', { sourceSessionId,

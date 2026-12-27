@@ -14333,7 +14333,7 @@ export async function startDaemonSessionControlRuntime(
         ? request.occurrence.original.source.kind === 'execution_run' && 'sessionId' in request.occurrence.original.source
           ? request.occurrence.original.source.sessionId : request.contextSessionId ?? null
         : request.occurrence.sourceSessionId);
-    return await withSessionProcessContext(sessionId, async requester => {
+    return await withSessionAccountContext(sessionId, async requester => {
       if (diagnostic) logger.debug('[Session Follow] Daemon dispatch', { ...diagnostic, phase: 'requester_context',
         status: 'completed', requester: requester !== null });
       const machine = params.getApiMachineForSessions();

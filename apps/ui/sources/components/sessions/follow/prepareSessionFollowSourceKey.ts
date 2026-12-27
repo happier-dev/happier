@@ -1,4 +1,4 @@
-import { isPersistentMachine, type MachineKind } from '@happier-dev/protocol/machines/machineKind';
+import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
 import { SessionFollowSourceKeyPrepareResponseV1Schema, buildSessionFollowSourceKeyPrepareRequestV1, resolveSessionFollowSourceKeyPreparationFailureV1, type SessionFollowSourceKeyPrepareAuthorizationV1, type SessionFollowSourceKeyPrepareRequestV1, type SessionFollowSourceKeyPreparationResultV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { supportsMachineSessionFollowContextV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -20,6 +20,9 @@ import {
 import { resolveServerAccountRequestContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
 import { isMachineReplaced } from '@/sync/domains/machines/identity/machineIdentityTypes';
 import { homeTransportFields } from '@/sync/runtime/homeCarrier';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+
+import { isEncryptedFollowSourceUnavailableOnDestination } from './resolveSessionFollowDestinationTargets';
 
 export type SessionFollowSourceKeyPreparationResult = SessionFollowSourceKeyPreparationResultV1;
 
@@ -37,8 +40,7 @@ type PreparationContext = Readonly<{
 
 type DestinationMachine = Readonly<{
     machineId: string;
-    machine: Readonly<{
-        kind?: MachineKind;
+    machine: Readonly<Pick<Machine, 'kind' | 'access'> & {
         active: boolean;
         activeAt?: number | null;
         revokedAt?: number | null;
@@ -177,6 +179,9 @@ export async function prepareSessionFollowSourceKey(
         if ((typeof destination.machine.revokedAt === 'number' && destination.machine.revokedAt > 0)
             || isMachineReplaced(destination.machine)
             || destination.machine.availability?.kind === 'locked') return { kind: 'waiting', reason: 'runner_unreachable' };
+        if (isEncryptedFollowSourceUnavailableOnDestination(destination.machine, context.accountId)) {
+            return { kind: 'waiting', reason: 'runner_key_unavailable' };
+        }
         if (isPersistentMachine(destination.machine)) return { kind: 'not_needed' };
         if (sourceCrypto.encryptionMode !== 'e2ee') {
             return { kind: 'waiting', reason: 'source_key_unavailable' };

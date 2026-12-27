@@ -1,3 +1,5 @@
+import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import {
     resolveTranscriptReadableSessionTargets,
@@ -6,6 +8,14 @@ import {
 } from '@/components/sessions/transcript/messageSelection/resolveTranscriptSendToSessionTargets';
 
 export type SessionFollowDestinationTargetCandidate = TranscriptSendToSessionTargetCandidate;
+
+/** A shared computer cannot open an encrypted Follow source for a guest Session. */
+export function isEncryptedFollowSourceUnavailableOnDestination(
+    machine: Pick<Machine, 'access'>,
+    accountId: string | undefined,
+): boolean {
+    return readForeignMachineRole(machine, accountId) !== undefined;
+}
 
 /**
  * Follow creation has the same destination eligibility boundary as sending

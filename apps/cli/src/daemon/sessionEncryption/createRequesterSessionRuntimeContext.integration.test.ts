@@ -251,7 +251,10 @@ let openedRunPluginRuntime = false;
 beforeEach(async () => { channel = await createRequesterCurrentnessSocketHarness(); });
 afterEach(async () => { await channel.close(); });
 afterAll(async () => { if (openedRunPluginRuntime) await runPluginRuntimeController.shutdown(); });
-it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owner', 'refresh', 'settings-refresh-failure', 'startup-settings-recovery', 'startup-settings-cancel', 'startup-settings-forbidden', 'startup-settings-unbound', 'untracked-lifetime', 'profile-unavailable', 'stopped-goal-preset', 'action-policy', 'action-home-recovery', 'run-home-recovery', 'run-purpose-home-recovery', 'run-binding-home-recovery', 'authorization-observations', 'warm-account', 'currentness-phase', 'resolution-currentness', 'spawn-currentness', 'background-home-failure', 'background-refresh-owned-by-quota', 'startup-home-failure', 'refresh-observations', 'request-auth-observations', 'follow-wake', 'follow-rules', 'follow-source', 'follow-receiver', 'follow-pending', 'follow-idle-source'] as const)('keeps requester %s isolated from active Alice', async (surface) => {
+it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owner', 'refresh', 'settings-refresh-failure', 'startup-settings-recovery', 'startup-settings-cancel', 'startup-settings-forbidden', 'startup-settings-unbound', 'untracked-lifetime', 'profile-unavailable', 'stopped-goal-preset', 'action-policy', 'action-home-recovery', 'run-home-recovery', 'run-purpose-home-recovery', 'run-binding-home-recovery', 'authorization-observations', 'warm-account', 'currentness-phase', 'resolution-currentness', 'spawn-currentness', 'background-home-failure', 'background-refresh-owned-by-quota', 'startup-home-failure', 'refresh-observations', 'request-auth-observations', 'follow-wake', 'follow-rules', 'follow-source', 'follow-receiver', 'follow-pending', 'follow-idle-source', 'follow-scoped-receiver', 'follow-scoped-receiver-unshared-source'] as const)('keeps requester %s isolated from active Alice', async (scenario) => {
+  const scopedFollow = scenario === 'follow-scoped-receiver' || scenario === 'follow-scoped-receiver-unshared-source';
+  const unsharedFollowSource = scenario === 'follow-scoped-receiver-unshared-source';
+  const surface = scopedFollow ? 'follow-receiver' : scenario;
   const stoppedGoalPreset = surface === 'stopped-goal-preset';
   const actionPolicySurface = surface === 'action-policy' || surface === 'action-home-recovery' || surface === 'authorization-observations';
   const runSurface = surface === 'run-home-recovery' || surface === 'run-purpose-home-recovery' || surface === 'run-binding-home-recovery';
@@ -296,6 +299,8 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
   const followDestinationId = surface === 'follow-receiver' ? requesterSessionId : 'c222222222222222222222222';
   const followSourceId = surface === 'follow-receiver' ? 'c333333333333333333333333' : requesterSessionId;
   const requesterToken = accountToken('bob');
+  const sourceReaders: unknown[] = [];
+  const transcriptReaders: unknown[] = [];
   const control: { routes?: Parameters<typeof controlServer.startDaemonControlServer>[0] } = {};
   // The loopback HTTP server is the boundary; retain the real startup Action factory.
   const controlBoundary = actionPolicySurface || runSurface || surface === 'follow-source' || surface === 'managed-provider-authority' ? vi.spyOn(controlServer, 'startDaemonControlServer')
@@ -367,6 +372,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
     if ((surface === 'follow-source' || surface === 'follow-receiver')
       && path === `/v1/sessions/${followSourceId}/messages`) {
       expect(config?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
+      transcriptReaders.push(config?.headers?.Authorization);
       const afterSeq = Number(readQueryParam(config?.params, 'afterSeq') ?? new URL(url).searchParams.get('afterSeq') ?? 0);
       const messages = ['moved-out-original', 'moved-in-original', 'completed-original'].map((localId, index) => ({
         id: localId, localId, seq: index + 1, createdAt: index + 1, updatedAt: index + 1,
@@ -414,11 +420,20 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
     if (path === DELIVERY_MUTE_HTTP_PATHS_V1.account || path.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
     if (surface === 'follow-source' && path === NOTIFICATION_CHANNELS_ROUTE_V1) return { status: 200,
       data: NotificationChannelCatalogReadResponseV1Schema.parse({ status: 'deleted', revision: 1 }) };
-    if (surface === 'follow-receiver' && path === `/v2/sessions/${followSourceId}`) return { status: 200, data: { session: createSessionRecordFixture({
-      ...createSessionNotificationContextFixture(followSourceId), projectKey: sourceProject,
-      id: followSourceId, active: false, archivedAt: null, encryptionMode: 'plain', share: null,
-      ownerAccountId: 'bob', origin: { kind: 'none' }, metadata: JSON.stringify({ machineId: 'offline-source-machine', projectId: sourceProject }),
-    }) } };
+    if (surface === 'follow-receiver' && path === `/v2/sessions/${followSourceId}`) {
+      const reader = config?.headers?.Authorization;
+      sourceReaders.push(reader);
+      // Home refuses the requester when the original belongs to the installed Account and has no share.
+      if (scopedFollow && (unsharedFollowSource ? reader !== `Bearer ${aliceCredentials.token}` : reader !== `Bearer ${requesterToken}`)) {
+        return { status: 404, data: { error: 'session_not_found' } };
+      }
+      return { status: 200, data: { session: createSessionRecordFixture({
+        ...createSessionNotificationContextFixture(followSourceId), projectKey: sourceProject,
+        id: followSourceId, seq: 3, active: false, archivedAt: null, encryptionMode: 'plain', share: null,
+        ownerAccountId: unsharedFollowSource ? 'alice' : 'bob',
+        origin: { kind: 'none' }, metadata: JSON.stringify({ machineId: 'offline-source-machine', projectId: sourceProject }),
+      }) } };
+    }
     if (surface === 'follow-source' && path === `/v2/sessions/${followDestinationId}`) return { status: 200, data: { session: createSessionRecordFixture({
       id: followDestinationId, active: true, archivedAt: null, encryptionMode: 'plain', share: null,
       ownerAccountId: 'bob', origin: { kind: 'none' }, metadata: JSON.stringify({ machineId: 'machine', path: '/repo' }),
@@ -568,6 +583,9 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
       } : {}),
       ...(surface === 'follow-source' ? { resolveRequesterSessionRuntimeContext: async (sessionId: string) =>
         [runtime, followDestination.runtime].find(candidate => candidate?.bootstrap.getBoundSessionId() === sessionId) ?? null } : {}),
+      ...(scopedFollow ? { resolveRequesterSessionRuntimeContext: createRequesterSessionRuntimeContextResolver({
+        trackedSessions, getCreateRuntime: () => null, recoverBootstrap: async () => null,
+      }) } : {}),
       ...(surface === 'follow-wake' ? {
         // Untracked acquisitions own temporary runtimes. The host's immediate
         // resume attempt must not retire the enclosing fixture's requester.
@@ -1505,6 +1523,32 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         try { await pluginRuntime?.dispose(); }
         finally { restoreHttp(); await http.close(); }
       }
+    }
+    if (scopedFollow) {
+      // A Full guest Session is a scoped start with its own already-admitted sign-in.
+      const trackingKey = legacyPidSessionTrackingKey(process.pid);
+      trackedSessions.set(trackingKey, { trackingKey, pid: process.pid, happySessionId: requesterSessionId, startedBy: 'daemon',
+        scopedSessionRequester: { attribution: runtime.bootstrap.attribution, homeServerIdentityId: 'srv_bob_home' },
+        requesterSessionRuntimeContext: runtime });
+      sourceProject = 'payments';
+      await host.runtime.dispatchSessionFollowOccurrence({ destinationSessionId: requesterSessionId, observations: [{
+        sourceSessionId: followSourceId, destinationSessionId: requesterSessionId, relation: 'follower', policy: { preset: 'everything' },
+        delivered: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, transcriptSeq: 2 },
+        observed: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, transcriptSeq: 3 },
+      }] });
+      expect(sourceReaders.length, 'receiver attempted to read its followed Session').toBeGreaterThan(0);
+      expect(new Set(sourceReaders)).toEqual(new Set([`Bearer ${requesterToken}`]));
+      if (unsharedFollowSource) {
+        expect(transcriptReaders).toEqual([]);
+        expect(followEnqueued).toEqual([]);
+      } else {
+        expect(new Set(transcriptReaders)).toEqual(new Set([`Bearer ${requesterToken}`]));
+        expect(followEnqueued).toContainEqual(expect.objectContaining({
+          followDeliveryV1: expect.objectContaining({ event: { kind: 'finished' },
+            original: { sourceSessionId: followSourceId, sourceTurn: { id: 'completed-original-host-turn', status: 'completed' } } }),
+        }));
+      }
+      return;
     }
     if (surface === 'follow-source' || surface === 'follow-receiver') {
       if (surface === 'follow-source') {

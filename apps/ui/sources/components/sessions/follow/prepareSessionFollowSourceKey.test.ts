@@ -60,8 +60,14 @@ describe('prepareSessionFollowSourceKey', () => {
         });
     });
 
-    it('does not send keys for a plain source or persistent destination', async () => {
+    it('does not send keys for a plain source or an owned persistent destination', async () => {
         const plainDeps = createDeps({
+            resolveDestination: vi.fn(() => ({
+                machineId: 'machine-a',
+                machine: { kind: 'persistent' as const, active: true,
+                    access: { role: 'use' as const, resourceMode: 'e2ee' as const, accessState: 'ready' as const,
+                        custodian: { accountId: 'account-b', displayName: 'Owner' } } },
+            })),
             resolveContext: vi.fn(async () => ({
                 scope: 'scoped' as const,
                 serverId: 'home-a', accountId: 'account-a', release: vi.fn(async () => undefined),
@@ -76,13 +82,30 @@ describe('prepareSessionFollowSourceKey', () => {
         const persistentDeps = createDeps({
             resolveDestination: vi.fn(() => ({
                 machineId: 'machine-a',
-                machine: { kind: 'persistent' as const, active: true, operationProtocolCapabilities: { sessionFollow: { contextV1: true } } },
+                machine: { kind: 'persistent' as const, active: true, operationProtocolCapabilities: { sessionFollow: { contextV1: true } },
+                    access: { role: 'manage' as const, resourceMode: 'e2ee' as const, accessState: 'ready' as const,
+                        custodian: { accountId: 'account-a', displayName: 'Owner' } } },
             })),
         });
         await expect(prepareSessionFollowSourceKey({
             serverId: 'home-a', sourceSessionId: 'source-a', destinationSessionId: 'destination-a',
         }, persistentDeps)).resolves.toEqual({ kind: 'not_needed' });
         expect(persistentDeps.callMachine).not.toHaveBeenCalled();
+    });
+
+    it.each(['restricted', 'full'] as const)('reports encrypted source access unavailable on a %s guest computer', async (accessClass) => {
+        const deps = createDeps({
+            resolveDestination: vi.fn(() => ({
+                machineId: 'machine-a',
+                machine: { kind: 'persistent' as const, active: true, accessClass,
+                    access: { role: 'use' as const, resourceMode: 'e2ee' as const, accessState: 'ready' as const,
+                        custodian: { accountId: 'account-b', displayName: 'Owner' } } },
+            })),
+        });
+        await expect(prepareSessionFollowSourceKey({
+            serverId: 'home-a', sourceSessionId: 'source-a', destinationSessionId: 'destination-a',
+        }, deps)).resolves.toEqual({ kind: 'waiting', reason: 'runner_key_unavailable' });
+        expect(deps.callMachine).not.toHaveBeenCalled();
     });
 
     it('returns explicit retryable waiting reasons without inferring readiness from the edge', async () => {

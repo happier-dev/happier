@@ -7,6 +7,9 @@ import { resolveSessionFollowRuleOccurrenceEvaluatorV1 } from '@happier-dev/prot
 import { t } from '@/text';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+
+import { isEncryptedFollowSourceUnavailableOnDestination } from './resolveSessionFollowDestinationTargets';
 
 export type SessionFollowSourceRuntimeState =
     | SessionFollowSourceDeliveryStateV1
@@ -66,9 +69,8 @@ export function listEligibleSessionFollowSourceCandidates<T extends Readonly<{ i
 export function resolveSessionFollowSourceRuntimeState(input: Readonly<{
     deliveryState: SessionFollowSourceDeliveryStateV1;
     accountScope?: ServerAccountScope | null;
-    machine: Readonly<{
+    machine: Readonly<Pick<Machine, 'kind' | 'access'> & {
         id: string;
-        kind?: 'persistent' | 'ephemeral_session_runner';
         active: boolean;
         activeAt?: number | null;
         revokedAt?: number | null;
@@ -82,6 +84,10 @@ export function resolveSessionFollowSourceRuntimeState(input: Readonly<{
 }>): SessionFollowSourceRuntimeState {
     if (input.deliveryState === 'paused_archived') return 'paused_archived';
     if (input.personRuleEvaluation) return resolveSessionFollowPersonRulePendingState(input.personRuleEvaluation) ?? 'eligible';
+    if (input.machine && input.sourceEncryptionMode !== 'plain'
+        && isEncryptedFollowSourceUnavailableOnDestination(input.machine, input.accountScope?.accountId)) {
+        return 'runner_key_unavailable';
+    }
     if (!input.machine || !isMachineReachable(input.accountScope, input.machine, input.nowMs)) return 'waiting_for_runtime';
     if (!supportsMachineSessionFollowContextV1(input.machine.operationProtocolCapabilities)) return 'runtime_unsupported';
     if (
