@@ -1,6 +1,7 @@
 import type { McpServerCatalogEntryV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import type { McpRemoteTestFailure } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
 import { listValueRefSecretIdsV1 } from '@happier-dev/protocol/valueRefs/valueRefV1';
+import { listToolServerSecretRefsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartToolServersV1';
 import type { SavedSecretCatalogProjection } from '@/components/secrets/useSavedSecretCatalog';
 
 import { capabilityStatusNeedsPerson, pickMostBlockingCapabilityStatus, type CapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
@@ -53,21 +54,20 @@ export type McpServerStatusInput = Readonly<{
 export type McpSavedSecretAvailability = Pick<SavedSecretCatalogProjection, 'resolveReference'>;
 
 export function mcpServerNeedsKey(entry: McpServerCatalogEntryV1, catalog: McpSavedSecretAvailability): boolean {
-    return mcpServerMissingKeyNames(entry, catalog).size > 0;
+    return listToolServerSecretRefsV1(entry).some(ref => mcpSavedSecretIsMissing(catalog, ref));
 }
 
-/** Each env and header name with the Saved Secrets it refers to. */
-export function mcpServerKeyReferences(entry: McpServerCatalogEntryV1): readonly (readonly [name: string, secretId: string])[] {
-    return [...Object.entries(entry.env), ...Object.entries(entry.remote?.headers ?? {})]
-        .flatMap(([name, ref]) => listValueRefSecretIdsV1(ref).map(secretId => [name, secretId] as const));
+export function mcpSavedSecretIsMissing(catalog: McpSavedSecretAvailability, ref: string): boolean {
+    const { status } = catalog.resolveReference(ref);
+    return status === 'deleted' || status === 'access_removed';
 }
 
-/** The env and header names whose Saved Secret is missing: where the banner's "Add key" lands. One still being read isn't missing. */
+/** The env and header names with a missing Saved Secret, used for field attention. */
 export function mcpServerMissingKeyNames(entry: McpServerCatalogEntryV1, catalog: McpSavedSecretAvailability): ReadonlySet<string> {
     const names = new Set<string>();
-    for (const [name, secretId] of mcpServerKeyReferences(entry)) {
-        const reference = catalog.resolveReference(secretId);
-        if (reference.status !== 'ready' && !reference.resolving) names.add(name);
+    const named = [...Object.entries(entry.env), ...Object.entries(entry.remote?.headers ?? {})];
+    for (const [name, ref] of named) for (const secretId of listValueRefSecretIdsV1(ref)) {
+        if (mcpSavedSecretIsMissing(catalog, secretId)) names.add(name);
     }
     return names;
 }

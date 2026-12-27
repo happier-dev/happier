@@ -999,9 +999,13 @@ MCP's `useMcpHome` joins held sign-in, Saved Secret availability and Test facts
 through `buildMcpHome`. `useHeldMcpServerMachineTests` reads the existing Test
 partition without starting a Test or mounting a controller per server. The
 domain classifier retains status and fix authority; configuration changes retire
-the old observation. These home projections do not create a fleet probe,
-attention store, public orbit API or second status policy. Complete loaded page
-and responsive interaction acceptance remains separate from this source contract.
+the old observation. The Installed inventory observes catalog metadata for Saved
+Secrets used by its shown MCP rows. The shared MCP status classifier flags deleted
+and access-removed references, including those used in an address template.
+The detail page uses the existing Saved Secret picker to repair an address
+variable. These home projections do not create a fleet probe, attention store,
+public orbit API or second status policy. Complete loaded page and responsive
+interaction acceptance remains separate from this source contract.
 
 ### Page count line (0.3 development)
 

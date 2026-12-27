@@ -18,12 +18,13 @@ import { publishPresentationNotice } from '@/components/sessions/presentation/pr
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { ValueRefEditorModal, getValueRefEditorModalTitle } from '@/components/ui/forms/valueRefs/ValueRefEditorModal';
 import { createMcpServerRecovery } from './mcpServerRecovery';
 import { useMcpServerInstallLink } from './useMcpServerInstallLink';
 
 import { McpServerConfigurationSection, type McpConfigurationSaveState } from '../McpServerConfigurationSection';
-import { mcpServerMissingKeyNames, type McpSavedSecretAvailability } from '../status/mcpServerStatus';
+import { mcpSavedSecretIsMissing, mcpServerMissingKeyNames, type McpSavedSecretAvailability } from '../status/mcpServerStatus';
 import { mcpServerDisplayName } from '../collection/mcpServerCollectionModel';
 import { HappierBrandMark, type HostCatalogMark } from '@/components/ui/media/HappierBrandMark';
 import { McpServerConflictReview, type McpServerConflict } from './McpServerConflictReview';
@@ -71,8 +72,13 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
   const router = useRouter();
   const recovery = React.useMemo(() => createMcpServerRecovery({
     server: props.draftServer,
-    missingKeys: mcpServerMissingKeyNames(props.draftServer, secretAvailability),
-    isMissingReference: ref => secretAvailability.resolveReference(ref).status !== 'ready',
+    isMissingReference: ref => mcpSavedSecretIsMissing(secretAvailability, ref),
+    pickAddressSecret: async (name, ref) => {
+      const result = await presentConnectSheet({
+        service: { kind: 'key', suggestedName: name }, intent: 'link', scope: props.scope, current: ref,
+      });
+      return result.kind === 'dismissed' ? null : result.secretRef;
+    },
     scopeServerId: props.scope?.serverId,
     onChangeServer: props.onChangeServer,
     onCommit: props.onCommitConfiguration,

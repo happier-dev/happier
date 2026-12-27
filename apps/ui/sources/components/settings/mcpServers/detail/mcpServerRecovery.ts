@@ -12,18 +12,23 @@ export type McpServerRecovery = Readonly<{ addKey(): void; useApiKey(): void; ho
 /** Saved-detail recovery intents; presentation stays in the existing ValueRef modal and machine Tools page. */
 export function createMcpServerRecovery(input: Readonly<{
   server: McpServerCatalogEntryV1;
-  missingKeys: ReadonlySet<string>;
   isMissingReference: (ref: string) => boolean;
+  pickAddressSecret: (name: string, ref: string) => Promise<string | null>;
   scopeServerId?: string;
   onChangeServer: (update: (server: McpServerCatalogEntryV1) => McpServerCatalogEntryV1) => void;
   onCommit: () => void;
   openEditor: (editor: McpRecoveryEditor) => void;
   openRoute: (route: string) => void;
 }>): McpServerRecovery {
+  function missingVariable(ref: ValueRefV1 | undefined) {
+    if (ref?.t !== 'template') return;
+    for (const [name, value] of Object.entries(ref.vars)) {
+      if (value.t === 'savedSecret' && input.isMissingReference(value.secretId)) return { name, ref: value.secretId };
+    }
+  }
+
   function edit(kind: 'env' | 'header', key: string, ref: ValueRefV1, apiKey = false) {
-    const variable = ref.t === 'template'
-      ? Object.entries(ref.vars).find(([, value]) => value.t === 'savedSecret' && input.isMissingReference(value.secretId))?.[0]
-      : undefined;
+    const variable = missingVariable(ref)?.name;
     input.openEditor({ kind, initialKey: key, initialValueRef: variable && ref.t === 'template'
       ? ref.vars[variable]! : apiKey ? { t: 'savedSecret', secretId: '' } : ref,
       onSubmit: ({ key: nextKey, valueRef }) => {
@@ -44,13 +49,33 @@ export function createMcpServerRecovery(input: Readonly<{
       },
     });
   }
+  async function repairAddress() {
+    const binding = missingVariable(input.server.remote?.urlTemplate);
+    if (!binding) return;
+    const secretId = await input.pickAddressSecret(binding.name, binding.ref);
+    if (secretId === null) return;
+    let changed = false;
+    input.onChangeServer(current => {
+      const remote = current.remote;
+      const template = remote?.urlTemplate;
+      const previous = template?.vars[binding.name];
+      if (!remote || !template || previous?.t !== 'savedSecret' || previous.secretId !== binding.ref) return current;
+      changed = true;
+      return { ...current, remote: { ...remote, urlTemplate: {
+        ...template, vars: { ...template.vars, [binding.name]: { t: 'savedSecret', secretId } },
+      } }, updatedAt: Date.now() };
+    });
+    if (changed) input.onCommit();
+  }
+
   return {
     addKey: () => {
       for (const kind of ['env', 'header'] as const) {
         const entries = kind === 'env' ? input.server.env : input.server.remote?.headers ?? {};
-        const row = Object.entries(entries).find(([key, value]) => input.missingKeys.has(key) && listValueRefSecretIdsV1(value).some(input.isMissingReference));
+        const row = Object.entries(entries).find(([, value]) => listValueRefSecretIdsV1(value).some(input.isMissingReference));
         if (row) { edit(kind, row[0], row[1]); return; }
       }
+      void repairAddress();
     },
     useApiKey: () => {
       const headers = input.server.remote?.headers;

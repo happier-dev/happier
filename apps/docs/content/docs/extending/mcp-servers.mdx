@@ -203,9 +203,12 @@ Session context are not private from those peers. The Machine owner can inspect
 material delivered there even after members receive separate users. See
 [shared-machine trust](/accounts/session-sharing).
 
-The MCP home reuses already-held Test results, sign-in state and Saved Secret
-availability to identify items that need attention. Opening the home does not
-run Test or scan all machines. Open the affected server for its fix; a changed
+The MCP home uses held Test results and sign-in state to identify items that
+need attention. Opening the home does not run Test or scan all machines.
+Installed reads Saved Secret metadata for the MCP servers it shows that use a
+Saved Secret. Key warnings appear when a referenced secret was deleted or access
+was removed. On the affected server, **Add key** lets you replace a missing
+Saved Secret, including one used in an address template. A changed
 configuration needs a new Test rather than borrowing an earlier result.
 
 If Test fails, check the executable and working directory for a local server, the URL and chosen transport for a remote server, its sign-in or Saved Secret bindings, and the target machine's environment. Testing from one machine does not establish readiness on another.

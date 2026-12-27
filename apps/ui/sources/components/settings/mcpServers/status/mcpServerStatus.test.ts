@@ -117,15 +117,18 @@ describe('mcpServerStatus', () => {
             expect(headline(mcpServerStatus(input({ entry, savedSecretCatalog: available })))).toBeNull();
             // Metadata alone is not proof of usable material (e.g. a just-acknowledged resource).
             applySavedSecretCatalogPage({ scope, ...produced, materializedSecrets: [], observedAt: 2 });
-            expect(headline(mcpServerStatus(input({ entry, savedSecretCatalog: available })))).toBe('Needs a key');
-            for (const entries of [[], [{ ...secret, materialStatus: 'temporarily_unavailable' as const }],
-                [{ ...secret, capabilities: { ...secret.capabilities, use: false } }]]) {
+            expect(headline(mcpServerStatus(input({ entry, savedSecretCatalog: available })))).toBeNull();
+            for (const [entries, expected] of [
+                [[], 'Needs a key'],
+                [[{ ...secret, materialStatus: 'temporarily_unavailable' }], null],
+                [[{ ...secret, capabilities: { ...secret.capabilities, use: false } }], null],
+            ] as const) {
                 applySavedSecretCatalogPage({ scope, ...produced, entries, observedAt: 3 });
-                expect(headline(mcpServerStatus(input({ entry, savedSecretCatalog: available })))).toBe('Needs a key');
+                expect(headline(mcpServerStatus(input({ entry, savedSecretCatalog: available })))).toBe(expected);
             }
             applySavedSecretCatalogPage({ scope, ...produced, observedAt: 4 });
             invalidateSavedSecretCatalog(scope);
-            expect(headline(mcpServerStatus(input({ entry, savedSecretCatalog: available })))).toBe('Needs a key');
+            expect(headline(mcpServerStatus(input({ entry, savedSecretCatalog: available })))).toBeNull();
         } finally { resetSavedSecretCatalogSnapshotsForTests(); }
     });
 

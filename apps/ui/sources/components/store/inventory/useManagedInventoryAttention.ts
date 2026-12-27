@@ -8,7 +8,8 @@ import { useSetting } from '@/sync/store/hooks';
 import { useHeldMcpServerMachineTests } from '@/components/settings/mcpServers/status/useMcpServerMachineTests';
 import { isMcpSignInService, mcpSignInGrantView, mcpSignInFact } from '@/components/settings/mcpServers/signIn/mcpSignInGrantView';
 import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { mcpServerAttentionStatus, mcpServerKeyReferences } from '@/components/settings/mcpServers/status/mcpServerStatus';
+import { listToolServerSecretRefsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartToolServersV1';
+import { mcpServerAttentionStatus } from '@/components/settings/mcpServers/status/mcpServerStatus';
 import { mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
 import { useSavedSecretReferenceResolver } from '@/components/secrets/useSavedSecretCatalog';
 import { buildSkillsNeedsALook } from '@/components/settings/skills/status/skillStatus';
@@ -33,7 +34,7 @@ function sameScope(left: ServerAccountScope | null | undefined, right: ServerAcc
         && areServerProfileIdentifiersEquivalent(left.serverId, right.serverId));
 }
 
-/** Read held, admitted source facts. No Test, sign-in, Secret acquisition, Found scan or Inbox mutation. */
+/** Read held, admitted source facts and Saved Secret metadata for the shown MCP bindings. */
 export function useManagedInventoryAttention(query: ManagedInventoryQuery, families: ManagedInventoryFamilies, rows: readonly InstalledRow[],
     scope: ServerAccountScope | null) {
     const source = useInboxArtifactSource();
@@ -44,9 +45,8 @@ export function useManagedInventoryAttention(query: ManagedInventoryQuery, famil
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
     const tests = useHeldMcpServerMachineTests();
     // Whether each referenced key is still there, from the catalog's names alone: a mark never opens a value.
-    const keyRefs = React.useMemo(() => families.mcpServer.rows.flatMap(row => mcpServerKeyReferences(row.native).map(([, ref]) => ref)),
-        [families.mcpServer.rows]);
-    const secrets = useSavedSecretReferenceResolver({ scope, refs: keyRefs });
+    const keyRefs = React.useMemo(() => rows.flatMap(row => row.kind === 'mcpServer' ? listToolServerSecretRefsV1(row.native) : []), [rows]);
+    const secrets = useSavedSecretReferenceResolver({ scope, refs: keyRefs, includeMaterial: false });
     const machineIds = React.useMemo(() => [...new Set(families.skill.rows.flatMap(row => row.reach.map(place => place.machineId)))], [families.skill.rows]);
     // Names and presence only for the Machines the rows place: other Machines opening redraw nothing here.
     const placedMachineIds = React.useMemo(() => {

@@ -7,6 +7,7 @@ import { createMcpServerActionExecuteV1 } from '@happier-dev/protocol/mcp/server
 import { commitMcpServerCatalogMutationV1, loadMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import type { McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { resolveReachV1 } from '@happier-dev/protocol/reach/resolveReachV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1 as service, MCP_OAUTH_CALLBACK_URL_V1 as callbackUrl } from '@happier-dev/protocol/mcp/oauth/mcpOAuthClientIdentityV1';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -330,6 +331,35 @@ describe('saved MCP detail recovery wiring', () => {
     expect(props.onSubmit({ key: 'TOKEN', valueRef: { t: 'savedSecret', secretId: 'replacement' } })).toBe(true);
     expect(current.draft().env.TOKEN).toEqual({ t: 'savedSecret', secretId: 'replacement' });
     expect(current.commit).toHaveBeenCalled();
+  });
+
+  it('repairs a deleted address-template key through the existing Saved Secret picker', async () => {
+    const pending = formatSharedSavedSecretRefV1('resolving-address-key');
+    const replacement = formatSharedSavedSecretRefV1('new-address-key');
+    const urlTemplate = { t: 'template', template: 'https://mcp.linear.app/{region}/mcp?key={key}', vars: {
+      region: { t: 'savedSecret', secretId: pending }, key: { t: 'savedSecret', secretId: 'deleted-address-key' },
+    } };
+    const server = McpServerCatalogEntryV1Schema.parse({ ...base, remote: { ...base.remote, urlTemplate } });
+    const current = await page(server);
+
+    await current.tree.pressByTestIdAsync('mcp.server.banner.action');
+    const opened = vi.mocked(Modal.show).mock.calls.at(-1)![0];
+    expect(opened.props?.request).toMatchObject({
+      service: { kind: 'key', suggestedName: 'key' }, intent: 'link', current: 'deleted-address-key',
+    });
+    expect(current.commit).not.toHaveBeenCalled();
+    await act(async () => { opened.props?.onResult({ kind: 'dismissed' }); });
+    expect(current.draft()).toBe(server);
+    expect(current.commit).not.toHaveBeenCalled();
+
+    await current.tree.pressByTestIdAsync('mcp.server.banner.action');
+    const reopened = vi.mocked(Modal.show).mock.calls.at(-1)![0];
+    await act(async () => { reopened.props?.onResult({ kind: 'selected', secretRef: replacement }); });
+    expect(current.draft().remote).toMatchObject({
+      url: base.remote!.url,
+      urlTemplate: { ...urlTemplate, vars: { ...urlTemplate.vars, key: { t: 'savedSecret', secretId: replacement } } },
+    });
+    expect(current.commit).toHaveBeenCalledOnce();
   });
 
   it('client refusal keeps the API-key alternative and saves through the existing header editor', async () => {
