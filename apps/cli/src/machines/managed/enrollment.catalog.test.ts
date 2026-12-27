@@ -41,6 +41,8 @@ vi.mock('@happier-dev/cli-common/ssh', async importOriginal => ({
   transferOpenSshFile: async () => {},
   runOpenSshCommand: async (request: Parameters<SshBoundary['runOpenSshCommand']>[0]) => request.command === 'ssh-keyscan'
     ? { status: 0, stdout: hostKey + '\n', stderr: '' }
+    // The SSH program's own reading of its configuration: no alias, the default port.
+    : request.command === 'ssh' && request.args[0] === '-G' ? { status: 0, stdout: 'hostname catalog.example.test\nport 22\n', stderr: '' }
     : (await importOriginal<SshBoundary>()).runOpenSshCommand(request),
 }));
 const dedicated = { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
