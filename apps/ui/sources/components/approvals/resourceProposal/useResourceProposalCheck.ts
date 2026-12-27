@@ -440,9 +440,12 @@ export function useResourceProposalCheck(
   React.useEffect(() => {
     if (isOpen) {
       const approvalId = artifactId ?? null;
-      if (explicitRef.current.approvalId !== approvalId) explicitRef.current = { approvalId, choices: new Map() };
+      // The person's answers belong to the approval, not to one reading of it; a check drops a Keep whose facts changed.
+      if (explicitRef.current.approvalId !== approvalId) {
+        explicitRef.current = { approvalId, choices: new Map() };
+        setConfirmedKeep(new Set());
+      }
       setSelection(model ? withExplicitChoices(initialResourceProposalSelection(model)) : new Set());
-      setConfirmedKeep(new Set());
       runCheck(false);
     }
     return () => runRef.current?.abort();

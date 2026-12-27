@@ -536,6 +536,39 @@ describe('resource proposal card', () => {
     await screen.unmount();
   });
 
+  it('keeps an included Keep item when the same proposal is read again, and asks again once its loss changed', async () => {
+    const previousRpc = daemonRpc.getMockImplementation()!;
+    let loses: PileReviewV1['items'][number]['loses'] = [{ code: 'changed_files' }];
+    daemonRpc.mockImplementation(async call => {
+      const result = await previousRpc(call);
+      if (call.method !== RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK) return result;
+      const review = PileReviewV1Schema.parse(result);
+      return { ...review, items: review.items.map(item => ({ ...item, verdict: 'keep' as const, loses })) };
+    });
+    const request = proposal();
+    const screen = await render(request);
+    const readAgain = async (reads: number) => {
+      await act(async () => screen.update(<ApprovalPromptCard
+        artifact={{ id: 'approval-1', header: { title: null, serverId: homeId } }}
+        approval={structuredClone(request)} sessionId="session-1" canApprove />));
+      await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(reads));
+      await flushHookEffects();
+    };
+    await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(1));
+    await flushHookEffects();
+    await screen.pressByTestIdAsync('resource-proposal-item-wt-merged');
+    await screen.pressByTestIdAsync('resource-proposal-include-wt-merged');
+    expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(false);
+
+    await readAgain(2);
+    expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(false);
+
+    loses = [{ code: 'unpushed_commits' }];
+    await readAgain(3);
+    expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(true);
+    await screen.unmount();
+  });
+
   it('keeps the tick the person removed while the current-facts check was still running', async () => {
     const previousRpc = daemonRpc.getMockImplementation()!;
     let releaseCheck: () => void = () => {};
