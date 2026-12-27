@@ -11122,6 +11122,7 @@ describe('PluginSurfacePlacementHost', () => {
                     && method !== 'openSideChat'
                     && method !== 'openExpressionPicker'
                     && method !== 'suggestExpressions'
+                    && method !== 'quickReactions'
                     && method !== 'resolveExpression'
                     && method !== 'browseMedia'
                     && method !== 'mutateDiscussionReaction'
