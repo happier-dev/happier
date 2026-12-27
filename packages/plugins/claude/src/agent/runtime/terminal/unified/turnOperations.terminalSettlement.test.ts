@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
@@ -5,6 +7,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 
 import { createEventsFixture, createPluginContextFixture, createTerminalHostFixture } from '../../engine.testkit.js';
 import { createClaudeNativeSessionRuntimeFromOperations } from '../../nativeRuntime.js';
+import { createFakeControlPort } from './tuiControls/fakeControlPort.js';
 import { createClaudeUnifiedTerminalTurnOperations } from './turnOperations.js';
 
 async function createFixture(awaitTurnPublication?: (turnId: string, signal?: AbortSignal) => Promise<void>, followFailure?: Promise<Error>) {
@@ -256,6 +259,51 @@ describe('Claude terminal native settlement', () => {
       expect(f.events.filter(event => event.kind === 'input-custody-unknown')).toEqual([]);
       expect(f.events.filter(event => event.kind === 'turn-complete')).toEqual([]);
       expect(f.terminal.service.injectUserPrompt).toHaveBeenCalledTimes(1);
+    } finally { await f.session.dispose(); }
+  });
+
+  it.each([
+    { message: 'waits before the account changes', sends: 'before' },
+    { message: 'continues the Session after the account changed', sends: 'after' },
+    { message: 'was refused while Claude was still running', sends: 'steered' },
+    { message: 'never comes', sends: 'never' },
+  ] as const)('closes the usage-limit panel of a failed Turn only for a message: it $message', async ({ sends }) => {
+    const f = await createFixture();
+    const read = (name: string) => readFileSync(new URL(`./__fixtures__/${name}`, import.meta.url), 'utf8');
+    let screen = read('healthy-92862-idle.ansi');
+    const port = createFakeControlPort({ captures: [], onSendSpecialKey: key => {
+      if (key === 'Escape') screen = read('healthy-92862-idle.ansi');
+    } });
+    vi.mocked(f.terminal.service.controlPort).mockResolvedValue({ ...port,
+      captureScreen: async () => ({ status: 'captured', capture: { text: screen, capturedAtMs: 1, hostKind: 'zellij' } }) });
+    vi.mocked(f.terminal.service.captureInputState).mockImplementation(async () => ({
+      stable: true, currentInput: screen, observedAt: 1,
+    }));
+    const screenAtWrite: string[] = [];
+    const write = vi.mocked(f.terminal.service.injectUserPrompt).getMockImplementation()!;
+    vi.mocked(f.terminal.service.injectUserPrompt).mockImplementation(async (handle, input) => {
+      screenAtWrite.push(screen);
+      return write(handle, input);
+    });
+    const next = (kind: 'newTurn' | 'steer', turnId: string) => f.session.send({
+      inputIds: ['input-2'], input: { text: 'go on' }, delivery: { kind, turnId } });
+    try {
+      await f.send();
+      await f.user();
+      screen = read('claude-2.1.316-cropped-usage-limit.txt');
+      if (sends === 'steered') {
+        await expect(next('steer', 'host-turn')).resolves.not.toMatchObject({ status: 'admitted' });
+      }
+      await f.hook('claude-native', { hook_event_name: 'StopFailure', session_id: 'claude-native',
+        error: 'rate_limit', last_assistant_message: "You've hit your session limit" });
+      expect(f.events.filter(event => event.kind === 'turn-failed')).toMatchObject([{ turnId: 'host-turn' }]);
+      expect(port.log).toEqual([]);
+      if (sends === 'before') await next('newTurn', 'next-turn');
+      await f.session.connectedServiceApplicationSettled?.();
+      if (sends === 'after' || sends === 'steered') await next('newTurn', 'next-turn');
+      const idle = read('healthy-92862-idle.ansi');
+      expect(port.log).toEqual(sends === 'never' ? [] : [{ type: 'key', key: 'Escape' }]);
+      expect(screenAtWrite).toEqual(sends === 'never' ? [idle] : [idle, idle]);
     } finally { await f.session.dispose(); }
   });
 });
