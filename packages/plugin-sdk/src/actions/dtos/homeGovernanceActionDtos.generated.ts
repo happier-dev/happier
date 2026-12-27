@@ -574,6 +574,7 @@ export type HomeGovernanceActionResultById = {
             providerId: string;
             size: 'large' | 'small' | 'standard' | 'xlarge';
             status: 'deleting' | 'running' | 'starting' | 'stopping';
+            canStop: boolean;
             since: number;
             teamName?: string | undefined;
         }[];
