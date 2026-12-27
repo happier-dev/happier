@@ -1272,7 +1272,10 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
      * offset from its anchor's top. Content that grows after opening (a field expands, a sub-page pushes, a tab with
      * more fields) keeps this top and grows downward, rising only by what no longer fits; re-centring a side popover,
      * or pinning a panel's bottom to its trigger, moved the controls under the pointer on every height change.
+     * On a phone a panel keeps its edge on its trigger instead: a view pushed over a taller menu replaces it whole,
+     * and holding that menu's top left the view far above the trigger.
      */
+    const holdsSettledTop = props.fit === 'shift' && !phone;
     const settledSideTopRef = React.useRef<Readonly<{ placement: 'left' | 'right' | 'top'; offset: number }> | null>(null);
     if (!open) settledSideTopRef.current = null;
     const isMountedRef = React.useRef(true);
@@ -2145,7 +2148,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                     boundaryRect.y,
                     Math.min(boundaryRect.y + boundaryRect.height - contentHeight, anchorRectState.y - contentHeight - gap),
                 );
-                if (shownPlacement === 'top' && props.fit === 'shift') {
+                if (shownPlacement === 'top' && holdsSettledTop) {
                     const settled = settledSideTopRef.current;
                     const heldTopRaw = settled !== null && settled.placement === 'top' ? anchorRectState.y + settled.offset : topForTop;
                     const fittedTop = Math.min(
@@ -2174,7 +2177,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                 // For top-placed portals we can pin the bottom edge to (anchorTop - gap) using `bottom`,
                 // which avoids depending on the measured content height for vertical positioning. A designed
                 // panel (`fit: 'shift'`) keeps its settled top instead (`settledSideTopRef`).
-                if (shownPlacement === 'top' && props.fit !== 'shift') {
+                if (shownPlacement === 'top' && !holdsSettledTop) {
                     const anchorTopInPortalSpace =
                         position === 'absolute'
                             ? (anchorRectState.y - webPortalOffsetY)
