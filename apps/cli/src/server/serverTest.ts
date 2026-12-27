@@ -135,7 +135,7 @@ function parseRawHttpResponse(raw: string): ReadUrlTextResult {
 function readLoopbackHttpUrlTextViaNet(parsedUrl: URL, timeoutMs: number): Promise<ReadUrlTextResult> {
   return new Promise((resolve, reject) => {
     const port = parsedUrl.port ? Number(parsedUrl.port) : 80;
-    const { hostname: host } = urlToHttpOptions(parsedUrl);
+    const host = urlToHttpOptions(parsedUrl).hostname ?? parsedUrl.hostname;
     const path = `${parsedUrl.pathname}${parsedUrl.search}`;
 
     const socket = net.connect({ host, port });
