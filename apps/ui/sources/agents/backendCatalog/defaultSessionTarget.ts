@@ -30,6 +30,12 @@ function isBlocked(agent: MachineAgent): boolean {
     return isMachineAgentExecutionStateBlockingV1(resolveMachineAgentExecutionStateV1({ inventoryState: projectMachineAgentForOwnModels(agent).state }));
 }
 
+/** Use the existing inventory when it positively rules out an Agent. */
+export function isKnownUnavailableDefaultTarget(observedAgents: readonly MachineAgent[], key: string): boolean {
+    const agent = findMachineAgentForBackendTargetKey(observedAgents, key);
+    return Boolean(agent && !agent.stale && isBlocked(agent));
+}
+
 /**
  * Nobody chose the built-in default `target`. When the Machine says it can't run there, a Session starts on one that
  * can: `runnable` is that Agent, or `null` when none is known.
@@ -41,8 +47,9 @@ export function resolveRunnableDefaultTarget(input: Readonly<{
     observedAgents: readonly MachineAgent[];
 }>): Readonly<{ cannotRun: boolean; runnable: PersistedBackendTargetRefV2 | null }> {
     const { entries, observedAgents } = input;
-    const agent = findMachineAgentForBackendTargetKey(observedAgents, resolveBackendTargetKeyV2(input.target));
-    if (!agent || agent.stale || !isBlocked(agent)) return { cannotRun: false, runnable: null };
+    if (!isKnownUnavailableDefaultTarget(observedAgents, resolveBackendTargetKeyV2(input.target))) {
+        return { cannotRun: false, runnable: null };
+    }
     const targets = entries.map(entry => parseBackendTargetKeyV2(entry.backendTargetKey));
     // An installed Agent that can't tell whether it is signed in may start, as in the picker; a ready one goes first.
     const installed = targets.filter(target => {

@@ -69,7 +69,7 @@ import { useWorkflowTriggerEventOptions } from './useWorkflowTriggerEventOptions
 import { createWorkflowEditorReadable, useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
 import { formatWorkflowMachineEventTitle } from '../events/workflowEventFacts';
 import { describeLegacyTriggerSet } from './sessionTriggerGroups';
-import { WorkflowRunRoles, workflowUsedRoleIds } from '../run/WorkflowRunRoles';
+import { WorkflowRunRoles, useWorkflowRunRoleSelections, workflowUsedRoleIds, type WorkflowRoleDefinition } from '../run/WorkflowRunRoles';
 import type { WorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
 import { useWorkflowRunVisibility } from '../run/useWorkflowRunVisibility';
 import {
@@ -126,7 +126,7 @@ const styles = StyleSheet.create((theme) => ({
     addNoteStacked: { textAlign: 'left' },
 }));
 
-type WorkflowTriggerRoleDefinition = React.ComponentProps<typeof WorkflowRunRoles>['definition'];
+type WorkflowTriggerRoleDefinition = WorkflowRoleDefinition | undefined;
 const subscribeToNoDefinition = () => () => {};
 const TRUE_STEPS_UNSAVED = createWorkflowEditorReadable(true);
 const FALSE_STEPS_UNSAVED = createWorkflowEditorReadable(false);
@@ -863,6 +863,7 @@ function WorkflowTriggerSetRows(props: WorkflowTriggerSectionProps & Readonly<{
     const roleIds = React.useMemo(() => definition ? workflowUsedRoleIds(definition) : [], [definition]);
     const overrides = props.draft.context?.roleOverrides ?? props.set?.context?.roleOverrides ?? [];
     const [rolesOpen, setRolesOpen] = React.useState(false);
+    const roles = useWorkflowRunRoleSelections(definition, roleIds, overrides, { enabled: rolesOpen });
     const rolesTestID = `${props.testIDPrefix}-trigger-roles`;
     return (
         <>
@@ -872,7 +873,7 @@ function WorkflowTriggerSetRows(props: WorkflowTriggerSectionProps & Readonly<{
                     detail={overrides.length > 0 ? t('workflows.triggers.editor.rolesChanged', { count: overrides.length })
                         : t('workflows.start.rolesYour')}
                     onPress={() => setRolesOpen(open => !open)} />
-                {rolesOpen ? <WorkflowRunRoles definition={definition} roleIds={roleIds} overrides={overrides}
+                {rolesOpen ? <WorkflowRunRoles roles={roles} overrides={overrides} showAccountDefault
                     onChange={(roleOverrides) => setContext({ roleOverrides })} pending={false} prefix={rolesTestID}
                     serverId={props.accountLifetime?.scope.serverId} machineId={props.runsOn?.machineId ?? null}
                     directory={props.runsOn?.directory ?? null} /> : null}

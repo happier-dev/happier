@@ -2,22 +2,26 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
+import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { resolveRoleRunsAsKindV1, sessionSelectionToRoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { describeRoleRunsAs } from '@/components/roles/catalog/rolePresentation';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
-import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
-import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
+import { useRoleEngineDefaults, useRoleEngineCatalog, useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { RoleEngineField } from '@/components/roles/engine/RoleEngineField';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { useSessionSelector } from '@/sync/store/hooks';
+import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTargetKey } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { t } from '@/text';
 
 /** Text paints no colour of its own; role facts read in primary ink in both themes. */
@@ -25,54 +29,123 @@ const styles = StyleSheet.create((theme) => ({
     primary: { color: theme.colors.text.primary },
 }));
 
-type WorkflowRoleDefinition = Pick<WorkflowDefinitionV1, 'blocks' | 'defaults' | 'roles'>;
+export type WorkflowRoleDefinition = Pick<WorkflowDefinitionV1, 'blocks' | 'defaults' | 'roles' | 'onRunFailure' | 'alwaysAtEnd'>;
 
 export function workflowUsedRoleIds(definition: WorkflowRoleDefinition): readonly string[] {
-    return [...new Set(walkWorkflowBlocks(definition.blocks).flatMap((block) => {
+    return [...new Set(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).flatMap((block) => {
         if (block.kind !== 'step') return [];
         const engine = readWorkflowEngineChoiceV1(definition.defaults, block.execution);
         return engine && 'roleId' in engine ? [engine.roleId] : [];
     }))];
 }
 
-/** Mounted only in the open chip. All editable effective fields come from ORC's resolver. */
+function readOriginAgentTargetKey(session: Session | null): string | null {
+    return resolveSessionActionDefaultTargetKey(resolveSessionActionDefaultBackend({ session }));
+}
+
+/** The same resolved choice drives both the Roles control and a fresh Run request. */
+export function useWorkflowRunRoleSelections(
+    definition: WorkflowRoleDefinition | undefined,
+    roleIds: readonly string[],
+    overrides: readonly RoleOverrideV1[],
+    options: Readonly<{
+        enabled: boolean;
+        start?: Readonly<{ serverId?: string | null; machineId: string | null; originSession?: ActionSessionAddressV1 }>;
+    }>,
+) {
+    const { enabled, start } = options;
+    const originSession = start?.originSession;
+    const catalog = useRoleCatalog(undefined, undefined, enabled);
+    const resolved = React.useMemo(() => {
+        if (!enabled || catalog.status !== 'ready') return [];
+        return roleIds.map(roleId => {
+            const entry = catalog.entries.find(candidate => candidate.roleId === roleId);
+            const layers = { roleId, settingsRoles: entry ? { [roleId]: entry.role } : {},
+                settingsOverrides: entry?.override ? { [roleId]: entry.override } : {}, workflowRoles: definition?.roles };
+            const original = resolveRoleSelectionV1(layers);
+            const current = resolveRoleSelectionV1({ ...layers, runOverrides: overrides });
+            return { roleId, original, current, layers };
+        });
+    }, [catalog.entries, catalog.status, definition?.roles, enabled, overrides, roleIds]);
+    // The host opens an authored Preset per step. A role-wide ambient default must not mask that choice.
+    const hasStart = start !== undefined;
+    const rolesWithProfiles = React.useMemo(() => {
+        const roles = new Set<string>();
+        if (definition && hasStart) {
+            for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
+                if (block.kind !== 'step') continue;
+                const profileId = block.execution?.profileId === undefined ? definition.defaults.profileId : block.execution.profileId;
+                if (!profileId) continue;
+                const engine = readWorkflowEngineChoiceV1(definition.defaults, block.execution);
+                if (engine && 'roleId' in engine) roles.add(engine.roleId);
+            }
+        }
+        return roles;
+    }, [definition, hasStart]);
+    const needsDefault = hasStart && resolved.some(({ roleId, original, current }) =>
+        original.ok && current.ok && (!original.selection.engine || !current.selection.engine) && !rolesWithProfiles.has(roleId));
+    const originTargetKey = useSessionSelector(originSession?.sessionId ?? '', originSession?.serverId, readOriginAgentTargetKey);
+    const engineCatalog = useRoleEngineCatalog(needsDefault ? start?.serverId : null);
+    const { entry, availableAgentTargetKeys } = useRoleEngineDefaults({
+        ...engineCatalog, enabled: needsDefault, machineId: start?.machineId,
+    });
+    const targetKey = originSession ? originTargetKey : entry?.backendTargetKey;
+    return React.useMemo(() => {
+        const selections = resolved.map(({ roleId, original, current, layers }) => {
+            const defaultSelection = targetKey && !rolesWithProfiles.has(roleId)
+                ? resolveRoleSelectionV1({ ...layers, defaultEngine: { agentTargetKey: targetKey },
+                    availableAgentTargetKeys: originSession ? [...availableAgentTargetKeys, targetKey] : availableAgentTargetKeys })
+                : null;
+            const defaultEngine = defaultSelection?.ok ? defaultSelection.selection.engine : undefined;
+            return { roleId, original, current, defaultEngine };
+        });
+        // The Session's host owns its inherited engine, model and connected account.
+        if (originSession) return { catalog, selections, startOverrides: overrides };
+        const submitted = selections.flatMap(({ roleId, current, defaultEngine }) =>
+            defaultEngine && current.ok && current.selection.engine === undefined ? [{ roleId, engine: defaultEngine }] : []);
+        if (submitted.length === 0) return { catalog, selections, startOverrides: overrides };
+        const merged = new Map(overrides.map(override => [override.roleId, override] as const));
+        for (const choice of submitted) merged.set(choice.roleId, { ...merged.get(choice.roleId), ...choice });
+        return { catalog, selections, startOverrides: [...merged.values()] };
+    }, [availableAgentTargetKeys, catalog, originSession, overrides, resolved, rolesWithProfiles, targetKey]);
+}
+
+/** Mounted only while the chip is open. */
 export function WorkflowRunRoles(props: Readonly<{
-    definition: WorkflowRoleDefinition;
-    roleIds: readonly string[];
+    roles: ReturnType<typeof useWorkflowRunRoleSelections>;
     overrides: readonly RoleOverrideV1[];
     onChange: (overrides: readonly RoleOverrideV1[]) => void;
     pending: boolean;
     prefix: string;
+    showAccountDefault?: boolean;
     serverId?: string | null;
     machineId?: string | null;
     directory?: string | null;
 }>) {
-    const catalog = useRoleCatalog();
-    const presentEngine = useRoleEnginePresentation();
+    const { catalog, selections } = props.roles;
+    const presentEngine = useRoleEnginePresentation(props.showAccountDefault ? undefined : (props.serverId ?? undefined),
+        { namesDefault: props.showAccountDefault === true });
     if (catalog.status !== 'ready') return <View>
         <Text accessibilityRole={catalog.status === 'failed' ? 'alert' : undefined} style={styles.primary}>
             {catalog.status === 'failed' ? t('roles.settings.loadFailed') : t('common.loading')}
         </Text>
         {catalog.status === 'failed' ? <RoundButton size="small" title={t('common.retry')} onPress={catalog.refresh} /> : null}
     </View>;
-    return <View>{props.roleIds.map((roleId) => {
-        const entry = catalog.entries.find((candidate) => candidate.roleId === roleId);
-        const layers = { roleId, settingsRoles: entry ? { [roleId]: entry.role } : {},
-            settingsOverrides: entry?.override ? { [roleId]: entry.override } : {}, workflowRoles: props.definition.roles };
-        const original = resolveRoleSelectionV1(layers);
-        const current = resolveRoleSelectionV1({ ...layers, runOverrides: props.overrides });
+    return <View>{selections.map(({ roleId, original, current, defaultEngine }) => {
         if (!original.ok || !current.ok) return <Text key={roleId} accessibilityRole="alert" style={styles.primary}>{t('roles.settings.engineUnavailable')}</Text>;
         const override = props.overrides.find((value) => value.roleId === roleId);
-        const engine = presentEngine(current.selection.engine);
-        const originalEngine = presentEngine(original.selection.engine);
+        const selectedEngine = current.selection.engine ?? defaultEngine;
+        const baselineEngine = original.selection.engine ?? defaultEngine;
+        const engine = presentEngine(selectedEngine);
+        const originalEngine = presentEngine(baselineEngine);
         const change = (patch: Partial<Omit<RoleOverrideV1, 'roleId'>>) => props.onChange([
             ...props.overrides.filter((value) => value.roleId !== roleId), { ...override, roleId, ...patch },
         ]);
         return <View key={roleId}>
             <FieldItem label={roleDisplayName(current.selection)} supportingText={t('workflows.start.rolesUnchanged')}>
-                {!pluginJsonValuesEqual(original.selection.engine ?? null, current.selection.engine ?? null)
+                {!pluginJsonValuesEqual(baselineEngine ?? null, selectedEngine ?? null)
                     ? <Text style={styles.primary}>{`${originalEngine.label ?? t('roles.rail.defaultEngine')} → ${engine.label ?? t('roles.rail.defaultEngine')}`}</Text> : null}
-                <RoleEngineField engine={current.selection.engine} label={engine.label} leading={engine.icon}
+                <RoleEngineField engine={selectedEngine} label={engine.label} leading={engine.icon}
                     serverId={props.serverId} machineId={props.machineId} directory={props.directory}
                     disabled={props.pending} onChange={(value) => change({ engine: value })} testID={`${props.prefix}-role-${roleId}-engine`} />
             </FieldItem>

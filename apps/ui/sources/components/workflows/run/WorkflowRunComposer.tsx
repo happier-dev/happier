@@ -96,6 +96,7 @@ import {
   WorkflowAcceptedRunRoles,
   WorkflowRunRoles,
   workflowUsedRoleIds,
+  useWorkflowRunRoleSelections,
 } from './WorkflowRunRoles';
 import { useWorkflowRunRolePrefill } from './useWorkflowRunRolePrefill';
 import { useWorkflowRunVisibility } from './useWorkflowRunVisibility';
@@ -517,6 +518,15 @@ export function WorkflowRunComposer(
   const roleOverrides = retained
     ? (retained.input.roleOverrides ?? props.roleOverrides ?? [])
     : (props.roleOverrides ?? roleDraft.overrides);
+  const roles = useWorkflowRunRoleSelections(props.definition, roleIds, roleOverrides, {
+    enabled: !acceptedRepeat && roleIds.length > 0,
+    start: retained === null ? {
+      serverId: props.serverId,
+      machineId: props.startPlacement?.pool ? null : (props.machineId ?? null),
+      originSession: props.originSession,
+    } : undefined,
+  });
+  const startRoleOverrides = roles.startOverrides;
   const [localRawTextValues, setLocalRawTextValues] = React.useState<
     Readonly<Record<string, string>>
   >({});
@@ -748,10 +758,10 @@ export function WorkflowRunComposer(
     if (disabled) return;
     const inputs = buildWorkflowRunStartInputs(fields);
     const directory = directoryInput ? inputs?.[directoryInput] : undefined;
-    if (typeof directory === 'string') props.onRun(inputs, roleOverrides, visibleTeamId ?? undefined, directory);
+    if (typeof directory === 'string') props.onRun(inputs, startRoleOverrides, visibleTeamId ?? undefined, directory);
     else if (visibleTeamId !== null)
-      props.onRun(inputs, roleOverrides, visibleTeamId);
-    else if (props.definition) props.onRun(inputs, roleOverrides);
+      props.onRun(inputs, startRoleOverrides, visibleTeamId);
+    else if (props.definition) props.onRun(inputs, startRoleOverrides);
     else props.onRun(inputs);
   }, [
     disabled,
@@ -759,7 +769,7 @@ export function WorkflowRunComposer(
     fields,
     props.definition,
     props.onRun,
-    roleOverrides,
+    startRoleOverrides,
     visibleTeamId,
   ]);
   useKeyboardShortcutHandlers({ 'workflow.run': submit });
@@ -1022,8 +1032,7 @@ export function WorkflowRunComposer(
                     </View>
                   ) : (
                     <WorkflowRunRoles
-                      definition={props.definition}
-                      roleIds={roleIds}
+                      roles={roles}
                       serverId={props.serverId}
                       machineId={props.machineId ?? null}
                       directory={props.directory ?? null}
@@ -1124,6 +1133,7 @@ export function WorkflowRunComposer(
       roleDraft.status,
       roleIds,
       roleOverrides,
+      roles,
       visibility.teams,
       visibility.onChange,
       visibilityLabel,

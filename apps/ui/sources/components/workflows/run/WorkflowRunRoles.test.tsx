@@ -24,7 +24,7 @@ const ROLE_OVERRIDES_PATH = '/v1/account/entity-rows/prompt-library/role-overrid
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-const { WorkflowAcceptedRunRoles, WorkflowRunRoles } = await import('./WorkflowRunRoles');
+const { WorkflowAcceptedRunRoles, WorkflowRunRoles, useWorkflowRunRoleSelections } = await import('./WorkflowRunRoles');
 let disposeLoader: (() => void) | undefined;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 
@@ -67,7 +67,8 @@ describe('workflow run role controls', () => {
             const [overrides, setOverrides] = React.useState<readonly RoleOverrideV1[]>([
                 { roleId: 'portable_builder', workspaceWrites: 'deny' }, other,
             ]);
-            return <WorkflowRunRoles definition={definition} roleIds={['portable_builder']} overrides={overrides}
+            const roles = useWorkflowRunRoleSelections(definition, ['portable_builder'], overrides, { enabled: true });
+            return <WorkflowRunRoles roles={roles} overrides={overrides}
                 pending={false} prefix="run" onChange={(next) => { setOverrides(next); onChange(next); }} />;
         }
         const screen = await renderScreen(<Host />);
@@ -117,8 +118,11 @@ describe('workflow run role controls', () => {
         const reviewDefinition = createWorkflowDefinitionFixture({ defaults: { roleId: 'second_opinion' }, roles: [{
             roleId: 'second_opinion', name: 'Second opinion', instructions: roleInstructionsFromTextV1('Check the work'), runsAs: { kind: 'session' },
         }] });
-        const editable = await renderScreen(<WorkflowRunRoles definition={reviewDefinition} roleIds={['second_opinion']}
-            overrides={[]} pending={false} prefix="run" onChange={() => {}} />);
+        function Editable() {
+            const roles = useWorkflowRunRoleSelections(reviewDefinition, ['second_opinion'], [], { enabled: true });
+            return <WorkflowRunRoles roles={roles} overrides={[]} pending={false} prefix="run" onChange={() => {}} />;
+        }
+        const editable = await renderScreen(<Editable />);
         await vi.waitFor(() => expect(editable.findByTestId('run-role-second_opinion-reset')).toBeNull());
         await vi.waitFor(() => expect(editable.getTextContent()).toContain('roles.settings.secondOpinionTitle'));
         expect(editable.getTextContent()).not.toContain('Second opinion');

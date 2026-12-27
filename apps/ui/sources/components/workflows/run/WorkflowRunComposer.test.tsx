@@ -869,6 +869,87 @@ describe('workflow composer admission', () => {
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
         expect(onRun).toHaveBeenCalledWith(undefined, roleOverrides);
     });
+    it.each([
+        { start: 'direct', workflow: 'plan-with-a-panel', roleId: 'planner', blockId: 'synthesis', expected: 'OpenCode' },
+        { start: 'Session', workflow: 'plan-with-a-panel', roleId: 'planner', blockId: 'synthesis', expected: 'Claude' },
+        { start: 'unloaded Session', workflow: 'plan-with-a-panel', roleId: 'planner', blockId: 'synthesis', expected: null },
+        { start: 'direct', workflow: 'open-a-pull-request', roleId: 'second_opinion', blockId: 'second-opinion', expected: 'Claude' },
+        { start: 'chosen computer', workflow: 'plan-with-a-panel', roleId: 'planner', blockId: 'synthesis', expected: 'Claude' },
+    ] as const)('starts $workflow from $start on the $roleId Agent shown before any role edit', async ({ start, workflow, roleId, blockId, expected }) => {
+        const { definition } = resolveBuiltinWorkflowDefinitionV1(workflow)!;
+        const ref = `builtin:${workflow}` as const;
+        const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
+        const { readWorkflowRunLeafStartRequestV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+        const { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } = await import('@happier-dev/agents/agent-ids');
+        const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+        const { WorkflowRunStartRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+        const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+        const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const scope = { serverId: appliedHome.serverId, accountId: 'account-a' };
+        const target = (agent: 'opencode' | 'claude') => ({ kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agent] } as const);
+        const openCode = target('opencode');
+        const claude = target('claude');
+        const originSession = start === 'Session' || start === 'unloaded Session'
+            ? { serverId: scope.serverId, sessionId: 'origin-session' } : undefined;
+        if (start === 'Session') getStorage().getState().applySessions([createSessionFixture({
+            id: 'origin-session', serverId: scope.serverId, metadata: { agent: 'claude', machineId: 'machine-1', path: '/repo' },
+        })]);
+        const machineId = start === 'chosen computer' || roleId === 'second_opinion' ? 'machine-1' : undefined;
+        const inventoryKey = serverAccountScopedResourceKey(scope, 'machine-agents', 'machine-1');
+        rememberLastUsedBackendSelection(scope, { lastUsedAgent: 'opencode', lastUsedBackendTarget: openCode });
+        try {
+            const onRun = vi.fn<React.ComponentProps<typeof WorkflowRunComposer>['onRun']>();
+            const screen = await renderScreen(<WorkflowRunComposer definition={definition} inputs={definition.inputs}
+                serverId={scope.serverId} machineId={machineId} originSession={originSession}
+                values={roleId === 'planner' ? { request: 'Plan the change' } : { base: 'main', title: 'Release the change' }}
+                onChangeValues={() => {}} onRun={onRun} onCancel={() => {}} />);
+            const { act } = await import('react-test-renderer');
+            if (machineId) {
+                await act(async () => machineAgentInventoryStore.publish(inventoryKey, {
+                    status: 'ready', lastCheckedAt: Date.now(),
+                    items: Object.keys(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES).map(agentId => ({
+                        agentId, title: agentId, installed: agentId === 'claude' || (roleId === 'second_opinion' && agentId === 'opencode'),
+                        version: '1', latestVersion: '1', update: { supported: false, command: null },
+                        signIn: { status: 'signedIn', loginSupport: 'login_terminal', required: true }, platform: { supported: true },
+                        install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [],
+                    })),
+                }));
+            }
+            await screen.pressByTestIdAsync('workflow-run-inputs-roles-chip');
+            await waitForHomeGovernance(() => {
+                const engine = screen.findByTestId(`workflow-run-inputs-role-${roleId}-engine`);
+                expect(engine).not.toBeNull();
+                const label = engine?.props.accessibilityLabel ?? JSON.stringify(engine?.props.children);
+                if (expected) expect(label).toContain(expected);
+                else expect(label).not.toMatch(/OpenCode|Claude/);
+            });
+            await screen.pressByTestIdAsync('workflow-run-inputs-roles-chip');
+            await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            expect(onRun).toHaveBeenCalledOnce();
+            const [inputs, roleOverrides] = onRun.mock.calls[0]!;
+            const runtimeTarget = expected === 'OpenCode' ? openCode : claude;
+            if (originSession) expect(roleOverrides).toEqual([]);
+            else expect(roleOverrides).toEqual([{ roleId, engine: { agentTargetKey: buildBackendTargetKeyV2(runtimeTarget) } }]);
+            const request = WorkflowRunStartRequestV1Schema.parse({ runId: '77777777-7777-4777-8777-777777777778',
+                source: { kind: 'catalog', workflow: ref }, inputs, roleOverrides });
+            const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, roleOverrides: request.roleOverrides,
+                roleSelection: { defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(originSession ? claude : STARTABLE_DEFAULTS.agentTarget) },
+                    ...(roleId === 'second_opinion' ? { availableAgentTargetKeys: [openCode, claude].map(buildBackendTargetKeyV2) } : {}) },
+                admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+                    readActionContract: async () => ({ inputSchema: { type: 'object' }, outputSchema: {} }) },
+                context: { source: { kind: 'catalog', ref, version: 1 }, inputs: request.inputs ?? {}, machineId: 'machine-1', executionTarget: { kind: 'session' },
+                    workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+                    origin: { kind: 'direct', ...(originSession ? { originSessionId: originSession.sessionId } : {}) }, authorization: { principal: { kind: 'host' } } },
+            });
+            if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+            const leaf = accepted.snapshot.materializedLeaves.find(leaf => leaf.blockId === blockId);
+            if (!leaf) throw new Error(`Missing detached step ${blockId}`);
+            expect(readWorkflowRunLeafStartRequestV1(leaf).leaf.selection.agentTarget).toEqual(runtimeTarget);
+        } finally {
+            rememberLastUsedBackendSelection(scope, { lastUsedAgent: null, lastUsedBackendTarget: null });
+        }
+    });
     it('offers Roles for this run for workflows that use a role', async () => {
         const definition = createWorkflowDefinitionFixture({ defaults: { roleId: 'builder' } });
         const screen = await renderScreen(<WorkflowRunComposer inputs={[]} values={{}}

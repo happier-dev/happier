@@ -5,8 +5,8 @@ import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/provi
 import { getResolvedBackendCatalogEntries, type ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
-import { useMachineAgents } from '@/agents/machineAgents/useMachineAgents';
-import { readPurposeDefaultTargets, resolveRunnableDefaultTarget } from '@/agents/backendCatalog/defaultSessionTarget';
+import { useMachineAgents, useObservedMachineAgents } from '@/agents/machineAgents/useMachineAgents';
+import { isKnownUnavailableDefaultTarget, readPurposeDefaultTargets, resolveRunnableDefaultTarget } from '@/agents/backendCatalog/defaultSessionTarget';
 import { usePreferredAuthoringPlacement } from '@/components/sessions/authoring/controls/usePreferredAuthoringPlacement';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
 import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePreferredBackendTarget';
@@ -128,27 +128,45 @@ export function useRoleEngineCatalog(serverId?: string | null) {
  * What a role or row without an engine runs on: the agent a new session would start with. The composer decides it from
  * the same facts: an Agent with a default account, then the one used last, then one the preferred Machine can run.
  */
-export function useDefaultRoleEngineEntry({ entries, ready, scope, enabled = true }: Pick<ReturnType<typeof useRoleEngineCatalog>, 'entries' | 'ready' | 'scope'> & Readonly<{ enabled?: boolean }>): ResolvedBackendCatalogEntry | null {
+type RoleEngineDefaultsInput = Pick<ReturnType<typeof useRoleEngineCatalog>, 'entries' | 'ready' | 'scope'> & Readonly<{
+    enabled?: boolean;
+    machineId?: string | null;
+}>;
+
+export function useDefaultRoleEngineEntry(input: RoleEngineDefaultsInput): ResolvedBackendCatalogEntry | null {
+    return useRoleEngineDefaults(input).entry;
+}
+
+export function useRoleEngineDefaults({ entries, ready, scope, enabled = true, machineId }: RoleEngineDefaultsInput) {
     const { lastUsedAgent, lastUsedBackendTarget } = useLastUsedBackendSelection();
     const purposeBindings = useConnectedAccountCatalog('purposes', scope).value;
     const purposeTargets = React.useMemo(() => readPurposeDefaultTargets(entries, purposeBindings), [entries, purposeBindings]);
     const builtInDefault = enabled && purposeTargets.length === 0 && !lastUsedAgent && !lastUsedBackendTarget;
-    const { machineId } = usePreferredAuthoringPlacement({ scope, directory: null, ...(builtInDefault ? {} : { machineId: null }) });
-    // Asked like any Agent chooser asks: every reader of this Machine shares one inventory read.
-    const observedAgents = useMachineAgents({ serverId: scope?.serverId, machineId }).agents;
+    const preferredPlacement = usePreferredAuthoringPlacement({ scope, directory: null,
+        ...(builtInDefault && machineId === undefined ? {} : { machineId: null }) });
+    const preferredAgents = useMachineAgents({ serverId: scope?.serverId, machineId: preferredPlacement.machineId }).agents;
+    // For a chosen placement, read the held inventory only. The chooser owns loading it.
+    const chosenAgents = useObservedMachineAgents({ serverId: scope?.serverId, machineId: enabled ? machineId : null }).agents;
+    const observedAgents = machineId === undefined ? preferredAgents : chosenAgents;
     return React.useMemo(() => {
-        // Without an explicit preference, configured rows may determine the default.
-        if (!enabled || entries.length === 0 || (!ready && lastUsedBackendTarget == null && purposeTargets.length === 0)) return null;
+        if (!enabled) return { entry: null, availableAgentTargetKeys: [] };
+        const availableAgentTargetKeys = entries.flatMap(({ backendTargetKey }) =>
+            isKnownUnavailableDefaultTarget(observedAgents, backendTargetKey) ? [] : [backendTargetKey]);
+        // Without an explicit preference, wait for the configured rows before choosing.
+        if (entries.length === 0 || (!ready && lastUsedBackendTarget == null && purposeTargets.length === 0)) {
+            return { entry: null, availableAgentTargetKeys };
+        }
         const preferred = resolvePreferredBackendTarget({
             availableBackendTargets: purposeTargets.length > 0 ? purposeTargets : entries.map((entry) => entry.backendTarget),
             lastUsedAgent,
             lastUsedBackendTarget,
         });
-        const runnable = builtInDefault
-            ? resolveRunnableDefaultTarget({ entries, target: preferred, observedAgents }).runnable : null;
-        const key = resolveBackendTargetKeyV2(runnable ?? preferred);
-        return entries.find((entry) => entry.backendTargetKey === key) ?? null;
-    }, [builtInDefault, enabled, entries, lastUsedAgent, lastUsedBackendTarget, observedAgents, purposeTargets, ready]);
+        const observed = builtInDefault || machineId
+            ? resolveRunnableDefaultTarget({ entries, target: preferred, observedAgents }) : null;
+        const target = observed?.runnable ?? (machineId && observed?.cannotRun ? null : preferred);
+        const key = target && resolveBackendTargetKeyV2(target);
+        return { entry: entries.find((entry) => entry.backendTargetKey === key) ?? null, availableAgentTargetKeys };
+    }, [builtInDefault, enabled, entries, lastUsedAgent, lastUsedBackendTarget, machineId, observedAgents, purposeTargets, ready]);
 }
 
 /**

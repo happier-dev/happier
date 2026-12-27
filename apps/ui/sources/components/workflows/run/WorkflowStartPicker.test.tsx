@@ -1360,7 +1360,8 @@ describe('WorkflowStartPicker plugin workflows', () => {
     const main = panel.definition.inputs.find(input => input.valueType === 'string')!;
     await act(async () => { screen.findByType(WorkflowRunComposer).props.onChangeValues({ [main.name]: 'Keep my edits' }); });
     const before = screen.findByType(WorkflowRunComposer).props;
-    const definitionReads = () => home.requests.filter(request => request.path.startsWith('/v1/artifacts'));
+    const definitionReads = () => home.requests.filter(request =>
+      request.path.startsWith('/v1/artifacts/') || (request.path === '/v1/artifacts' && !request.url.searchParams.get('kinds')?.includes('"role.v1"')));
     home.requests.length = 0;
     await act(async () => publishHomeAccountChange(lifetime.scope.serverId, ['00000000-0000-4000-8000-000000000092'],
       { source: 'socket', changeKinds: ['artifact'], workflowDefinitionsAffect: true }));
