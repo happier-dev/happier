@@ -1169,6 +1169,22 @@ describe('SessionBoardSurface', () => {
         );
     });
 
+    it('keeps the phone Board empty until a transcript visual is placed', async () => {
+        const items = [{ itemId: 'note-1', item: { ...note('Usage today'), destination: 'transcript' } as SessionSurfaceItemV1 }];
+        const screen = await renderScreen(<PaneHarness host="mobileCockpit" snapshot={snapshot({ items })} onAskAgent={() => {}} />);
+        expect(screen.findHostByTestId('session-board-empty')).not.toBeNull();
+        expect(screen.findByTestId('session-board-empty-action')).not.toBeNull();
+        expect(screen.findByTestId('session-board-search')).toBeNull();
+
+        await act(async () => screen.update(<PaneHarness host="mobileCockpit" snapshot={{ ...snapshot({ items }), freshness: 'stale', reachability: 'offline' }} />));
+        expect(screen.findHostByTestId('session-board-offline')).not.toBeNull();
+        expect(screen.findByTestId('session-board-freshness-text')).toBeNull();
+
+        await act(async () => screen.update(<PaneHarness host="mobileCockpit" snapshot={snapshot({ items, layout: POPULATED })} />));
+        expect(screen.findHostByTestId('session-board-empty')).toBeNull();
+        expect(screen.findByTestId('session-board-search')).not.toBeNull();
+    });
+
     it('puts the phone Board\'s Add chooser in the pane header', async () => {
         const screen = await renderScreen(
             <PaneHarness host="mobileCockpit" snapshot={snapshot({ layout: POPULATED, items: [{ itemId: 'note-1', item: note('Plan') }] })} />,

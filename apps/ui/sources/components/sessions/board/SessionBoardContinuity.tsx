@@ -36,7 +36,7 @@ export type SessionBoardContinuity = Readonly<{
     address: SessionAddress;
     focusedItemId: StateCell<string | null>;
     controller: Readonly<{
-        requestedViewId: StateCell<string | null>;
+        requestedViewId: string | null;
         viewRemovalFocusRequest: StateCell<Readonly<{ removedViewId: string; requestId: number }> | null>;
         noteDraft: StateCell<SessionBoardNoteDraft | null>;
         headingFocusRequest: StateCell<Readonly<{ itemId: string; requestId: number }> | null>;
@@ -53,8 +53,8 @@ export type SessionBoardContinuity = Readonly<{
     }>;
     viewSelection: Readonly<{
         read: () => string | null;
-        request: (viewId: string) => void;
-        clear: (viewId?: string) => void;
+        request: (viewId: string | null) => void;
+        requestWithUndo: (viewId: string, discardUndo: () => void) => () => boolean;
     }>;
     editorDrafts: Readonly<{
         read: <T>(key: string) => T | null;
@@ -109,13 +109,27 @@ function QualifiedSessionBoardContinuityProvider(props: React.PropsWithChildren<
     address: SessionAddress;
 }>>): React.ReactElement {
     const focusedItemId = React.useState<string | null>(null);
-    const requestedViewId = React.useState<string | null>(null);
-    // The imperative read of the one selection state. A command's Undo captured the
-    // provider value from the render that published it, so reading the state tuple
-    // through that closure answered the pre-command selection forever. Requests and
-    // clears move this ref synchronously; the render keeps it equal to the state.
-    const requestedViewIdRef = React.useRef(requestedViewId[0]);
-    requestedViewIdRef.current = requestedViewId[0];
+    const [requestedViewId, setRequestedViewId] = React.useState<string | null>(null);
+    // Keep the exact choice in the existing synchronous selection cell. Another choice
+    // of the same view is still a new choice, even when React has nothing to render.
+    const selectionRef = React.useRef<{ viewId: string | null; discardUndo?: () => void }>({ viewId: null });
+    const setSelection = React.useCallback((next: typeof selectionRef.current) => {
+        const previous = selectionRef.current;
+        selectionRef.current = next;
+        setRequestedViewId(next.viewId);
+        previous.discardUndo?.();
+    }, []);
+    const request = React.useCallback((viewId: string | null) => setSelection({ viewId }), [setSelection]);
+    const requestWithUndo = React.useCallback((viewId: string, discardUndo: () => void) => {
+        const previousViewId = selectionRef.current.viewId;
+        const selection = { viewId, discardUndo };
+        setSelection(selection);
+        return () => {
+            if (!mountedRef.current || selectionRef.current !== selection) return false;
+            request(previousViewId);
+            return true;
+        };
+    }, [request, setSelection]);
     const viewRemovalFocusRequest = React.useState<Readonly<{ removedViewId: string; requestId: number }> | null>(null);
     const noteDraft = React.useState<SessionBoardNoteDraft | null>(null);
     const headingFocusRequest = React.useState<Readonly<{ itemId: string; requestId: number }> | null>(null);
@@ -182,16 +196,6 @@ function QualifiedSessionBoardContinuityProvider(props: React.PropsWithChildren<
     }, []);
 
     const value = React.useMemo<SessionBoardContinuity>(() => {
-        const request = (viewId: string) => {
-            requestedViewIdRef.current = viewId;
-            requestedViewId[1](viewId);
-        };
-        const clear = (viewId?: string) => {
-            if (viewId === undefined || requestedViewIdRef.current === viewId) requestedViewIdRef.current = null;
-            requestedViewId[1]((current) => (
-                viewId === undefined || current === viewId ? null : current
-            ));
-        };
         return {
             address: props.address,
             focusedItemId,
@@ -208,9 +212,9 @@ function QualifiedSessionBoardContinuityProvider(props: React.PropsWithChildren<
                 addRequest,
             },
             viewSelection: {
-                read: () => requestedViewIdRef.current,
+                read: () => selectionRef.current.viewId,
                 request,
-                clear,
+                requestWithUndo,
             },
             editorDrafts: {
                 // Pending editor results may outlive the Session shell, but may
@@ -263,7 +267,9 @@ function QualifiedSessionBoardContinuityProvider(props: React.PropsWithChildren<
         noteDraft[0],
         props.address,
         registerEditorFlush,
-        requestedViewId[0],
+        request,
+        requestedViewId,
+        requestWithUndo,
         viewRemovalFocusRequest[0],
     ]);
 

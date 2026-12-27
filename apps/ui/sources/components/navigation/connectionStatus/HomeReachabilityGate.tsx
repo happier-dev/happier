@@ -37,6 +37,7 @@ import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFai
 import { storage } from '@/sync/domains/state/storage';
 import { readUnappliedHomeEndpoint } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import type { HomeAdmissionSnapshot } from '@/sync/store/domains/realtime';
+import { readSessionListHomeObservationForServerId } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import { selectSyncErrorForServer } from '@/sync/runtime/connectivity/syncErrorScope';
 import { resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines/resolveServerScopedMachines';
 
@@ -126,16 +127,27 @@ function subscribeAppliedHomeSummary(listener: () => void): () => void {
     return () => { unsubscribe(); unsubscribeApplied(); unsubscribeAvailability(); };
 }
 
-/** This Home's transport verdict, while it is the one this device uses. */
-export function useScopedHomeEndpointStatus(serverId: string | null | undefined) {
-    const read = React.useCallback(() => {
-        if (!serverId || !areServerProfileIdentifiersEquivalent(serverId, getAppliedActiveServerSnapshot().serverId)) {
-            return null;
-        }
+/** Use the applied transport's verdict or a settled observation from the secondary Home's runtime. */
+export function readScopedHomeEndpointStatus(serverId: string | null | undefined) {
+    if (!serverId) return null;
+    if (areServerProfileIdentifiersEquivalent(serverId, getAppliedActiveServerSnapshot().serverId)) {
         return readAppliedHomeEndpointStatus();
-    }, [serverId]);
+    }
+    const observation = readSessionListHomeObservationForServerId(
+        storage.getState().concurrentSessionListCacheByServerId, serverId,
+    );
+    if (observation?.phase === 'offline') return 'offline';
+    if (observation?.phase === 'ready') return 'online';
+    return null;
+}
+
+export function useScopedHomeEndpointStatus(serverId: string | null | undefined) {
+    const read = React.useCallback(() => readScopedHomeEndpointStatus(serverId), [serverId]);
     const subscribe = React.useCallback((listener: () => void) => {
-        return serverId ? subscribeAppliedHomeEndpoint(listener) : () => {};
+        if (!serverId) return subscribeNoHome();
+        const unsubscribeApplied = subscribeAppliedHomeEndpoint(listener);
+        const unsubscribeSecondary = storage.subscribe(listener, { concurrentSessionListCacheByServerId: true });
+        return () => { unsubscribeApplied(); unsubscribeSecondary(); };
     }, [serverId]);
     return React.useSyncExternalStore(subscribe, read, read);
 }
@@ -193,12 +205,13 @@ export function useFailureExplainedByUnreachableHome(homeServerIds: readonly str
  * the Home is back or the next message goes out.
  */
 export function useSessionHomeUnusableNotice(serverId: string | null | undefined) {
-    const status = useScopedHomeEndpointStatus(serverId);
+    const reportedServerId = useReportedHomeServerId();
+    const status = useScopedHomeEndpointStatus(serverId && areServerProfileIdentifiersEquivalent(serverId, reportedServerId) ? serverId : null);
     const [unanswered, setUnanswered] = React.useState(false);
     React.useEffect(() => {
         if (status === 'online' || status === null) setUnanswered(false);
     }, [serverId, status]);
-    const notice = useHomeNotice(useReportedHomeServerId(), status === 'offline' || unanswered, status);
+    const notice = useHomeNotice(reportedServerId, status === 'offline' || unanswered, status);
     /** False when this device's connection is to another Home: that line and its Retry speak only for the Home in use. */
     const reportUnanswered = React.useCallback((next: boolean): boolean => {
         if (status === null) return false;

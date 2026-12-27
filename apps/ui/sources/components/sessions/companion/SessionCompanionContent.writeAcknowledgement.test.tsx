@@ -12,7 +12,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import type { SessionCompanionAddBinding } from './picker/SessionCompanionAddControl';
 import type { SessionCompanionInstanceControls } from './SessionCompanionItemFrame';
 import { resolveWidgetSizeChoicesV1, WidgetSizeDeclarationV1Schema } from '@happier-dev/protocol/widgets';
-import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { normalizeActionsSettingsV1, type ActionSettingsOverride } from '@happier-dev/protocol/actions/actionSettings';
 
 installSettingsViewCommonModuleMocks({ storage: 'real' });
 installDisconnectedServerSocketBoundary();
@@ -38,6 +38,7 @@ let restoreSyncLoader: (() => void) | undefined;
 
 afterEach(async () => {
     standardCleanup();
+    vi.mocked(Modal.alert).mockClear();
     retirePresentationNotice();
     restoreGlobals?.();
     await connection?.dispose();
@@ -72,13 +73,13 @@ function httpBoundary() {
             ? Response.json({ session }) : boundary.request(input, init)) };
 }
 
-async function setActionEnabled(boundary: ReturnType<typeof httpBoundary>, enabled: boolean,
+async function setActionEnabled(boundary: ReturnType<typeof httpBoundary>, policy: boolean | Partial<ActionSettingsOverride>,
     actionId: 'widgets.item.rename' | 'session.presentation.apply' = 'widgets.item.rename') {
     const current = storage.getState();
     const scope = current.settingsScope;
     if (!scope) throw new Error('Expected mounted Account settings scope');
     const settings = { ...current.settings,
-        actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { enabled } } }),
+        actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: typeof policy === 'boolean' ? { enabled: policy } : policy } }),
     };
     const previous = await (await boundary.request('https://companion-policy.test/v2/account/settings')).json() as { version: number };
     const update = await (await boundary.request('https://companion-policy.test/v2/account/settings', {
@@ -110,8 +111,18 @@ describe('Companion widget write acknowledgement', () => {
         const controls: SessionCompanionInstanceControls = screen.root.findAll(node => node.props.instanceControls?.instance.id === 'existing')[0]!.props.instanceControls;
         const before = storage.getState().localSettings.sessionCompanionPreferencesBySessionV1;
         await expect(controls.rename('My plan')).rejects.toThrow();
+        expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toBe('actionConfirmations.turnedOffUnnamedMessage');
+        expect(readPresentationNotice()).toBeNull();
         expect(storage.getState().localSettings.sessionCompanionPreferencesBySessionV1).toBe(before);
-        await setActionEnabled(boundary, true);
+        await setActionEnabled(boundary, { approvalRequiredSurfaces: ['ui'] });
+        vi.mocked(Modal.alert).mockClear();
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+        await expect(controls.rename('Declined name')).rejects.toThrow();
+        expect(Modal.confirm).toHaveBeenCalledOnce();
+        expect(Modal.alert).not.toHaveBeenCalled();
+        expect(readPresentationNotice()).toBeNull();
+        expect(storage.getState().localSettings.sessionCompanionPreferencesBySessionV1).toBe(before);
+        await setActionEnabled(boundary, { disabledSurfaces: ['agent'] });
         vi.mocked(Modal.confirm).mockClear();
         await act(async () => { await controls.rename('My plan'); });
         expect(Modal.confirm).not.toHaveBeenCalled();
@@ -151,7 +162,7 @@ describe('Companion widget write acknowledgement', () => {
         const pressAdd = () => screen.root.findAll(node => node.props.testID === 'session-companion-content-empty'
             && typeof node.props.action?.onPress === 'function')[0]!.props.action.onPress();
         await act(async () => { pressAdd(); });
-        await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({ severity: 'error' }));
+        await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toBe('actionConfirmations.turnedOffUnnamedMessage'));
         expect(storage.getState().localSettings.sessionCompanionPreferencesBySessionV1).toBe(before);
         await setActionEnabled(boundary, true, 'session.presentation.apply');
         vi.mocked(Modal.confirm).mockClear();
@@ -195,7 +206,7 @@ describe('Companion widget write acknowledgement', () => {
         await setActionEnabled(boundary, false, 'session.presentation.apply');
         const before = storage.getState().localSettings.sessionCompanionPreferencesBySessionV1;
         await act(async () => { pressHeaderMenu('hide'); });
-        await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({ severity: 'error' }));
+        await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toBe('actionConfirmations.turnedOffUnnamedMessage'));
         expect(storage.getState().localSettings.sessionCompanionPreferencesBySessionV1).toBe(before);
         expect(close).not.toHaveBeenCalled();
         await setActionEnabled(boundary, true, 'session.presentation.apply');
@@ -251,7 +262,7 @@ describe('Companion widget write acknowledgement', () => {
         await setActionEnabled(boundary, false, 'session.presentation.apply');
         const before = storage.getState().localSettings.sessionCompanionPreferencesBySessionV1;
         await screen.pressByTestIdAsync('session-header-companion');
-        await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({ severity: 'error' }));
+        await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toBe('actionConfirmations.turnedOffUnnamedMessage'));
         expect(storage.getState().localSettings.sessionCompanionPreferencesBySessionV1).toBe(before);
         expect(reveal).not.toHaveBeenCalled();
         await setActionEnabled(boundary, true, 'session.presentation.apply');

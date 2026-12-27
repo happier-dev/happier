@@ -11,7 +11,7 @@ import {
 import { OperationUpdateRequiredV1Schema } from '../../compat/operationUpdateRequiredV1.js';
 import { FeatureDecisionSchema } from '../../features/decision.js';
 import { SessionSystemRecordRevisionSchema } from '../system/records/sessionSystemRecordRevision.js';
-import { SESSION_SYSTEM_RECORD_LIST_LIMIT_MAX } from '../system/records/sessionSystemRecordRoutes.js';
+import { SESSION_SYSTEM_RECORD_LIST_LIMIT_MAX, type SessionSystemRecordStored } from '../system/records/sessionSystemRecordRoutes.js';
 import {
   SESSION_BOARD_ACTION_IDS_V1,
   SessionBoardActionIdV1Schema,
@@ -119,6 +119,47 @@ export const SessionBoardGetCountResultV1Schema = lazyZodSchema(() => z.strictOb
 }));
 export type SessionBoardGetCountResultV1 = z.infer<typeof SessionBoardGetCountResultV1Schema>;
 const SessionBoardGetOutputV1Schema = lazyZodSchema(() => z.union([SessionBoardGetResultV1Schema, SessionBoardGetCountResultV1Schema]));
+
+type SessionBoardRecordReadV1<Value> = Readonly<{ ok: true; value: Value }> | SessionBoardActionFailureV1;
+
+/** Exact selection over the existing host record routes. Only matching records reach the opener. */
+export async function readSessionBoardRequestedItemsV1(input: Readonly<{
+  itemIds: readonly string[];
+  signal?: AbortSignal;
+  read: (itemId: string) => Promise<SessionBoardRecordReadV1<SessionSystemRecordStored | null>>;
+  list: (query: Readonly<{ limit: number; cursor: string | null }>) => Promise<SessionBoardRecordReadV1<Readonly<{
+    records: readonly SessionSystemRecordStored[];
+    nextCursor: string | null;
+    hasNext: boolean;
+  }>>>;
+}>): Promise<SessionBoardRecordReadV1<readonly (SessionSystemRecordStored | null)[]>> {
+  if (input.signal?.aborted) return createSessionBoardFailureV1('cancelled');
+  const requested = new Set(input.itemIds);
+  if (requested.size === 0) return { ok: true, value: [] };
+  if (requested.size === 1) {
+    const record = await input.read(requested.values().next().value!);
+    if (input.signal?.aborted) return createSessionBoardFailureV1('cancelled');
+    return record.ok ? { ok: true, value: [record.value] } : record;
+  }
+
+  const matched = new Map<string, SessionSystemRecordStored>();
+  const visited = new Set<string>();
+  let cursor: string | null = null;
+  do {
+    const result = await input.list({ limit: SESSION_SYSTEM_RECORD_LIST_LIMIT_MAX, cursor });
+    if (input.signal?.aborted) return createSessionBoardFailureV1('cancelled');
+    if (!result.ok) return result;
+    for (const record of result.value.records) {
+      const itemId = record.address.localId;
+      if (requested.has(itemId) && !matched.has(itemId)) matched.set(itemId, record);
+    }
+    if (matched.size === requested.size || !result.value.hasNext) break;
+    cursor = result.value.nextCursor;
+    if (cursor === null || visited.has(cursor)) return createSessionBoardFailureV1('invalid_response');
+    visited.add(cursor);
+  } while (cursor !== null);
+  return { ok: true, value: [...requested].map(itemId => matched.get(itemId) ?? null) };
+}
 
 export type SessionBoardReadProjectionEntryV1 =
   | Readonly<{ status: 'ready'; itemId: unknown; revision: unknown; item: unknown }>

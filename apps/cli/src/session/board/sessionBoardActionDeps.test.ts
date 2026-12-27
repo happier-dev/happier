@@ -1582,6 +1582,42 @@ describe('CLI Board Action family', () => {
       },
     });
   });
+  it.each([2, 20, 500])('reads %i requested items by page while preserving order and omissions', async (count) => {
+    const requested = Array.from({ length: count }, (_, index) => `note-${index}`);
+    const readable = count === 2 ? requested : requested.slice(0, -1);
+    const record = (localId: string) => ({
+        id: `row-${localId}`, address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId },
+        content: { t: 'plain', v: item }, revision,
+        createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z',
+    });
+    const firstPageIds = count === 500
+        ? [...Array.from({ length: 499 }, (_, index) => `other-${index}`), readable[0]!]
+        : [...readable].reverse();
+    const pages: Array<string | null> = [];
+    const reads: string[] = [];
+    const page = (cursor: string | null) => {
+        pages.push(cursor);
+        return cursor === null
+            ? { records: firstPageIds.map(record), nextCursor: count === 20 ? null : 'next', hasNext: count !== 20 }
+            : { records: readable.slice(1).reverse().map(record), nextCursor: null, hasNext: false };
+    };
+    const read = (localId: string) => {
+        reads.push(localId);
+        return { record: readable.includes(localId) ? record(localId) : null };
+    };
+    app.get('/v2/sessions/session-one/system-records/record', async (request) => read((request.query as { localId: string }).localId));
+    app.get('/v2/sessions/session-one/system-records', async (request) => page((request.query as { cursor?: string }).cursor ?? null));
+    const deps = createSessionBoardActionDeps({ credentials: { token: 'token', encryption: null }, serverId: 'home-a', serverHttpBaseUrl: 'http://board.test' });
+    const result = await deps.sessionBoardAction!({ actionId: 'session.board.get', context: {},
+        input: { sessionId: 'session-one', itemIds: requested } });
+    expect(result).toMatchObject({
+        items: readable.map(itemId => ({ itemId, item })),
+        incomplete: count !== 2,
+        page: { cursor: null, hasNext: false },
+    });
+    expect(reads).toEqual(['layout']);
+    expect(pages).toEqual(count === 500 ? [null, 'next'] : [null]);
+  });
   it('returns bounded inventory and exact requested bodies through the same host reader', async () => {
     const record = { id: 'item-row', address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: 'note' }, content: { t: 'plain', v: item }, revision,
       createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z' };

@@ -65,6 +65,7 @@ export type AccountWidgetAddInput = Readonly<{
     addInstance: (instance: WidgetInstanceV1, size?: WidgetSizeV1) => Promise<WidgetSetupCommandResult>;
     scope: WidgetSurfaceRefV1 | null;
     labels: AccountWidgetSurfaceLabels;
+    audience?: 'personal' | 'shared';
     /** What the surface fills on its own ("This page", "This checkout"); none on Home or a WorkBoard. */
     context?: WidgetSurfaceContext;
     renderSetupPreview?: (candidate: WidgetCandidate, preview: Readonly<{ draft: WidgetSetupDraft }>) => React.ReactNode;
@@ -108,7 +109,7 @@ export function buildAccountWidgetAddSections(input: AccountWidgetAddInput): rea
         };
         const renderSetupPreview = input.renderSetupPreview;
         const setup = buildWidgetCandidateSetup({
-            candidate, context, audience: 'personal', mode: { kind: 'add', submitLabel: input.labels.submit },
+            candidate, context, audience: input.audience ?? 'personal', mode: { kind: 'add', submitLabel: input.labels.submit },
             submit: (draft) => runWidgetSetupCommand(() => add(draft.bindings, draft.size), t('widgetAdd.addFailed')),
             scope: input.scope,
             ...(renderSetupPreview ? { renderPreview: (preview) => renderSetupPreview(candidate, preview) } : {}),
@@ -198,6 +199,7 @@ export function useAccountWidgetAddSections(input: Readonly<{
     instances: readonly WidgetInstanceV1[];
     addInstance: (instance: WidgetInstanceV1, size?: WidgetSizeV1) => Promise<WidgetSetupCommandResult>;
     labels: AccountWidgetSurfaceLabels;
+    audience?: 'personal' | 'shared';
     context?: WidgetSurfaceContext;
     /** A Project area places a saved group in its own column. */
     area?: WidgetProjectAreaV1;
@@ -213,7 +215,7 @@ export function useAccountWidgetAddSections(input: Readonly<{
     const addressed = useAddressedWidgetAreaRuntime();
     const localize = usePluginLocalizedTextResolver({ projection: pluginUiProjection });
     const installed = useHomeWidgetCandidates(localize, input.context?.projectContext?.policyContext, true, addressed?.pluginUiProjection);
-    const { scope, instances, addInstance, labels, context, testID } = input;
+    const { scope, instances, addInstance, labels, audience, context, testID } = input;
     const presented = useLayoutPresentationActive();
     const serverId = scope?.serverId;
     const accountId = scope?.accountId;
@@ -259,6 +261,7 @@ export function useAccountWidgetAddSections(input: Readonly<{
         addInstance,
         scope,
         labels,
+        audience,
         ...(context ? { context } : {}),
         ...(groupCapable && scope ? { fragments, fragmentActions, addGroup, reviewGroup, renderGroupPreview: (fragment: WidgetLayoutFragmentSummaryV1, draft: WidgetSetupDraft, waiting?: string) => (
             <WidgetGroupFragmentPreview fragment={fragment} draft={draft} candidates={candidates} scope={scope} phone={phone} waiting={waiting}
@@ -276,7 +279,7 @@ export function useAccountWidgetAddSections(input: Readonly<{
                 />
             ),
         } : {}),
-    }), [addGroup, addInstance, candidates, context, fragmentActions, fragments, groupCapable, instances, labels, phone, providedContext, reviewGroup, scope, testID]);
+    }), [addGroup, addInstance, audience, candidates, context, fragmentActions, fragments, groupCapable, instances, labels, phone, providedContext, reviewGroup, scope, testID]);
     const statuses = [yoursStatus, ...(groupCapable ? [fragmentsStatus] : [])];
     const loading = statuses.includes('loading');
     const failed = statuses.includes('failed');

@@ -1,11 +1,14 @@
+import { isActionApprovalDeclinedErrorCode, parseActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { CurrentSessionPresentationIntentV1, CurrentSessionPresentationIntentResultV1 } from '@happier-dev/protocol/sessions';
 
 import { readSessionPresentationAdapterAtAddress } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
-import { publishPresentationNotice, type PresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import type { PresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
-import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 
 import { applySessionCompanionMutationWithNotice, type SessionCompanionMutationObserver } from './sessionCompanionPresentationAdapter';
@@ -56,6 +59,7 @@ async function executeHumanIntent(input: Readonly<{
     if (!address) return false;
     const adapter = readSessionPresentationAdapterAtAddress(address);
     if (!adapter && !input.applyPresentation) return false;
+    let result: ActionExecuteResult;
     try {
         const account = await resolveServerCredentialAccountScope(address.serverId);
         if (account.kind !== 'bound') return false;
@@ -90,12 +94,13 @@ async function executeHumanIntent(input: Readonly<{
                 },
             },
         });
-        requireActionSuccess(await execute(actionId, actionInput, {
+        result = await execute(actionId, actionInput, {
             surface: 'ui', serverId: address.serverId, defaultSessionId: address.sessionId,
-        }));
-        return true;
-    } catch {
-        publishPresentationNotice({ key: 'session-companion-edit', severity: 'error', message: t('widgetAdd.saveFailed') });
-        return false;
+        });
+    } catch (error) {
+        result = parseActionExecuteFailure(error) ?? { ok: false, errorCode: 'action_failed', error: 'action_failed' };
     }
+    if (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode)) return false;
+    presentActionExecutionResult(result);
+    return result.ok && !isDeferredApprovalResult(result);
 }

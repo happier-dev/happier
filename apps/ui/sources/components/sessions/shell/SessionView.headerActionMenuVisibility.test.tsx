@@ -279,6 +279,7 @@ vi.mock('@/components/sessions/board/SessionBoardControllerProvider', () => ({
         binding: {
           status: 'ready',
           snapshot: {
+            boardItemCount: boardFeatureState.itemCount,
             itemsById: new Map(Array.from(
               { length: boardFeatureState.itemCount },
               (_, index) => [`item-${index}`, {

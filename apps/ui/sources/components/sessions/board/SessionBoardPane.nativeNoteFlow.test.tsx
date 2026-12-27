@@ -12,6 +12,7 @@ import {
 } from '@happier-dev/protocol/sessions/board';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { t } from '@/text';
 import type { CodeEditorHandle, CodeEditorProps } from '@/components/ui/code/editor/codeEditorTypes';
 import type { CallerHostedHtmlRuntime } from '@/components/ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
 import {
@@ -273,6 +274,41 @@ describe('SessionBoardPane native Note flow', () => {
         expect(screen.getTextContent()).toContain('Release note');
         expect(screen.getTextContent()).toContain('Body including the final keystroke!');
         expect(screen.findByTestId('session-board-pane-surface-add-trigger')).not.toBeNull();
+    });
+
+    it('keeps the Note draft and explains a loss of Edit while connected', async () => {
+        const writes: string[] = [];
+        const actions = realBoardActions(async (_path, init) => {
+            if (init?.method === 'PUT') writes.push(String(init.body));
+            return Response.json({ record: null });
+        }, undefined, { serverId: 'home-1', sessionId: 'session-1' });
+        const address = { serverId: 'home-1', sessionId: 'session-1' };
+        const pane = (canEdit: boolean) => {
+            const binding = { status: 'ready' as const, snapshot: { ...EMPTY_SNAPSHOT, canEdit }, refresh: () => undefined };
+            return (
+                <SessionBoardContinuityProvider {...address}>
+                    <SessionBoardControllerOwner address={address} input={{ ...address, binding, actions }}
+                        binding={binding} actions={actions} pluginRuntime={PLUGIN_RUNTIME} callerHostedHtmlRuntime={null}>
+                        <SessionBoardPane {...address} host="details" density="full" layout="grid" />
+                    </SessionBoardControllerOwner>
+                </SessionBoardContinuityProvider>
+            );
+        };
+
+        const screen = await renderScreen(pane(true));
+        await screen.pressByTestIdAsync('session-board-pane-surface-empty-action');
+        await act(async () => {
+            screen.findByTestId('session-board-note-editor-title')?.props.onChangeText?.('Draft after downgrade');
+        });
+        expect(screen.findByTestId('session-board-note-editor-save')?.props.disabled).toBe(false);
+
+        await screen.update(pane(false));
+        expect(screen.findByTestId('session-board-note-editor-title')?.props.value).toBe('Draft after downgrade');
+        const save = screen.findByTestId('session-board-note-editor-save');
+        expect(save?.props.disabled).toBe(true);
+        expect(save?.props.accessibilityHint).toBe(t('sessionBoard.mutation.denied'));
+        await act(async () => { save?.props.onPress?.(); });
+        expect(writes).toEqual([]);
     });
 
     it('offers hosted-HTML Edit only when the mounted caller runtime can render the editor', async () => {

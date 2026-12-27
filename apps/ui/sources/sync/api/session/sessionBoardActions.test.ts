@@ -779,6 +779,48 @@ describe('Session Board Action adapter', () => {
         });
         expect(writes).toBe(2);
     });
+    it.each([2, 20, 500])('reads %i requested items by page while preserving order and omissions', async (count) => {
+        const requested = Array.from({ length: count }, (_, index) => `note-${index}`);
+        const readable = count === 2 ? requested : requested.slice(0, -1);
+        const record = (localId: string) => ({
+            id: `row-${localId}`, address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId },
+            content: { t: 'plain', v: item }, revision,
+            createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z',
+        });
+        const firstPageIds = count === 500
+            ? [...Array.from({ length: 499 }, (_, index) => `other-${index}`), readable[0]!]
+            : [...readable].reverse();
+        const pages: Array<string | null> = [];
+        const reads: string[] = [];
+        const page = (cursor: string | null) => {
+            pages.push(cursor);
+            return cursor === null
+                ? { records: firstPageIds.map(record), nextCursor: count === 20 ? null : 'next', hasNext: count !== 20 }
+                : { records: readable.slice(1).reverse().map(record), nextCursor: null, hasNext: false };
+        };
+        const read = (localId: string) => {
+            reads.push(localId);
+            return { record: readable.includes(localId) ? record(localId) : null };
+        };
+        const execute = createSessionBoardActionAdapter({
+            scope, session, contentContext: { mode: 'plain' },
+            capabilities: { readTranscript: true, editSessionRecords: false },
+            request: async (path) => {
+                const url = new URL(path, 'https://home-a');
+                return Response.json(url.pathname.endsWith('/record')
+                    ? read(url.searchParams.get('localId')!) : page(url.searchParams.get('cursor')));
+            },
+        });
+        const result = await execute({ actionId: 'session.board.get', context: {},
+            input: { sessionId: session.sessionId, itemIds: requested } });
+        expect(result).toMatchObject({
+            items: readable.map(itemId => ({ itemId, item })),
+            incomplete: count !== 2,
+            page: { cursor: null, hasNext: false },
+        });
+        expect(reads).toEqual(['layout']);
+        expect(pages).toEqual(count === 500 ? [null, 'next'] : [null]);
+    });
     it('reads an inventory page without fabricating full bodies or pagination completeness', async () => {
         const execute = createSessionBoardActionAdapter({ scope, session, contentContext: { mode: 'plain' },
             capabilities: { readTranscript: true, editSessionRecords: false },
@@ -823,14 +865,15 @@ describe('Session Board Action adapter', () => {
             scope, session, contentContext: { mode: 'e2ee', encryption },
             capabilities: { readTranscript: true, editSessionRecords: false },
             request: async (path) => {
-                const query = new URL(path, 'https://home-a').searchParams;
-                const localId = query.get('localId');
-                if (query.get('kind') === 'layout.v1' || localId === 'missing') return new Response(JSON.stringify({ record: null }));
-                return new Response(JSON.stringify({ record: {
+                const url = new URL(path, 'https://home-a');
+                if (url.pathname.endsWith('/record')) return Response.json({ record: null });
+                return Response.json({ nextCursor: null, hasNext: false, records: [
+                    ['note', readableContent], ['malformed', malformedContent], ['corrupt', 'AAAA'],
+                ].map(([localId, content]) => ({
                     id: `row-${localId}`, address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId }, revision,
-                    content: { t: 'encrypted', c: localId === 'note' ? readableContent : localId === 'malformed' ? malformedContent : 'AAAA' },
+                    content: { t: 'encrypted', c: content },
                     createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z',
-                } }));
+                })) });
             },
         });
 

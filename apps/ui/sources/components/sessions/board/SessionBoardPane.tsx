@@ -243,9 +243,9 @@ export function SessionBoardPane(props: SessionBoardPaneProps): React.ReactEleme
             latestBody={readLatestNoteBody(snapshot, draft.itemId)}
             recoveryObservation={recoveryObservation}
             requestRecoveryRefresh={binding.refresh}
-            // Freshness is not permission: only reachability pauses the Save.
-            reachable={snapshot.reachability === 'reachable' && snapshot.canEdit}
-            approvalPending={mounted?.approvalPending === true}
+            reachable={snapshot.reachability === 'reachable'}
+            canEdit={snapshot.canEdit}
+            approvalPending={mounted?.approvalTargetIds?.includes(draft.itemId) === true}
             actions={actions}
             {...(mounted ? { requestApprovalContinuation: mounted.requestApprovalContinuation } : {})}
             onCancel={controller.closeNoteDraft}
@@ -268,8 +268,9 @@ export function SessionBoardPane(props: SessionBoardPaneProps): React.ReactEleme
             {...(hostedHtmlDraft.placement ? { placement: hostedHtmlDraft.placement } : {})}
             latestRevision={snapshot.itemsById.get(hostedHtmlDraft.itemId)?.revision ?? null}
             latestHtml={readLatestHostedHtml(snapshot, hostedHtmlDraft.itemId)}
-            reachable={snapshot.reachability === 'reachable' && snapshot.canEdit}
-            approvalPending={mounted?.approvalPending === true}
+            reachable={snapshot.reachability === 'reachable'}
+            canEdit={snapshot.canEdit}
+            approvalPending={mounted?.approvalTargetIds?.includes(hostedHtmlDraft.itemId) === true}
             recoveryObservation={recoveryObservation}
             requestRecoveryRefresh={binding.refresh}
             actions={actions}

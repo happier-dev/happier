@@ -1522,7 +1522,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const mountedBoardForHeader = useMountedSessionBoardController(sessionRouteAddress);
     const boardIsOpen = isSessionBoardVisibleInDetails(pane.scopeState?.details);
     const boardHasContent = mountedBoardForHeader?.binding.status === 'ready'
-        && mountedBoardForHeader.binding.snapshot.itemsById.size > 0;
+        && mountedBoardForHeader.binding.snapshot.boardItemCount > 0;
     const openSessionBoard = React.useCallback(() => {
         paneRef.current.openDetailsTab(createSessionBoardDetailsTab(), { intent: 'pinned' });
     }, []);
@@ -2903,8 +2903,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                     ? { onManageBoardItemPlugin: manageCompanionBoardItemPlugin }
                     : {})}
                 paneScopeId={paneScopeId}
-                // The mounted Board owner adds whether its selected view draws the item, so
-                // a Board tab showing another view never claims a Companion item's mount.
+                // Companion mounts each visible body independently of the Board view.
                 summaryDestinations={companionSummaryDestinations}
             /> : null}
         </>

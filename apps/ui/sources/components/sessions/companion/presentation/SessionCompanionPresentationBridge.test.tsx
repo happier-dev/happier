@@ -302,7 +302,9 @@ describe('SessionCompanionPresentationBridge Board currentness', () => {
 
     it('undoes a Board view selection to the view that was current before it, and never over a newer choice', async () => {
         const applierRef = { current: null } as React.MutableRefObject<SessionPresentationIntentApplier | null>;
-        const openBoard = vi.fn(() => ({ status: 'unchanged' as const }));
+        const undoOpen = vi.fn();
+        const openBoard = vi.fn(() => ({ status: 'applied' as const, undo: undoOpen }));
+        const mounted = { current: null as MountedSessionBoardController | null };
         const probe: ContinuityProbe = { current: null };
         const screen = await renderScreen(
             <Harness
@@ -310,6 +312,7 @@ describe('SessionCompanionPresentationBridge Board currentness', () => {
                 applierRef={applierRef}
                 openBoard={openBoard}
                 continuityProbe={probe}
+                inlineProbe={mounted}
             />,
         );
         const rerender = async () => await screen.update(
@@ -318,6 +321,7 @@ describe('SessionCompanionPresentationBridge Board currentness', () => {
                 applierRef={applierRef}
                 openBoard={openBoard}
                 continuityProbe={probe}
+                inlineProbe={mounted}
             />,
         );
         probe.current!.viewSelection.request('a');
@@ -330,16 +334,20 @@ describe('SessionCompanionPresentationBridge Board currentness', () => {
         readPresentationNotice()?.undo?.run();
         await rerender();
         expect(probe.current!.viewSelection.read()).toBe('a');
+        expect(undoOpen).toHaveBeenCalledOnce();
 
         // A newer human selection wins: the old inverse stays inert.
         expect(applierRef.current?.({ kind: 'board.view.select', viewId: 'b' })).toMatchObject({ status: 'applied' });
         await rerender();
         const staleUndo = readPresentationNotice()?.undo;
-        probe.current!.viewSelection.request('c');
-        await rerender();
-        staleUndo?.run();
-        await rerender();
-        expect(probe.current!.viewSelection.read()).toBe('c');
+        expect(staleUndo).toBeDefined();
+        await act(async () => { await mounted.current!.controller.run({ kind: 'view.select', viewId: 'c' }); });
+        expect(mounted.current!.controller.activeViewId).toBe('c');
+        expect(readPresentationNotice()?.undo).toBeUndefined();
+        await act(async () => { await mounted.current!.controller.run({ kind: 'view.select', viewId: 'b' }); });
+        await act(async () => { staleUndo?.run(); });
+        expect(mounted.current!.controller.activeViewId).toBe('b');
+        expect(undoOpen).toHaveBeenCalledOnce();
     });
 
     it('keeps Companion-only intents independent of unavailable Board currentness', async () => {

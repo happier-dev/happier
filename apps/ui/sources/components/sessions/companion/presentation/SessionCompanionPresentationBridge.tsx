@@ -7,7 +7,7 @@ import type {
 
 import { useMountedSessionBoardController } from '@/components/sessions/board/SessionBoardControllerProvider';
 import { useSessionBoardContinuity } from '@/components/sessions/board/SessionBoardContinuity';
-import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { publishPresentationNotice, readPresentationNotices, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { deriveSessionBoardItemState, resolveActiveSessionBoardViewId } from '@/sync/domains/session/board';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useOptionalSessionViewerController } from '@/components/sessions/viewer/SessionViewerController';
@@ -98,51 +98,27 @@ export const SessionCompanionPresentationBridge = React.memo(
                 snapshot?.layoutState.kind === 'loading' ? null
                     : snapshot?.views.some((view) => view.id === viewId) === true
             );
-            const combineOutcomes = (
-                first: SessionPresentationMutationOutcome,
-                second: SessionPresentationMutationOutcome,
+            const requestView = (
+                viewId: string,
+                navigation: SessionPresentationMutationOutcome,
             ): SessionPresentationMutationOutcome => {
-                if (first.status === 'unavailable' || second.status === 'unavailable') {
-                    return { status: 'unavailable' };
-                }
-                if (first.status === 'unchanged' && second.status === 'unchanged') {
-                    return { status: 'unchanged' };
-                }
-                const inverses = [first.undo, second.undo].filter(
-                    (undo): undo is () => void => undo !== undefined,
-                );
-                return {
-                    status: 'applied',
-                    ...(inverses.length > 0
-                        ? { undo: () => { for (const undo of inverses) undo(); } }
-                        : {}),
-                };
-            };
-            const requestView = (viewId: string): SessionPresentationMutationOutcome => {
                 if (!address || !snapshot || !boardContinuity) return { status: 'unavailable' };
-                const previousRequest = boardContinuity.viewSelection.read();
-                if (resolveActiveSessionBoardViewId(snapshot, previousRequest) === viewId) {
-                    return { status: 'unchanged' };
-                }
-                // The Board controller still reconciles this request against the
-                // shared layout; this only makes the request reachable.
-                boardContinuity.viewSelection.request(viewId);
-                return {
-                    status: 'applied',
-                    undo: () => {
-                        // Restore only the selection field this request applied.
-                        // A newer manual selection wins and leaves this inverse inert.
-                        if (boardContinuity.viewSelection.read() !== viewId) return;
-                        if (previousRequest === null) boardContinuity.viewSelection.clear(viewId);
-                        else boardContinuity.viewSelection.request(previousRequest);
-                    },
+                const { viewSelection } = boardContinuity;
+                if (resolveActiveSessionBoardViewId(snapshot, viewSelection.read()) === viewId) return navigation;
+                const undo = () => {
+                    if (undoSelection()) navigation.undo?.();
                 };
+                const undoSelection = viewSelection.requestWithUndo(viewId, () => {
+                    const notice = readPresentationNotices().find(candidate => candidate.undo?.run === undo);
+                    if (notice) retirePresentationNotice(notice.key);
+                });
+                return { status: 'applied', undo };
             };
             const selectView = (viewId: string): SessionPresentationMutationOutcome => {
                 if (!address || readableView(viewId) !== true) return { status: 'unavailable' };
                 const openOutcome = openBoard('beside_chat');
                 if (openOutcome.status === 'unavailable') return openOutcome;
-                return combineOutcomes(openOutcome, requestView(viewId));
+                return requestView(viewId, openOutcome);
             };
             return {
                 availability: boardAvailable ? 'ready' : 'unavailable',
@@ -155,7 +131,7 @@ export const SessionCompanionPresentationBridge = React.memo(
                         )?.id;
                     const revealOutcome = revealBoardItem(widgetId);
                     if (revealOutcome.status === 'unavailable' || !owningView) return revealOutcome;
-                    return combineOutcomes(revealOutcome, requestView(owningView));
+                    return requestView(owningView, revealOutcome);
                 },
                 canReadView: readableView,
                 canReadItem: readableItem,

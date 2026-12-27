@@ -5,7 +5,7 @@ import {
     classifySessionBoardMutationTransportResultV1,
     createSessionBoardFailureV1, createSessionBoardOutcomeUnknownFailureV1,
     projectSessionBoardActionFailureV1, projectSessionBoardFeatureGateFailureV1, projectSessionBoardGetResultV1,
-    projectSessionBoardAdapterFailureV1,
+    projectSessionBoardAdapterFailureV1, readSessionBoardRequestedItemsV1,
     sessionBoardActionUsesLayoutV1,
     SessionBoardGetInputV1Schema,
     SessionBoardItemRemoveInputV1Schema, SessionBoardLayoutUpdateInputV1Schema,
@@ -190,26 +190,30 @@ export function createSessionBoardActionAdapter(options: SessionSystemRecordTran
             const layoutPromise = args.itemIds !== undefined && options.boardEnabled !== true
                 ? Promise.resolve({ ok: true as const, layout: null })
                 : readLayout(session, actionId);
+            const listItems = async (query: Pick<HostSessionSystemRecordListQuery, 'limit' | 'cursor'>) => {
+                const result = await records.list(session, { namespace: 'surface', kind: 'item.v1', ...query });
+                return result.status === 'ok' ? { ok: true as const, value: result.value } : projectRecordOwnerFailure(actionId, result.status);
+            };
             const itemsPromise = args.itemIds === undefined
-                ? records.list(session, { namespace: 'surface', kind: 'item.v1', limit: args.limit, cursor: args.cursor })
-                    .then(listed => ({ kind: 'listed' as const, listed }))
-                : Promise.all([...new Set(args.itemIds)].map((localId) => records.read(session, { owner: 'host', namespace: 'surface', kind: 'item.v1', localId })))
-                    .then(entries => ({ kind: 'explicit' as const, entries }));
+                ? listItems({ limit: args.limit, cursor: args.cursor }).then(result => result.ok
+                    ? { ok: true as const, records: result.value.records, page: result.value } : result)
+                : readSessionBoardRequestedItemsV1({
+                    itemIds: args.itemIds,
+                    signal,
+                    list: listItems,
+                    read: async (localId) => {
+                        const result = await records.read(session, { owner: 'host', namespace: 'surface', kind: 'item.v1', localId });
+                        if (result.status === 'not_found') return { ok: true, value: null };
+                        return result.status === 'ok' ? { ok: true, value: result.value } : projectRecordOwnerFailure(actionId, result.status);
+                    },
+                }).then(result => result.ok ? { ok: true as const, records: result.value, page: null } : result);
             const [layout, itemsResult] = await Promise.all([layoutPromise, itemsPromise]);
+            if (signal?.aborted) return createSessionBoardFailureV1('cancelled');
             if (!layout.ok) return layout;
-            const listed = itemsResult.kind === 'listed' ? itemsResult.listed : null;
-            if (listed && listed.status !== 'ok') return projectRecordOwnerFailure(actionId, listed.status);
-            const entries = itemsResult.kind === 'listed'
-                ? (itemsResult.listed.status === 'ok' ? itemsResult.listed.value.records.map((value) => ({ status: 'ok' as const, value })) : [])
-                : itemsResult.entries;
-            for (const entry of entries) {
-                if (entry.status !== 'not_found' && entry.status !== 'ok') {
-                    return projectRecordOwnerFailure(actionId, entry.status);
-                }
-            }
-            const projectedEntries: SessionBoardReadProjectionEntryV1[] = await Promise.all(entries.map(async (entry): Promise<SessionBoardReadProjectionEntryV1> => {
-                if (entry.status !== 'ok') return { status: 'unavailable' };
-                const record = entry.value;
+            if (!itemsResult.ok) return itemsResult;
+            const { page, records: itemRecords } = itemsResult;
+            const projectedEntries: SessionBoardReadProjectionEntryV1[] = await Promise.all(itemRecords.map(async (record): Promise<SessionBoardReadProjectionEntryV1> => {
+                if (!record) return { status: 'unavailable' };
                 const opened = await open(record, { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: record.address.localId }, SessionSurfaceItemV1StoredSchema);
                 if (opened.status !== 'ready') return { status: 'unavailable' };
                 return { status: 'ready', itemId: record.address.localId, revision: record.revision, item: opened.value };
@@ -217,8 +221,7 @@ export function createSessionBoardActionAdapter(options: SessionSystemRecordTran
             return projectSessionBoardGetResultV1({ serverId: options.session.serverId, sessionId, capabilities: options.capabilities,
                 layout: layout.layout, entries: projectedEntries, ownsSession: options.ownsSession,
                 ...(args.itemIds !== undefined ? { requestedItemIds: args.itemIds } : {}),
-                incomplete: listed?.status === 'ok' && listed.value.hasNext, page: listed?.status === 'ok'
-                    ? { cursor: listed.value.nextCursor, hasNext: listed.value.hasNext } : { cursor: null, hasNext: false },
+                incomplete: page?.hasNext === true, page: { cursor: page?.nextCursor ?? null, hasNext: page?.hasNext ?? false },
             });
         }
         if (actionId === 'session.board.layout.update' || actionId === 'session.board.item.remove') {

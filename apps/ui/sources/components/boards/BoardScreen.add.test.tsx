@@ -254,7 +254,10 @@ describe('What a person may do on a Board somebody shared with them', () => {
                 await changeAccess('view');
                 await screen.expectReady('board-header.view-only');
                 expect(screen.find('board-header.view-only')?.textContent).toContain(t('session.sharing.viewOnly'));
-                expect(field()).toBeNull();
+                expect(field()?.value).toBe(edited);
+                expect(field()?.readOnly).toBe(true);
+                await act(async () => { input.blur(); });
+                expect(writes).toHaveLength(phase === 'draft' ? 0 : 1);
 
                 await act(async () => { releaseWrite.resolve(); });
                 await waitForHomeGovernance(async () => {
@@ -266,8 +269,8 @@ describe('What a person may do on a Board somebody shared with them', () => {
                 expect(home!.boundary.read(id)?.headerVersion).toBe(phase === 'accepted write' ? 2 : 1);
                 expectTitle(savedName);
                 expect(screen.find('board-header.view-only')).not.toBeNull();
-                expect(screen.find('board-header.settings')).toBeNull();
-                expect(field()).toBeNull();
+                expect(screen.find('board-header.settings')).not.toBeNull();
+                expect(field()?.value).toBe(edited);
                 if (phase === 'refused write') {
                     await screen.expectReady('board-save-failed');
                     expect(saveState?.failure).not.toBeNull();
@@ -284,7 +287,8 @@ describe('What a person may do on a Board somebody shared with them', () => {
                 await screen.expectReady('board-header.view-only', false);
                 if (!field()) await screen.press('board-header.settings');
                 await screen.expectReady('board-settings.name');
-                expect(field()!.value).toBe(savedName);
+                expect(field()!.value).toBe(edited);
+                expect(field()?.readOnly).toBe(false);
                 expectTitle(savedName);
                 expect(saveState).toEqual({ pending: [], failure: null });
                 expect(writes).toHaveLength(phase === 'draft' ? 0 : 1);

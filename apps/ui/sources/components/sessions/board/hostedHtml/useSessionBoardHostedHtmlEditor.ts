@@ -45,6 +45,7 @@ export type SessionBoardHostedHtmlEditorInput = Readonly<{
     latestHtml?: string | null;
     placement?: SessionBoardItemPlacementInput;
     reachable: boolean;
+    canEdit?: boolean;
     /** Another exact Board mutation is already held by the shared approval owner. */
     approvalPending?: boolean;
     recoveryObservation?: SessionBoardItemRecoveryObservation;
@@ -80,6 +81,7 @@ export function useSessionBoardHostedHtmlEditor(input: SessionBoardHostedHtmlEdi
         ...(input.latestRevision === undefined ? {} : { latestRevision: input.latestRevision }),
         ...(input.latestHtml === undefined ? {} : { latestText: input.latestHtml }),
         reachable: input.reachable,
+        canEdit: input.canEdit,
         ...(input.approvalPending === undefined ? {} : { approvalPending: input.approvalPending }),
         ...(input.recoveryObservation ? { recoveryObservation: input.recoveryObservation } : {}),
         ...(input.requestRecoveryRefresh ? { requestRecoveryRefresh: input.requestRecoveryRefresh } : {}),

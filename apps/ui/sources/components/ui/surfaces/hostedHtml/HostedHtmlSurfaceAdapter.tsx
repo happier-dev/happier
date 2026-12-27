@@ -70,6 +70,7 @@ export type CallerHostedHtmlRuntime = Readonly<{
     accountId: string;
     accountEncryptionMode: SurfaceContext['accountEncryptionMode'];
     hostOrigin: string;
+    isHostOffline?: () => boolean;
     admittedHostMethods: readonly PluginUiHostMethodV1[];
     createRequestController: (
         publishResourceEvent: (event: PluginUiResourceSubscriptionEventV1) => void,
@@ -286,6 +287,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
                 ...(launchInput === undefined ? {} : { launchInput }),
             },
             isCurrent: mount.isCurrent,
+            isHostOffline: props.runtime.isHostOffline,
             onReadyStateChange: (state) => {
                 if (state.state === 'ready') lifecycle.markReady();
             },
@@ -294,7 +296,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
             ...(followsIntrinsicHeight ? { onHeightChanged: heightReporter.report } : {}),
         });
     }, [authorizeRequest, frameIdentity, followsIntrinsicHeight, heightReporter, lifecycle.fail, lifecycle.markReady, mount.isCurrent, prepared, launchInput, props.recordRevision,
-        props.sessionId, requestController?.handleRequest]);
+        props.runtime.isHostOffline, props.sessionId, requestController?.handleRequest]);
     React.useEffect(() => {
         bridgeRef.current = bridge;
         return () => {

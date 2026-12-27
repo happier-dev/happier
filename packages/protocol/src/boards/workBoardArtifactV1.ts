@@ -276,9 +276,14 @@ export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransp
                 if (artifact && !board) throw new WorkBoardMutationErrorV1('invalid_board_record');
                 if (artifact?.ownerAccountId && 'ref' in intent && 'surface' in intent.ref
                     && intent.ref.surface.accountId !== artifact.ownerAccountId) throw new WorkBoardMutationErrorV1('account_target_mismatch');
-                if (artifact && !boardAccess(artifact).canEdit) throw new WorkBoardMutationErrorV1('artifact_access_denied');
+                const access = artifact ? boardAccess(artifact) : null;
+                if (access && !access.canEdit) {
+                    // A grant can change without changing the saved Board revision.
+                    if (fromHeld) continue;
+                    throw new WorkBoardMutationErrorV1('artifact_access_denied');
+                }
                 const basis = board ? { v: 1 as const, boards: [board] } : DEFAULT_WORK_BOARDS_V1;
-                const shared = artifact ? boardAccess(artifact).isShared : false;
+                const shared = access?.isShared ?? false;
                 if (fromHeld && !shared) {
                     // A held basis can predate a share. An edit a shared Board would refuse is decided on a fresh read.
                     try { applyWorkBoardIntentV1(basis, intent, { shared: true }); } catch { continue; }

@@ -53,6 +53,7 @@ export type BoardWidgetCardProps = Readonly<{
     readOnly?: boolean;
     /** From the Board's own read: someone besides its owner can see or write it. Unknown counts as shared. */
     othersCanWrite?: boolean;
+    audience?: 'personal' | 'shared';
     /** The parent's current header projection, shared with Canvas sizing. */
     descriptor: WidgetCandidate | null;
     size: WidgetSizeV1;
@@ -101,7 +102,7 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
     const surfaceContext = React.useMemo(() => widgetGroupSurfaceContext(NO_CONTEXT, props.boardContext, undefined, scope?.owner),
         [props.boardContext, scope?.owner]);
     const inputs = useWidgetInputsEditor({
-        instance, candidate, scope, context: surfaceContext, audience: 'personal', setInputs, testID: props.testID,
+        instance, candidate, scope, context: surfaceContext, audience: props.audience ?? 'personal', setInputs, testID: props.testID,
     });
     const definition = useWidgetDefinitionFlows({ instance, size, scope, admittedViewer, anchorRef: inputs.anchorRef, editInputs: inputs.editInputs,
         snapshotSlot: props.snapshotSlot, testID: props.testID });

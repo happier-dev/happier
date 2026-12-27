@@ -7,7 +7,7 @@ import {
     WorkBoardsV1Schema, type BoardItemRefV1, type WorkBoardIntentV1, type WorkBoardV1, type WorkBoardWidgetPlacementV1,
 } from '@happier-dev/protocol/boards/workBoardV1';
 import { WorkBoardActionInputSchemasV1} from '@happier-dev/protocol/boards/actionsV1';
-import { WidgetDefinitionV1Schema, widgetCandidateDefinitionV1, type WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
+import { resolveConfiguredWidgetInputs, WidgetDefinitionV1Schema, widgetCandidateDefinitionV1, type WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkBoardArtifactBoundary } from '@/dev/testkit/harness/workBoardArtifactBoundary';
@@ -141,6 +141,59 @@ function flatStyle(style: unknown): Record<string, unknown> {
 }
 
 describe('WorkBoard widgets', () => {
+    it('adds and edits a shared Board widget with a viewer connection and saves only the Board filter', async () => {
+        const candidate: WidgetCandidate = { ...CHECKS, inputs: { fields: [...CHECKS.inputs!.fields,
+            { path: 'connection', title: 'Connection', widget: 'select', connectedAccountOptions: true },
+        ] }, connectedAccountPurposeBindings: [{ path: 'connection', purpose: 'checks', consumer: CHECKS.surface! }] };
+        const b = boardStore(boardWith([]));
+        const row = b.persistence.rows.get('b1')!;
+        b.persistence.rows.set('b1', { ...row, shared: true, othersCanWrite: false });
+        const releaseBoard = b.store.retainView(() => () => {}, 'board:b1');
+        onTestFinished(releaseBoard);
+        await b.store.refresh();
+        const audience = b.store.isBoardShared('b1') ? 'shared' : 'personal';
+        const binding = { kind: 'viewer', purpose: 'checks' } as const;
+        const sections = buildAccountWidgetAddSections({ candidates: [candidate], instances: [], scope: surface, audience,
+            labels: { count: String, submit: 'Add' },
+            addInstance: async instance => {
+                const outcome = await b.store.queue.dispatch({ kind: 'widget_add', boardId: 'b1', ref: { surface, instanceId: instance.id }, instance });
+                if (outcome.status !== 'applied') throw new Error(outcome.code);
+            } });
+        const setup = sections.flatMap(section => section.entries).find(entry => entry.id === `plugin-${candidate.key}`)!.setup!();
+        expect(setup.initial.bindings).toEqual({ connection: binding });
+        await expect(setup.submit({ bindings: { ...setup.initial.bindings, branch: { kind: 'context', slot: 'branch' } } }))
+            .resolves.toEqual({ ok: true });
+
+        const placed = b.board().widgets![0]!;
+        const card = await renderScreen(<BoardWidgetCard boardId="b1" placement={placed} scope={surface} audience={audience}
+            descriptor={candidate} size={placed.size} index={0} count={1} dispatch={b.store.queue.dispatch}
+            active={false} testID="board-widget:shared" />, { wrapper: Wrapper });
+        const menu = card.tree.findAll(node => (node.props as { overflowTriggerTestID?: string }).overflowTriggerTestID === 'board-widget:shared.menu').at(-1);
+        const actions = menu!.props as { actions: ReadonlyArray<{ id: string; onPress: () => void }> };
+        await act(async () => { actions.actions.find(action => action.id === 'editInputs')!.onPress(); });
+        const edit = (card.findAllByType(WidgetSetupPopover).at(-1)!.props as React.ComponentProps<typeof WidgetSetupPopover>).setup();
+        expect(edit.fields.find(field => field.field.path === 'connection')?.viewer).toEqual({ purpose: 'checks' });
+        await act(async () => { await expect(edit.submit(edit.initial)).resolves.toEqual({ ok: true }); });
+        await card.unmount();
+
+        const filters = await renderScreen(<BoardWidgetFilters board={b.board()} scope={surface} candidates={[candidate]}
+            audience={audience} dispatch={b.store.queue.dispatch} />, { wrapper: Wrapper });
+        await filters.pressByTestIdAsync('board-filters:b1.branch');
+        const filter = (filters.findAllByType(WidgetSetupPopover).at(-1)!.props as React.ComponentProps<typeof WidgetSetupPopover>).setup();
+        expect(filter.fields.map(field => field.field.path)).toEqual(['branch']);
+        await act(async () => { await expect(filter.submit({ bindings: { branch: { kind: 'value', value: 'release' } } })).resolves.toEqual({ ok: true }); });
+        expect(b.board().context).toEqual({ branch: { kind: 'value', value: 'release' } });
+        const saved = b.board();
+        const instance = saved.widgets![0]!.instance;
+        expect(instance.bindings.connection).toEqual(binding);
+        for (const accountId of ['owner-connection', 'guest-connection']) {
+            const connection = { service: { pluginId: 'acme.ci', localId: 'checks' }, accountId };
+            expect(resolveConfiguredWidgetInputs({
+                instance, descriptor: candidate, providedContext: { branch: ['release'] }, viewerValues: { connection },
+            })).toMatchObject({ status: 'ready', input: { branch: 'release', connection } });
+        }
+    });
+
     it('offers the Board filter value to a following widget input', async () => {
         const placed = placement({ ...copy('filtered'), bindings: { branch: { kind: 'context', slot: 'branch' } } });
         const b = boardStore(boardWith([placed]));

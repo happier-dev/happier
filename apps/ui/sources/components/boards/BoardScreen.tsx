@@ -65,7 +65,7 @@ import { useBoardLiveCards } from './model/useBoardContent';
 import { useBoardWidgetArrivals } from './model/useBoardWidgetArrivals';
 import { readBoardCardDetailFocus, resolveBoardCardOpenTarget, type BoardCardAction } from './model/boardCardOpenTarget';
 import { resolveBoardSaveFailure } from './model/boardSaveFailure';
-import { useDispatchWorkBoardIntent, useWorkBoard, useWorkBoardReadState, useWorkBoardSaveQueue, useWorkBoardSaveState, useWorkBoardOthersCanWrite, useWorkBoardSummaries } from './model/useWorkBoards';
+import { useDispatchWorkBoardIntent, useWorkBoard, useWorkBoardReadState, useWorkBoardSaveQueue, useWorkBoardSaveState, useWorkBoardOthersCanWrite, useWorkBoardSummaries, useWorkBoardWidgetAudience } from './model/useWorkBoards';
 import { BoardReadState, useBoardIndexSaidByColumn, useBoardReadRetryCommand } from './BoardReadState';
 import { BoardUndeterminedLine } from './BoardUndeterminedLine';
 import { BoardsInboxBoundary } from './BoardsInboxBoundary';
@@ -350,6 +350,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     const admittedViewer = binding?.scope;
     // Unknown until the Board's read settles; widgets arrive with that read, so unknown counts as shared.
     const boardOthersCanWrite = useWorkBoardOthersCanWrite(board.id) !== false;
+    const widgetAudience = useWorkBoardWidgetAudience(board.id);
     const widgetSurface = React.useMemo(() => admittedViewer && boardOwnerAccountId
         ? workBoardWidgetSurface({ serverId: admittedViewer.serverId, accountId: boardOwnerAccountId }, board.id)
         : null, [admittedViewer, board.id, boardOwnerAccountId]);
@@ -369,8 +370,8 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
         if (options.place && mode === 'canvas') setPlacingKey(buildWorkBoardWidgetKeyV1(ref));
         return { ok: true as const };
     }, [board.id, dispatchIntent, mode, widgetSurface]);
-    const addWidgets = React.useMemo(() => ({ scope: widgetSurface, instances: widgetInstances, addInstance: addWidgetInstance }),
-        [addWidgetInstance, widgetInstances, widgetSurface]);
+    const addWidgets = React.useMemo(() => ({ scope: widgetSurface, audience: widgetAudience, instances: widgetInstances, addInstance: addWidgetInstance }),
+        [widgetAudience, addWidgetInstance, widgetInstances, widgetSurface]);
     const pluginUi = useAppShellPluginUiProjectionModel();
     const localizeWidgetText = usePluginLocalizedTextResolver({ projection: pluginUi });
     const installedCandidates = React.useMemo(() => widgetInstances.flatMap(instance => {
@@ -435,6 +436,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
             scope={widgetSurface}
             admittedViewer={admittedViewer}
             othersCanWrite={boardOthersCanWrite}
+            audience={widgetAudience}
             readOnly={!canEdit}
             descriptor={widgetDescriptors[widgets.indexOf(widget.placement)] ?? null}
             size={widget.size!}
@@ -450,7 +452,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
             pdfNote={pdfNote}
             testID={`board-widget:${widget.placement.instance.id}`}
         />
-    ), [admittedViewer, arrivals.arrived, board.id, board.context, boardOthersCanWrite, canEdit, captureSlotFor, dispatchIntent, downloadPdf, routeFocused, widgetDescriptors, widgetSurface, widgets, pdfNote, settingsOpen]);
+    ), [admittedViewer, arrivals.arrived, board.id, board.context, boardOthersCanWrite, canEdit, captureSlotFor, dispatchIntent, downloadPdf, routeFocused, widgetAudience, widgetDescriptors, widgetSurface, widgets, pdfNote, settingsOpen]);
 
     const onRemoveItem = React.useCallback((ref: BoardItemRefV1) => {
         dispatch({
@@ -514,8 +516,9 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                             <RoundButton testID="board-header.ask-agent" title={t('sideChat.new')}
                                 display="secondary" onPress={askAgent} />
                         ) : null}
-                        {canEdit ? <BoardSettingsButton
+                        {canEdit || settingsOpen ? <BoardSettingsButton
                             board={board}
+                            readOnly={!canEdit}
                             homes={homes}
                             pickedCards={pickedCards}
                             canvasAvailable={!phone}
@@ -543,7 +546,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                 open={addOpen}
                 onOpenChange={setAddOpen}
             /> : null}
-            <BoardWidgetFilters board={board} readOnly={!canEdit} scope={widgetSurface} candidates={widgetDescriptors} dispatch={dispatchIntent} />
+            <BoardWidgetFilters board={board} readOnly={!canEdit} scope={widgetSurface} audience={widgetAudience} candidates={widgetDescriptors} dispatch={dispatchIntent} />
             {/* The Board's state lines stand on the cards' edge, one inset for all of them (F9). */}
             <View style={styles.lines}>
                 <BoardReadState boardId={board.id} retained />

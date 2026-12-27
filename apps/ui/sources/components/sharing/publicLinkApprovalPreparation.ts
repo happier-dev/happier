@@ -5,12 +5,11 @@ import { SessionPublicLinkCreateActionInputV1Schema } from '@happier-dev/protoco
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { createSessionAccessClient } from '@/sync/api/session/sessionAccessApi';
-import type { SessionPublicVisualNetworkConsequence } from '@/sync/api/session/sessionPublicVisualNetworkConsequence';
 import { Modal } from '@/modal';
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
 import { PublicLinkNetworkConfirmation, describePublicLinkNetworkConsequence,
-    hasSamePublicLinkNetworkConsequence, hasSamePublicLinkNetworkPolicy } from './PublicLinkNetworkConfirmation';
+    hasSamePublicLinkNetworkPolicy } from './PublicLinkNetworkConfirmation';
 import { readPublicLinkWorkflowDisclosure } from './publicLinkEnvironment';
 import { readArtifactPublicNetworkResource,
     type ArtifactPublicNetworkOpenedV1, type ArtifactPublicNetworkResourceV1 } from './documents/artifactPublicNetworkPreparation';
@@ -32,7 +31,6 @@ export async function preparePublicLinkApproval(input: Readonly<{
     let initiallyOff = false;
     let disclosure: string | null = null;
     let sessionInput: ReturnType<typeof SessionPublicLinkCreateActionInputV1Schema.parse> | null = null;
-    let sessionConsequence: SessionPublicVisualNetworkConsequence | null = null;
     let artifactInput: ReturnType<typeof ArtifactPublicLinkCreateInputV1Schema.parse> | null = null;
     let opened: ArtifactPublicNetworkOpenedV1 | null = null;
     let resource: ArtifactPublicNetworkResourceV1 | null = null;
@@ -43,7 +41,6 @@ export async function preparePublicLinkApproval(input: Readonly<{
         const consequence = await createSessionAccessClient({ scope, sessionId: sessionInput.sessionId,
             availability: 'unavailable', isCurrent }).readPublicVisualNetworkConsequence();
         check();
-        sessionConsequence = consequence;
         available = consequence.status === 'ready';
         if (consequence.status === 'ready') label = describePublicLinkNetworkConsequence(consequence);
     } else {
@@ -91,15 +88,6 @@ export async function preparePublicLinkApproval(input: Readonly<{
     if (networkOff === null || !isCurrent()) return { kind: 'handled' };
     check();
     if (sessionInput) {
-        if (!networkOff) {
-            const current = await createSessionAccessClient({ scope, sessionId: sessionInput.sessionId,
-                availability: 'unavailable', isCurrent }).readPublicVisualNetworkConsequence();
-            check();
-            if (current.status !== 'ready' || sessionConsequence?.status !== 'ready'
-                || !hasSamePublicLinkNetworkConsequence(sessionConsequence, current)) {
-                throw new HappyError(t('approvals.staleFailure'), true, { code: 'approval_stale' });
-            }
-        }
         return { kind: 'continue', ...(networkOff && !sessionInput.networkOff
             ? { narrowedInput: { ...sessionInput, networkOff: true } } : {}) };
     }

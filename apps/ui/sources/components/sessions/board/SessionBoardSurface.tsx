@@ -460,7 +460,7 @@ function ViewActions(props: Readonly<{
                 onPress: () => { void controller.run({ kind: 'view.create' }); },
             });
         }
-        if (activeView && !activeView.synthetic && controller.offers('view.rename')) {
+        if (activeView && !activeView.synthetic && controller.offers('view.rename', activeView.id)) {
             // A view move needs a real neighbour to anchor against, exactly as an
             // item move does. At either end of the strip the layout Action has
             // nothing to write, so the direction is omitted rather than offered
@@ -794,11 +794,8 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
     // sidebar, + (the Add chooser) on the phone. Details has no pane header and keeps its own row.
     const headerHost = props.host === 'sidebar' || props.host === 'mobileCockpit';
     const snapshotPresent = snapshot !== null;
-    // An empty Board says only who sees it (lab ST); the count appears once there is something to count.
-    // It counts what is on the Board (placed in a view, or recovered there), never replies that stay in
-    // the conversation.
     const boardItemCount = snapshot && snapshot.layoutState.kind === 'ready' && !snapshot.incomplete
-        ? new Set([...snapshot.views.flatMap((view) => view.placements.map((placement) => placement.itemId)), ...snapshot.unplacedItemIds]).size
+        ? snapshot.boardItemCount
         : 0;
     const widgetCount = boardItemCount > 0 ? boardItemCount : null;
     const headerIconColor = theme.colors.text.secondary;
@@ -882,7 +879,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
             : undefined} />;
 
     // Nothing retained is never a stale line over an empty body (pane-states): it is a state card.
-    const hasRetainedContent = snapshot.itemsById.size > 0;
+    const hasRetainedContent = snapshot.boardItemCount > 0;
     const offline = snapshot.reachability === 'offline';
     const offlineEmptyCard = offline && !hasRetainedContent ? (
         <SurfaceStateCard
@@ -1143,7 +1140,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                 width={width}
                 frameStyle={resolveWidgetFrameStyle({ placement: 'board', surfaceDefault: boardFrameDefault, override: frameOverride })}
                 {...(arrivals.has(itemId) ? { fresh: true } : {})}
-                {...(mutationControls && placed && controller.offers('item.frameStyle')
+                {...(mutationControls && placed && controller.offers('item.frameStyle', itemId)
                     ? {
                         frameOverride: {
                             surfaceDefault: boardFrameDefault,
@@ -1179,38 +1176,38 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                 {...(props.onOpenItemHere
                     ? { onOpenHere: () => props.onOpenItemHere?.(itemId) }
                     : {})}
-                {...(mutationControls && controller.offers('item.remove')
+                {...(mutationControls && controller.offers('item.remove', itemId)
                     ? { onRemove: () => { void controller.run({ kind: 'item.remove', itemId }); } }
                     : {})}
-                {...(mutationControls && placed && controller.offers('item.unpin')
+                {...(mutationControls && placed && controller.offers('item.unpin', itemId)
                     ? { onUnpin: () => { void controller.run({ kind: 'item.unpin', itemId }); } }
                     : {})}
                 {...(mutationControls && supportsEdit ? { onEdit: () => { void controller.run({ kind: 'item.edit', itemId }); } } : {})}
-                {...(mutationControls && controller.offers('item.rename')
+                {...(mutationControls && controller.offers('item.rename', itemId)
                     ? { onRename: async (title: string) => {
                         const result = await runAcknowledgedWidgetSetupCommand(() => controller.run({ kind: 'item.rename', itemId, title }), t('widgetAdd.saveFailed'));
                         if (!result.ok) throw new Error('widget_rename_refused');
                     } }
                     : {})}
-                {...(mutationControls && controller.offers('item.network')
+                {...(mutationControls && controller.offers('item.network', itemId)
                     ? { onSetNetwork: (network: SessionVisualNetworkChoice) => runAcknowledgedWidgetSetupCommand(
                         () => controller.run({ kind: 'item.network', itemId, network }),
                         t('sessionBoard.item.network.failed'),
                     ) }
                     : {})}
-                {...(mutationControls && controller.offers('item.inputs')
+                {...(mutationControls && controller.offers('item.inputs', itemId)
                     ? { onSetInputs: (bindings: WidgetInputBindingsV1) => runAcknowledgedWidgetSetupCommand(
                         () => controller.run({ kind: 'item.inputs', itemId, bindings }),
                         t('widgetAdd.saveFailed'),
                     ) }
                     : {})}
-                {...(mutationControls && placed && controller.offers('item.resize')
+                {...(mutationControls && placed && controller.offers('item.resize', itemId)
                     ? { onResize: (next: SessionBoardItemWidth) => { void controller.run({ kind: 'item.resize', itemId, width: next }); } }
                     : {})}
-                {...(mutationControls && controller.offers('item.height')
+                {...(mutationControls && controller.offers('item.height', itemId)
                     ? { onSetHeight: (height: SessionSurfaceItemV1['height']) => { void controller.run({ kind: 'item.height', itemId, height }); } }
                     : {})}
-                {...(mutationControls && controller.offers('item.move') && movable
+                {...(mutationControls && controller.offers('item.move', itemId) && movable
                     ? {
                         onMove: (direction: 'before' | 'after') => {
                             const current = controller.snapshot?.views.find(view => view.id === activeView?.id);
@@ -1223,7 +1220,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                         sharesRow: beside,
                     }
                     : {})}
-                {...(mutationControls && controller.offers('item.moveToView') && moveDestinations.length > 0
+                {...(mutationControls && controller.offers('item.moveToView', itemId) && moveDestinations.length > 0
                     ? {
                         moveDestinations,
                         onMoveToView: (viewId: string) => { movePlacement(viewId); },
@@ -1506,7 +1503,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                                                   * them, so these rows pass through the same body window.
                                                   */}
                                                 {renderItem(itemId, 'full', false, undefined, !bodyEligibleItemIds.has(itemId))}
-                                                {mutationControls && controller.offers('item.pin') ? (
+                                                {mutationControls && controller.offers('item.pin', itemId) ? (
                                                     <View style={styles.addRow}>
                                                         <RoundButton
                                                             size="small"

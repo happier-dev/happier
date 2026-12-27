@@ -274,45 +274,37 @@ describe('SessionPublicLinkSection deferred approval', () => {
         expect(modal.alert).not.toHaveBeenCalled();
     });
 
-    it('rereads a public Session visual changed while the Share confirmation is open and requires a fresh confirmation', async () => {
+    it.each(['unchanged', 'new offline visual', 'network widened'] as const)('scans the Session once before the explicit Share review (%s)', async (change) => {
         await import('@/sync/ops/actions/defaultActionExecutor');
         const serverId = await addPublishingHome();
-        answerPublicVisual(serverId, 'none');
+        if (change !== 'new offline visual') answerPublicVisual(serverId, 'none');
         const { SessionPublicLinkSection, useSessionCollaborationPublicLink } = await import('./SessionPublicLinkSection');
-        let controller: ReturnType<typeof useSessionCollaborationPublicLink> | undefined;
         function PublicLink() {
             const link = useSessionCollaborationPublicLink({ scope: { serverId, accountId: ACCOUNT_ID },
                 sessionId: SESSION_ID, session: session(), availability: hostedAvailability() });
-            controller = link;
             return <SessionPublicLinkSection link={link} hasSession shareable />;
         }
         const screen = await renderScreen(<PublicLink />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('session-public-link-status')?.props.children).toBe('Off'));
         await screen.pressByTestIdAsync('session-public-link-create');
-        await act(async () => {
-            expect(await controller!.prepareNetworkConsequence(), JSON.stringify(harness.requests.map(request => request.path)))
-                .toMatchObject({ status: 'ready', visualCount: 1, networkVisualCount: 0 });
-        });
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('0 of 1'));
-        answerPublicVisual(serverId, 'open');
-        await screen.pressByTestIdAsync('session-public-link-options-create');
-        await waitForHomeGovernance(() => expect(screen.findByTestId('session-public-link-mutation-error')
-            ?? screen.findByTestId('session-public-link-approval')).not.toBeNull());
-        expect(screen.findByTestId('session-public-link-mutation-error')).not.toBeNull();
-        expect(harness.artifacts(serverId).list()).toHaveLength(0);
-        expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)).toHaveLength(0);
-        expect(modal.show).not.toHaveBeenCalled();
-        expect(screen.getTextContent()).toContain('1 of 1');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(change === 'new offline visual' ? '0 of 0' : '0 of 1'));
+        if (change === 'new offline visual') answerPublicVisual(serverId, 'none');
+        if (change === 'network widened') answerPublicVisual(serverId, 'open');
         await screen.pressByTestIdAsync('session-public-link-options-create');
         const review = await openNativeReview(screen);
+        expect(harness.requestsFor(`/v1/sessions/${SESSION_ID}/messages?scope=main&projection=externalShareableV1`)).toHaveLength(1);
         expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)).toHaveLength(0);
         expect(harness.artifacts(serverId).list()).toHaveLength(0);
         await review.pressByTestIdAsync('actions.confirmation-review.decision-reject');
     });
 
-    it('generic Session approval refuses a visual policy widened while its final confirmation is open', async () => {
+    it('generic Session approval uses one scan and the reviewed network choice', async () => {
         const serverId = await addPublishingHome();
         answerPublicVisual(serverId, 'none');
+        harness.answer(serverId, `POST ${PUBLIC_SHARE_CREATE_PATH}`, { body: { publicShare: {
+            id: 'generic-approved', expiresAt: null, useCount: 0, maxUses: null,
+            isConsentRequired: true, updatedAt: 3, keyDerivation: 'fragment_v1', networkOff: false,
+        }, viewerOrigin: 'https://public-viewer.example.test' } });
         const artifactId = await createUiApprovalRequest({ serverId, actionId: 'session.public_link.create',
             actionInput: { sessionId: SESSION_ID, isConsentRequired: true }, actionRequestId: 'stale-share-network' });
         const { ApprovalRequestV2Schema} = await import('@happier-dev/protocol/approvals/approvalRequestV1');
@@ -334,9 +326,10 @@ describe('SessionPublicLinkSection deferred approval', () => {
         expect(screen.getTextContent(), JSON.stringify(harness.requests.map(request => request.path))).toContain('0 of 1');
         answerPublicVisual(serverId, 'open');
         await screen.pressByTestIdAsync('public-link-network-confirm');
-        await expect(decision).rejects.toMatchObject({ code: 'approval_stale' });
-        expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)).toHaveLength(0);
-        expect(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId)!)).toMatchObject({ status: 'open' });
+        await expect(decision).resolves.toBe(true);
+        expect(harness.requestsFor(`/v1/sessions/${SESSION_ID}/messages?scope=main&projection=externalShareableV1`)).toHaveLength(1);
+        expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)).toHaveLength(1);
+        expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)[0]!.input).not.toHaveProperty('networkOff', true);
     });
 
     it('generic approval confirms the actual network consequence and narrows off before its one original replay', async () => {

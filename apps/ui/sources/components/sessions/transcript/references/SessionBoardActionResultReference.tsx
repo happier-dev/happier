@@ -178,6 +178,7 @@ function MountedSessionBoardReference(props: Readonly<{
         testID={`transcript-board-item-${itemId}`} />;
 
     if (binding.status === 'unavailable') {
+        const accessLost = binding.reason === 'forbidden' || binding.reason === 'not_found';
         const retryable = binding.reason === 'offline'
             || binding.reason === 'server_error'
             || binding.reason === 'invalid_response';
@@ -187,7 +188,7 @@ function MountedSessionBoardReference(props: Readonly<{
                     testID={`transcript-board-item-${itemId}-unavailable`}
                     kind="unavailable"
                     title={t('sessionBoard.board.unavailable.title')}
-                    reason={t('sessionBoard.board.unavailable.reason')}
+                    reason={t(accessLost ? 'session.follow.accessLost' : 'sessionBoard.board.unavailable.reason')}
                     diagnosticCode={binding.reason}
                     accessibilitySemantics="status"
                     {...(retryable && binding.refresh
@@ -224,16 +225,16 @@ function MountedSessionBoardReference(props: Readonly<{
     const boardController = mounted?.controller;
     const placedOnBoard = boardController?.snapshot?.views
         .some(view => view.placements.some(placement => placement.itemId === itemId)) ?? false;
-    const pinToBoard = boardController && !placedOnBoard && boardController.supports('item.pin')
+    const pinToBoard = boardController && !placedOnBoard && boardController.supports('item.pin', itemId)
         ? () => { void boardController.run({ kind: 'item.pin', itemId }); }
         : undefined;
     // The reply is an occurrence of the shared item, so an editor changes or deletes it from here through the
     // same Board commands (AUDIT-B B-01); the editor itself lives in the Board panel, which Edit opens.
     const canEditItem = boardController?.snapshot?.canEdit === true;
-    const removeItem = boardController && canEditItem && boardController.supports('item.remove')
+    const removeItem = boardController && canEditItem && boardController.supports('item.remove', itemId)
         ? () => { void boardController.run({ kind: 'item.remove', itemId }); }
         : undefined;
-    const setNetwork = boardController && canEditItem && boardController.supports('item.network')
+    const setNetwork = boardController && canEditItem && boardController.supports('item.network', itemId)
         ? (network: SessionVisualNetworkChoice) => runAcknowledgedWidgetSetupCommand(
             () => boardController.run({ kind: 'item.network', itemId, network }),
             t('sessionBoard.item.network.failed'),

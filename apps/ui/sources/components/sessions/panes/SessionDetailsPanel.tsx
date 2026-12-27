@@ -185,7 +185,7 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
     const mountedBoard = useMountedSessionBoardController(mountedSessionAddress);
     const callerHostedHtmlRuntime = mountedBoard?.callerHostedHtmlRuntime ?? null;
     const boardHasContent = mountedBoard?.binding.status === 'ready'
-        && mountedBoard.binding.snapshot.itemsById.size > 0;
+        && mountedBoard.binding.snapshot.boardItemCount > 0;
     const showDedicatedBoardAction = boardFeatureEnabled
         && (boardHasContent || isSessionBoardVisibleInDetails(detailsView ?? undefined));
     const hasBrowserTab = controlledDestination

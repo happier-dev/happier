@@ -429,7 +429,7 @@ describe('useSessionBoardController', () => {
         await hook.unmount();
     });
 
-    it('blocks duplicate Board mutations until the exact approval continuation settles', async () => {
+    it('lets an unrelated item save while the exact approval continuation is pending', async () => {
         const actions = recordingActions({
             status: 'pending_approval',
             approval: {
@@ -438,6 +438,7 @@ describe('useSessionBoardController', () => {
                 actionId: 'session.board.layout.update',
             },
         });
+        const unrelated = recordingActions();
         const refresh = vi.fn();
         let pending = false;
         const continuation = { current: null as Readonly<{
@@ -452,9 +453,12 @@ describe('useSessionBoardController', () => {
         const hook = await mountController({
             snapshot: readySnapshot({
                 layout: LAYOUT_TWO_VIEWS,
-                items: [{ itemId: 'note-1', item: note('Plan', 'body') }],
+                items: [
+                    { itemId: 'note-1', item: note('Plan', 'body') },
+                    { itemId: 'note-2', item: note('Other', 'body') },
+                ],
             }),
-            actions: actions.port,
+            actions: { ...actions.port, upsertItem: unrelated.port.upsertItem },
             refresh,
             get approvalPending() { return pending; },
             requestApprovalContinuation,
@@ -464,10 +468,12 @@ describe('useSessionBoardController', () => {
         await hook.rerender();
         expect(requestApprovalContinuation).toHaveBeenCalledOnce();
         expect(continuation.current?.expectedInput).toEqual(actions.calls[0]?.input);
-        expect(hook.getCurrent().supports('item.rename')).toBe(false);
 
         await hook.getCurrent().run({ kind: 'item.rename', itemId: 'note-1', title: 'Duplicate' });
-        expect(actions.calls).toHaveLength(1);
+        expect(unrelated.calls).toHaveLength(0);
+
+        await hook.getCurrent().run({ kind: 'item.rename', itemId: 'note-2', title: 'Updated' });
+        expect(unrelated.calls).toMatchObject([{ kind: 'upsert', input: { itemId: 'note-2' } }]);
 
         pending = false;
         await continuation.current?.onSucceeded({
@@ -557,7 +563,7 @@ describe('useSessionBoardController', () => {
     });
 
     it('re-enables generic controls when an editor-origin shared approval settles', async () => {
-        let pending = true;
+        let pending = false;
         const hook = await mountController({
             snapshot: readySnapshot({
                 layout: LAYOUT_TWO_VIEWS,
@@ -566,10 +572,13 @@ describe('useSessionBoardController', () => {
             get approvalPending() { return pending; },
         });
 
-        expect(hook.getCurrent().supports('item.rename')).toBe(false);
+        await act(async () => { await hook.getCurrent().run({ kind: 'item.edit', itemId: 'note-1' }); });
+        pending = true;
+        await hook.rerender();
+        expect(hook.getCurrent().supports('item.rename', 'note-1')).toBe(false);
         pending = false;
         await hook.rerender();
-        expect(hook.getCurrent().supports('item.rename')).toBe(true);
+        expect(hook.getCurrent().supports('item.rename', 'note-1')).toBe(true);
     });
 
     it('says nothing over a saved interactive view: the view itself shows the change', async () => {
@@ -1232,7 +1241,9 @@ describe('useSessionBoardController', () => {
         await hook.rerender();
         expect(refresh).toHaveBeenCalledOnce();
         expect(hook.getCurrent().mutationRecovery).toMatchObject({ kind: 'conflict', ready: false });
-        expect(hook.getCurrent().supports('item.rename')).toBe(false);
+        // The conflict blocks its target until refresh, while other items can proceed.
+        await hook.getCurrent().run({ kind: 'item.resize', itemId: 'note-1', width: 'wide' });
+        expect(calls).toHaveLength(1);
 
         await hook.rerender({ snapshot: {
             ...initial,
@@ -1253,6 +1264,67 @@ describe('useSessionBoardController', () => {
         expect(calls[1]?.expectedLayoutRevision).toBe('rev-layout-2');
         expect(hook.getCurrent().lastOutcome).toEqual({ kind: 'applied' });
         expect(hook.getCurrent().mutationRecovery).toBeNull();
+    });
+
+    it('refuses the stale conflicted item and saves another item before refresh', async () => {
+        const calls: SessionBoardLayoutUpdateInput[] = [];
+        const actions: SessionBoardActionsPort = {
+            upsertItem: (input) => unrelated.port.upsertItem(input),
+            removeItem: async () => ({ status: 'failed', code: 'unexpected' }),
+            updateLayout: async (
+                input,
+            ): Promise<SessionBoardActionOutcome<SessionBoardMutationResult>> => {
+                calls.push(input);
+                if (calls.length === 1) {
+                    return {
+                        status: 'refused',
+                        error: {
+                            error: 'session_board_revision_conflict',
+                            currentLayoutRevision: 'rev-layout-2',
+                        },
+                    };
+                }
+                return {
+                    status: 'ok',
+                    value: {
+                        v: 1,
+                        serverId: 'home-1',
+                        sessionId: 'session-1',
+                        result: { operation: 'update_layout', outcome: 'updated', layoutRevision: 'rev-layout-3' },
+                        destination: null,
+                    },
+                };
+            },
+        };
+        const unrelated = recordingActions();
+        const refresh = vi.fn();
+        const initial = readySnapshotAtRevision({
+            layout: LAYOUT_TWO_VIEWS,
+            layoutRevision: 'rev-layout',
+            items: [
+                { itemId: 'note-1', item: note('Plan', 'body') },
+                { itemId: 'note-2', item: note('Other', 'body') },
+            ],
+        });
+        const hook = await renderHook(
+            (props: Readonly<{ snapshot: SessionBoardSnapshot }>) => useSessionBoardController({
+                sessionId: 'session-1',
+                serverId: 'home-1',
+                binding: binding(props.snapshot, refresh),
+                actions,
+            }),
+            { initialProps: { snapshot: initial } },
+        );
+
+        await hook.getCurrent().run({ kind: 'item.resize', itemId: 'note-1', width: 'full' });
+        await hook.rerender();
+        expect(refresh).toHaveBeenCalledOnce();
+        expect(hook.getCurrent().mutationRecovery).toMatchObject({ kind: 'conflict', ready: false });
+        await hook.getCurrent().run({ kind: 'item.rename', itemId: 'note-1', title: 'Still stale' });
+        expect(unrelated.calls).toHaveLength(0);
+        await hook.getCurrent().run({ kind: 'item.rename', itemId: 'note-2', title: 'Updated' });
+        expect(unrelated.calls).toMatchObject([{ kind: 'upsert', input: { itemId: 'note-2' } }]);
+        expect(hook.getCurrent().lastOutcome).toEqual({ kind: 'applied' });
     });
 
     it('settles an outcome-unknown removal when refreshed state proves the item and every placement are gone', async () => {

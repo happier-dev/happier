@@ -9,7 +9,7 @@ import {
     createPlainAccountEncryptionCurrentnessFixture,
 } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createServerAccountConnectionProbeHttpResponse } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { PluginUiHostApiSurfaceContextV1Schema, type PluginHostedWebBridgeEnvelopeV1 } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiHostApiSurfaceContextV1Schema, type PluginHostedWebBridgeEnvelopeV1, type PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { EMPTY_PLUGIN_BROWSER_PROJECTION } from '@/sync/domains/plugins/browser/targets';
@@ -18,6 +18,7 @@ import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/server
 import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import type { HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
+import { readPresentationNotices, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { loadPluginUiHostSupport } from '@/components/plugins/hostApi/loadPluginUiHostSupport';
 
 const platformState = vi.hoisted(() => ({ current: 'web' }));
@@ -349,6 +350,55 @@ describe('useSessionCallerHostedHtmlRuntime', () => {
         expect(screen.findByTestId('preview-hosted-html-unavailable')).toBeNull();
         watch.dispose();
         detach();
+    });
+
+    it('pauses host calls while keeping the same frame and resumes without replaying them', async () => {
+        const screen = await renderScreen(<CallerSurface runtime={pluginRuntime} value="frame"
+            requestedCapabilities={{ hostMethods: ['context', 'watchContext', 'notify'] }} />);
+        await vi.waitFor(() => expect(screen.findByTestId('physical-caller-frame')).not.toBeNull());
+        const guest = readFrame(frames.at(-1)!);
+        const document = screen.findByTestId('physical-caller-frame')!.props.document;
+        document.draft = 'unsaved text';
+        const detach = guest.bridge.attachHostMessages(() => {});
+        let sequence = 0;
+        const send = (payload: Record<string, PluginUiJsonValueV1>) => guest.send({ version: 1, identity: guest.identity,
+            sequence: ++sequence, kind: 'hostApi', payload: { wireVersion: 1, identity: guest.identity, ...payload } });
+        const notify = (requestId: string) => send({ kind: 'request', requestId, method: 'notify', payload: { message: requestId } });
+        const notices = () => readPresentationNotices().map(notice => notice.message);
+        const previous = storage.getState().concurrentSessionListCacheByServerId;
+        const publish = (phase: 'offline' | 'ready') => act(async () => storage.setState({
+            concurrentSessionListCacheByServerId: { ...previous,
+                'srv_home-a': { serverName: 'Home A', listObservation: { phase, lastSuccessAt: 1 } } },
+        }));
+        retirePresentationNotice();
+        try {
+            await act(async () => {
+                await guest.send({ version: 1, identity: guest.identity, sequence: ++sequence, kind: 'ready', payload: { ready: true } });
+                await send({ kind: 'negotiate', apiRange: '^1.0.0' });
+                expect(await notify('before-offline')).toMatchObject({ kind: 'result', payload: { kind: 'result' } });
+            });
+            await publish('offline');
+            expect(await notify('while-offline')).toMatchObject({ kind: 'result', payload: { kind: 'error', error: { code: 'unavailable', retryable: true } } });
+            expect(await send({ kind: 'request', requestId: 'offline-context', method: 'context' }))
+                .toMatchObject({ kind: 'result', payload: { kind: 'error', error: { code: 'unavailable' } } });
+            expect(await send({ kind: 'subscribe', requestId: 'offline-watch', method: 'watchContext', subscriptionId: 'watch' }))
+                .toMatchObject({ kind: 'result', payload: { kind: 'error', error: { code: 'unavailable' } } });
+            expect(notices()).toEqual(['before-offline']);
+            await publish('ready');
+            expect(readFrame(frames.at(-1)!).identity).toEqual(guest.identity);
+            expect(screen.findByTestId('physical-caller-frame')!.props.document).toBe(document);
+            expect(document.draft).toBe('unsaved text');
+            expect(notices()).toEqual(['before-offline']);
+            await act(async () => {
+                expect(await notify('after-online')).toMatchObject({ kind: 'result', payload: { kind: 'result' } });
+            });
+            expect(notices()).toEqual(expect.arrayContaining(['before-offline', 'after-online']));
+            expect(notices()).toHaveLength(2);
+        } finally {
+            detach();
+            retirePresentationNotice();
+            await act(async () => storage.setState({ concurrentSessionListCacheByServerId: previous }));
+        }
     });
 
     it('replays an admitted stored visual on a fresh viewer without device-local consent', async () => {

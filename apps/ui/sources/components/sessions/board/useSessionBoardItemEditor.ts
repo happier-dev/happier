@@ -87,6 +87,7 @@ export type SessionBoardItemEditorInput<TInvalid extends string> = Readonly<{
     latestText?: string | null;
     /** The Home is reachable right now. Offline keeps the draft and explains Save. */
     reachable: boolean;
+    canEdit?: boolean;
     /** Another exact Board mutation is already held by the shared approval owner. */
     approvalPending?: boolean;
     /** Canonical record observation used only to reconcile a lost acknowledgement. */
@@ -351,6 +352,7 @@ export function useSessionBoardItemEditor<TInvalid extends string>(
         const status = draft.getSnapshot().status;
         if (!isCurrentDraft()
             || !inputRef.current.reachable
+            || inputRef.current.canEdit === false
             || inputRef.current.approvalPending === true
             || status.kind === 'saving'
             || status.kind === 'outcomeUnknown'
@@ -528,6 +530,7 @@ export function useSessionBoardItemEditor<TInvalid extends string>(
     }, [draft, input.itemId, input.readText, input.recoveryObservation, recoveryRefreshObservedRef, recoveryRefreshRequestedRef, recoveryRefreshRequestOwnerRef, settleSaved, status, updateStatus]);
 
     const canSave = input.reachable
+        && input.canEdit !== false
         && input.approvalPending !== true
         && status.kind !== 'saving'
         // A conflict is resolvable only once the current record is on screen.

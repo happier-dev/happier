@@ -202,9 +202,10 @@ export function SessionBoardNoteEditorCard(props: SessionBoardNoteEditorCardProp
     });
 
     const status = editor.status;
+    const saveBlocked = props.canEdit === false ? 'session_board_forbidden' : !props.reachable ? 'offline' : null;
     const notice = ((): Readonly<{ text: string; alert: boolean }> | null => {
-        if (!props.reachable) {
-            const presentation = resolveSessionBoardFailurePresentation('offline');
+        if (saveBlocked) {
+            const presentation = resolveSessionBoardFailurePresentation(saveBlocked);
             return { text: presentation.message, alert: presentation.severity === 'error' };
         }
         switch (status.kind) {
@@ -311,7 +312,8 @@ export function SessionBoardNoteEditorCard(props: SessionBoardNoteEditorCardProp
                         ? t('sessionBoard.note.conflict.applyMine')
                         : t('common.save')}
                     disabled={!editor.canSave}
-                    accessibilityHint={props.reachable ? undefined : t('sessionBoard.note.offline')}
+                    accessibilityHint={saveBlocked === 'offline' ? t('sessionBoard.note.offline')
+                        : saveBlocked ? resolveSessionBoardFailurePresentation(saveBlocked).message : undefined}
                     loading={status.kind === 'saving'}
                     onPress={requestSave}
                 />

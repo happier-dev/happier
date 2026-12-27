@@ -312,6 +312,7 @@ type HostedFrameHostApiBridgeParams<TAuthority> = Readonly<{
     }>;
     /** The bound controller owns currentness; this adapter only consults it. */
     isCurrent?: () => boolean;
+    isHostOffline?: () => boolean;
     isPreparing?: () => boolean;
     onReadyStateChange?: (state: PluginUiHostReadyStateChange<TAuthority>) => void;
     onGuestError?: () => void;
@@ -733,6 +734,9 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
             return canonicalBridgeAck(envelope);
         }
         if (message.kind !== 'request' && message.kind !== 'subscribe') return canonicalBridgeAck(envelope);
+        if (params.isHostOffline?.()) {
+            return canonicalRequestError(envelope, message, 'unavailable', [], undefined, { retryable: true });
+        }
         // Requests and pending subscriptions share the guest's cancellation address.
         if (canonicalPending.has(message.requestId) || hasRetainedSelectedTargetedOperationRequestId(message.requestId)) {
             return canonicalRequestError(envelope, message, 'invalid_payload', ['duplicate_request_id']);

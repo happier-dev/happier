@@ -61,6 +61,7 @@ export type SessionBoardNoteEditorInput = Readonly<{
     latestBody?: string | null;
     /** The Home is reachable right now. Offline keeps the draft and explains Save. */
     reachable: boolean;
+    canEdit?: boolean;
     /** Another exact Board mutation is already held by the shared approval owner. */
     approvalPending?: boolean;
     /** Canonical record observation used only to reconcile a lost acknowledgement. */
@@ -157,6 +158,7 @@ export function useSessionBoardNoteEditor(input: SessionBoardNoteEditorInput): S
         ...(input.latestRevision === undefined ? {} : { latestRevision: input.latestRevision }),
         ...(input.latestBody === undefined ? {} : { latestText: input.latestBody }),
         reachable: input.reachable,
+        canEdit: input.canEdit,
         ...(input.approvalPending === undefined ? {} : { approvalPending: input.approvalPending }),
         ...(input.recoveryObservation ? { recoveryObservation: input.recoveryObservation } : {}),
         ...(input.requestRecoveryRefresh ? { requestRecoveryRefresh: input.requestRecoveryRefresh } : {}),

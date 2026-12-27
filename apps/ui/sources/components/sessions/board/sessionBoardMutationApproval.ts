@@ -24,6 +24,7 @@ export type SessionBoardMutationApprovalRequest = {
         approval: SessionBoardApprovalRequestCreatedResultV1;
         actionId: TActionId;
         expectedInput: SessionBoardActionInputV1ById[TActionId];
+        targetId?: string;
         onSucceeded: (value: SessionBoardMutationActionResultV1) => void | Promise<void>;
         onFailed: (code: string, failure?: SessionBoardActionFailureV1) => void;
     }>;
@@ -31,6 +32,8 @@ export type SessionBoardMutationApprovalRequest = {
 
 export type SessionBoardMutationApprovalContinuation = Readonly<{
     pending: boolean;
+    /** Every item or view whose exact mutation waits for an answer. */
+    targetIds: readonly string[];
     request: (request: SessionBoardMutationApprovalRequest) => void;
 }>;
 
@@ -78,35 +81,33 @@ export function useSessionBoardMutationApproval(input: Readonly<{
         serverId: input.address.serverId,
         onExecuted: input.onExecuted,
     });
-    const requestInFlightRef = React.useRef(false);
-    const [requestInFlight, setRequestInFlight] = React.useState(false);
-    React.useEffect(() => {
-        if (approval.approvalPending || !requestInFlightRef.current) return;
-        requestInFlightRef.current = false;
-        setRequestInFlight(false);
-    }, [approval.approvalPending]);
+    // The shared observer queues approvals and settles each once; this list only names what still waits.
+    const [waiting, setWaiting] = React.useState<readonly Readonly<{
+        scopeKey: string; artifactId: string; targetId: string | null;
+    }>[]>([]);
 
     const request = React.useCallback((pending: SessionBoardMutationApprovalRequest) => {
-        if (requestInFlightRef.current || approval.approvalPending) {
-            pending.onFailed('approval_continuation_busy');
-            return;
-        }
         if (!scope) {
             pending.onFailed('approval_scope_unavailable');
             return;
         }
-        requestInFlightRef.current = true;
-        setRequestInFlight(true);
+        const { artifactId } = pending.approval;
+        const settle = () => setWaiting(current => current.filter(entry => entry.artifactId !== artifactId));
+        setWaiting(current => [...current.filter(entry => entry.scopeKey === scopeKey && entry.artifactId !== artifactId), {
+            scopeKey, artifactId,
+            targetId: pending.targetId ?? ('itemId' in pending.expectedInput ? pending.expectedInput.itemId : null),
+        }]);
         approval.requestApproval(createActionApprovalContinuation<
             SessionBoardMutationActionResultV1,
             SessionBoardMutationActionId
         >({
-            artifactId: pending.approval.artifactId,
+            artifactId,
             actionId: pending.actionId,
             scope,
             expectedInput: pending.expectedInput,
-            onSucceeded: pending.onSucceeded,
+            onSucceeded: value => { settle(); return pending.onSucceeded(value); },
             onFailed: (code, failure) => {
+                settle();
                 if (!failure) {
                     pending.onFailed(code);
                     return;
@@ -122,10 +123,14 @@ export function useSessionBoardMutationApproval(input: Readonly<{
                 );
             },
         }));
-    }, [approval.approvalPending, approval.requestApproval, scope]);
+    }, [approval.requestApproval, scope, scopeKey]);
 
-    return React.useMemo(() => ({
-        pending: approval.approvalPending || requestInFlight,
-        request,
-    }), [approval.approvalPending, request, requestInFlight]);
+    return React.useMemo(() => {
+        const current = waiting.filter(entry => entry.scopeKey === scopeKey);
+        return {
+            pending: approval.approvalPending || current.length > 0,
+            targetIds: current.flatMap(entry => entry.targetId ?? []),
+            request,
+        };
+    }, [approval.approvalPending, request, scopeKey, waiting]);
 }

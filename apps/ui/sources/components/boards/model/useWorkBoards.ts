@@ -336,3 +336,10 @@ export function useWorkBoardOthersCanWrite(boardId: string): boolean | undefined
     const snapshot = React.useCallback(() => store.isBoardWritableByOthers(boardId), [store, boardId]);
     return React.useSyncExternalStore(store.subscribe, snapshot, snapshot);
 }
+
+/** Audience from the same Artifact read as the Board body, including view-only grants. */
+export function useWorkBoardWidgetAudience(boardId: string): 'personal' | 'shared' {
+    const store = useBoardStore('inactive');
+    const snapshot = React.useCallback(() => store.isBoardShared(boardId), [store, boardId]);
+    return React.useSyncExternalStore(store.subscribe, snapshot, snapshot) === false ? 'personal' : 'shared';
+}

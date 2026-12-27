@@ -3,6 +3,7 @@ import * as React from 'react';
 import { resolvePluginUiCallerHostedHtmlMountMethodsV1 } from '@happier-dev/protocol/plugins/ui';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 
+import { readScopedHomeEndpointStatus } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { useSessionOwnedByViewer, useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
@@ -141,6 +142,7 @@ export function useSessionCallerHostedHtmlRuntime(
                     severity,
                 }),
             }),
+            isHostOffline: () => readScopedHomeEndpointStatus(binding.serverId) === 'offline',
             lifetime: Object.freeze({
                 isCurrent,
                 onRetire: binding.onRetire,

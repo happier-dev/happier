@@ -24,7 +24,7 @@ export function createWorkBoardAccountStore(transport: WorkBoardArtifactTranspor
     let summaries: readonly WorkBoardArtifactSummaryV1[] = retained?.summaries ?? [];
     const revisions = new Map<string, WorkBoardArtifactRevisionV1>();
     /** Whether someone besides the owner can change each Board, from the read that delivered its body. */
-    const writableBoards = new Map<string, boolean>();
+    const boardAccess = new Map<string, Readonly<{ isShared: boolean; othersCanWrite: boolean }>>();
     const demand = new Map<string, number>();
     let writes = 0;
     let readState: WorkBoardReadState = shouldContinue() ? { status: 'loading', hasSnapshot: false }
@@ -54,19 +54,22 @@ export function createWorkBoardAccountStore(transport: WorkBoardArtifactTranspor
         notify();
     };
     const acceptBoard = (id: string, board: WorkBoardV1 | null, revision?: WorkBoardArtifactRevisionV1,
-        access?: Readonly<{ othersCanWrite: boolean }>) => {
+        access?: Readonly<{ isShared: boolean; othersCanWrite: boolean }>) => {
         const current = revisions.get(id);
         if (revision && current && (revision.bodyVersion < current.bodyVersion || revision.headerVersion < current.headerVersion)) return;
-        const writersChanged = access !== undefined ? writableBoards.get(id) !== access.othersCanWrite : !board && writableBoards.has(id);
-        if (access) writableBoards.set(id, access.othersCanWrite);
-        else if (!board) writableBoards.delete(id);
+        const previousAccess = boardAccess.get(id);
+        const accessChanged = access !== undefined
+            ? previousAccess?.isShared !== access.isShared || previousAccess?.othersCanWrite !== access.othersCanWrite
+            : !board && previousAccess !== undefined;
+        if (access) boardAccess.set(id, access);
+        else if (!board) boardAccess.delete(id);
         if (board && revision && current && revision.bodyVersion === current.bodyVersion && revision.headerVersion === current.headerVersion
-            && boards.boards.some(item => item.id === id)) { if (writersChanged) notify(); return; }
+            && boards.boards.some(item => item.id === id)) { if (accessChanged) notify(); return; }
         if (board && revision) readBodies.add(id);
         if (revision) revisions.set(id, revision);
         else if (!board) revisions.delete(id);
         const old = boards.boards.find(item => item.id === id);
-        if (sameStrictJsonValue(board, old ?? null)) { if (writersChanged) notify(); return; }
+        if (sameStrictJsonValue(board, old ?? null)) { if (accessChanged) notify(); return; }
         const nextBoards = board
             ? old ? boards.boards.map(item => item.id === id ? board : item) : [...boards.boards, board]
             : boards.boards.filter(item => item.id !== id);
@@ -151,7 +154,7 @@ export function createWorkBoardAccountStore(transport: WorkBoardArtifactTranspor
             return summary ? [summary] : [];
         }));
         for (const board of next) {
-            acceptBoard(board.id, board, undefined, { othersCanWrite: false });
+            acceptBoard(board.id, board, undefined, { isShared: false, othersCanWrite: false });
             setBodyReadState(board.id, { status: 'ready', hasSnapshot: true });
         }
         for (const board of boards.boards) if (!next.some(item => item.id === board.id)) acceptBoard(board.id, null);
@@ -170,7 +173,8 @@ export function createWorkBoardAccountStore(transport: WorkBoardArtifactTranspor
         getBoard,
         getDisplayedBoard,
         /** Unknown until a read of this Board settles; the HTML host treats unknown as writable by others. */
-        isBoardWritableByOthers: (id: string): boolean | undefined => writableBoards.get(id),
+        isBoardWritableByOthers: (id: string): boolean | undefined => boardAccess.get(id)?.othersCanWrite,
+        isBoardShared: (id: string): boolean | undefined => boardAccess.get(id)?.isShared,
         getBoards: () => boards,
         getSummaries: () => summaries,
         holdsHeaderVersion: (id: string, headerVersion: number): boolean => {

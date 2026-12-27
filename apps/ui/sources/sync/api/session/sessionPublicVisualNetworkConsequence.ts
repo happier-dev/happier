@@ -99,7 +99,9 @@ export async function readSessionPublicVisualNetworkConsequence(options: Readonl
                 for (const visual of projection.get(message.id) ?? []) if (visual.status === 'available') {
                     const reference = references[visual.referenceIndex];
                     if (!reference) return { status: 'unavailable' as const };
-                    items.set(reference.itemId, [...items.get(reference.itemId) ?? [], reference.itemRevision]);
+                    const revisions = items.get(reference.itemId);
+                    if (revisions) revisions.push(reference.itemRevision);
+                    else items.set(reference.itemId, [reference.itemRevision]);
                 }
             }
             const records = createSessionSystemRecordTransport({ scope: authority.scope, request: authority.request });

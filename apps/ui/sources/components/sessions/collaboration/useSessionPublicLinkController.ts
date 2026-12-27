@@ -24,7 +24,7 @@ import {
 import { buildStoredContentPublicShareUrlV1, type PublicShareCommentSettingsV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionPublicVisualNetworkConsequence } from '@/sync/api/session/sessionPublicVisualNetworkConsequence';
-import { describePublicLinkNetworkConsequence, hasSamePublicLinkNetworkConsequence } from '@/components/sharing/PublicLinkNetworkConfirmation';
+import { describePublicLinkNetworkConsequence } from '@/components/sharing/PublicLinkNetworkConfirmation';
 
 type PublicLinkState = Readonly<{
     epoch: number;
@@ -207,13 +207,9 @@ export function useSessionPublicLinkController(input: SessionPublicLinkControlle
             assertCurrent();
         }
         if (!options.networkOff) {
-            const reviewed = visuals.epoch === epoch && !visuals.loading && visuals.result?.status === 'ready'
-                ? visuals.result : null;
-            const current = await prepareNetworkConsequence();
-            assertCurrent();
-            if (current.status !== 'ready') throw current.failure ?? new HappyError(t('session.collaboration.pane.linkNetworkUnknown'), true);
-            if (!reviewed || !hasSamePublicLinkNetworkConsequence(reviewed, current)) {
-                throw new HappyError(t('approvals.staleFailure'), true, { code: 'approval_stale' });
+            const reviewed = visuals.epoch === epoch && !visuals.loading ? visuals.result : null;
+            if (reviewed?.status !== 'ready') {
+                throw reviewed?.failure ?? new HappyError(t('session.collaboration.pane.linkNetworkUnknown'), true);
             }
         }
         const input = {
@@ -247,7 +243,7 @@ export function useSessionPublicLinkController(input: SessionPublicLinkControlle
         assertCurrent();
         applyAuthoritativePublication(created);
         return created;
-    }, [applyAuthoritativePublication, assertCurrent, client, epoch, holdForApproval, isCurrent, prepareNetworkConsequence, presentFailure, reload, scope.accountId, scope.serverId, sessionId, visuals]);
+    }, [applyAuthoritativePublication, assertCurrent, client, epoch, holdForApproval, isCurrent, presentFailure, reload, scope.accountId, scope.serverId, sessionId, visuals]);
 
     const remove = useCallback(async (): Promise<void> => {
         assertCurrent();

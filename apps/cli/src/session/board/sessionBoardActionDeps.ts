@@ -4,7 +4,7 @@ import axios from '@/api/client/credentialAxios';
 import { applySessionBoardItemPlacementV1, applySessionBoardLayoutOperationV1, resolveSessionBoardItemPlacementDestinationV1, removeSessionBoardItemPlacementsV1 } from '@happier-dev/protocol/sessions/board/layoutOperations';
 import { isSessionSurfaceItemSourceCompatible, SessionSurfaceItemV1Schema, SessionSurfaceItemV1StoredSchema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
 import { withSessionSurfaceItemPersonV1 } from '@happier-dev/protocol/sessions/board/itemFromAnotherPersonV1';
-import { bindSessionBoardMutationRequestV1, classifySessionBoardMutationTransportResultV1, createSessionBoardFailureV1, createSessionBoardOutcomeUnknownFailureV1, projectSessionBoardActionFailureV1, projectSessionBoardAdapterFailureV1, SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1, SessionBoardGetInputV1Schema, SessionBoardItemRemoveInputV1Schema, SessionBoardLayoutUpdateInputV1Schema, SessionBoardItemUpsertInputV1Schema, SessionBoardMutationActionResultV1Schema, SessionBoardActionFailureV1Schema, projectSessionBoardGetResultV1, sessionBoardActionUsesLayoutV1 } from '@happier-dev/protocol/sessions/board/actions';
+import { bindSessionBoardMutationRequestV1, classifySessionBoardMutationTransportResultV1, createSessionBoardFailureV1, createSessionBoardOutcomeUnknownFailureV1, projectSessionBoardActionFailureV1, projectSessionBoardAdapterFailureV1, SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1, SessionBoardGetInputV1Schema, SessionBoardItemRemoveInputV1Schema, SessionBoardLayoutUpdateInputV1Schema, SessionBoardItemUpsertInputV1Schema, SessionBoardMutationActionResultV1Schema, SessionBoardActionFailureV1Schema, projectSessionBoardGetResultV1, readSessionBoardRequestedItemsV1, sessionBoardActionUsesLayoutV1 } from '@happier-dev/protocol/sessions/board/actions';
 import { projectSessionBoardFeatureDecisionFailureV1 } from '@happier-dev/protocol/sessions/board/errors';
 import { countSessionBoardPlacedItemsV1, SessionBoardLayoutV1Schema } from '@happier-dev/protocol/sessions/board/layout';
 import { SessionBoardMutationV1Schema } from '@happier-dev/protocol/sessions/board/mutations';
@@ -237,12 +237,20 @@ export function createSessionBoardActionDeps(options: Readonly<{
       const args = SessionBoardGetInputV1Schema.parse(common);
       if ('projection' in args) return { v: 1 as const, serverId, sessionId, count: countSessionBoardPlacedItemsV1((await readLayout())?.document ?? null) };
       const layout = args.itemIds !== undefined && decision.state !== 'enabled' ? null : await readLayout();
-      const page = args.itemIds === undefined ? await listSessionSystemRecordsV1({ ...transport,
-        query: SessionSystemRecordListQuerySchema.parse({ owner: 'host', namespace: 'surface', kind: 'item.v1', limit: args.limit, cursor: args.cursor }),
-      }) : null;
-      const records = page ? page.records : await Promise.all([...new Set(args.itemIds)].map((localId) => readSessionSystemRecordV1({ ...transport,
-        address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId },
-      })));
+      const listItems = (query: Readonly<{ limit?: number; cursor?: string | null }>) => listSessionSystemRecordsV1({
+        ...transport, query: SessionSystemRecordListQuerySchema.parse({ owner: 'host', namespace: 'surface', kind: 'item.v1', ...query }),
+      });
+      const page = args.itemIds === undefined ? await listItems({ limit: args.limit, cursor: args.cursor }) : null;
+      const selection = args.itemIds === undefined ? null : await readSessionBoardRequestedItemsV1({
+        itemIds: args.itemIds,
+        signal,
+        list: async query => ({ ok: true, value: await listItems(query) }),
+        read: async localId => ({ ok: true, value: await readSessionSystemRecordV1({
+          ...transport, address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId },
+        }) }),
+      });
+      if (selection && !selection.ok) return selection;
+      const records = page?.records ?? selection?.value ?? [];
       const entries: SessionBoardReadProjectionEntryV1[] = [];
       for (const record of records) {
         if (!record) { entries.push({ status: 'unavailable' }); continue; }

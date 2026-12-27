@@ -23,6 +23,7 @@ export function BoardWidgetFilters(props: Readonly<{
     /** The viewer reads the filters' values without a control. */
     readOnly?: boolean;
     scope: WidgetSurfaceRefV1 | null;
+    audience?: 'personal' | 'shared';
     candidates: readonly (WidgetCandidate | null)[];
     dispatch: (intent: WorkBoardIntentV1) => Promise<WorkBoardSaveOutcome>;
 }>) {
@@ -40,7 +41,7 @@ export function BoardWidgetFilters(props: Readonly<{
             : { ok: false as const, message: resolveActionExecutionErrorMessage(outcome, t('widgetAdd.saveFailed')) };
     }, [props.board.id, props.dispatch]);
     const editor = useWidgetGroupInputsEditor({
-        group, candidates: props.candidates, title: props.board.name, scope: props.scope,
+        group, candidates: props.candidates, title: props.board.name, scope: props.scope, audience: props.audience,
         context: EMPTY_CONTEXT, setInputs, testID: `board-filters:${props.board.id}`,
     });
     const { editInputs, readings } = editor;

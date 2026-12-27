@@ -8,6 +8,27 @@ import { deriveArtifactCoarseKindV1 } from '../artifacts/artifactKindV1.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
 
 describe('one Artifact per Board', () => {
+    it.each(['edit', 'view'] as const)('decides a rename from the fresh grant when the open Board was View and now has %s', async access => {
+        const boundary = createWorkBoardArtifactBoundary([createWorkBoardV1({ id: 'one', name: 'One' })]);
+        const original = { ...boundary.rows.get('one')!, access: 'view' as const };
+        boundary.rows.set('one', original);
+        const port = createWorkBoardArtifactPortV1(boundary.transport, { held: new Map() });
+        await expect(port.readBoardAccess('one')).resolves.toMatchObject({ canEdit: false });
+        boundary.reads.length = 0;
+
+        boundary.rows.set('one', { ...original, access });
+        const rename = port.apply({ kind: 'update', boardId: 'one', patch: { name: 'Renamed' } });
+
+        if (access === 'edit') {
+            await expect(rename).resolves.toMatchObject({ boards: [{ name: 'Renamed' }] });
+            expect(boundary.updates).toEqual(['one']);
+        } else {
+            await expect(rename).rejects.toMatchObject({ code: 'artifact_access_denied' });
+            expect(boundary.updates).toEqual([]);
+        }
+        expect(boundary.reads).toEqual(['one']);
+    });
+
     it('returns the admitted Artifact revision with a Board access read', async () => {
         const boundary = createWorkBoardArtifactBoundary([createWorkBoardV1({ id: 'one', name: 'One' })]);
         boundary.rows.set('one', { ...boundary.rows.get('one')!, revision: { headerVersion: 4, bodyVersion: 7 } });

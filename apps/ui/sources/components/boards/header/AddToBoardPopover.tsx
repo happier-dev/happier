@@ -62,6 +62,7 @@ const BOARD_WIDGET_LABELS: AccountWidgetSurfaceLabels = {
 /** The Board as a widget surface: its copies and its one add intent (`widget_add`), with Add and place. */
 export type AddToBoardWidgets = Readonly<{
     scope: WidgetSurfaceRefV1 | null;
+    audience?: 'personal' | 'shared';
     instances: readonly WidgetInstanceV1[];
     addInstance: (instance: WidgetInstanceV1, options: Readonly<{ place: boolean; size?: WidgetSizeV1 }>) => Promise<WidgetSetupCommandResult>;
 }>;
@@ -183,7 +184,7 @@ function BoardWidgetGallery(props: Readonly<{
     onRequestClose: () => void;
 }>): React.ReactElement {
     const { sections, pendingSections } = useAccountWidgetAddSections({ scope: props.widgets.scope, instances: props.widgets.instances,
-        addInstance: props.addWidget, labels: BOARD_WIDGET_LABELS, testID: 'board-add.gallery' });
+        addInstance: props.addWidget, labels: BOARD_WIDGET_LABELS, audience: props.widgets.audience, testID: 'board-add.gallery' });
     return (
         <WidgetAddSurface
             open
@@ -233,7 +234,7 @@ const AddToBoardList = React.memo(function AddToBoardList(props: Readonly<{
     const [refsRef] = React.useState(() => ({ current: new Map<string, BoardItemRefV1>() }));
     const [widgetsRef] = React.useState(() => ({ current: new Map<string, WidgetAddEntry>() }));
     const { sections: widgetSections } = useAccountWidgetAddSections({ scope: props.widgets.scope, instances: props.widgets.instances,
-        addInstance: props.addWidget, labels: BOARD_WIDGET_LABELS, testID: 'board-add.widgets' });
+        addInstance: props.addWidget, labels: BOARD_WIDGET_LABELS, audience: props.widgets.audience, testID: 'board-add.widgets' });
 
     // One element per glyph and one On board mark per theme, so a rebuilt option that says the same
     // thing is the same option (below) and the list redraws only the rows that changed.

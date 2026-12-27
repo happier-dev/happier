@@ -165,7 +165,7 @@ type SessionBoardMutationSubmission =
     | Readonly<{ actionId: 'session.board.layout.update'; input: SessionBoardLayoutUpdateInput }>;
 
 export type SessionBoardRetainedMutation = Readonly<{
-    kind: 'approvalPending' | 'conflict' | 'outcomeUnknown';
+    kind: 'conflict' | 'outcomeUnknown';
     command: SessionBoardCommand;
     submission: SessionBoardMutationSubmission;
     baselineSnapshot: SessionBoardSnapshot;
@@ -212,6 +212,7 @@ export type SessionBoardControllerInput = Readonly<{
     actions: SessionBoardActionsPort | null;
     /** The incumbent Action approval owner currently holds one exact Board mutation. */
     approvalPending?: boolean;
+    approvalTargetIds?: readonly string[];
     /** Register exact result custody; this callback never re-executes the mutation. */
     requestApprovalContinuation?: (request: SessionBoardMutationApprovalRequest) => void;
     /** Inserts a bounded editable suggestion into the incumbent Session composer. */
@@ -274,9 +275,9 @@ export type SessionBoardController = Readonly<{
     retryLastMutation: () => Promise<void>;
     /** A one-shot polite announcement, e.g. the active view was removed remotely. */
     announcement: string | null;
-    supports: (kind: SessionBoardCommandKind) => boolean;
+    supports: (kind: SessionBoardCommandKind, targetId?: string) => boolean;
     /** What this viewer may change, also while a change is being saved: controls stay in place, held, instead of leaving. */
-    offers: (kind: SessionBoardCommandKind) => boolean;
+    offers: (kind: SessionBoardCommandKind, targetId?: string) => boolean;
     /** Exact item-level Edit handler truth, including source runtime admission. */
     supportsItemEdit: (itemId: string) => boolean;
     run: (command: SessionBoardCommand) => Promise<SessionBoardCommandOutcome | null | void>;
@@ -406,6 +407,11 @@ function boardCommandNoticeTarget(command: SessionBoardCommand): string | null {
         return JSON.stringify(command.definition);
     }
     return null;
+}
+
+function recoveryBlocksTarget(retained: SessionBoardRetainedMutation | null, targetId: string | undefined): boolean {
+    return retained !== null && !retained.ready && (retained.kind === 'outcomeUnknown'
+        || (targetId !== undefined && boardCommandNoticeTarget(retained.command) === targetId));
 }
 
 function placedItemIds(view: SessionBoardViewProjection | undefined): readonly string[] {
@@ -540,12 +546,9 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
         [input.serverId, input.sessionId],
     );
     const continuity = useSessionBoardContinuity(boardAddress);
-    const localRequestedView = React.useState<string | null>(null);
-    const requestedViewState = continuity?.controller.requestedViewId ?? localRequestedView;
-    const [requestedViewId, setRequestedViewState] = requestedViewState;
-    const setRequestedViewId = React.useCallback((viewId: string | null) => {
-        setRequestedViewState(viewId);
-    }, [setRequestedViewState]);
+    const [localRequestedViewId, setLocalRequestedViewId] = React.useState<string | null>(null);
+    const requestedViewId = continuity ? continuity.controller.requestedViewId : localRequestedViewId;
+    const setRequestedViewId = continuity?.viewSelection.request ?? setLocalRequestedViewId;
     const localViewRemovalFocusRequest = React.useState<Readonly<{
         removedViewId: string;
         requestId: number;
@@ -572,10 +575,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
     const [announcement, setAnnouncement] = continuity?.controller.announcement ?? localAnnouncement;
     const [saving, setSaving] = continuity?.controller.saving ?? localSaving;
     const mutationInFlightRef = React.useRef(false);
-    // Synchronous guard for an approval this controller just registered. The
-    // provider's `approvalPending` bit owns shared editor/generic state; never
-    // latch that external bit here or editor-origin settlement could not clear it.
-    const approvalPendingRef = React.useRef(false);
+    const approvalCommandsRef = React.useRef<ReadonlySet<SessionBoardCommand>>(new Set());
     const noteDraftRef = React.useRef(noteDraftState);
     // Hosted HTML is read through a ref for the same reason the Note draft is:
     // a command may await the editor's guard, and a render closure captured
@@ -656,7 +656,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
         if (!completion || typeof (completion as PromiseLike<void>).then !== 'function') return;
         void Promise.resolve(completion).then(() => {
             const current = retainedMutationRef.current;
-            if (current !== retained || current.kind === 'approvalPending') return;
+            if (current !== retained) return;
             setRetainedMutation({ ...current, refreshObserved: true });
         });
     }, [setRetainedMutation]);
@@ -690,6 +690,13 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
     const reachable = snapshot?.reachability === 'reachable';
     const actions = input.actions;
 
+    const isApprovalTarget = React.useCallback((targetId: string | undefined) => {
+        if (targetId === undefined) return false;
+        for (const command of approvalCommandsRef.current) if (boardCommandNoticeTarget(command) === targetId) return true;
+        const { approvalPending, approvalTargetIds } = stableInputRef.current;
+        return approvalTargetIds?.includes(targetId) ?? (approvalPending === true && activeDraftItemId() === targetId);
+    }, [activeDraftItemId]);
+
     // Freshness is deliberately absent from this decision.
     const mutationsBlockedReason: SessionBoardMutationBlockedReason | null = !actions
         ? 'no_producer'
@@ -697,7 +704,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
             ? 'no_capability'
             : !reachable
                 ? 'offline'
-                : input.approvalPending === true || approvalPendingRef.current || retainedMutationState !== null
+                : retainedMutationState?.kind === 'outcomeUnknown' && !retainedMutationState.ready
                     ? 'approval_pending'
                     : null;
 
@@ -720,9 +727,9 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
         return Object.freeze(intents);
     }, [canAskAgent, callerHostedHtmlAvailable, installedWidgetsAvailable, mutationsBlockedReason]);
 
-    const offers = React.useCallback((kind: SessionBoardCommandKind): boolean => {
-        const settled = !approvalPendingRef.current
-            && guardedRemovalRef.current === null;
+    const offers = React.useCallback((kind: SessionBoardCommandKind, targetId?: string): boolean => {
+        const settled = guardedRemovalRef.current === null && !isApprovalTarget(targetId)
+            && !recoveryBlocksTarget(retainedMutationState, targetId);
         const writable = mutationsBlockedReason === null && settled;
         // Opening an editor is not a mutation. The draft is local to the retained
         // editor and its Save already explains that it needs a connection to this
@@ -762,13 +769,13 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
             case 'view.select':
                 return true;
         }
-    }, [addIntents.length, managePlugin, mutationsBlockedReason, openItemHere, prepareEncryption]);
-    const supports = React.useCallback((kind: SessionBoardCommandKind): boolean => offers(kind)
+    }, [addIntents.length, isApprovalTarget, managePlugin, mutationsBlockedReason, openItemHere, prepareEncryption, retainedMutationState]);
+    const supports = React.useCallback((kind: SessionBoardCommandKind, targetId?: string): boolean => offers(kind, targetId)
         && !(mutationInFlightRef.current && WRITE_COMMAND_KINDS.has(kind)), [offers]);
 
     const stable = stableInputRef;
     const supportsItemEdit = React.useCallback((itemId: string): boolean => {
-        if (!supports('item.edit')) return false;
+        if (!supports('item.edit', itemId)) return false;
         const current = stable.current;
         const live = current.binding.status === 'ready' ? current.binding.snapshot : null;
         const projected = live?.itemsById.get(itemId);
@@ -800,10 +807,10 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
     ): Promise<SessionBoardCommandOutcome | null> => {
         const port = stable.current.actions;
         if (!port) return null;
-        if (mutationInFlightRef.current
-            || approvalPendingRef.current
-            || retainedMutationRef.current !== null
-            || stable.current.approvalPending === true) return null;
+        const targetId = boardCommandNoticeTarget(command) ?? undefined;
+        if (mutationInFlightRef.current || isApprovalTarget(targetId)
+            || recoveryBlocksTarget(retainedMutationRef.current, targetId)) return null;
+        if (retainedMutationRef.current?.ready) setRetainedMutation(null);
         mutationInFlightRef.current = true;
         setSaving({ itemId: 'itemId' in command ? command.itemId : null });
         try {
@@ -850,23 +857,26 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                     present(failed, command);
                     return failed;
                 }
-                approvalPendingRef.current = true;
-                retain('approvalPending');
+                // The continuation already owns approval settlement. Keep its target
+                // while unrelated writes and their recoveries use the Board.
+                approvalCommandsRef.current = new Set([...approvalCommandsRef.current, command]);
+                const settleApproval = () => {
+                    approvalCommandsRef.current = new Set([...approvalCommandsRef.current].filter(held => held !== command));
+                };
                 const callbacks: Pick<
                     SessionBoardMutationApprovalRequest,
                     'approval' | 'onSucceeded' | 'onFailed'
                 > = {
                     approval: rawOutcome.approval,
                     onSucceeded: async () => {
-                        approvalPendingRef.current = false;
-                        setRetainedMutation(null);
+                        settleApproval();
                         const applied = { kind: 'applied' } as const;
                         present(applied, command);
                         stable.current.binding.refresh?.();
                         onApplied?.();
                     },
                     onFailed: (code, failure) => {
-                        approvalPendingRef.current = false;
+                        settleApproval();
                         const approvalOutcome = describeSessionBoardApprovalFailure(code, failure);
                         present(approvalOutcome, command);
                         if (approvalOutcome.kind === 'outcomeUnknown' || approvalOutcome.kind === 'conflict') {
@@ -881,8 +891,6 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                             } satisfies SessionBoardRetainedMutation;
                             setRetainedMutation(retained);
                             requestMutationRecoveryRefresh(retained);
-                        } else {
-                            setRetainedMutation(null);
                         }
                     },
                 };
@@ -906,6 +914,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                             ...callbacks,
                             actionId: captured.actionId,
                             expectedInput: captured.input,
+                            ...(targetId === undefined ? {} : { targetId }),
                         });
                         break;
                 }
@@ -918,21 +927,18 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                     if (next) requestMutationRecoveryRefresh(next);
                 }
             } else if (outcome.kind === 'applied') {
-                setRetainedMutation(null);
                 onApplied?.();
-            } else {
-                setRetainedMutation(null);
             }
             return outcome;
         } finally {
             mutationInFlightRef.current = false;
             setSaving(null);
         }
-    }, [present, requestMutationRecoveryRefresh, setRetainedMutation]);
+    }, [isApprovalTarget, present, requestMutationRecoveryRefresh, setRetainedMutation]);
 
     React.useEffect(() => {
         const retained = retainedMutationRef.current;
-        if (!retained || retained.kind === 'approvalPending' || !snapshot) return;
+        if (!retained || !snapshot) return;
         if (snapshot.loading !== 'idle' || snapshot.freshness !== 'fresh') {
             if (!retained.refreshObserved) setRetainedMutation({ ...retained, refreshObserved: true });
             return;
@@ -950,7 +956,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
             return;
         }
         if (!retained.ready) setRetainedMutation({ ...retained, ready: true, refreshObserved: true });
-    }, [present, setRetainedMutation, snapshot]);
+    }, [present, retainedMutationState, setRetainedMutation, snapshot]);
 
     const runInternal = React.useCallback(async (
         command: SessionBoardCommand,
@@ -964,11 +970,10 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                 !current.actions
                 || !live.canEdit
                 || live.reachability !== 'reachable'
-                || current.approvalPending === true
-                || approvalPendingRef.current
+                || isApprovalTarget(boardCommandNoticeTarget(command) ?? undefined)
                 || mutationInFlightRef.current
             ) return;
-        } else if (!supports(command.kind)) return;
+        } else if (!supports(command.kind, boardCommandNoticeTarget(command) ?? undefined)) return;
         const view = selectSessionBoardView(live, requestedViewId);
 
         switch (command.kind) {
@@ -1304,6 +1309,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
             }
 
             case 'item.pin': {
+                if (live.views.some(candidate => candidate.placements.some(placement => placement.itemId === command.itemId))) return;
                 if (!view.synthetic) {
                     await submit(command, (p) => p.updateLayout({
                         sessionId: current.sessionId,
@@ -1527,6 +1533,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
     }, [
         activeDraftItemId,
         present,
+        isApprovalTarget,
         requestedViewId,
         retireDraftForItem,
         setViewRemovalFocusRequest,
@@ -1540,14 +1547,15 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
     }, [runInternal]);
     const retryLastMutation = React.useCallback(async (): Promise<void> => {
         const retained = retainedMutationRef.current;
-        if (!retained || !retained.ready || retained.kind === 'approvalPending') return;
+        if (!retained?.ready || mutationInFlightRef.current
+            || isApprovalTarget(boardCommandNoticeTarget(retained.command) ?? undefined)) return;
         // This is deliberate re-entry through the ordinary command path. It
         // re-reads current revisions/content and repeats destructive confirmation;
         // it never replays the frozen transport request.
         setRetainedMutation(null);
         setLastOutcome(null);
         await runInternal(retained.command, true);
-    }, [runInternal, setLastOutcome, setRetainedMutation]);
+    }, [isApprovalTarget, runInternal, setLastOutcome, setRetainedMutation]);
 
     const closeNoteDraft = React.useCallback(() => {
         const draft = noteDraftRef.current;
@@ -1638,10 +1646,9 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
         [suppliedAvailability],
     );
 
-    const controllerBusy = saving !== null || input.approvalPending === true || approvalPendingRef.current;
+    const controllerBusy = saving !== null || input.approvalPending === true || approvalCommandsRef.current.size > 0;
     const visibleHostedHtmlDraft = callerHostedHtmlAvailable ? hostedHtmlDraft : null;
-    const recoveryKind = retainedMutationState && retainedMutationState.kind !== 'approvalPending'
-        ? retainedMutationState.kind : null;
+    const recoveryKind = retainedMutationState?.kind ?? null;
     const recoveryReady = recoveryKind !== null && retainedMutationState?.ready === true;
     return React.useMemo(() => ({
         snapshot,

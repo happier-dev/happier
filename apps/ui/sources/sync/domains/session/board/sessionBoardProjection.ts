@@ -77,6 +77,8 @@ export type SessionBoardSnapshot = Readonly<{
     itemsById: ReadonlyMap<string, SessionBoardItemProjection>;
     /** Readable item records the shared layout does not place anywhere. */
     unplacedItemIds: readonly string[];
+    /** Distinct placed items and items recovered on the Board. Transcript-only items are excluded. */
+    boardItemCount: number;
     capabilities: SessionBoardCapabilities;
     canEdit: boolean;
     freshness: SessionBoardRecordFreshness;
@@ -88,9 +90,9 @@ export type SessionBoardSnapshot = Readonly<{
 
 /** The one retained-content explanation shared by Board hosts. Record freshness remains an execution fact. */
 export function resolveSessionBoardRetainedFreshness(
-    snapshot: Pick<SessionBoardSnapshot, 'itemsById' | 'reachability' | 'freshness' | 'loading'>,
+    snapshot: Pick<SessionBoardSnapshot, 'boardItemCount' | 'reachability' | 'freshness' | 'loading'>,
 ): 'offline' | 'stale' | null {
-    if (snapshot.itemsById.size === 0) return null;
+    if (snapshot.boardItemCount === 0) return null;
     if (snapshot.reachability === 'offline') return 'offline';
     return snapshot.freshness === 'stale' && snapshot.loading === 'idle' ? 'stale' : null;
 }
@@ -285,6 +287,7 @@ export function projectSessionBoard(
         unplacedItemIds: previous?.unplacedItemIds.length === unplacedItemIds.length
             && unplacedItemIds.every((id, index) => previous.unplacedItemIds[index] === id)
             ? previous.unplacedItemIds : unplacedItemIds,
+        boardItemCount: placedItemIds.size + unplacedItemIds.length,
         capabilities,
         canEdit: capabilities.editSessionRecords,
         freshness: input.freshness,
@@ -362,5 +365,5 @@ export function shouldRenderSessionBoardViewStrip(snapshot: SessionBoardSnapshot
 export function isSessionBoardEmpty(snapshot: SessionBoardSnapshot): boolean {
     return snapshot.layoutState.kind === 'ready'
         && !snapshot.incomplete
-        && snapshot.itemsById.size === 0;
+        && snapshot.boardItemCount === 0;
 }

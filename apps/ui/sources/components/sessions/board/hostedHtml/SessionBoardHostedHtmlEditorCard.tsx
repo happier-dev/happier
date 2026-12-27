@@ -103,8 +103,9 @@ export function SessionBoardHostedHtmlEditorCard(props: SessionBoardHostedHtmlEd
         },
         tag: 'SessionBoardHostedHtmlEditorCard.beforeRemove',
     });
+    const saveBlocked = props.canEdit === false ? 'session_board_forbidden' : !props.reachable ? 'offline' : null;
     const notice = (() => {
-        if (!props.reachable) return resolveSessionBoardFailurePresentation('offline').message;
+        if (saveBlocked) return resolveSessionBoardFailurePresentation(saveBlocked).message;
         switch (editor.status.kind) {
             case 'invalid':
                 return resolveSessionBoardFailurePresentation(editor.status.error).message;
@@ -180,7 +181,7 @@ export function SessionBoardHostedHtmlEditorCard(props: SessionBoardHostedHtmlEd
                         : t('common.save')}
                     disabled={!editor.canSave}
                     loading={editor.status.kind === 'saving'}
-                    accessibilityHint={props.reachable ? undefined : t('sessionBoard.mutation.offline')}
+                    accessibilityHint={saveBlocked ? resolveSessionBoardFailurePresentation(saveBlocked).message : undefined}
                     onPress={() => fireAndForget(editor.save(), { tag: 'SessionBoardHostedHtmlEditorCard.save' })}
                 />
             </View>

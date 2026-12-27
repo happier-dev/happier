@@ -24,12 +24,6 @@ export function hasSamePublicLinkNetworkPolicy(left: UiSurfaceNetworkPolicyV1, r
     return networkPolicyKey(left) === networkPolicyKey(right);
 }
 
-export function hasSamePublicLinkNetworkConsequence(left: PublicLinkNetworkConsequence, right: PublicLinkNetworkConsequence): boolean {
-    return left.visualCount === right.visualCount && left.networkVisualCount === right.networkVisualCount
-        && JSON.stringify([...new Set(left.policies.map(networkPolicyKey))].sort())
-            === JSON.stringify([...new Set(right.policies.map(networkPolicyKey))].sort());
-}
-
 export function describePublicLinkNetworkConsequence(value: PublicLinkNetworkConsequence): string {
     return [t('session.collaboration.pane.linkNetworkCount', { count: value.networkVisualCount, total: value.visualCount }),
         ...value.policies.map(policy => policy.network === 'open' ? t('session.collaboration.pane.linkNetworkOpen')

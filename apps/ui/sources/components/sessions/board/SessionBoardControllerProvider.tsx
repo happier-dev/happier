@@ -53,6 +53,7 @@ export type MountedSessionBoardController = Readonly<{
     binding: SessionBoardBinding & Readonly<{ refresh?: () => void }>;
     actions: SessionBoardActionsPort;
     approvalPending: boolean;
+    approvalTargetIds?: readonly string[];
     requestApprovalContinuation?: ReturnType<typeof useSessionBoardMutationApproval>['request'];
     pluginRuntime: SessionPluginRuntimeState;
     callerHostedHtmlRuntime: CallerHostedHtmlRuntime | null;
@@ -208,16 +209,20 @@ function SessionBoardControllerRuntimeOwner(props: React.PropsWithChildren<Reado
     pluginRuntime?: SessionPluginRuntimeState;
 }>>): React.ReactElement {
     const boardFeatureEnabled = useSessionBoardFeatureEnabled(props.address.serverId);
+    const continuity = useSessionBoardContinuity(props.address);
     const [contentDemand, setContentDemand] = React.useState(0);
     const acquireContent = React.useCallback(() => {
         setContentDemand(value => value + 1);
         return () => setContentDemand(value => value - 1);
     }, []);
+    const retainedMutation = continuity?.controller.retainedMutation[0];
     const binding = useSessionBoardSnapshot({
         serverId: props.address.serverId,
         sessionId: props.address.sessionId,
         boardFeatureEnabled,
-        demanded: contentDemand > 0,
+        demanded: contentDemand > 0
+            || continuity?.controller.saving[0] != null
+            || (retainedMutation != null && !retainedMutation.ready),
     });
     const actions = React.useMemo<SessionBoardActionsPort>(
         () => createSessionBoardActionsPort(props.address),
@@ -265,7 +270,6 @@ function SessionBoardControllerRuntimeOwner(props: React.PropsWithChildren<Reado
         request,
         focusReturnRefForView(request.source.viewId),
     ), [focusReturnRefForView]);
-    const continuity = useSessionBoardContinuity(props.address);
 
     // Recovery navigation belongs to the controller, not to a placement.
     //
@@ -339,6 +343,7 @@ function SessionBoardControllerRuntimeOwner(props: React.PropsWithChildren<Reado
                         binding,
                         actions,
                         approvalPending: approval.pending,
+                        approvalTargetIds: approval.targetIds,
                         requestApprovalContinuation: approval.request,
                         resolveSourceAvailability,
                         chooseViewRemovalDisposition,
@@ -356,6 +361,7 @@ function SessionBoardControllerRuntimeOwner(props: React.PropsWithChildren<Reado
                     binding={binding}
                     actions={actions}
                     approvalPending={approval.pending}
+                    approvalTargetIds={approval.targetIds}
                     requestApprovalContinuation={approval.request}
                     pluginRuntime={pluginRuntime}
                     callerHostedHtmlRuntime={callerHostedHtmlRuntime}
@@ -379,6 +385,7 @@ export function SessionBoardControllerOwner(props: React.PropsWithChildren<Reado
     binding: SessionBoardBinding & Readonly<{ refresh?: () => void }>;
     actions: SessionBoardActionsPort;
     approvalPending?: boolean;
+    approvalTargetIds?: readonly string[];
     requestApprovalContinuation?: ReturnType<typeof useSessionBoardMutationApproval>['request'];
     pluginRuntime: SessionPluginRuntimeState;
     callerHostedHtmlRuntime: CallerHostedHtmlRuntime | null;
@@ -445,6 +452,7 @@ export function SessionBoardControllerOwner(props: React.PropsWithChildren<Reado
         binding: props.binding,
         actions: props.actions,
         approvalPending: props.approvalPending === true,
+        approvalTargetIds: props.approvalTargetIds,
         ...(props.requestApprovalContinuation
             ? { requestApprovalContinuation: props.requestApprovalContinuation }
             : {}),
@@ -458,7 +466,7 @@ export function SessionBoardControllerOwner(props: React.PropsWithChildren<Reado
         onViewFocusTargetChange: props.onViewFocusTargetChange ?? (() => {}),
         onViewActionsFocusTargetChange: props.onViewActionsFocusTargetChange ?? (() => {}),
         viewActionsFocusTargetRef: props.viewActionsFocusTargetRef,
-    }), [props.acquireContent, props.actions, props.address, props.approvalPending, props.binding, props.callerHostedHtmlRuntime, installedWidgetCandidates, props.onViewActionsFocusTargetChange, props.onViewFocusTargetChange, props.pluginRuntime, props.requestApprovalContinuation, props.viewActionsFocusTargetRef, controller, reportInlineTranscriptDemand, resolveInlineTranscriptOccurrence, showInlineTranscriptItem]);
+    }), [props.acquireContent, props.actions, props.address, props.approvalPending, props.approvalTargetIds, props.binding, props.callerHostedHtmlRuntime, installedWidgetCandidates, props.onViewActionsFocusTargetChange, props.onViewFocusTargetChange, props.pluginRuntime, props.requestApprovalContinuation, props.viewActionsFocusTargetRef, controller, reportInlineTranscriptDemand, resolveInlineTranscriptOccurrence, showInlineTranscriptItem]);
     return (
         <SessionBoardControllerContext.Provider value={value}>
             {props.children}

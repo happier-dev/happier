@@ -156,8 +156,10 @@ item and its placements; it does not uninstall the plugin.
 
 If another editor changes the same item or layout, Happier reports a conflict and
 refreshes the shared state for review instead of silently overwriting it. While
-offline, the last-known Board can remain visible and admitted local HTML keeps
-running. Widgets still report their own Resource or plugin availability, and
+offline, the last-known Board can remain visible. Admitted local HTML stays open
+with its local input. New calls from that HTML to Happier pause while its Home is
+offline and resume after reconnect without replay. Widgets still report their own
+Resource or plugin availability, and
 edits need their normal transport and authorization. A stale record refresh alone
 does not pause a visual. A denied read or removed record
 withdraws it. If a request

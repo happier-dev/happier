@@ -44,6 +44,7 @@ const SECTIONS: readonly WorkBoardSectionV1[] = ['needs_you', 'running', 'my_mac
 
 export const BoardSettingsButton = Object.assign(React.memo(function BoardSettingsButton(props: Readonly<{
     board: WorkBoardV1;
+    readOnly?: boolean;
     homes: BoardHomes;
     pickedCards: readonly BoardCard[];
     canvasAvailable: boolean;
@@ -111,6 +112,7 @@ export const BoardSettingsButton = Object.assign(React.memo(function BoardSettin
                                     showTitle={presentation !== 'sheet'}
                                     onRequestClose={close}
                                     board={props.board}
+                                    readOnly={props.readOnly === true}
                                     homes={props.homes}
                                     pickedCards={props.pickedCards}
                                     canvasAvailable={props.canvasAvailable}
@@ -145,11 +147,12 @@ export const BoardSettingsButton = Object.assign(React.memo(function BoardSettin
     );
 }), {
     // In a phone's "⋯" the settings are one row; this button stays mounted by the bar and opens its own sheet.
-    happierHeaderFold: (props: Readonly<{ onOpenChange: (open: boolean) => void }>): HeaderFoldedChooser<object> => ({
+    happierHeaderFold: (props: Readonly<{ readOnly?: boolean; onOpenChange: (open: boolean) => void }>): HeaderFoldedChooser<object> => ({
         id: 'board-header.settings',
         testID: 'board-header.settings',
         title: t('boards.header.settings'),
         icon: 'gear',
+        disabled: props.readOnly,
         onOpen: () => props.onOpenChange(true),
         controlledOpen: () => ({}),
     }),
@@ -160,6 +163,7 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
     showTitle: boolean;
     onRequestClose: () => void;
     board: WorkBoardV1;
+    readOnly: boolean;
     homes: BoardHomes;
     pickedCards: readonly BoardCard[];
     canvasAvailable: boolean;
@@ -173,14 +177,16 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
     onShare: (() => void) | undefined;
     onDelete: (() => void) | undefined;
 }>) {
-    const { board, dispatch } = props;
+    const { board, dispatch, readOnly } = props;
     const [name, setName] = React.useState(board.name);
-    const [managingPicks, setManagingPicks] = React.useState(false);
+    const [picksOpen, setManagingPicks] = React.useState(false);
+    const managingPicks = !readOnly && picksOpen;
     const [makingPdf, setMakingPdf] = React.useState(false);
     const pdfWaits = makingPdf && (props.pdfWaitingFor?.length ?? 0) > 0;
     // The name field stands in for a row, so it starts where the rows' text does.
     const rowInset = ITEM_ROW_PADDING_HORIZONTAL[useResolvedItemDensity()];
     const commitName = () => {
+        if (readOnly) return;
         const next = name.trim();
         if (next && next !== board.name) dispatch({ kind: 'update', boardId: board.id, patch: { name: next } });
         else setName(board.name);
@@ -224,7 +230,7 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
         ...(props.showTitle ? { title: t('boards.settings.title') } : {}),
         ...(managingPicks ? { inputPlaceholder: t('common.search') } : {}),
         autoFocusFirstOption: false,
-        sections: [{ kind: 'static', id: 'picks', title: t('boards.settings.addedByHand'), options: [{
+        sections: readOnly ? [] : [{ kind: 'static', id: 'picks', title: t('boards.settings.addedByHand'), options: [{
             id: 'picks',
             label: props.pickedCards.length ? t('boards.meta.items', { count: props.pickedCards.length }) : t('boards.settings.addedByHandNone'),
             subtitle: props.pickedCards.slice(0, 2).map(card => card.title).join(', '),
@@ -241,7 +247,7 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
             testID="board-settings.picks"
             rootStep={rootStep}
             optionPresentation={managingPicks ? undefined : 'section'}
-            syncActiveStep={managingPicks ? pickedStep : undefined}
+            syncActiveStep={readOnly ? rootStep : managingPicks ? pickedStep : undefined}
             onActiveStepChange={step => setManagingPicks(step.id === 'picked')}
             selection={managingPicks ? { kind: 'multiple', selectedIds: new Set(props.pickedCards.map(card => card.key)) } : undefined}
             selectionMark={managingPicks ? 'check' : 'none'}
@@ -259,6 +265,7 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
                         <FieldTextInput
                             testID="board-settings.name"
                             value={name}
+                            editable={!readOnly}
                             onChangeText={setName}
                             accessibilityLabel={t('boards.settings.name')}
                             returnKeyType="done"
@@ -268,7 +275,7 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
                     </FieldItem>
                 </View>
             </ItemGroup>
-            <ItemGroup surface="none" title={t('boards.settings.whatsOn')}>
+            {!readOnly ? <ItemGroup surface="none" title={t('boards.settings.whatsOn')}>
                 {SECTIONS.map((section) => (
                     <Item
                         key={section}
@@ -309,9 +316,9 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
                         )}
                     />
                 ) : null}
-            </ItemGroup>
+            </ItemGroup> : null}
             </View> : undefined}
-            bodyFooter={!managingPicks ? <View style={styles.content}>
+            bodyFooter={!readOnly && !managingPicks ? <View style={styles.content}>
             <ItemGroup surface="none">
                 {props.canvasAvailable ? (
                     <Item

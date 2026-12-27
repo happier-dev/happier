@@ -453,6 +453,13 @@ describe('Session caller-hosted HTML request controller', () => {
             notify: vi.fn(),
         });
         await expect(controller.handleRequest({
+            requestId: 'send-to-another-session',
+            method: 'executeAction',
+            payload: { action: 'session.message.send', input: { sessionId: 'session-2', message: 'Hello' } },
+        })).rejects.toThrow('caller_surface_session_mismatch');
+        expect(sessionSendMessage).not.toHaveBeenCalled();
+        expect(approvalsCreate).not.toHaveBeenCalled();
+        await expect(controller.handleRequest({
             requestId: 'send-without-activation',
             method: 'executeAction',
             payload: { action: 'session.message.send', input: { message: 'Hello' } },

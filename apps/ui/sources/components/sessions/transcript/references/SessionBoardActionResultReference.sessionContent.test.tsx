@@ -17,7 +17,7 @@ const item = { v: 1, destination: 'transcript', title: 'Result', frame: 'framele
     source: { kind: 'declarative', document: { version: 1, root: { kind: 'markdown', text: 'Child-owned result' } } },
 } as const;
 
-async function prepare(itemId = 'visual') {
+async function prepare(itemId = 'visual', recordStatus = 200) {
     const record = SessionSystemRecordStoredSchema.parse({ id: 'visual-record',
         address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: itemId },
         content: { t: 'plain', v: item }, revision,
@@ -29,7 +29,9 @@ async function prepare(itemId = 'visual') {
     });
     // This recipient can read the Session, while every Artifact endpoint is denied.
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://inline-session-content.test',
-        accountId: 'shared-reader', request: fixture.request });
+        accountId: 'shared-reader', request: (url, init) => recordStatus === 403 && new URL(String(url)).pathname.endsWith('/system-records/record')
+            ? Promise.resolve(new Response(JSON.stringify({ error: 'denied', code: 'plugin_session_record_forbidden' }), { status: 403 }))
+            : fixture.request(url, init) });
     onTestFinished(async () => { standardCleanup(); await connection.dispose(); });
     const tool = makeToolCall({ name: 'session_board_item_upsert', state: 'completed',
         input: { itemId: 'visual', expectedItemRevision: null, destination: 'transcript', item },
@@ -50,6 +52,13 @@ describe('Session-owned inline content', () => {
         await screen.update(<SessionBoardActionResultReference tool={tool} serverId={serverId} sessionId="session-1" contentDemand={false} />);
         expect(screen.getTextContent()).not.toContain('Child-owned result');
         expect(screen.findByTestId('transcript-board-item-visual')).not.toBeNull();
+    });
+
+    it('shows the existing access-lost message when the Board item is forbidden', async () => {
+        const { tool, serverId } = await prepare('visual', 403);
+        const { t } = await import('@/text');
+        const screen = await renderScreen(<SessionBoardActionResultReference tool={tool} serverId={serverId} sessionId="session-1" />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.follow.accessLost')));
     });
 
     it('does not request hidden-row content until the existing row visibility owner demands it', async () => {

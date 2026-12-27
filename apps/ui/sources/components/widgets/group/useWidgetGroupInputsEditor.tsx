@@ -128,6 +128,7 @@ export function useWidgetGroupInputsEditor(
     candidates: readonly (WidgetCandidate | null)[];
     title: string;
     scope: WidgetSurfaceRefV1 | null;
+    audience?: 'personal' | 'shared';
     context: WidgetSurfaceContext;
     /** The surface's group inputs write; absent where this viewer cannot change the group. */
     setInputs?:
@@ -156,7 +157,7 @@ export function useWidgetGroupInputsEditor(
   }> | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
   const [repairTarget, setRepairTarget] = React.useState<RefusedChildInput | null>(null);
-  const { group, scope, context, setInputs, testID } = input;
+  const { group, scope, audience = 'personal', context, setInputs, testID } = input;
   // Each child declares its followers once. The label owner, preview, and card share this result.
   const byChild = React.useMemo(() => new Map(group.children.map(({ instance }, index) => {
     const descriptor = input.candidates[index];
@@ -225,7 +226,7 @@ export function useWidgetGroupInputsEditor(
       candidate: candidate!,
       fieldCandidates: input.candidates,
       context,
-      audience: 'personal',
+      audience,
       mode: {
         kind: 'edit',
         instance: {
@@ -273,6 +274,7 @@ export function useWidgetGroupInputsEditor(
       ),
     };
   }, [
+    audience,
     byChild,
     candidate,
     childTitle,

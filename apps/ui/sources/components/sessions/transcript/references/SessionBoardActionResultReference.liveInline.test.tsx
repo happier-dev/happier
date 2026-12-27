@@ -97,7 +97,11 @@ const pluginRuntime = {
   platform: 'web' as const,
 };
 // A desktop shell with no Board host on screen: Details closed, no Board sidebar, no Companion rail.
-async function prepare(height: Readonly<Record<string, string>>, viewer: 'owner' | 'view' = 'view') {
+async function prepare(height: Readonly<Record<string, string>>, viewer: 'owner' | 'view' = 'view', firstPin?: Readonly<{
+  acknowledgement: Promise<void>;
+  refresh: Promise<void>;
+  applied: boolean;
+}>) {
   // Await the real physical frame's cold generated module outside mount assertions.
   await import('@/components/plugins/hostedWeb/guestBootstrap.generated');
   // The browser's Location is the platform boundary; runtime admission and its request controller stay real.
@@ -173,6 +177,16 @@ async function prepare(height: Readonly<Record<string, string>>, viewer: 'owner'
         }
         if (mutation.operation === 'update_layout') {
           const layoutIndex = records.findIndex(row => row.address.kind === 'layout.v1');
+          if (firstPin && mutations.filter(entry => entry.operation === 'update_layout').length === 1) {
+            await firstPin.acknowledgement;
+            if (!firstPin.applied) return Response.json({
+              error: 'session_board_revision_conflict', currentLayoutRevision: records[layoutIndex].revision,
+            }, { status: 409 });
+            records[layoutIndex] = SessionSystemRecordStoredSchema.parse({
+              ...records[layoutIndex], revision: 'ssr1.AAAACHN5c3JlY18xAAAAAg', content: mutation.layoutContent,
+            });
+            throw new TypeError('Connection dropped before acknowledgement');
+          }
           records[layoutIndex] = SessionSystemRecordStoredSchema.parse({ ...records[layoutIndex], content: mutation.layoutContent });
           return Response.json(SessionBoardMutationResultV1Schema.parse({ operation: mutation.operation,
             outcome: 'updated', layoutRevision: record.revision }));
@@ -187,7 +201,10 @@ async function prepare(height: Readonly<Record<string, string>>, viewer: 'owner'
         sessionReads.count += 1;
         if (sessionReads.fail) return Response.json({ error: 'server_unavailable' }, { status: 503 });
       }
-      if (path.endsWith('/system-records')) listReads.push(new URL(String(url)).search);
+      if (path.endsWith('/system-records')) {
+        listReads.push(new URL(String(url)).search);
+        if (mutations.some(entry => entry.operation === 'update_layout')) await firstPin?.refresh;
+      }
       return await artifacts.handle(`${path}${new URL(String(url)).search}`, init) ?? fixture.request(url);
     }),
   });
@@ -659,6 +676,56 @@ describe('live inline transcript visuals', () => {
     }));
     expect(artifacts.list().some(row => !priorApprovals.has(row.id))).toBe(false);
     expect(records.filter(row => row.address.kind === 'item.v1')).toEqual([itemBefore]);
+  });
+
+  it.each([false, true])('settles a reply Pin after its menu closes (already applied: %s)', async (applied) => {
+    let finishWrite!: () => void;
+    let finishRefresh!: () => void;
+    const acknowledgement = new Promise<void>(resolve => { finishWrite = resolve; });
+    const refresh = new Promise<void>(resolve => { finishRefresh = resolve; });
+    const { tool, serverId, credentials, mutations, listReads, records } = await prepare(
+      { mode: 'auto', fallback: 'regular' }, 'owner', { acknowledgement, refresh, applied },
+    );
+    const screen = await renderScreen(<RuntimeTranscript tool={tool} serverId={serverId} credentials={credentials} />);
+    const menuID = 'transcript-board-widget-visual-actions';
+    const menu = () => screen.tree.root.findAllByType(ItemRowActions)
+      .find(node => node.props.overflowTriggerTestID === menuID);
+    const pin = () => menu()?.props.actions.find((action: { id: string }) => action.id === 'pin-to-board');
+    const writes = () => mutations.filter(mutation => mutation.operation === 'update_layout');
+
+    try {
+      await act(async () => { await loadPluginUiHostSupport(); });
+      await screen.pressByTestIdAsync(menuID);
+      await vi.waitFor(() => expect(pin()).toBeTruthy());
+      const pressPin = pin()!.onPress!;
+      const initialReads = listReads.length;
+      await act(async () => { pressPin(); });
+      await vi.waitFor(() => expect(writes()).toHaveLength(1));
+      await act(async () => { menu()?.props.onOverflowOpenChange?.(false); });
+      await act(async () => { finishWrite(); });
+      // With the reply menu closed, the mutation is the only remaining reader.
+      await vi.waitFor(() => expect(listReads.length).toBeGreaterThan(initialReads));
+      await act(async () => { pressPin(); });
+      expect(writes()).toHaveLength(1);
+      await act(async () => { finishRefresh(); });
+      await flushHookEffects({ cycles: 12 });
+      await screen.pressByTestIdAsync(menuID);
+      if (applied) {
+        await vi.waitFor(() => expect(pin()).toBeUndefined());
+        await act(async () => { pressPin(); });
+        expect(writes()).toHaveLength(1);
+      } else {
+        await vi.waitFor(() => expect(pin()).toBeTruthy());
+        await act(async () => { pin()?.onPress?.(); });
+        await vi.waitFor(() => expect(writes()).toHaveLength(2));
+      }
+      await vi.waitFor(() => expect(records.find(row => row.address.kind === 'layout.v1')?.content).toMatchObject({
+        t: 'plain', v: { tabs: [{ items: [{ itemId: 'visual' }] }] },
+      }));
+    } finally {
+      finishWrite();
+      finishRefresh();
+    }
   });
 
   it('starts the Board read on the first menu open from the Session authority the reply already holds', async () => {

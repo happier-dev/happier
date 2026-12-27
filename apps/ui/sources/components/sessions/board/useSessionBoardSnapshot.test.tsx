@@ -31,6 +31,41 @@ describe('Session record observer refresh authority', () => {
     beforeEach(async () => { await homes.reset(); });
     afterEach(async () => { await homes.reset(); });
 
+    it('pauses the Board and inline item only for their observed offline Home', async () => {
+        await homes.addHome({ name: 'Active Home', serverUrl: 'https://active-board.example.test', accountId: 'alice' });
+        const serverId = await homes.addHome({ name: 'Board Home', serverUrl: 'https://secondary-board.example.test', accountId: 'alice', active: false });
+        const { storage } = await import('@/sync/domains/state/storage');
+        const listPath = `${recordsPath}?owner=host&namespace=surface`;
+        const itemPath = `${recordsPath}/record?owner=host&namespace=surface&kind=item.v1&localId=first`;
+        homes.answer(serverId, coldDetailPath, { body: createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId, serverId })) });
+        const record = storedItem('first', 'Retained visual');
+        homes.answer(serverId, listPath, { body: { records: [record], nextCursor: null, hasNext: false } });
+        homes.answer(serverId, itemPath, { body: { record } });
+        const hook = await renderHook(() => ({
+            board: useSessionBoardSnapshot({ serverId, sessionId, boardFeatureEnabled: true }),
+            item: useSessionSurfaceItem({ serverId, sessionId, itemId: 'first', enabled: true }),
+        }));
+        const previous = storage.getState().concurrentSessionListCacheByServerId;
+        const expectReachability = (reachability: 'offline' | 'reachable') => {
+            expect(hook.getCurrent().board).toMatchObject({ status: 'ready', snapshot: { reachability } });
+            expect(hook.getCurrent().item).toMatchObject({ status: 'ready', reachability,
+                item: { state: { kind: 'ready', item: { title: 'Retained visual' } } } });
+        };
+        try {
+            await waitForHomeGovernance(() => expectReachability('reachable'));
+            for (const phase of ['offline', 'ready'] as const) {
+                await act(async () => storage.setState({
+                    concurrentSessionListCacheByServerId: { ...previous,
+                        [serverId]: { serverName: 'Board Home', listObservation: { phase, lastSuccessAt: 1 } } },
+                }));
+                expectReachability(phase === 'offline' ? 'offline' : 'reachable');
+            }
+        } finally {
+            await hook.unmount();
+            storage.setState({ concurrentSessionListCacheByServerId: previous });
+        }
+    });
+
     it('preserves a transient Session acquisition failure and recovers on the next demand', async () => {
         const serverId = await homes.addHome({ name: 'Cold acquisition', serverUrl: 'https://cold-records.example.test', accountId: 'alice' });
         let failedRead = false;
