@@ -1993,7 +1993,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                     onPress={configurePreviews ? () => openTab('settings', 'previews') : undefined} />
                 </ItemGroup>
               ) : null}
-              <DeploymentPendingRequest pending={detail.pendingDeployment} serverId={props.serverId} />
+              <DeploymentPendingRequest pending={detail.pendingDeployment} />
               {detail.content.definition.kind === 'repository' ? <DeploymentPullRequestDeploy
                 key={`${props.serverId}:${props.accountId}:${environmentId}:${detail.environment.projectSourceId}:${projectSource.source?.source.revision ?? props.workspaceRef?.source?.revision}:${props.workspaceRef?.id}`}
                 workspaceRef={props.workspaceRef} projectSourceId={detail.environment.projectSourceId}

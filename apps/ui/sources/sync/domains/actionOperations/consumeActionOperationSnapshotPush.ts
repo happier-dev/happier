@@ -16,6 +16,7 @@ import { actionOperationStore, type ActionOperationStore } from './actionOperati
 import {
     normalizeActionOperationServerId,
     actionOperationAddressKey,
+    type ActionOperationControllerAddress,
     type QualifiedActionOperation,
 } from './qualifiedActionOperation';
 
@@ -158,9 +159,9 @@ async function readWaitingOperation(params: Parameters<typeof consumeActionOpera
     await refreshActionOperationSnapshot({ ...params, operation: { serverId, snapshot: response.operation }, readSnapshot: async () => response });
 }
 
-/** Both notifications and terminal exit re-read the daemon through this admission path. */
+/** Notifications, terminal exit and Details read the daemon through this admission path. */
 export async function refreshActionOperationSnapshot(params: Readonly<{
-    operation: QualifiedActionOperation;
+    operation: QualifiedActionOperation | ActionOperationControllerAddress;
     readSnapshot: (operationId: string) => Promise<ActionOperationGetV1Response>;
     store?: ActionOperationStore;
     shouldContinue?: () => boolean;
@@ -168,31 +169,33 @@ export async function refreshActionOperationSnapshot(params: Readonly<{
 }>): Promise<void> {
     const shouldContinue = params.shouldContinue ?? (() => true);
     if (!shouldContinue()) return;
-    const sourceServerId = params.operation.serverId;
-    let snapshot = params.operation.snapshot;
-    const { accountId, machineId } = snapshot.scope;
+    const source = params.operation;
+    const sourceServerId = source.serverId;
+    const basis = 'snapshot' in source ? source.snapshot : null;
+    let snapshot = basis;
+    const { accountId, machineId } = 'snapshot' in source ? source.snapshot.scope : source;
     const store = params.store ?? actionOperationStore;
-    const address = { serverId: sourceServerId, operationId: snapshot.operationId };
+    const address = { serverId: sourceServerId, operationId: 'snapshot' in source ? source.snapshot.operationId : source.operationId };
     const key = actionOperationAddressKey(address);
     const retainedRevision = store.getSnapshot().operationsByKey.get(key)?.snapshot.revision;
     const unavailable = () => store.setMachineObservation({ serverId: sourceServerId, machineId }, 'unavailable');
     let snapshotComplete = false;
     try {
-        const response = await params.readSnapshot(snapshot.operationId);
+        const response = await params.readSnapshot(address.operationId);
         if (!shouldContinue()) return;
         if (response.kind === 'not_found') {
-            if (retainedRevision !== undefined && retainedRevision <= snapshot.revision) {
+            if (basis && retainedRevision !== undefined && retainedRevision <= basis.revision) {
                 store.markOperationUnavailable({ ...address, accountId, machineId,
-                    actionId: snapshot.actionId, expectedRevision: retainedRevision });
+                    actionId: basis.actionId, expectedRevision: retainedRevision });
             }
             return;
         }
-        if (response.kind !== 'found' || response.operation.operationId !== snapshot.operationId
-            || response.operation.actionId !== snapshot.actionId
+        if (response.kind !== 'found' || response.operation.operationId !== address.operationId
             || response.operation.scope.accountId !== accountId
             || response.operation.scope.machineId !== machineId
-            || response.operation.scope.sessionId !== snapshot.scope.sessionId
-            || response.operation.revision < snapshot.revision) {
+            || (basis && (response.operation.actionId !== basis.actionId
+                || response.operation.scope.sessionId !== basis.scope.sessionId
+                || response.operation.revision < basis.revision))) {
             unavailable();
             return;
         }
@@ -203,7 +206,7 @@ export async function refreshActionOperationSnapshot(params: Readonly<{
         const retained = store.getSnapshot().operationsByKey.get(key)?.snapshot;
         // Supported ../0.2 has no V2 method. Never synthesize a partial rich record
         // or overwrite retained current facts with its released-reader projection.
-        if (!(isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error))
+        if (!snapshot || !(isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error))
             || !sameStrictJsonValue(snapshot, projectActionOperationSnapshotForV1Reader(snapshot))
             || retained && !sameStrictJsonValue(retained, projectActionOperationSnapshotForV1Reader(retained))) {
             unavailable();

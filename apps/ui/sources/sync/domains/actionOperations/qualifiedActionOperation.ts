@@ -43,6 +43,12 @@ export type ActionOperationAddress = Readonly<{
     operationId: string;
 }>;
 
+export type ActionOperationControllerAddress = ActionOperationAddress & Readonly<{
+    serverId: string;
+    accountId: string;
+    machineId: string;
+}>;
+
 export type ActionOperationMachineAddress = Readonly<{
     serverId: string | null;
     machineId: string;

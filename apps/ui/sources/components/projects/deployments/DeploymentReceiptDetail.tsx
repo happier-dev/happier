@@ -795,7 +795,7 @@ export const DeploymentReceiptDetail = React.memo(
             />)}
             {cancelNotice}
             {!cancelNotice && !pressAttention && deploymentInProgressStates().includes(deployment.state)
-              ? <DeploymentPendingRequest pending={environmentValue?.pendingDeployment} serverId={props.serverId} /> : null}
+              ? <DeploymentPendingRequest pending={environmentValue?.pendingDeployment} /> : null}
             {pressAttention && latestPress && !pressInPinnedBar ? outcomeBanner(pressed, latestPress) : null}
             {!pressAttention && releasePruned && againTarget && sourceLabel !== null ? (
               <AttentionBanner

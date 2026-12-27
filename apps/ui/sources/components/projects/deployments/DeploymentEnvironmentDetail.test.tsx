@@ -299,7 +299,7 @@ it.each([{ phone: false, receiptPage: false, stored: false }, { phone: true, rec
     }
     const show = vi.spyOn(Modal, 'show');
     await screen.pressByTestIdAsync('project-deployments.environment.pending');
-    expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: { serverId: scope.serverId, operationId: intent.actionOperationId } }));
+    expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({ serverId: scope.serverId, operationId: intent.actionOperationId }) }));
     show.mockRestore();
   } finally { await act(async () => { controller.retire(); }); }
 });
