@@ -18,6 +18,8 @@ import { createWorkflowActorConsentPortV1, isWorkflowTriggerAgentCallerV1, readW
 import type { ActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import type { AutomationTemplateRetainedSessionV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
 import { WorkflowStepExecutionSelectionSchema } from '@happier-dev/protocol/workflows/workflowV1';
+import { resolveWorkflowApprovalProfileSelectionV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { readWorkflowDefinitionApprovalProfileIdsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import {
     createAccountWorkflowTriggerActions,
@@ -313,10 +315,17 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             readKeptWorkflow({ accountId: access.custodian.accountId, installationId, installationXWingPublicKey },
                 async (start, renewal) => {
                     const { prepareKeptWorkflowPresets } = await import('./prepareKeptWorkflowPresets');
+                    const { readWorkflowStartApprovalProfileSnapshot } = await import('./readWorkflowStartApprovalProfiles');
+                    const { definition, workflowCopy } = start;
+                    const root = workflowCopy.target?.definition ?? definition.inlineDefinition;
+                    const approvals = await readWorkflowStartApprovalProfileSnapshot(account, root
+                        ? readWorkflowDefinitionApprovalProfileIdsV1({ root, read: ref => workflowCopy.children[ref]?.definition },
+                            resolveWorkflowApprovalProfileSelectionV1({ triggerSet: definition }))
+                        : [], account.invocationSignal);
                     const { launchProfiles, launchPresets, startEnvironments } = await prepareKeptWorkflowPresets(account, start, renewal, account.invocationSignal);
                     const kept = await readKeptWorkflowSignInsInContext(account, { ...start, launchProfiles },
                         { machineId, custodianAccountId: access.custodian.accountId }, account.invocationSignal);
-                    return { ...kept, launchProfiles, launchPresets, ...(startEnvironments.length ? {
+                    return { ...kept, launchProfiles, launchPresets, ...approvals, ...(startEnvironments.length ? {
                         signIns: { accounts: [], defaultsByAgentTargetKey: {}, ...kept.signIns, startEnvironments },
                     } : {}) };
                 }, readSessionKey), account.readSettings(),
@@ -677,6 +686,10 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         withdrawPrivateProvisionArm: (arm, signal) => withdrawProvisionArm(account, arm, signal),
         ...(renewsTrigger ? { automaticRenewal: { accountId: account.accountId } } : {}),
         readActionsSettings: async () => (await account.readSettings()).actionsSettingsV1,
+        readApprovalProfileVersions: async (ids, signal) => {
+            const { readWorkflowStartApprovalProfileSnapshot } = await import('./readWorkflowStartApprovalProfiles');
+            return (await readWorkflowStartApprovalProfileSnapshot(account, ids, signal ?? account.invocationSignal)).approvalProfileVersions;
+        },
         readProviderConnections: async () => (await import('@/sync/api/account/apiProviderCatalog'))
             .readProviderCatalogInContext(account, account.invocationSignal),
         readRequesterRoles: (roleIds, signal) => readUiRequesterRoles(account, signal ?? account.invocationSignal, roleIds),

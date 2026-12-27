@@ -67,7 +67,7 @@ import { readWorkflowFullReplayRequestV1, WorkflowDefinitionListRequestV1Schema,
 import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
 import { readRequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/requestPluginWorkV1';
 import type { RequestPluginDataExchange } from '@/sync/api/plugins/data/requestPluginData';
-import { readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { readWorkflowRunApprovalProfileIdsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { sealWorkflowStartEnvironmentsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { deriveExecutionRunIdFromActionRequestId, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
@@ -1509,6 +1509,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const startRequest = replacement
                         ? { source: { kind: 'inline' as const, definition: replacement.definition }, inputs: replacement.inputs }
                         : sources.request;
+                    const { readWorkflowStartApprovalProfiles } = await import('@/sync/ops/actions/readWorkflowStartApprovalProfiles');
+                    const approvalProfiles = await readWorkflowStartApprovalProfiles(account, replay && !replacement
+                        ? replaySource?.approvalProfileIds ?? []
+                        : readWorkflowRunApprovalProfileIdsV1({ ...sources, request: startRequest }), params.signal);
                     const originalChoices = replay?.intent === 'another_round' && !replacement
                         && reviewDiscussionId && replaySource?.startChoicesReceipt
                         ? openRunStartChoicesReceiptV1(contentRoot, { ...root, runId: replay.runId }, replaySource.startChoicesReceipt)
@@ -1567,7 +1571,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         ? sealRunStartChoicesReceiptV1(contentRoot, { ...root, runId: confirmedRun.data.runId },
                             [...launchChoices, { reviewId: reviewDiscussionId }], getRandomBytes)
                         : undefined;
-                    workflowRunBirth = { runDataKey: encodeBase64(dataKey), dataEncryptionKey,
+                    workflowRunBirth = { runDataKey: encodeBase64(dataKey), dataEncryptionKey, approvalProfiles,
                         ...(startChoicesReceipt ? { startChoicesReceipt } : {}),
                         launchFacts: projectWorkflowMaterializationLaunchFacts(requesterSettings),
                         roles, ...(birthSignIns ? { signIns: birthSignIns } : {}),

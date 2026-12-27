@@ -181,7 +181,7 @@ export type WorkflowTriggerAccountHostParams = Readonly<{
   deploymentAction?: ActionExecutorDeps['deploymentAction'];
   /** Set on a computer that can't open this Account's rules: those its sealed start brought along. */
   carriedActionTriggers?: readonly OpenedActionTriggerV1[];
-}> & Pick<WorkflowTriggerActionsDependencies, 'prepareArm' | 'registerPrivateProvisionArm' | 'withdrawPrivateProvisionArm' | 'automaticRenewal' | 'readActionsSettings' | 'readProviderConnections' | 'readRequesterRoles' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'withdrawPrivateGscAccess' | 'nativeAccount' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'readPresetOwner' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
+}> & Pick<WorkflowTriggerActionsDependencies, 'prepareArm' | 'registerPrivateProvisionArm' | 'withdrawPrivateProvisionArm' | 'automaticRenewal' | 'readActionsSettings' | 'readApprovalProfileVersions' | 'readProviderConnections' | 'readRequesterRoles' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'withdrawPrivateGscAccess' | 'nativeAccount' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'readPresetOwner' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
 
 type RequesterScopeTrigger = Readonly<{
   id: string;
@@ -1166,7 +1166,7 @@ if (trigger.kind === 'sessionLifecycle') {
       const sessionsElsewhere = namedIds.filter(id => !namedSessions.some(named => named.id === id));
       const failingSteps = listStepsFailingWithoutAccountKeysV1(definitions, content.inputs, roles, sessionsElsewhere);
       const versions = { ...saved, ...(failingSteps.length > 0 ? { failingSteps } : {}) };
-      const { signIns, accounts, ownAgents = [], launchPresets, launchProfiles } = await readSignIns(
+      const { signIns, accounts, ownAgents = [], launchPresets, launchProfiles, approvalProfiles, approvalProfileVersions } = await readSignIns(
         { definition: content, workflowCopy, ...(roles ? { roles } : {}) }, params.automaticRenewal !== undefined);
       if (launchProfiles === undefined) {
         const presetRefusal = readWorkflowSessionContentPlacementRefusalV1(definitions, 'restricted');
@@ -1176,9 +1176,11 @@ if (trigger.kind === 'sessionLifecycle') {
       // A renewal saves it anyway, so the step stops and names a connection that is gone instead of using what was saved.
       const refusedProvider = params.automaticRenewal ? undefined : readRunProviderRefusalV1(signIns?.providers, definitions);
       if (refusedProvider) unavailable(refusedProvider.code, refusedProvider.blockId ? refusedProvider : undefined);
-      left({ ...versions, holder, ...(accounts.length > 0 ? { accounts } : {}), ...(ownAgents.length > 0 ? { ownAgents } : {}), ...(launchPresets?.length ? { launchPresets } : {}) });
+      left({ ...versions, holder, ...(accounts.length > 0 ? { accounts } : {}), ...(ownAgents.length > 0 ? { ownAgents } : {}),
+        ...(launchPresets?.length ? { launchPresets } : {}), ...(approvalProfileVersions?.length ? { approvalProfiles: approvalProfileVersions } : {}) });
       return { automationId: scope.automationId, triggerId: scope.scopeId, templateVersion: kept.templateVersion, content, workflowCopy,
-        ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), ...(launchProfiles ? { launchProfiles } : {}), ...(session ? { session } : {}),
+        ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), ...(launchProfiles ? { launchProfiles } : {}),
+        ...(approvalProfiles ? { approvalProfiles } : {}), ...(session ? { session } : {}),
         ...(namedSessions.length > 0 ? { namedSessions } : {}) };
     };
   };
@@ -1468,6 +1470,7 @@ if (trigger.kind === 'sessionLifecycle') {
     ...(params.withdrawPrivateProvisionArm ? { withdrawPrivateProvisionArm: params.withdrawPrivateProvisionArm } : {}),
     ...(params.automaticRenewal ? { automaticRenewal: params.automaticRenewal } : {}),
     ...(params.readActionsSettings ? { readActionsSettings: params.readActionsSettings } : {}),
+    ...(params.readApprovalProfileVersions ? { readApprovalProfileVersions: params.readApprovalProfileVersions } : {}),
     ...(params.readProviderConnections ? { readProviderConnections: params.readProviderConnections } : {}),
     ...(params.readRequesterRoles ? { readRequesterRoles: params.readRequesterRoles } : {}),
     ...(params.withdrawPrivateGscSchedule ? { withdrawPrivateGscSchedule: params.withdrawPrivateGscSchedule } : {}),

@@ -116,7 +116,7 @@ export function choosesApprovalProfileV1(value: unknown, differsFromInherited: (
       : choosesApprovalProfileV1(entry, differsFromInherited));
 }
 
-type WorkflowApprovalProfileSelectionV1 = Readonly<{
+export type WorkflowApprovalProfileSelectionV1 = Readonly<{
   profileId: string | null | undefined;
   from: WorkflowApprovalProfileSourceV1 | 'none';
 }>;

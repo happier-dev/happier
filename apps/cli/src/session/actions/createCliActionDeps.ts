@@ -365,6 +365,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const profileSettingsProvider = params.requesterProviderDescribe
     || roleSettingsProvider.getApprovalProfiles || roleSettingsProvider.readApprovalProfile
     ? roleSettingsProvider : createActionSettingsProvider({ scopeKey: roleAccountScopeKey, credentials: params.credentials });
+  const workflowApprovalProfiles = params.credentials?.heldWorkflowRun?.birth.approvalProfiles
+    ?.map(profile => ({ id: profile.id, profile }));
   const readColdApprovalProfile = !params.requesterProviderDescribe && !profileSettingsProvider.readApprovalProfile && params.credentials
     ? createActionSettingsProvider({ scopeKey: roleAccountScopeKey, credentials: params.credentials }).readApprovalProfile
     : undefined;
@@ -1636,6 +1638,14 @@ export function createCliActionDeps(params: CliActionDepsParams,
     },
     readApprovalProfile: async (id, context) => {
       if (profileSettingsProvider.readAdmittedApprovalProfile) return profileSettingsProvider.readAdmittedApprovalProfile(id);
+      if (workflowApprovalProfiles !== undefined) {
+        const bound = bindApprovalProfileV1(workflowApprovalProfiles, id);
+        if (bound.resolution.status !== 'available') throw createActionExecuteFailureError({
+          ok: false, errorCode: 'approval_context_unavailable',
+          error: "This Run couldn't read the approval profile chosen for this step.",
+        });
+        return bound;
+      }
       if (params.savedSecretOperationContext) return readInvocationApprovalProfile(params.savedSecretOperationContext, id, context.signal);
       const read = () => readBoundCliApprovalProfile(profileSettingsProvider, id, context.signal, readColdApprovalProfile);
       try {

@@ -249,6 +249,8 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
   automaticRenewal?: Readonly<{ accountId: string }>;
   /** This Account's current Off and Ask choices. Read only for a sealed start whose Workflow runs a built-in Action. */
   readActionsSettings?: () => Promise<ActionsSettingsV1>;
+  /** Current Artifact revisions of the custom approval policies held by this schedule. */
+  readApprovalProfileVersions?: (ids: readonly string[], signal?: AbortSignal) => Promise<ArmedWorkflowVersionsV1['approvalProfiles']>;
   /** This Account's current Provider connections. Read only for a sealed start whose steps name one. */
   readProviderConnections?: () => Promise<ProviderConnectionsCatalogSnapshotV1>;
   readRequesterRoles?: (roleIds: ReadonlySet<string>, signal?: AbortSignal) => Promise<RequesterRolesV1>;
@@ -1611,8 +1613,13 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const roles = roleIds ? await readScheduledWorkflowRoles(roleIds, deps.readRequesterRoles, options?.caller?.signal).catch(() => undefined) : undefined;
       const rolesDigest = roleIds ? readScheduledWorkflowRolesDigest(roleIds, roles) : null;
       const rolesChanged = rolesDigest !== null && armed?.rolesDigest !== rolesDigest;
-      const chosenSince = armed?.actionChoices && prepared.definition && choices && !sameStrictJsonValue(armed.actionChoices,
-        selectWorkflowActionChoicesV1(choices, [prepared.definition, ...prepared.children?.values() ?? []]));
+      const heldProfiles = armed?.approvalProfiles;
+      const profileVersions = kept && heldProfiles?.length
+        ? await deps.readApprovalProfileVersions?.(heldProfiles.map(({ profileId }) => profileId), options?.caller?.signal).catch(() => undefined)
+        : undefined;
+      const chosenSince = (armed?.actionChoices && prepared.definition && choices && !sameStrictJsonValue(armed.actionChoices,
+        selectWorkflowActionChoicesV1(choices, [prepared.definition, ...prepared.children?.values() ?? []])))
+        || (profileVersions && !sameStrictJsonValue(heldProfiles, profileVersions));
       const newer = chosenSince || rolesChanged || kept && armed && (providerVersions && !sameStrictJsonValue(heldProviders, providerVersions)
         || [...prepared.bodyVersions ?? []].some(([ref, version]) => version > (armed.bodyVersions[ref] ?? -1)));
       return { definition: prepared.definition, children: prepared.children, set: { ...base, ...prepared.fields, context, ...turnOffPending,

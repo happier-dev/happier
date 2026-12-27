@@ -1,4 +1,6 @@
 import { ActionIdSchema, WORKFLOW_STEP_ACTION_IDS_V1, type ActionId } from '../actions/actionIds.js';
+import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
+import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { ActionsSettingsV1Schema, selectActionsSettingsV1, type ActionsSettingsV1 } from '../actions/actionSettings.js';
 import type { SavedSecretCatalogResultV1 } from '../account/settings/savedSecretCatalogV1.js';
 import { parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
@@ -104,6 +106,8 @@ export const ArmedWorkflowVersionsV1Schema = lazyZodSchema(() => z.strictObject(
   providerConnections: z.optional(z.array(z.strictObject({ connectionId: ProviderConnectionIdSchema, version: z.nullable(z.string()) }))),
   /** The person's Off and Ask choices for what this Workflow does. A device of theirs renews the start when they chose differently since. */
   actionChoices: z.optional(ActionsSettingsV1Schema),
+  /** Artifact revisions of the chosen custom policies. Null means the Account confirmed the policy is unavailable. */
+  approvalProfiles: z.optional(z.array(z.strictObject({ profileId: ApprovalProfileIdV1Schema, revision: z.nullable(ArtifactRevisionV1Schema) }))),
 }));
 export type ArmedWorkflowVersionsV1 = z.infer<typeof ArmedWorkflowVersionsV1Schema>;
 

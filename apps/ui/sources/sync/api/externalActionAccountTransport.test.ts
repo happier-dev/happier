@@ -2505,7 +2505,7 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, toolRowsPath, { body: toolRow });
     }
 
-    it.each(['signed encrypted', 'predecessor Account with a saved Session step and named model',
+    it.each(['signed encrypted', 'chosen Ask', 'chosen Allow', 'predecessor Account with a saved Session step and named model',
         'predecessor Account with a saved Session step and named model after a content key change',
         'predecessor Account with a background step', 'background step with requester content', 'encrypted replay', 'encrypted replay with new input', 'encrypted replay with a participant Preset', 'encrypted Review replay', 'encrypted replay with a replacement engine', 'unreadable encrypted replay',
         'replay away from the computer that ran it', 'signed plain', 'other installation key',
@@ -2540,6 +2540,34 @@ describe('captured Account Action response decoding', () => {
         const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
         const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
         const root = { ...binding, actionId, requestId: 'guest-encrypted-workflow' };
+        const approvalChoice = variant === 'chosen Ask' || variant === 'chosen Allow' ? variant : undefined;
+        const stepActionId = SESSION_MESSAGE_SEND_ACTION_ID_V1;
+        const chosenPolicy = approvalChoice ? { name: approvalChoice, actions: {
+            [stepActionId]: { approvalRequiredSurfaces: approvalChoice === 'chosen Ask' ? ['agent' as const] : [] },
+        }, ...(approvalChoice === 'chosen Allow' ? { approvalWaivedSurfaces: { [stepActionId]: ['agent' as const] } } : {}) } : undefined;
+        const approvalProfileId = chosenPolicy ? '214d531c-59bf-4405-a164-09faa117b7ec' : undefined;
+        if (chosenPolicy && approvalProfileId) {
+            const { ArtifactEncryption } = await import('@/sync/encryption/artifactEncryption');
+            const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+            const { APPROVAL_PROFILE_ARTIFACT_KIND_V1, buildApprovalProfileArtifactHeaderV1 } = await import('@happier-dev/protocol/actions/approvalProfileArtifactV1');
+            const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+            const dataKey = getRandomBytes(32);
+            const codec = new ArtifactEncryption(dataKey);
+            const content = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: chosenPolicy };
+            const artifact = { id: approvalProfileId, kind: 'other', ownerAccountId: captured.accountId, access: 'owner',
+                encryptionMode: 'e2ee', publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+                header: await codec.encryptHeader(buildApprovalProfileArtifactHeaderV1(content)),
+                body: await codec.encryptBody({ body: JSON.stringify(content) }),
+                dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'artifact', dataKey,
+                    contentRoot: deriveAccountContentRootV2(secret), randomBytes: getRandomBytes })) } as const;
+            const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => captured.accountId, encryptionMode: 'e2ee' });
+            artifacts.replaceStoredRow(artifact);
+            homes.answer(serverId, 'POST /v1/artifacts/read', { select: async body => ({
+                body: await (await artifacts.handle('/v1/artifacts/read', {
+                    method: 'POST', body: JSON.stringify(body),
+                }))!.json(),
+            }) });
+        }
         const savedWorkflowId = '5b0c0f7e-8f43-4a53-9f5f-0b2a7a4b8c11';
         const providerConnectionId = 'pc_guest';
         const savedStep = namedModel ? { kind: 'step', id: 'guest-work', document: { text: 'Go' }, execution: {
@@ -2655,7 +2683,7 @@ describe('captured Account Action response decoding', () => {
                 ...(replayWithReplacement ? { reviewers: { 'step-1-reviewer-2': { kind: 'engine', engineId: 'claude',
                     connectedServices: null } } } : {}),
             } } : {}), definition: {
-            version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'workflow', id: 'child', workflowRef: savedWorkflowId },
+            version: 1, defaults: approvalProfileId ? { approvalProfileId } : {}, inputs: [], blocks: [{ kind: 'workflow', id: 'child', workflowRef: savedWorkflowId },
                 { kind: 'step', id: 'ask', document: { text: 'Go' }, input: [], execution: { agentTarget: { kind: 'agent', identity: { pluginId: ownCodex.service.pluginId, localId: 'codex' } }, connectedServices: ownCodex.selection } },
                 { kind: 'step', id: 'review', document: { text: 'Review it' }, input: [], execution: { roleId: 'reviewer' } },
                 ...['mine', 'borrowed', 'gone'].map(definitionId => ({ kind: 'step', id: `own-${definitionId}`, document: { text: 'Go' }, input: [],
@@ -2808,7 +2836,8 @@ describe('captured Account Action response decoding', () => {
             c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: predecessor ? null : 1 }),
                 material: predecessor ? { type: 'legacy', secret } : { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
-                payload: { workDepthLimit: 3, actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [] } } },
+                payload: { workDepthLimit: 3, actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [] },
+                    ...(approvalChoice ? { [stepActionId]: { approvalRequiredSurfaces: approvalChoice === 'chosen Allow' ? ['agent'] : [] } } : {}) } },
                     ...(requesterContent || variant === 'encrypted replay' ? { scmGitIdentity: { email: 'requester@example.com' } } : {}) },
             }) } } });
         homes.answer(serverId, authorizationPath, { select: body => {
@@ -2869,7 +2898,7 @@ describe('captured Account Action response decoding', () => {
             expect(JSON.stringify(dispatched).includes(savedValue)).toBe(false);
             return;
         }
-        if (variant !== 'signed encrypted' && !replay && !authored && !namedModel) {
+        if (variant !== 'signed encrypted' && !approvalChoice && !replay && !authored && !namedModel) {
             expect(dispatched).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
             expect(received).not.toHaveBeenCalled();
             return;
@@ -2880,6 +2909,25 @@ describe('captured Account Action response decoding', () => {
             installationXWing: installationXWingFixture(installation.secretKey), purpose: { kind: 'external_action' as const }, includeInvocation: true as const };
         const opened = openExternalActionRequesterAccountContextV1(address);
         if (!opened?.workflowRunBirth) throw new Error('Expected the Run key');
+        if (chosenPolicy && approvalProfileId) {
+            const { bindApprovalProfileV1 } = await import('@happier-dev/protocol/actions/approvalProfileArtifactV1');
+            const { resolveProfiledActionsSettingsV1 } = await import('@happier-dev/protocol/actions/approvalProfiles');
+            const { resolveExecutorActionsSettingsV1 } = await import('@/sync/domains/settings/actionsSettings');
+            const { settingsParse } = await import('@/sync/domains/settings/settings');
+            const { approvalProfiles } = opened.workflowRunBirth;
+            const defaultSettings = resolveExecutorActionsSettingsV1(settingsParse((await captured.readRawSettingsSnapshot()).raw));
+            expect(approvalProfiles).toEqual([{ id: approvalProfileId, ...chosenPolicy }]);
+            expect(defaultSettings.actions[stepActionId]?.approvalRequiredSurfaces ?? []).toEqual(
+                approvalChoice === 'chosen Allow' ? ['agent'] : []);
+            const binding = bindApprovalProfileV1(approvalProfiles?.map(profile => ({ id: profile.id, profile })) ?? [], approvalProfileId);
+            const effective = resolveProfiledActionsSettingsV1(defaultSettings, approvalProfileId, {
+                actionId: stepActionId, boundProfile: binding,
+            });
+            expect(effective.settings.actions[stepActionId]?.approvalRequiredSurfaces ?? []).toEqual(
+                approvalChoice === 'chosen Ask' ? ['agent'] : []);
+            expect(JSON.stringify(authorization)).not.toContain(chosenPolicy.name);
+            return;
+        }
         if (requesterContent || reviewWithReceipt) {
             expect(opened.workflowRunBirth.signIns?.startContentOmissions).toEqual(
                 requesterContent ? ['skill', 'prompt_library', 'mcp_server', 'git_identity', 'project_setup'] : ['skill', 'prompt_library', 'mcp_server']);

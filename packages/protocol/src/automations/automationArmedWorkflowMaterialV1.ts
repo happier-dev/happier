@@ -6,6 +6,7 @@ import { QualifiedConnectedAccountConfigurationRevisionV4Schema } from '../conne
 import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
 import { computeAccountPqBindingDigestV1 } from '../auth/accountRecoveryRotation.js';
 import type { ActionId } from '../actions/actionIds.js';
+import { SessionApprovalProfilePolicyV1Schema, type SessionApprovalProfilePolicyV1 } from '../actions/approvalProfileActionRowV1.js';
 import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
 import type { AccountSettings } from '../account/settings/accountSettings.js';
 import { HostedWorkerSecretPinV1Schema } from '../account/settings/savedSecretResourceContentV1.js';
@@ -169,6 +170,7 @@ export const RetainedArmedWorkflowV1Schema = lazyZodSchema(() => {
     /** The accounts themselves, as the person's device read them when it saved this: nobody can hand them over when a start is due. */
     signIns: z.optional(WorkflowRunSignInsV1Schema),
     launchProfiles: z.optional(z.array(RestrictedStartLaunchProfileV1Schema)),
+    approvalProfiles: z.optional(z.array(SessionApprovalProfilePolicyV1Schema)),
     /** The Session the schedule belongs to. */
     session: z.optional(KeptWorkflowSessionV1Schema),
     /** Other Sessions its steps name. */
@@ -218,6 +220,7 @@ export type KeptWorkflowStartV1 = Readonly<{
   /** The accounts its steps sign in with and the own Agents they use, as they are now. */
   signIns?: WorkflowRunSignInsV1;
   launchProfiles?: readonly RestrictedStartLaunchProfileV1[];
+  approvalProfiles?: readonly SessionApprovalProfilePolicyV1[];
   /** Set when the schedule belongs to this Session. */
   session?: KeptWorkflowSessionV1;
   /** Other Sessions of the person on that computer that its steps name. */
@@ -228,7 +231,8 @@ export type KeptWorkflowStartV1 = Readonly<{
 export type ReadKeptWorkflowSignInsV1 = (start: Readonly<{ definition: KeptWorkflowStartV1['content'] } & Pick<KeptWorkflowStartV1, 'workflowCopy' | 'roles'>>,
   renewal: boolean) => Promise<Readonly<{ signIns?: WorkflowRunSignInsV1; accounts: NonNullable<ArmedWorkflowVersionsV1['accounts']>;
     ownAgents?: ArmedWorkflowVersionsV1['ownAgents']; launchPresets?: ArmedWorkflowVersionsV1['launchPresets'];
-    launchProfiles?: KeptWorkflowStartV1['launchProfiles'] }>>;
+    launchProfiles?: KeptWorkflowStartV1['launchProfiles']; approvalProfiles?: KeptWorkflowStartV1['approvalProfiles'];
+    approvalProfileVersions?: ArmedWorkflowVersionsV1['approvalProfiles'] }>>;
 
 /** Adds what only the person's own sign-in can read, and seals it for that one computer. */
 export async function sealKeptWorkflowStartV1(input: Readonly<{
@@ -241,7 +245,7 @@ export async function sealKeptWorkflowStartV1(input: Readonly<{
   armingGrantId: string;
   randomBytes: (length: number) => Uint8Array;
 }>): Promise<string> {
-  const { start: { automationId, triggerId, templateVersion, content, workflowCopy, roles, signIns, launchProfiles, session, namedSessions }, runKeyCensus } = input;
+  const { start: { automationId, triggerId, templateVersion, content, workflowCopy, roles, signIns, launchProfiles, approvalProfiles, session, namedSessions }, runKeyCensus } = input;
   const { installationXWingPublicKey, ...computer } = input.computer;
   const holder = { ...computer, automationId, triggerId };
   const seed = deriveArmedWorkflowRunKeySeedV1(input.contentRoot, holder);
@@ -251,7 +255,8 @@ export async function sealKeptWorkflowStartV1(input: Readonly<{
     installationXWingPublicKey: decodeBase64(installationXWingPublicKey, 'base64url'), randomBytes: input.randomBytes,
     material: { v: 1, scope: { homeId: computer.homeId, accountId: computer.accountId, automationId, templateVersion,
       armingGrantId: input.armingGrantId }, definition: content, workflowCopy, ...(session ? { session } : {}), ...(namedSessions ? { namedSessions: [...namedSessions] } : {}),
-    ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), ...(launchProfiles ? { launchProfiles: [...launchProfiles] } : {}), runKeySeed,
+    ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), ...(launchProfiles ? { launchProfiles: [...launchProfiles] } : {}),
+    ...(approvalProfiles ? { approvalProfiles: [...approvalProfiles] } : {}), runKeySeed,
     launchFacts: projectArmedWorkflowLaunchFactsV1(input.settings),
     runKeyCensus: { ownerAccountId: runKeyCensus.ownerAccountId, ownerAccountCurrentness: runKeyCensus.ownerAccountCurrentness,
       ownerWriteRecipient: runKeyCensus.ownerWriteRecipient } } });
@@ -637,7 +642,7 @@ const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
 }));
 
 export type RestrictedWorkflowFirstStart = Readonly<
-  Omit<z.infer<typeof scopedClaimPlaintextSchema>, 'runDataKey'> & { runDataKey: Uint8Array; launchProfiles?: RestrictedStartLaunchProfileV1[] }
+  Omit<z.infer<typeof scopedClaimPlaintextSchema>, 'runDataKey'> & { runDataKey: Uint8Array; launchProfiles?: RestrictedStartLaunchProfileV1[]; approvalProfiles?: SessionApprovalProfilePolicyV1[] }
 >;
 
 /** Called only after the installed registration's origin and X-Wing box have verified. */
@@ -697,6 +702,7 @@ export async function useArmedWorkflowRunClaimV1<T>(input: Readonly<{
       ...(material.workflowCopy ? { workflowCopy: material.workflowCopy } : {}),
       ...(material.roles ? { roles: material.roles } : {}),
       ...('launchProfiles' in material && material.launchProfiles ? { launchProfiles: material.launchProfiles } : {}),
+      ...('approvalProfiles' in material && material.approvalProfiles ? { approvalProfiles: material.approvalProfiles } : {}),
       // An arm held by Happier names its accounts only: a step that needs one stops until it was handed over for this Run.
       ...(material.signIns ? { signIns: { accounts: [], ...material.signIns } } : {}),
       triggerEvidence: trigger?.evidence ?? null, triggerDefinition: trigger?.triggerApproval ?? null,

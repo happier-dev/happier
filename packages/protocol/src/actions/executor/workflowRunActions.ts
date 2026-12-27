@@ -472,7 +472,12 @@ export async function prepareOwnedWorkflowReplaySourceV1(params: Readonly<{
   const override = frozen && !frozen.unavailableEngine && !frozen.participantBindings && workflowStepStartsAgentV1(frozen)
     ? { defaults: frozen.selection, step } : undefined;
   const signInChoices = acceptedStarts && { acceptedStarts: override ? acceptedStarts.filter(leaf => !matchesOverride(leaf)) : acceptedStarts, override };
-  return { key: { runId, runDataKey: encodeBase64(enc.runCrypto.runDataKey) }, namedSessionIds,
+  const approvalProfileIds = 'materializedLeaves' in accepted
+    ? accepted.materializedLeaves.flatMap(leaf => [leaf.selection, ...leaf.engineBindings?.selections.map(choice => choice.selection) ?? [],
+        ...leaf.participantBindings?.selections.map(choice => choice.selection) ?? []])
+        .flatMap(({ approvalProfileId }) => approvalProfileId ? [approvalProfileId] : [])
+    : [];
+  return { key: { runId, runDataKey: encodeBase64(enc.runCrypto.runDataKey) }, namedSessionIds, approvalProfileIds,
     signInChoices, replacementReview: changedReview,
     startChoicesReceipt: 'startChoicesReceipt' in accepted ? accepted.startChoicesReceipt : undefined };
 }

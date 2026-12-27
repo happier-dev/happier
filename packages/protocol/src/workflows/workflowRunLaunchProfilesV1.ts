@@ -20,7 +20,8 @@ import { projectSessionStartPresetV1 } from '../sessions/creation/resolveSession
 import type { RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import type { ArmedWorkflowCopyV1 } from './armedWorkflowCopyV1.js';
 import { readBackgroundRunSignInNeedsV1, readWorkflowStepDefaultAccountAgentV1, type WorkflowSignInNeeds } from './workflowRunSignInsV1.js';
-import { workflowStepWritesIntoExistingSessionV1 } from '../actions/approvalProfiles.js';
+import { getBuiltInApprovalProfileV1, resolveWorkflowApprovalProfileSelectionV1, workflowStepWritesIntoExistingSessionV1,
+  type WorkflowApprovalProfileSelectionV1 } from '../actions/approvalProfiles.js';
 import { isAgentStartActionV1 } from '../actions/agentStartActions.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import { readRecord } from '../inputs/inputRecords.js';
@@ -106,6 +107,43 @@ function readWorkflowRunDefinitionChoicesV1(input: Readonly<{
     : source?.kind === 'catalog' ? read(source.workflow)
     : WorkflowDefinitionV1Schema.safeParse(readRecord(input.request.source).definition ?? input.request.source).data;
   return root ? { root, inputs: input.request.inputs, read } : undefined;
+}
+
+export function readWorkflowRunApprovalProfileIdsV1(input: Parameters<typeof readWorkflowRunDefinitionChoicesV1>[0]): readonly string[] {
+  const choices = readWorkflowRunDefinitionChoicesV1(input);
+  return choices ? readWorkflowDefinitionApprovalProfileIdsV1(choices) : [];
+}
+
+/** The outside computer gets only the custom policies its accepted leaves can select. */
+export function readWorkflowDefinitionApprovalProfileIdsV1(
+  { root, read }: Pick<WorkflowDefinitionChoices, 'root' | 'read'>,
+  admitted?: WorkflowApprovalProfileSelectionV1,
+): readonly string[] {
+  const ids = new Set<string>();
+  const visited = new Set<WorkflowDefinitionV1>();
+  const visit = (definition: WorkflowDefinitionV1) => {
+    if (visited.has(definition)) return;
+    visited.add(definition);
+    for (const leaf of collectWorkflowLeavesV1(definition)) {
+      if (leaf.kind === 'workflow') {
+        const child = read(leaf.workflowRef);
+        if (child) visit(child);
+        continue;
+      }
+      if (leaf.kind !== 'action' && leaf.kind !== 'step') continue;
+      const selection = { admitted, step: leaf.execution?.approvalProfileId, workflow: definition.defaults.approvalProfileId };
+      const add = ({ profileId }: WorkflowApprovalProfileSelectionV1) => {
+        if (profileId && !getBuiltInApprovalProfileV1(profileId)) ids.add(profileId);
+      };
+      add(resolveWorkflowApprovalProfileSelectionV1(selection));
+      // A step can bind to an existing Session at admission; its authored policy can then override the trigger.
+      if (leaf.kind === 'step' && (leaf.execution?.conversation ?? definition.defaults.conversation ?? leaf.execution?.participant ?? definition.defaults.participant)) {
+        add(resolveWorkflowApprovalProfileSelectionV1({ ...selection, writesIntoExistingSession: true }));
+      }
+    }
+  };
+  visit(root);
+  return [...ids];
 }
 
 /** The runnable operands whose choices are already known on the sending device. */

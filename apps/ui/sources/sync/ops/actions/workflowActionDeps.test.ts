@@ -3243,7 +3243,8 @@ describe('UI Workflow Action front door', () => {
         const h = await createHarness('e2ee', { sharedMachine: true, custodyAccessClass });
         machineRpc.mockResolvedValue({ ok: true });
         try {
-            const result = await h.execute('workflow.trigger.add', { target: { kind: 'inline', definition },
+            const selected = { ...definition, defaults: { ...definition.defaults, approvalProfileId: '214d531c-59bf-4405-a164-09faa117b7ec' } };
+            const result = await h.execute('workflow.trigger.add', { target: { kind: 'inline', definition: selected },
                 project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context);
             expect(machineRpc).not.toHaveBeenCalled();
             expect(result).toMatchObject({ ok: false, errorCode: 'access_denied' });
@@ -3470,7 +3471,7 @@ describe('UI Workflow Action front door', () => {
         } finally { stop(); h.account.dispose(); }
     });
 
-    it('saves the encrypted requester’s Preset for a due start on another person’s computer', async () => {
+    it.each(['Ask', 'Allow'] as const)('saves the encrypted requester’s Preset and %s policy for a due start on another person’s computer', async approval => {
         const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true });
         const { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema } = await import('@happier-dev/protocol/profiles/profileRecordV1');
         const { PROFILE_TRANSFER_ROUTE_V1, sealProfileTransferContentV1 } = await import('@happier-dev/protocol/profiles/profileTransferV1');
@@ -3480,6 +3481,7 @@ describe('UI Workflow Action front door', () => {
         const { renewOutdatedTriggers } = await import('@/sync/domains/workflows/renewTriggersAfterKeyChange');
         const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
         const profileId = 'guest-preset';
+        const approvalProfileId = '214d531c-59bf-4405-a164-09faa117b7ec';
         const keyRef = formatSharedSavedSecretRefV1('guest-preset-key');
         const keyValue = 'synthetic-schedule-secret';
         const keyEntry = SavedSecretCatalogEntryV1Schema.parse({ ref: keyRef, source: 'shared_resource', relationship: 'owner',
@@ -3494,6 +3496,25 @@ describe('UI Workflow Action front door', () => {
         const sealing = { mode: 'e2ee' as const, randomBytes: (length: number) => crypto.getRandomValues(new Uint8Array(length)),
             material: { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) },
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) };
+        const { ArtifactEncryption } = await import('@/sync/encryption/artifactEncryption');
+        const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const { APPROVAL_PROFILE_ARTIFACT_KIND_V1, buildApprovalProfileArtifactHeaderV1 } = await import('@happier-dev/protocol/actions/approvalProfileArtifactV1');
+        const { SESSION_MESSAGE_SEND_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+        const action = SESSION_MESSAGE_SEND_ACTION_ID_V1;
+        const policyFor = (choice: typeof approval) => ({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: `Guest ${choice}`, actions: {
+            [action]: { approvalRequiredSurfaces: choice === 'Ask' ? ['agent' as const] : [] },
+        }, ...(choice === 'Allow' ? { approvalWaivedSurfaces: { [action]: ['agent' as const] } } : {}) } });
+        const dataKey = sealing.randomBytes(32);
+        const codec = new ArtifactEncryption(dataKey);
+        const approvalArtifact = async (choice: typeof approval, revision: number) => ({ id: approvalProfileId, kind: 'other', ownerAccountId: accountId, access: 'owner',
+            encryptionMode: 'e2ee', publicAudience: 'none', headerVersion: revision, bodyVersion: revision, seq: revision, createdAt: 1, updatedAt: 1,
+            header: await codec.encryptHeader(buildApprovalProfileArtifactHeaderV1(policyFor(choice))),
+            body: await codec.encryptBody({ body: JSON.stringify(policyFor(choice)) }),
+            dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'artifact', dataKey,
+                contentRoot: sealing.material.contentRoot, randomBytes: sealing.randomBytes })) } as const);
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'e2ee' });
+        artifacts.replaceStoredRow(await approvalArtifact(approval, 1));
         const transferControl = { status: 'present', revision: 1, content: sealProfileTransferContentV1({ ...sealing,
             record: { v: 1, phase: 'active', sourceSettingsVersion: 4, migratedLogicalRevision: 4, inventory: [] } }) };
         let revision = 1;
@@ -3503,6 +3524,10 @@ describe('UI Workflow Action front door', () => {
         const home = runtimeFetch.getMockImplementation()!;
         runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
             const path = new URL(String(url)).pathname;
+            if (path === '/v1/artifacts/read' && JSON.parse(String(init?.body)).artifactIds?.includes(approvalProfileId)) {
+                if (appClosed) throw new Error('The due computer cannot read the guest approval profile');
+                return (await artifacts.handle(path, init))!;
+            }
             if (path === PROFILE_RECORD_READ_ROUTE_V1) {
                 expect(JSON.parse(String(init?.body)).id).toBe(profileId);
                 if (!appClosed && value === null) return json({ transferControl, row: { status: 'deleted', revision } });
@@ -3523,9 +3548,18 @@ describe('UI Workflow Action front door', () => {
             return home(url, init);
         });
         machineRpc.mockResolvedValue({ ok: true });
+        const { scope } = h.account.accountLifetime;
+        const { settings, settingsScope } = storage.getState();
+        const { profile, profileScope } = storage.getState();
         try {
+            await storage.getState().activateSettingsScope(scope);
+            storage.getState().activateProfileScope(scope);
+            storage.getState().applyProfileForScope(scope, { ...profileDefaults, id: accountId, connectedAccountsV4: [] });
+            storage.getState().applySettingsForScope(scope, settingsParse({ actionsSettingsV1: { v: 1, actions: {
+                [action]: { approvalRequiredSurfaces: approval === 'Allow' ? ['agent'] : [] },
+            } } }), 1);
             const added = await h.execute('workflow.trigger.add', {
-                target: { kind: 'inline', definition: { ...definition, defaults: { ...definition.defaults, profileId } } },
+                target: { kind: 'inline', definition: { ...definition, defaults: { ...definition.defaults, profileId, approvalProfileId } } },
                 project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context);
             expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
             const { set: { automationId }, triggerId } = WorkflowTriggerWriteResultV1Schema.parse((added as { result: unknown }).result);
@@ -3543,14 +3577,58 @@ describe('UI Workflow Action front door', () => {
                     if (!material) throw new Error('Expected to open the due Workflow on its computer');
                     const due = await useArmedWorkflowRunClaimV1({ material, runId, accountCurrentness: material.runKeyCensus.ownerAccountCurrentness,
                         randomBytes: sealing.randomBytes, use: async start => start });
-                    expect(runtimeFetch.mock.calls.slice(callsBefore).filter(([url]) => new URL(String(url)).pathname === PROFILE_RECORD_READ_ROUTE_V1)).toEqual([]);
+                    expect(runtimeFetch.mock.calls.slice(callsBefore).filter(([url]) =>
+                        [PROFILE_RECORD_READ_ROUTE_V1, '/v1/artifacts/read'].includes(new URL(String(url)).pathname))).toEqual([]);
                     return due;
                 } finally { appClosed = false; }
             };
             const sets = () => listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime: h.account.accountLifetime, renewal: true });
-            expect(await readDueStart()).toMatchObject({ launchProfiles: [{ id: profileId, extraEnvironmentVariables: [variable('guest-value')] }],
+            const due = await readDueStart();
+            expect(due).toMatchObject({ launchProfiles: [{ id: profileId, extraEnvironmentVariables: [variable('guest-value')] }],
+                approvalProfiles: [{ id: approvalProfileId, ...policyFor(approval).profile }],
                 signIns: { startEnvironments: [{ selection: { profileId }, values: { SCHEDULE_KEY: keyValue } }] } });
+            const { bindApprovalProfileV1 } = await import('@happier-dev/protocol/actions/approvalProfileArtifactV1');
+            const { resolveProfiledActionsSettingsV1 } = await import('@happier-dev/protocol/actions/approvalProfiles');
+            const settings = due?.launchFacts.actionChoices;
+            expect(settings?.actions[action]?.approvalRequiredSurfaces ?? []).toEqual(approval === 'Allow' ? ['agent'] : []);
+            const effective = resolveProfiledActionsSettingsV1(settings!, approvalProfileId, { actionId: action,
+                boundProfile: bindApprovalProfileV1(due?.approvalProfiles?.map(profile => ({ id: profile.id, profile })) ?? [], approvalProfileId),
+            });
+            expect(effective.settings.actions[action]?.approvalRequiredSurfaces ?? []).toEqual(approval === 'Ask' ? ['agent'] : []);
             expect(JSON.stringify(machineRpc.mock.calls.at(-1)![0].payload)).not.toContain(keyValue);
+            if (approval === 'Allow') {
+                const duePolicy = async () => {
+                    const start = await readDueStart();
+                    return resolveProfiledActionsSettingsV1(start!.launchFacts.actionChoices!, approvalProfileId, {
+                        actionId: action,
+                        boundProfile: bindApprovalProfileV1(start?.approvalProfiles?.map(profile => ({ id: profile.id, profile })) ?? [], approvalProfileId),
+                    });
+                };
+                expect((await sets()).find(row => row.automationId === automationId)?.armedActionChoicesOutdated).toBeUndefined();
+                artifacts.replaceStoredRow(await approvalArtifact('Ask', 2));
+                const tightened = await sets();
+                expect(tightened.find(row => row.automationId === automationId))
+                    .toMatchObject({ armedWorkflowOutdated: true, armedActionChoicesOutdated: true });
+                await renewOutdatedTriggers(tightened, h.account.accountLifetime);
+                expect(h.automationRows.get(automationId)?.templateVersion).toBe(2);
+                const asking = await duePolicy();
+                expect(asking.profile).toMatchObject({ status: 'available', requestedId: approvalProfileId });
+                expect(asking.settings.actions[action]?.approvalRequiredSurfaces).toEqual(['agent']);
+                const renewedSet = (await sets()).find(row => row.automationId === automationId);
+                expect(renewedSet?.context?.armedWorkflow?.approvalProfiles)
+                    .toEqual([{ profileId: approvalProfileId, revision: { headerVersion: 2, bodyVersion: 2 } }]);
+                expect(renewedSet?.armedActionChoicesOutdated).toBeUndefined();
+
+                const removed = await artifacts.handle(`/v1/artifacts/${approvalProfileId}`, { method: 'DELETE' });
+                expect(removed?.ok).toBe(true);
+                const deleted = await sets();
+                expect(deleted.find(row => row.automationId === automationId))
+                    .toMatchObject({ armedWorkflowOutdated: true, armedActionChoicesOutdated: true });
+                await renewOutdatedTriggers(deleted, h.account.accountLifetime);
+                expect(await readDueStart()).toMatchObject({ approvalProfiles: [] });
+                expect((await duePolicy()).profile).toMatchObject({ status: 'missing', requestedId: approvalProfileId });
+                expect((await sets()).find(row => row.automationId === automationId)?.armedActionChoicesOutdated).toBeUndefined();
+            }
             revision = 2;
             value = 'renewed-guest-value';
             await renewOutdatedTriggers(await sets(), h.account.accountLifetime);
@@ -3584,7 +3662,7 @@ describe('UI Workflow Action front door', () => {
             await renewOutdatedTriggers(await sets(), h.account.accountLifetime);
             h.account.dispose();
             expect(await readDueStart()).toMatchObject({ launchProfiles: [] });
-        } finally { h.account.dispose(); }
+        } finally { storage.setState({ settings, settingsScope, profile, profileScope }); h.account.dispose(); }
     });
 
     it('gives another person’s computer the person’s own Agent with its saved key, again once that key changed, and takes a deleted Agent out', async () => {
@@ -3839,30 +3917,35 @@ describe('UI Workflow Action front door', () => {
         } finally { stop(); storage.setState({ machines }); h.account.dispose(); }
     });
 
-    it.each(['plain'] as const)('privately retains and retires a %s shared Machine schedule without relaying Account authoring', async (mode) => {
-        const h = await createHarness(mode, { sharedMachine: true });
+    it.each([{ mode: 'plain', sharedMachine: true }, { mode: 'e2ee', sharedMachine: false }] as const)(
+        'retains a schedule with a custom policy ($mode, shared Machine: $sharedMachine)', async ({ mode, sharedMachine }) => {
+        const h = await createHarness(mode, { sharedMachine });
         machineRpc.mockResolvedValue({ ok: true });
         try {
             const definitionId = '00000000-0000-4000-8000-000000000005';
-            await h.execute('workflow.definition.create', { definitionId, definition, metadata: { title: 'Workflow' } }, h.context);
+            const selected = { ...definition, defaults: { ...definition.defaults, approvalProfileId: '214d531c-59bf-4405-a164-09faa117b7ec' } };
+            await h.execute('workflow.definition.create', { definitionId, definition: selected, metadata: { title: 'Workflow' } }, h.context);
             const added = await h.execute('workflow.trigger.add', { workflow: definitionId,
                 project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context);
             expect(added).toMatchObject({ ok: true });
             const { set: { automationId }, triggerId } = WorkflowTriggerWriteResultV1Schema.parse(
                 (added as { result: unknown }).result);
-            const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
-            const retained = machineRpc.mock.calls[0]?.[0];
-            expect(retained).toMatchObject({ machineId: 'machine-a', method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY,
-                requireEncryptedPayload: true });
-            expect(JSON.stringify(retained)).not.toContain(h.account.credentials.token);
-            const opened = openSessionRequesterBootstrapRpcRequestV1({ request: retained.payload,
-                machineId: 'machine-a', installationId: 'test-installation', installationXWing: installationXWingFixture(receiver.secretKey) });
-            expect(opened).toMatchObject({ scope: 'workflow_trigger', input: { scopeId: triggerId, automationId, operation: 'retain' },
-                requesterBootstrap: { credentials: { token: createOtherComputerSignInTokenForTests(accountId, 'machine-a') } } });
+            if (sharedMachine) {
+                const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+                const retained = machineRpc.mock.calls[0]?.[0];
+                expect(retained).toMatchObject({ machineId: 'machine-a', method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY,
+                    requireEncryptedPayload: true });
+                expect(JSON.stringify(retained)).not.toContain(h.account.credentials.token);
+                const opened = openSessionRequesterBootstrapRpcRequestV1({ request: retained.payload,
+                    machineId: 'machine-a', installationId: 'test-installation', installationXWing: installationXWingFixture(receiver.secretKey) });
+                expect(opened).toMatchObject({ scope: 'workflow_trigger', input: { scopeId: triggerId, automationId, operation: 'retain' },
+                    requesterBootstrap: { credentials: { token: createOtherComputerSignInTokenForTests(accountId, 'machine-a') } } });
+                expect(opened).not.toHaveProperty('armedWorkflow');
+            }
             expect(h.automationRows.has(automationId)).toBe(true);
             await expect(h.execute('workflow.trigger.update', { automationId, triggerId, expectedRevision: 1,
                 patch: { enabled: false } }, h.context)).resolves.toMatchObject({ ok: true });
-            expect(machineRpc).toHaveBeenCalledOnce();
+            expect(machineRpc).toHaveBeenCalledTimes(sharedMachine ? 1 : 0);
             expect(h.transport).not.toHaveBeenCalled();
         } finally { h.account.dispose(); }
     });

@@ -79,6 +79,7 @@ import { ActionRequestAttributionV1Schema, materializeActionRequestAttributionV1
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
 import { resolveActionSurfaceAvailability } from '../../actions/actionSurfaceAvailability.js';
 import { resolveActionApprovalRouting } from '../../actions/actionApprovalPolicy.js';
+import { SessionApprovalProfilePolicyV1Schema } from '../../actions/approvalProfileActionRowV1.js';
 import { ApprovalProfileIdV1Schema, ApprovalProfileResolutionV1Schema, ApprovalProfileV1Schema, resolveProfiledActionsSettingsV1 } from '../../actions/approvalProfiles.js';
 import { SessionApprovalConsentRowV1Schema } from '../../actions/sessionApprovalConsentsV1.js';
 import { ActionsSettingsV1Schema, type ActionsSettingsV1 } from '../../actions/actionSettings.js';
@@ -515,6 +516,8 @@ export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({
     signIns.startEnvironments === undefined || typeof signIns.startEnvironments === 'string'))),
   /** Presets selected by this start's steps, opened on the requester's device. */
   launchProfiles: z.optional(z.array(RestrictedStartLaunchProfileV1Schema)),
+  /** Custom Action policies chosen for this Run and opened on the requester's device. */
+  approvalProfiles: z.optional(z.array(SessionApprovalProfilePolicyV1Schema)),
   /** Only the existing Discussion this composed Review uses. */
   reviewKey: z.optional(ReviewRunKeyV1Schema),
   startChoicesReceipt: z.optional(z.string().check(z.base64())),

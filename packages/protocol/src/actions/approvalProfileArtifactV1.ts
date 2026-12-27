@@ -147,11 +147,14 @@ export function bindApprovalProfileV1(rows: readonly Pick<ReadableApprovalProfil
 
 /** Binds one profile without a loaded catalog. A bundled profile never depends on the Home. */
 export async function readBoundApprovalProfileV1(requestedId: string,
-  readResource: (id: string) => Promise<ArtifactSharingResourceV1 | null>): Promise<BoundApprovalProfileV1> {
+  readResource: (id: string) => Promise<ArtifactSharingResourceV1 | null>): Promise<BoundApprovalProfileV1 & Readonly<{ revision?: Revision }>> {
   const bundled = bindApprovalProfileV1([], requestedId);
   if (bundled.profile) return bundled;
   const resource = await readResource(requestedId);
-  return bindApprovalProfileV1(resource ? listReadableApprovalProfilesV1([resource]) : [], requestedId);
+  const rows = resource ? listReadableApprovalProfilesV1([resource]) : [];
+  const bound = bindApprovalProfileV1(rows, requestedId);
+  const revision = bound.profile ? rows[0]?.revision : undefined;
+  return revision ? { ...bound, revision } : bound;
 }
 
 export async function loadReadableApprovalProfilesV1(list: (options: ArtifactListSelectionOptionsV1) => Promise<Readonly<{
