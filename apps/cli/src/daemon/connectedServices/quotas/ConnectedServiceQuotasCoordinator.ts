@@ -3721,13 +3721,21 @@ export class ConnectedServiceQuotasCoordinator {
               staleAfterMs: this.polledQuotaStaleAfterMs,
               usageIdentity: invocation.usageIdentity,
             }), { kind: 'acquired', acquiredAtMs: invocation.acquiredAtMs });
+            const published = await this.persistQualifiedConnectedAccountQuota({
+              storage: admittedStorage, profile: invocation.profile, snapshot, basis: invocation.basis, signal,
+            }).catch(error => {
+              signal.throwIfAborted();
+              logger.infoFile('[ConnectedServices] Pool quota usage write failed', { code: readActionErrorCodeV1(error) });
+              return false;
+            });
+            if (!published && !invocation.basis.isCurrent()) continue;
             await this.recordQualifiedPolledAccountUsageLocally({
-              signal,
+              signal, storage: admittedStorage,
               profile: invocation.profile, snapshot, usageIdentity: invocation.usageIdentity,
               sourceProviderAccountId: invocation.profile.providerIdentity?.accountId?.trim() ?? '',
               groupContexts: [{ groupId, groupGeneration: target.groupGeneration }],
               reconcileMemberBlockers: input.reconcileMemberBlockers,
-              qualifiedGroupTargets: [], switchEvaluationTargets: [], emitLiveLifecycle: false,
+              qualifiedGroupTargets: [], switchEvaluationTargets: [], emitLiveLifecycle: published,
             });
             readProfileCount += 1;
             completedProfileIds.add(profileId);

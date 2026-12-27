@@ -125,6 +125,10 @@ import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { readCurrentCommittedPluginGenerations } from '@/plugins/store/registry/generationStore';
 import { ConnectedServiceAuthGroupGenerationConsumer } from '../accountGroups/generation/ConnectedServiceAuthGroupGenerationConsumer';
 import { createProviderAccountUsageStore } from '../accountUsage/store';
+import { createConnectedServiceContinuationMessageDispatcher } from '../continuation/createConnectedServiceContinuationMessageDispatcher';
+import { GENERIC_CONTINUATION_RESUME_PROMPT } from '../continuation/continuationResumePrompt';
+import { RuntimeAuthRecoveryScheduler } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
+import { subscribeRuntimeAuthQuota } from '../usageLimitRecovery/subscribeRuntimeAuthQuota';
 import { dispatchConnectedServiceAutomaticQuotaResetNotificationAsync } from '../notifications/dispatchConnectedServiceQuotaLifecycleNotification';
 import {
   buildProviderAccountUsageSnapshotFromConnectedServiceQuotaObservation,
@@ -2638,7 +2642,11 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     { name: 'key read failed', data: null, recovered: false },
     { name: 'account credits were exhausted', data: { limit: null, limit_remaining: null }, recovered: false,
       failureLimitId: 'openrouter_credits' },
-  ])('reconciles active pools from one scheduled OpenRouter key read ($name)', async scenario => {
+    { name: 'waiting turn continues', data: { limit: null, limit_remaining: null }, recovered: true, wake: 'resume' },
+    { name: 'queued message goes first', data: { limit: null, limit_remaining: null }, recovered: true, wake: 'queued' },
+    { name: 'pool probe finds the stopped account usable', data: { limit: null, limit_remaining: null }, recovered: true, wake: 'same' },
+    { name: 'pool probe publishes its account reading', data: { limit: null, limit_remaining: null }, recovered: true, poolProbe: true },
+  ])('publishes OpenRouter key quota and reconciles active pools ($name)', async scenario => {
     let now = Date.now();
     vi.useFakeTimers({ toFake: ['Date'] });
     onTestFinished(() => { vi.useRealTimers(); });
@@ -2646,7 +2654,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const cadenceMs = DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS;
     const service = { pluginId: OPENROUTER_MANIFEST.id, localId: OPENROUTER_CONNECTED_ACCOUNT_ID };
     const profile: QualifiedConnectedAccountProfileV4 = {
-      ref: { service, accountId: 'primary' }, status: 'connected', authenticationModeId: 'token',
+      ref: { service, accountId: scenario.wake && scenario.wake !== 'same' ? 'backup' : 'primary' }, status: 'connected', authenticationModeId: 'token',
       revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
       configurationReady: true, configurationRevision: null, scopes: [],
     };
@@ -2704,33 +2712,133 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const groupIds = ['first-pool', 'second-pool'];
     const exhausted = {
       lastFailureKind: 'usage_limit', lastFailureProviderLimitId: scenario.failureLimitId ?? 'openrouter_key_limit',
-      lastObservedAtMs: now - 60_000, quotaExhaustedUntilMs: now + 600_000, providerResetsAtMs: now + 600_000,
+      lastObservedAtMs: now - 60_000, quotaExhaustedUntilMs: now + 2 * cadenceMs, providerResetsAtMs: now + 2 * cadenceMs,
     };
     const groups = new Map(groupIds.map(groupId => [groupId, buildQualifiedConnectedAccountGroupV4Fixture({
-      service, groupId, activeProfileId: 'primary', memberProfileIds: ['primary'], memberStatesByProfileId: { primary: exhausted },
+      service, groupId, activeProfileId: 'primary', memberProfileIds: scenario.wake ? ['primary', 'backup'] : ['primary'],
+      memberStatesByProfileId: { primary: exhausted, ...(scenario.wake ? { backup: exhausted } : {}) },
     })]));
     const listGroups = vi.fn(async () => [...groups.values()]);
+    const accountUsageStore = createProviderAccountUsageStore();
+    const writes: QualifiedProviderAccountUsageWriteArgs[] = [];
+    const readGroup = async ({ groupId }: { groupId: string }) => groups.get(groupId) ?? null;
     const coordinator = createQuotaCoordinatorFixture({
       api: { getAccountEncryptionMode: async () => 'plain' } as unknown as QuotaApi,
-      credentials, now: () => now, randomBytes, accountUsageStore: createProviderAccountUsageStore(),
+      credentials, now: () => now, randomBytes, accountUsageStore,
       quotaPersistenceMinFreshnessMs: cadenceMs,
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: owner,
         listScheduledAccounts: async () => [profile], listGroupQuotaTargets: async () => [{ profile, groupGeneration: 1 }],
         listAccounts: async () => [profile],
-        listGroups, readGroup: async ({ groupId }) => groups.get(groupId) ?? null, readQuota: async () => null,
-        writeProviderAccountUsage: async () => ({ success: true }),
+        listGroups, readGroup, readQuota: async () => null,
+        writeProviderAccountUsage: async input => {
+          writes.push(input as QualifiedProviderAccountUsageWriteArgs);
+          return { success: true };
+        },
         updateGroupRuntimeState: async ({ groupId, runtimeState }) => {
           const group = groups.get(groupId);
           if (!group) throw new Error('Unexpected quota recovery group');
           const updated = { ...group, runtimeStateRevision: group.runtimeStateRevision + 1,
-            members: group.members.map(member => ({ ...member, state: runtimeState.memberStates[0]!.state })) };
+            members: group.members.map(member => ({
+              ...member,
+              state: runtimeState.memberStates.find(entry => 'connectedAccountId' in member && entry.connectedAccountId === member.connectedAccountId)?.state ?? member.state,
+            })) };
           groups.set(groupId, updated);
           return updated;
         },
       },
     });
     const serviceId = buildQualifiedPluginContributionKey(service);
+    if (scenario.poolProbe) {
+      keyAllowance = scenario.data;
+      await expect(coordinator.probeGroupQuotaSnapshots({
+        serviceId, groupId: groupIds[0]!, profileIds: [profile.ref.accountId],
+      })).resolves.toMatchObject({ status: 'complete', readProfileCount: 1 });
+      expect(writes.map(({ write }) => write)).toContainEqual(expect.objectContaining({
+        source: { ref: profile.ref, bindingKind: 'account' },
+        status: 'ok',
+        snapshot: expect.objectContaining({ state: 'loaded_data', fetchedAtMs: now }),
+      }));
+      return;
+    }
+
+    if (scenario.wake) {
+      const sessionId = 'openrouter-waiting';
+      const otherAccountSessionId = 'other-account-waiting';
+      const queuedMessages = scenario.wake === 'queued' ? ['next user message'] : [];
+      const sent: string[] = [];
+      const dispatcher = createConnectedServiceContinuationMessageDispatcher({
+        credentials,
+        sendMessage: async input => {
+          const queued = input.pendingAdmissionMode === 'continuation_if_no_queued_user_input' ? queuedMessages.shift() : undefined;
+          sent.push(queued ?? input.message);
+          return { ok: true, sessionId: input.idOrPrefix, localId: input.localId!, waited: false, ...(queued !== undefined ? { suppressed: true as const } : {}) };
+        },
+      });
+      const scheduler = new RuntimeAuthRecoveryScheduler({
+        nowMs: () => now,
+        recover: async ({ sessionId: recoveringSessionId, resumePromptMode }) => {
+          await dispatcher.enqueueInterruptedOriginContinuation({
+            sessionId: recoveringSessionId, attemptId: 'recovering-attempt', interruptedOriginId: 'failed-turn',
+            interruption: 'provider_failed_turn', resumePromptMode, recoveryKind: 'usage_limit',
+          });
+          return scenario.wake === 'same' ? { status: 'continuation_enqueued' }
+            : { status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'backup', generation: 2 } };
+        },
+      });
+      const wakes: Promise<void>[] = [];
+      const stop = subscribeRuntimeAuthQuota({
+        store: accountUsageStore, now: () => now, isQuiescing: () => false, readGroup,
+        owns: async candidate => candidate === sessionId,
+        wakeMatchingQuotaRecoveries: input => {
+          const wake = scheduler.wakeMatchingQuotaRecoveries(input);
+          wakes.push(wake);
+          return wake;
+        },
+      });
+      onTestFinished(() => { stop(); scheduler.dispose(); });
+      await coordinator.checkAccountLimit({ account: profile.ref, providerLimitId: 'openrouter_key_limit' });
+      const classification = {
+        kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, profileId: 'primary', groupId: groupIds[0]!,
+        groupGeneration: 1, resetsAtMs: exhausted.providerResetsAtMs, retryAfterMs: null, quotaScope: 'account',
+        providerLimitId: 'openrouter_key_limit', action: null, planType: null, rateLimits: null,
+        source: 'structured_provider_error',
+      } as const;
+      for (const waitingSessionId of [sessionId, otherAccountSessionId]) {
+        const intake = await scheduler.beginClassifiedFailure({ sessionId: waitingSessionId, classification, resumePromptMode: 'standard' });
+        await scheduler.settleResultByKey({ sessionId: waitingSessionId, serviceId, profileId: 'primary', groupId: classification.groupId,
+          expectedAttemptId: intake.attemptId, classificationFailureKind: 'usage_limit', classificationResetsAtMs: classification.resetsAtMs,
+          result: { status: 'no_eligible_member', generation: 1, groupExhausted: true, retryAtMs: classification.resetsAtMs, excluded: [] },
+        });
+        expect(scheduler.read(waitingSessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: classification.resetsAtMs });
+      }
+
+      keyAllowance = scenario.data;
+      now += cadenceMs;
+      vi.setSystemTime(now);
+      if (scenario.wake === 'same') {
+        await expect(coordinator.probeGroupQuotaSnapshots({
+          serviceId, groupId: classification.groupId, profileIds: [profile.ref.accountId],
+        })).resolves.toMatchObject({ status: 'complete', readProfileCount: 1 });
+      } else {
+        await expect(coordinator.checkAccountLimit({ account: profile.ref, providerLimitId: 'openrouter_key_limit' })).resolves.toBe('ready');
+      }
+      await Promise.all(wakes);
+      const expectedMessage = scenario.wake === 'queued' ? 'next user message' : GENERIC_CONTINUATION_RESUME_PROMPT;
+      expect(sent).toEqual([expectedMessage]);
+      expect(scheduler.read(sessionId)).toMatchObject(scenario.wake === 'same'
+        ? { status: 'resumed_awaiting_proof' }
+        : { status: 'resumed_awaiting_proof', pendingTargetProfileId: 'backup' });
+      expect(scheduler.read(otherAccountSessionId)?.status).toBe('waiting');
+
+      now += cadenceMs;
+      vi.setSystemTime(now);
+      await coordinator.checkAccountLimit({ account: profile.ref, providerLimitId: 'openrouter_key_limit' });
+      await Promise.all(wakes);
+      expect(sent).toEqual([expectedMessage]);
+      return;
+    }
+
     for (const [index, groupId] of [...groupIds, groupIds[0]!].entries()) {
       coordinator.registerSpawnTarget({ pid: index + 991, sessionId: `openrouter-${index}`,
         connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {

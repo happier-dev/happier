@@ -1,6 +1,8 @@
 import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import type { ConnectedServiceQuotaMeterV1, ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol';
 import { isConnectedServiceQuotaCreditMeter, isConnectedServiceQuotaMeterApplicableToModel } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
+import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
@@ -91,7 +93,11 @@ export function listQuotaUsablePoolMembers(input: Readonly<{
     projectProviderAccountUsageSnapshotToAuthGroupRuntimeState(snapshot)?.quotaSnapshot ?? null, group.policy,
   );
   if (!quotaSnapshot || !connectedServiceAuthGroupSnapshotProvesQuotaUsable(quotaSnapshot)) return [];
-  return group.members.filter(member => member.enabled && input.accountUsageStore.resolveBySource({
-    serviceId: group.serviceId, profileId: member.profileId, bindingKind: 'profile',
-  })?.recordId === snapshot.recordId).map(member => member.profileId);
+  const service = snapshot.accountSubject.kind === 'provisionalLocalSubject'
+    ? parseQualifiedPluginContributionKey(group.serviceId) : null;
+  return group.members.filter(member => member.enabled && (service
+    ? snapshot.recordKey.accountSubjectId === buildQualifiedConnectedAccountLocalSubjectId({ service, accountId: member.profileId })
+    : input.accountUsageStore.resolveBySource({
+      serviceId: group.serviceId, profileId: member.profileId, bindingKind: 'profile',
+    })?.recordId === snapshot.recordId)).map(member => member.profileId);
 }

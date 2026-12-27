@@ -280,8 +280,7 @@ import { COMPOSER_SOURCE_REF_PRIVATE_META_FIELD_V1 } from '@happier-dev/protocol
 import {
   type TerminalHostAdapter,
 } from '@happier-dev/agents';
-import { listQuotaUsablePoolMembers, readQuotaRecoveryProviderBindings, readQuotaRecoveryTrigger } from '../connectedServices/usageLimitRecovery/readQuotaRecoveryTrigger';
-import { buildQualifiedConnectedAccountAuthGroupAccountUsageView } from '../connectedServices/accountGroups/switching/buildConnectedServiceAuthGroupSwitchStateFromAccountUsage';
+import { subscribeRuntimeAuthQuota } from '../connectedServices/usageLimitRecovery/subscribeRuntimeAuthQuota';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { resolveAgentContributionQualifiedId } from '@/plugins/projection/registry/agentRoutingIdentity';
 import {
@@ -2330,64 +2329,22 @@ export async function startDaemonSessionControlRuntime(
   const connectedServiceRuntimeQuotaSnapshots =
     new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore();
   const stopRuntimeAuthQuotaSubscriptions = new Set<() => void>();
-  const subscribeRuntimeAuthQuota = (store: ProviderAccountUsageStore) => {
-    stopRuntimeAuthQuotaSubscriptions.add(store.subscribeToAdvancedSnapshots((previous, snapshot) => {
-      if (isRuntimePublicationQuiescing()) return;
-      const matchesAllowance = readQuotaRecoveryTrigger(previous, snapshot, Date.now());
-      if (!matchesAllowance) return;
-      const bindings = readQuotaRecoveryProviderBindings(snapshot.providerId);
-      const organization = snapshot.recordKey.quotaScope === 'organization' ? snapshot.recordKey.quotaScopeId ?? null : null;
-      // Every matched Session uses this store's Account, so one read per pool serves them all.
-      const usableMembersByPool = new Map<string, Promise<readonly string[]>>();
-      const readUsablePoolMembers = (serviceId: ConnectedAccountServiceKey, groupId: string, sessionId: string) => {
-        const poolKey = JSON.stringify([serviceId, groupId]);
-        const members = usableMembersByPool.get(poolKey)
-          ?? readQualifiedConnectedServiceAuthGroup({ serviceId, groupId, sessionId }).then(
-            group => group ? listQuotaUsablePoolMembers({
-              group: buildQualifiedConnectedAccountAuthGroupAccountUsageView(group), snapshot, accountUsageStore: store }) : [],
-            error => {
-              logger.warn('[DAEMON RUN] Pool read for an early usage-limit check failed', serializeAxiosErrorForLog(error));
-              return [];
-            });
-        usableMembersByPool.set(poolKey, members);
-        return members;
-      };
-      void runtimeAuthRecoveryScheduler.wakeMatchingQuotaRecoveries({
-        fetchedAtMs: snapshot.fetchedAtMs,
-        matches: async ({ classification: failure, sessionId }) => {
-          if (!failure.profileId) return false;
-          const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(failure.serviceId);
-          if (!service) return false;
-          const serviceId = buildQualifiedPluginContributionKey(service);
-          if (failure.groupId && bindings.includesService(serviceId)) {
-            // Another account of the pool can end the wait; the failed account must match exactly, below.
-            const members = await readUsablePoolMembers(serviceId, failure.groupId, sessionId);
-            if (members.length > 0 && !members.includes(failure.profileId)) return true;
-          }
-          if (!matchesAllowance(failure.providerLimitId ?? null)) return false;
-          if (failure.groupId) {
-            return failure.groupGeneration != null && Boolean(failure.sourceProviderAccountId)
-              && snapshot.accountSubject.kind === 'providerSubject'
-              && failure.sourceProviderAccountId === snapshot.recordKey.accountSubjectId
-              && (failure.sourceProviderOrganizationId ?? null) === organization
-              && (failure.quotaScope !== 'organization' || organization !== null)
-              && store.resolveBySource({ serviceId, profileId: failure.profileId, bindingKind: 'group_member',
-                groupId: failure.groupId, groupGeneration: failure.groupGeneration })?.recordId === snapshot.recordId;
-          }
-          if (failure.quotaScope !== 'account') return false;
-          const linked = store.resolveBySource({ serviceId, profileId: failure.profileId, bindingKind: 'profile' });
-          return linked ? linked.recordId === snapshot.recordId : bindings.includesService(serviceId);
-        },
-        owns: sessionId => withSessionAccountContext(sessionId, async context =>
-          (context?.providerAccountUsageStore ?? providerAccountUsageStore) === store),
-      }).catch(() => logger.warn('[DAEMON RUN] Early connected-service usage-limit check failed'));
+  const registerRuntimeAuthQuotaSubscription = (store: ProviderAccountUsageStore) => {
+    stopRuntimeAuthQuotaSubscriptions.add(subscribeRuntimeAuthQuota({
+      store,
+      now: Date.now,
+      isQuiescing: isRuntimePublicationQuiescing,
+      readGroup: input => readQualifiedConnectedServiceAuthGroup(input),
+      wakeMatchingQuotaRecoveries: input => runtimeAuthRecoveryScheduler.wakeMatchingQuotaRecoveries(input),
+      owns: sessionId => withSessionAccountContext(sessionId, async context =>
+        (context?.providerAccountUsageStore ?? providerAccountUsageStore) === store),
     }));
   };
-  const providerAccountUsageStores = createProviderAccountUsageStores(subscribeRuntimeAuthQuota);
+  const providerAccountUsageStores = createProviderAccountUsageStores(registerRuntimeAuthQuotaSubscription);
   const providerAccountUsageStore = params.externalActionAccountId
     ? providerAccountUsageStores.forAccount({ serverId: params.serverId, accountId: params.externalActionAccountId })
     : createProviderAccountUsageStore();
-  if (!params.externalActionAccountId) subscribeRuntimeAuthQuota(providerAccountUsageStore);
+  if (!params.externalActionAccountId) registerRuntimeAuthQuotaSubscription(providerAccountUsageStore);
   const providerAccountUsagePersistence =
     createProviderAccountUsagePersistenceScheduler({
       credentials: params.credentials,
