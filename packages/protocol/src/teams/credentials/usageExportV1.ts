@@ -4,7 +4,7 @@ import type {
     TeamCredentialUsageBreakdownDimensionV1,
     TeamCredentialUsageQueryResultV1,
 } from './usageV1.js';
-import { TeamCredentialUsageQueryInputV1Schema, mergeTeamCredentialUsagePages } from './usageV1.js';
+import { TeamCredentialUsageQueryInputV1Schema, mergeTeamCredentialUsagePages, resolveTeamCredentialUsagePeriodCostUsd } from './usageV1.js';
 import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import type { PrivateLabelBindingV1, PrivateLabelReadV1 } from '../../crypto/privateLabelV1.js';
 import { teamCredentialExternalApiKeyLabelPrivateLabelBindingV1 } from './externalApiKeyV1.js';
@@ -196,7 +196,9 @@ export function buildTeamCredentialUsageCsv(input: TeamCredentialUsageExportInpu
             '',
             requestCell(result, result.coverage.requestAdmissionCount),
             resolveUsageMeasuredTokens(result.totals.tokens).total ?? '',
-            costCell(result.totals.cost, input.costMode),
+            resolveTeamCredentialUsagePeriodCostUsd(
+                resolveEffectiveUsageCostUsd(result.totals.cost, input.costMode), result.coverage, result.totals.eventCount,
+            ) ?? '',
             result.totals.cost.currency,
             input.costMode,
             result.totals.cost.reportedUsd ?? '',

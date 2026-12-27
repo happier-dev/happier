@@ -23,24 +23,24 @@ function coverage(overrides: Partial<Coverage> = {}): Coverage {
 
 describe('teamCredentialUsageCost', () => {
     it('never shows a partial cost as a measured zero: it is unknown and says why', () => {
-        const partial = teamCredentialUsageCost(0, coverage({ costCoverage: 'partial' }));
+        const partial = teamCredentialUsageCost(0, coverage({ costCoverage: 'partial' }), 4);
         expect(partial.amountUsd).toBeNull();
         expect(partial.caption).toBe(t('teams.credentials.usage.costPartialShort'));
-        expect(teamCredentialUsageCost(12.5, coverage({ costCoverage: 'partial' })).amountUsd).toBeNull();
-        expect(teamCredentialUsageCost(null, coverage({ costCoverage: 'unavailable' }))).toEqual({
+        expect(teamCredentialUsageCost(12.5, coverage({ costCoverage: 'partial' }), 4).amountUsd).toBeNull();
+        expect(teamCredentialUsageCost(null, coverage({ costCoverage: 'unavailable' }), 4)).toEqual({
             amountUsd: null,
             caption: t('teams.credentials.usage.costUnavailable'),
         });
     });
 
     it('keeps a period with nothing recorded a known zero', () => {
-        expect(teamCredentialUsageCost(0, coverage({ costCoverage: 'unavailable', requestAdmissionCount: 0 }), true).amountUsd).toBe(0);
+        expect(teamCredentialUsageCost(0, coverage({ costCoverage: 'unavailable', requestAdmissionCount: 0 }), 0).amountUsd).toBe(0);
         expect(teamCredentialUsageTokens(0, coverage({ tokenCoverage: 'unavailable' }), true).tokens).toBe(0);
     });
 
     it('keeps a complete cost, a real zero included', () => {
-        expect(teamCredentialUsageCost(0, coverage()).amountUsd).toBe(0);
-        expect(teamCredentialUsageCost(3.25, coverage()).amountUsd).toBe(3.25);
+        expect(teamCredentialUsageCost(0, coverage(), 4).amountUsd).toBe(0);
+        expect(teamCredentialUsageCost(3.25, coverage(), 4).amountUsd).toBe(3.25);
     });
 });
 

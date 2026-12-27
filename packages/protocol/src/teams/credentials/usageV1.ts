@@ -166,6 +166,16 @@ export const TeamCredentialUsageQueryInputV1Schema = lazyZodSchema(() => z.stric
 })));
 export type TeamCredentialUsageQueryInputV1 = z.infer<typeof TeamCredentialUsageQueryInputV1Schema>;
 
+/** The displayed period cost requires complete coverage or a period with no recorded usage. */
+export function resolveTeamCredentialUsagePeriodCostUsd(
+  amountUsd: number | null,
+  coverage: TeamCredentialUsageQueryResultV1['coverage'] | null,
+  eventCount: number,
+): number | null {
+  if (eventCount === 0 && (coverage?.requestAdmissionCount ?? 0) === 0) return amountUsd;
+  return coverage?.costCoverage === 'partial' || coverage?.costCoverage === 'unavailable' ? null : amountUsd;
+}
+
 export const TeamCredentialUsageTotalsV1Schema = lazyZodSchema(() => z.strictObject({
   eventCount: z.number().check(z.int(), z.minimum(0)),
   requestCount: z.number().check(z.int(), z.minimum(0)),

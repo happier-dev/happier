@@ -637,7 +637,7 @@ function teamCredentialUsageStats(input: Readonly<{
     // Nothing recorded at all is a known zero, not an unpriced or unobserved period.
     const nothingRecorded = result.totals.eventCount === 0 && (coverage?.requestAdmissionCount ?? 0) === 0;
     const tokens = teamCredentialUsageTokens(resolveUsageMeasuredTokens(result.totals.tokens).total, coverage, nothingRecorded);
-    const cost = teamCredentialUsageCost(input.costUsd, coverage, nothingRecorded);
+    const cost = teamCredentialUsageCost(input.costUsd, coverage, result.totals.eventCount);
     const selectedBasis = cost.amountUsd === null ? null : resolveUsageCostBasis(result.totals.cost, input.costMode);
     const currency = result.totals.cost.currency;
     return [

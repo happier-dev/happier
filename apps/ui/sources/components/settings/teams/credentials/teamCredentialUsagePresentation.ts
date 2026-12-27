@@ -1,4 +1,4 @@
-import type { TeamCredentialUsageQueryResultV1 } from '@happier-dev/protocol/teams';
+import { resolveTeamCredentialUsagePeriodCostUsd, type TeamCredentialUsageQueryResultV1 } from '@happier-dev/protocol/teams';
 
 import { t } from '@/text';
 
@@ -8,19 +8,20 @@ type UsageCoverage = TeamCredentialUsageQueryResultV1['coverage'];
  * The period's cost as its figure shows it. A cost the Home could not price for every model is not a
  * total: like the account Usage page (`usagePageCostCaption`), it reads as unknown with the reason,
  * never as the sum of the priced part, and never as a measured zero. A period with nothing recorded at
- * all is a known zero (`nothingRecorded`): there is no usage left unpriced.
+ * all is a known zero: there is no usage left unpriced.
  */
 export function teamCredentialUsageCost(
     resolvedUsd: number | null,
     coverage: UsageCoverage | null,
-    nothingRecorded = false,
+    eventCount: number,
 ): Readonly<{ amountUsd: number | null; caption?: string }> {
-    if (nothingRecorded && resolvedUsd !== null) return { amountUsd: resolvedUsd };
-    if (coverage?.costCoverage === 'partial') return { amountUsd: null, caption: t('teams.credentials.usage.costPartialShort') };
-    if (coverage?.costCoverage === 'unavailable' || resolvedUsd === null) {
-        return { amountUsd: null, caption: t('teams.credentials.usage.costUnavailable') };
-    }
-    return { amountUsd: resolvedUsd };
+    const amountUsd = resolveTeamCredentialUsagePeriodCostUsd(resolvedUsd, coverage, eventCount);
+    if (amountUsd !== null) return { amountUsd };
+    return {
+        amountUsd,
+        caption: t(coverage?.costCoverage === 'partial'
+            ? 'teams.credentials.usage.costPartialShort' : 'teams.credentials.usage.costUnavailable'),
+    };
 }
 
 /**
