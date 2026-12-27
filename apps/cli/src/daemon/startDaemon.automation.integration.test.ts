@@ -9,6 +9,10 @@ type ShutdownSource = 'happier-app' | 'happier-cli' | 'os-signal' | 'exception';
 type MachineConnectionListener = Parameters<import('@/api/apiMachine').ApiMachineClient['onConnectionStateChange']>[0];
 type BuildHappyCliSubprocessLaunchSpec = typeof import('@/utils/spawnHappyCLI').buildHappyCliSubprocessLaunchSpec;
 let restoreHttpAdapter: (() => void) | null = null;
+const homeFeatures = FeaturesResponseSchema.parse({
+  features: { connectedServices: { enabled: true, quotas: { enabled: true } } },
+  capabilities: {},
+});
 
 const harness = vi.hoisted(() => {
   // A real daemon credential is a JWT whose `sub` is the Account. The previous opaque
@@ -590,11 +594,10 @@ describe('startDaemon automation wiring (integration)', () => {
     // Home identity/authentication use real clients; only HTTP and native-carrier
     // selection are supplied here, so startup cannot silently wait on a live Home.
     vi.stubEnv('HAPPIER_HOME_CARRIER_POLICY', 'standard_only');
-    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {} });
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       return url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated'
-        ? Response.json(features)
+        ? Response.json(homeFeatures)
         : new Response(null, { status: 404 });
     }));
     const { default: axios } = await import('axios');
@@ -1132,7 +1135,7 @@ describe('startDaemon automation wiring (integration)', () => {
       await vi.waitFor(() => {
         expect(resolveServerFeaturesSnapshot?.()).toMatchObject({
           status: 'ready',
-          features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }),
+          features: homeFeatures,
           provenance: 'authenticated',
         });
       });

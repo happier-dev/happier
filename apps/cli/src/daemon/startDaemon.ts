@@ -864,8 +864,7 @@ export async function startDaemon(
       resume: () => void;
     }> | null = null;
     let readConnectedServiceQuotasCoordinator = (): ConnectedServiceQuotasCoordinator | null => null;
-    let connectedServiceQuotaRuntime: ConnectedServiceQuotasCoordinator | null = null;
-    let connectedServiceQuotasLoopHandle: ConnectedServiceQuotasLoopHandle | null = null;
+    let readConnectedServiceQuotaRuntime = (): ConnectedServiceQuotasCoordinator | null => null;
     let teamCredentialDirectMaterialChangeCleanup: (() => void) | null = null;
     let teamCredentialDirectMaterialAccountChangeCleanup: (() => void) | null = null;
     let reconcileTeamCredentialDirectMaterialAfterSourceChange = (_reason: TeamCredentialDirectMaterialWakeReason): void => {};
@@ -1469,7 +1468,7 @@ export async function startDaemon(
         teamCredentialDirectMaterialAccountChangeCleanup?.();
         teamCredentialDirectMaterialAccountChangeCleanup = null;
         serverFeaturesSnapshotRefreshLoop.stop();
-        await connectedServiceQuotaRuntime?.flushInBandQuotaPersistence(2_000);
+        await readConnectedServiceQuotaRuntime()?.flushInBandQuotaPersistence(2_000);
         await daemonServerWorkScheduler?.flushAll(2_000);
       },
       disposePluginRuntimeRegistry: async () => await disposePluginRuntimeRegistry(),
@@ -1807,7 +1806,7 @@ export async function startDaemon(
       credentialOwnerAccountId: readAccountIdFromToken(credentials.token) ?? undefined,
       coordinatorInventoryIsObserved: () => apiMachine?.hasCurrentAccountChangesObserver() === true,
       readQuotaRuntime: () => {
-        const quotaRuntime = connectedServiceQuotaRuntime;
+        const quotaRuntime = readConnectedServiceQuotaRuntime();
         return quotaRuntime ? {
           probeGroupQuotaSnapshots: request => runWithServerHttpBaseUrl(readDaemonHomeServerHttpBaseUrl(),
             () => quotaRuntime.probeGroupQuotaSnapshots(request)),
@@ -3081,7 +3080,7 @@ export async function startDaemon(
       getConnectedServiceRefreshCoordinator: () => connectedServiceRefreshCoordinator,
       // Passive reads of admitted quota and explicit recovery use the Account-bound runtime before automation starts.
       getConnectedServiceQuotasCoordinator: (purpose) =>
-        purpose === undefined ? readConnectedServiceQuotasCoordinator() : connectedServiceQuotaRuntime,
+        purpose === undefined ? readConnectedServiceQuotasCoordinator() : readConnectedServiceQuotaRuntime(),
       resolveQualifiedConnectedAccountV4Support: () =>
         resolveQualifiedConnectedAccountAtomicV4Negotiation(
           serverFeaturesSnapshotStore.getSnapshot(),
@@ -4113,6 +4112,7 @@ export async function startDaemon(
     archivedManagedCheckoutExitRetry = createArchivedManagedCheckoutExitRetry(cleanupArchivedManagedCheckout);
     const runtimeBootstrap = await startDaemonRuntimeBootstrap({
       quotaStartupSignal: homeTransportCancellation.signal,
+      serverFeaturesSnapshotStore,
       nativeAccountSettingsReady: accountCatalogWarmup.settingsReady,
       publishConnectedServiceObservation: observation => {
         const target = machineResourceTarget();
@@ -4259,8 +4259,8 @@ export async function startDaemon(
     reconcileTeamCredentialDirectMaterialAfterSourceChange('startup');
     connectedServiceRefreshLoopHandle = runtimeBootstrap.connectedServiceRefreshLoopHandle;
     readConnectedServiceQuotasCoordinator = () => runtimeBootstrap.connectedServiceQuotasCoordinator;
-    connectedServiceQuotaRuntime = runtimeBootstrap.connectedServiceQuotaRuntime;
-    connectedServiceQuotasLoopHandle = runtimeBootstrap.connectedServiceQuotasLoopHandle;
+    readConnectedServiceQuotaRuntime = () => runtimeBootstrap.connectedServiceQuotaRuntime;
+    const connectedServiceQuotasLoopHandle: ConnectedServiceQuotasLoopHandle | null = runtimeBootstrap.connectedServiceQuotasLoopHandle;
     publicProfileRefreshHandle = runtimeBootstrap.publicProfileRefreshHandle;
     daemonServerWorkScheduler = runtimeBootstrap.daemonServerWorkScheduler;
     const { startDaemonMachineRegistrationRuntime } = await import('./startup/startDaemonMachineRegistrationRuntime');
@@ -4929,7 +4929,7 @@ export async function startDaemon(
           renewKeptWorkflowAccountsAtStart?.();
           renewKeptWorkflowAccountsAtStart = undefined;
           pluginRuntimeOwner.reportCurrentAvailability();
-          await connectedServiceQuotaRuntime?.flushInBandQuotaPersistence(0);
+          await readConnectedServiceQuotaRuntime()?.flushInBandQuotaPersistence(0);
           await flushProviderAccountUsagePersistence(0);
         },
         onHomeGovernanceChanged: refreshServerFeaturesAndBrowserRouteOwners,

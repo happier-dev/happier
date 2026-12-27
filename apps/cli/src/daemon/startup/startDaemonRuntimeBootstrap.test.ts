@@ -24,6 +24,8 @@ import {
   type ConnectedServiceCommittedGenerationApplyResult,
 } from '../connectedServices/sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
+import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createManagedActivityInventory } from '../lifecycle/managedActivity';
 import { reserveEphemeralPort } from '@/testkit/http/portUtils';
@@ -107,15 +109,22 @@ function createQualifiedV4RuntimeFixture() {
   };
 }
 
-function stubQuotaFeatureHttp(enabled: boolean) {
-  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
+function stubQuotaFeatureHttp(enabled: boolean | (() => boolean | undefined), pendingQueueEnabled = () => false) {
+  const fetchFeatures = vi.fn<typeof fetch>(async (input) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.pathname !== '/v1/features') throw new Error(`Unexpected HTTP request: ${url.pathname}`);
+    const enabledNow = typeof enabled === 'function' ? enabled() : enabled;
+    if (enabledNow === undefined) return new Response(null, { status: 503 });
     return new Response(JSON.stringify(FeaturesResponseSchema.parse({
-      features: { connectedServices: { enabled: true, quotas: { enabled } } },
+      features: {
+        connectedServices: { enabled: true, quotas: { enabled: enabledNow } },
+        sharing: { pendingQueueV2: { enabled: pendingQueueEnabled() } },
+      },
       capabilities: {},
     })), { status: 200, headers: { 'content-type': 'application/json' } });
-  }));
+  });
+  vi.stubGlobal('fetch', fetchFeatures);
+  return fetchFeatures;
 }
 
 describe('startDaemonRuntimeBootstrap', () => {
@@ -229,8 +238,18 @@ describe('startDaemonRuntimeBootstrap', () => {
     } finally { await result.stopDirectPeerServer(); await result.stopTailscaleTransferServeLifecycle(); inventory.dispose(); }
   });
 
-  it.each(['settings', 'Home inventory', 'mixed stored inventory', 'quota loop startup', 'Home timeout then reconnect'] as const)('settles quota startup for %s and keeps manual recovery available', async boundary => {
-    stubQuotaFeatureHttp(true);
+  it.each(['settings', 'Home inventory', 'mixed stored inventory', 'quota loop startup', 'Home timeout then reconnect',
+    'feature HTTP 503 then enabled', 'feature HTTP 503 then shutdown'] as const)('settles quota startup for %s and keeps manual recovery available', async boundary => {
+    const featureRecovery = boundary === 'feature HTTP 503 then enabled' || boundary === 'feature HTTP 503 then shutdown';
+    let quotaFeatureEnabled: boolean | undefined = featureRecovery ? undefined : true;
+    let pendingQueueEnabled = false;
+    const fetchFeatures = stubQuotaFeatureHttp(() => quotaFeatureEnabled, () => pendingQueueEnabled);
+    const serverFeaturesSnapshotStore = featureRecovery
+      ? createServerUrlServerFeaturesSnapshotStore({ serverUrl: resolveServerHttpBaseUrl() })
+      : undefined;
+    if (serverFeaturesSnapshotStore) {
+      expect(await serverFeaturesSnapshotStore.refresh()).toMatchObject({ status: 'error' });
+    }
     if (boundary === 'Home inventory') {
       qualifiedConnectedAccountApi.listAccounts.mockRejectedValueOnce(new Error('inventory unavailable'));
     }
@@ -263,7 +282,8 @@ describe('startDaemonRuntimeBootstrap', () => {
       api: {} as never,
       credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
       nativeAccountSettingsReady: Promise.resolve(boundary !== 'settings'),
-      quotaStartupSignal: mixed || loopFailed || reconnect ? startup.signal : undefined,
+      quotaStartupSignal: mixed || loopFailed || reconnect || featureRecovery ? startup.signal : undefined,
+      ...(serverFeaturesSnapshotStore ? { serverFeaturesSnapshotStore } : {}),
       logger,
       processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false' },
       controlPort: 41233,
@@ -294,6 +314,45 @@ describe('startDaemonRuntimeBootstrap', () => {
       listScheduledQualifiedConnectedAccounts: listScheduledAccounts,
     });
     try {
+      if (serverFeaturesSnapshotStore) {
+        const loopHandle = result.connectedServiceQuotasLoopHandle;
+        expect(result.connectedServiceQuotasCoordinator).toBeNull();
+        expect(result.connectedServiceQuotaRuntime).toBeNull();
+        expect(listScheduledAccounts).not.toHaveBeenCalled();
+        expect(qualifiedConnectedAccountApi.listAccounts).not.toHaveBeenCalled();
+
+        if (boundary === 'feature HTTP 503 then shutdown') {
+          startup.abort();
+          expect(await result.quotaAutomationStatus).toBeNull();
+        }
+        quotaFeatureEnabled = true;
+        expect(await serverFeaturesSnapshotStore.refresh()).toMatchObject({ status: 'ready' });
+        expect(await result.quotaAutomationStatus).toBeNull();
+        pendingQueueEnabled = true;
+        expect(await serverFeaturesSnapshotStore.refresh()).toMatchObject({
+          status: 'ready', features: { features: { sharing: { pendingQueueV2: { enabled: true } } } },
+        });
+
+        if (boundary === 'feature HTTP 503 then shutdown') {
+          expect(result.connectedServiceQuotaRuntime).toBeNull();
+          expect(listScheduledAccounts).not.toHaveBeenCalled();
+          expect(qualifiedConnectedAccountApi.listAccounts).not.toHaveBeenCalled();
+        } else {
+          expect(result.connectedServiceQuotasCoordinator).not.toBeNull();
+          expect(result.connectedServiceQuotasCoordinator).toBe(result.connectedServiceQuotaRuntime);
+          expect(listScheduledAccounts).toHaveBeenCalledOnce();
+          expect(qualifiedConnectedAccountApi.listAccounts).toHaveBeenCalledWith(
+            expect.objectContaining({ service: codexQuotaProfile.ref.service, requestPurpose: 'connected-accounts:startup-hydration' }),
+          );
+        }
+        expect(startConnectedServiceQuotasLoop).toHaveBeenCalledOnce();
+        expect(loopHandle).not.toBeNull();
+        expect(result.connectedServiceQuotasLoopHandle).toBe(loopHandle);
+        expect(await vi.mocked(startConnectedServiceQuotasLoop).mock.calls[0]?.[0].readiness)
+          .toBe(boundary === 'feature HTTP 503 then enabled');
+        expect(fetchFeatures).toHaveBeenCalledTimes(3);
+        return;
+      }
       if (reconnect) {
         result.setDaemonServerWorkOnline(false);
         await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledOnce());

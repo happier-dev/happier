@@ -872,7 +872,9 @@ against an already-adopted successor returns superseded without authoring,
 including when the report omits its generation. Only an admitted scheduler
 recovery can continue that interrupted work on the current group.
 
-The daemon starts quota hydration at startup. A Home read timeout leaves
+The native daemon starts quota hydration once its Home feature snapshot confirms
+quota support. If the startup feature read fails, quota waits for the existing
+Home snapshot refresh. A Home inventory timeout leaves
 activation pending until Machine reconnect or a live inventory change. Other
 transient Home failures can also retry on the existing quota cadence. A Home
 retry delay takes precedence over these wakes. Sign-in refusals and unreadable
