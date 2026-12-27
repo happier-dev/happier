@@ -43,3 +43,27 @@ it('explains the supported host-mounted import in Action invoke help without aut
   expect(log.mock.calls.flat().join('\n')).toContain('host-mounted import');
   expect(readCredentialsFn).not.toHaveBeenCalled();
 });
+
+it('prints the requested output schema in human and JSON Action discovery', async () => {
+  let output = '';
+  vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+    output += String(chunk);
+    const callback = args.find(argument => typeof argument === 'function');
+    if (typeof callback === 'function') callback();
+    return true;
+  });
+  vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  const executor = createActionExecutor({});
+  const deps = {
+    readCredentialsFn: async () => ({ token: 'fixture', encryption: null, credentialProvenance: 'stored_session' as const }),
+    createExecutorFn: () => ({ ...executor, resolveSessionTarget: async (sessionId: string) => ({ ok: true as const, sessionId }) }),
+  };
+  const argv = ['get', 'machines.list', '--schema-path', '/outputSchema'];
+  await handleActionsCommand([...argv, '--json'], deps);
+  const envelope = JSON.parse(output);
+  expect(envelope).toMatchObject({ ok: true, data: { schemaSection: { path: '/outputSchema' } } });
+
+  output = '';
+  await handleActionsCommand(argv, deps);
+  expect(JSON.parse(output)).toEqual(envelope.data.schemaSection.schema);
+});
