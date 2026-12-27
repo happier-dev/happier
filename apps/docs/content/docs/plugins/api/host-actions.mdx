@@ -27847,6 +27847,137 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `v` (number): V
 - `clientId` (text): Client id
 
+## `teams.compute.get`
+
+**Get Team compute providers** — See connected providers and their usage for the Team.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `teamId` (text, required): Team ID
+
+## `teams.compute.machines.delete`
+
+**Delete a Team provider computer** — Delete the computer from the provider, including its local files.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `teamId` (text, required): Team ID
+- `managedId` (text, required): Managed machine ID
+- `reviewedDependencies` (boolean, required): Dependencies reviewed
+
+## `teams.compute.machines.list`
+
+**List Team provider computers** — See the computers on the Team’s own providers.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `teamId` (text, required): Team ID
+- `cursor` (text): Next page cursor
+- `limit` (integer): Page size
+
+## `teams.compute.machines.stop`
+
+**Stop a Team provider computer** — Stop the computer and keep its files.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `teamId` (text, required): Team ID
+- `managedId` (text, required): Managed machine ID
+
+## `teams.compute.providers.connect`
+
+**Connect a Team compute provider** — Check the key at the provider and add the provider to the Team.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `teamId` (text, required): Team ID
+- `expectedRevision` (integer, required): Expected revision
+- `provider.pluginId` (text, required): Provider plugin
+- `provider.localId` (text, required): Provider
+- `key` (secret, required): Key
+- `configuration` (json): Provider settings
+
+## `teams.compute.providers.key.replace`
+
+**Replace a Team compute provider key** — Check the key at the provider and keep access to computers already there.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `teamId` (text, required): Team ID
+- `expectedRevision` (integer, required): Expected revision
+- `providerId` (text, required): Provider ID
+- `key` (secret, required): Key
+- `configuration` (json): Provider settings
+
+## `teams.compute.providers.remove`
+
+**Remove a Team compute provider** — Remove a Team provider after all its computers are gone.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `teamId` (text, required): Team ID
+- `expectedRevision` (integer, required): Expected revision
+- `providerId` (text, required): Provider ID
+
+## `teams.compute.providers.set`
+
+**Save Team compute providers** — Save the start order, state and limits for the Team.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `teamId` (text, required): Team ID
+- `expectedRevision` (integer, required): Expected revision
+- `providers` (json): Providers
+- `memberLimit` (json): Standard hours per member and month
+
 ## `teams.create`
 
 **Create Team** — Create a Team in this Home. initialOwnerAccountId is required when Team creation is managed-only. A repeated request key returns the same Team rather than a second one.
