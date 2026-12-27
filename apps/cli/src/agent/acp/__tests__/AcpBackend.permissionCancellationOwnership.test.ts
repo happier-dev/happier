@@ -78,7 +78,7 @@ function backgroundPermissionAgent(dir: string): string {
 const ALLOW = { optionId: 'allow', kind: 'allow_once', name: 'Allow' };
 const REJECT = { optionId: 'reject', kind: 'reject_once', name: 'Reject' };
 
-function permissionAgent(dir: string, requestSessionId: string, successorPermission = false, options = [ALLOW, REJECT]): string {
+function permissionAgent(dir: string, requestSessionId: string, successorPermission = false, options = [ALLOW, REJECT], withdrawSecond = false): string {
   // The subprocess is the genuine ACP transport boundary; the backend and permission pipeline remain real.
   return writeAcpTestAgentScript({
     dir,
@@ -113,6 +113,11 @@ function permissionAgent(dir: string, requestSessionId: string, successorPermiss
               toolCall: { toolCallId: 'first-tool', kind: 'execute', rawInput: { command: 'pwd' } },
               options: ${JSON.stringify(options)}
             }});
+            if (${withdrawSecond}) send({ jsonrpc: '2.0', id: 'permission-second', method: 'session/request_permission', params: {
+              sessionId: 'owned-session',
+              toolCall: { toolCallId: 'second-tool', kind: 'execute', rawInput: { command: 'ls' } },
+              options: ${JSON.stringify(options)}
+            }});
           } else if (message.method === 'session/cancel') {
             appendFileSync(join(${JSON.stringify(dir)}, 'cancels.jsonl'), JSON.stringify({ sessionId: message.params.sessionId, promptCount }) + '\\n');
             if (promptId != null) {
@@ -121,6 +126,12 @@ function permissionAgent(dir: string, requestSessionId: string, successorPermiss
             }
             if (message.id != null) ok(message.id, {});
           } else if (!message.method && message.id === 'permission-first') {
+            if (${withdrawSecond}) {
+              appendFileSync(join(${JSON.stringify(dir)}, 'permission.jsonl'), JSON.stringify(message.result) + '\\n');
+              send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'owned-session',
+                update: { sessionUpdate: 'tool_call_update', toolCallId: 'second-tool', status: 'failed' } } });
+              continue;
+            }
             if (${JSON.stringify(successorPermission)}) {
               appendFileSync(join(${JSON.stringify(dir)}, 'permission.jsonl'), JSON.stringify(message.result) + '\\n');
               send({ jsonrpc: '2.0', id: 'permission-second', method: 'session/request_permission', params: {
@@ -137,7 +148,7 @@ function permissionAgent(dir: string, requestSessionId: string, successorPermiss
             }
           } else if (!message.method && message.id === 'permission-second') {
             appendFileSync(join(${JSON.stringify(dir)}, 'second-permission.jsonl'), JSON.stringify(message.result) + '\\n');
-            if (promptId != null) { ok(promptId, { stopReason: 'end_turn' }); promptId = null; }
+            if (promptId != null) { ok(promptId, { stopReason: ${JSON.stringify(withdrawSecond ? 'cancelled' : 'end_turn')} }); promptId = null; }
           } else if (message.id != null && message.method) ok(message.id, {});
         }
       });
@@ -341,6 +352,41 @@ describe('ACP permission cancellation ownership', () => {
         await expect(backend.waitForResponseComplete()).rejects.toMatchObject({ name: 'AbortError' });
         await expect.poll(() => cancellations(dir)).toEqual([{ sessionId: 'owned-session', promptCount: 1 }]);
         await expect.poll(() => readFile(join(dir, 'permission.jsonl'), 'utf8')).toContain('cancelled');
+      } finally {
+        await backend.dispose();
+      }
+    });
+  });
+
+  it('keeps a refusal when the Agent withdraws another open question', async () => {
+    await withTempDir('happier-acp-permission-refusal-', async (dir) => {
+      let secondOpened!: () => void;
+      const secondReady = new Promise<void>(resolve => { secondOpened = resolve; });
+      const backend = new AcpBackend({
+        agentName: 'test', cwd: dir, command: process.execPath,
+        args: [permissionAgent(dir, 'owned-session', false, [ALLOW, REJECT], true)],
+        permissionHandler: {
+          async handleToolCall(id, _name, _input, context) {
+            if (id === 'first-tool') {
+              await secondReady;
+              return answer('reject', context);
+            }
+            await new Promise<void>(resolve => {
+              context?.signal?.addEventListener('abort', () => resolve(), { once: true });
+              secondOpened();
+            });
+            return { decision: 'denied' };
+          },
+        },
+        transportHandler: createAcpTestTransportHandler({ idleTimeoutMs: 50 }),
+      });
+      try {
+        const { sessionId } = await backend.startSession();
+        await backend.sendPrompt(sessionId, 'Ask two questions');
+        const [completion] = await Promise.allSettled([backend.waitForResponseComplete()]);
+        expect(JSON.parse(await readFile(join(dir, 'permission.jsonl'), 'utf8'))).toEqual({ outcome: { outcome: 'selected', optionId: 'reject' } });
+        expect(JSON.parse(await readFile(join(dir, 'second-permission.jsonl'), 'utf8'))).toEqual({ outcome: { outcome: 'cancelled' } });
+        expect(completion).toEqual({ status: 'fulfilled', value: { kind: 'aborted', stopReason: 'cancelled' } });
       } finally {
         await backend.dispose();
       }

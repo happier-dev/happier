@@ -1462,7 +1462,7 @@ export class AcpBackend implements CatalogAcpBackend {
       },
       emitPermissionResponse: async (requestId, approved, withdrawn) => {
         logger.debug(`[AcpBackend] Permission response event (UI only): ${requestId} = ${approved}`);
-        this.refusedToolTurnGeneration = approved || withdrawn ? null : this.turnGeneration;
+        if (!withdrawn) this.refusedToolTurnGeneration = approved ? null : this.turnGeneration;
         this.emit({ type: 'permission-response', id: requestId, approved });
       },
       clearTrackedToolCall: (toolCallId, reason) => this.clearTrackedToolCall(toolCallId, reason),
