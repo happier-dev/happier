@@ -122,7 +122,7 @@ export function deploymentAccountPurgeCases() {
             active: true,
             metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
-            dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
         };
         await db.machine.update({ where: { id: owner.machine.id }, data: { ...machineMetadata, installationPublicKey: key.publicKey } });
         const authorMachine = await db.machine.create({ data: { ...machineMetadata, id: randomUUID(), accountId: author.id,
