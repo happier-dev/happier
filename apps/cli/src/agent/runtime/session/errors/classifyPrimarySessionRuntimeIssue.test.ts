@@ -59,6 +59,33 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
     }
     expect(paths).toContain('/provider');
   });
+  it.each([
+    { businessCode: 14003, code: 'provider_endpoint_rate_limited', source: 'agent_status_error', reason: 'rate_limit', quotaScope: 'unknown' },
+    { businessCode: 14001, code: 'usage_limit', source: 'usage_limit', reason: 'usage_limit', quotaScope: 'account' },
+  ])('projects CodeBuddy business code $businessCode through the session classifier', async ({ businessCode, code, source, reason, quotaScope }) => {
+    const { projectCodeBuddyTerminalEvidence } = await import('../../../../../../../packages/plugins/codebuddy/src/agent/acp/failures');
+    const diagnostic = projectCodeBuddyTerminalEvidence({
+      kind: 'request_error', code: -32003, message: 'Quota exceeded: try again later',
+      data: { code: businessCode, statusCode: 429, category: 'quota' },
+    }, { connectedAccount: false });
+    if (businessCode === 14003) {
+      const [{ CODEBUDDY_KEY_ACCOUNTS }, { buildQualifiedPluginContributionKey }, { classifySelectedConnectedServiceRuntimeFailure }] = await Promise.all([
+        import('../../../../../../../packages/plugins/codebuddy/src/agent/runtime/connectedAccounts'),
+        import('@happier-dev/plugin-sdk'),
+        import('@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification'),
+      ]);
+      const serviceId = buildQualifiedPluginContributionKey(CODEBUDDY_KEY_ACCOUNTS[0].service);
+      expect(classifySelectedConnectedServiceRuntimeFailure(diagnostic, [{
+        kind: 'group', serviceId, groupId: 'pool', activeProfileId: 'primary',
+        credentialRevision: 'csr_abcdefghijklmnopqrstuv', generation: 1,
+      }], [serviceId])).toBeNull();
+    }
+    expect(diagnostic?.details).toMatchObject({ usageLimit: { quotaScope } });
+    expect(classifyPrimarySessionRuntimeIssue({
+      cause: 'session_error', provider: 'codebuddy', occurredAt: 100, error: diagnostic,
+    })).toMatchObject({ code, source, failureCause: { failureReason: reason } });
+  });
+
   it('retains the validated native diagnostic code for agent status errors', () => {
     const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'opencode', occurredAt: 100,
       error: { code: 'opencode_session_retry', severity: 'error', message: 'Temporary upstream failure',
