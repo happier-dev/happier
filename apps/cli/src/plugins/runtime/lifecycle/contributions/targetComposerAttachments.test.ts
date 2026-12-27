@@ -367,7 +367,13 @@ describe('target composer attachment registry', () => {
       ],
     });
     expect(resolveForDispatchV2).toHaveBeenCalledOnce();
-    expect(subject.runtime.resolveForDispatch).toBeUndefined();
+    const legacy = fixture({ resolveForDispatchV2: undefined });
+    await expect(legacy.registry.resolveForDispatch({
+      attachment: ATTACHMENT,
+      request,
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({ code: 'composer_attachment_callback_unavailable' });
+    expect(legacy.runtime.resolveForDispatch).not.toHaveBeenCalled();
     expect(subject.createInvocationContext).toHaveBeenCalledWith(expect.objectContaining({
       scope: { kind: 'execution_run', executionRunId: 'run-1' },
     }));

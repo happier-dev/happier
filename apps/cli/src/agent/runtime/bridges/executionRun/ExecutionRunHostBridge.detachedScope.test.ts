@@ -1,3 +1,6 @@
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
+import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
@@ -294,7 +297,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     }
   });
 
-  it.each(['warm', 'reopened'] as const)('delivers only each Workflow Action input’s attachments on a %s retained Run', async lifecycle => {
+  it.each(['warm', 'reopened'] as const)('delivers each Workflow Action input’s resolver-free attachments on a %s retained Run', async lifecycle => {
     const { createWorkflowDetachedExecutionRunStepExecutor } = await import('@/daemon/workflows/executionRunStepExecutor');
     const { createWorkflowProducerBinding } = await import('@/daemon/workflows/workflowScopeBinding');
     const { createExecutionRunRpcActionDeps } = await import('@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction');
@@ -323,13 +326,31 @@ describe('ExecutionRunHostBridge detached task scope', () => {
         };
       },
     };
-    const createNativeRuntime = (options: Parameters<typeof createNativeAgentExecutionRunHostRuntime>[0]['options']) =>
-      createNativeAgentExecutionRunHostRuntime({
-        runtime: { sessions: { open() { throw new Error('Expected the retained conversation adapter'); } } },
-        options, openRun: factory.openRun, supportsResume: true,
-        lease: { pluginId: 'happier.agent.claude', pluginVersion: '1.0.0', agentId: 'happier.agent.claude/claude',
-          localAgentId: 'claude', occurrenceId: 'workflow-per-input', isCurrent: () => true },
+    const plugin = definePlugin({
+      id: 'acme.review', version: '1.0.0',
+      composer: { attachments: { comment: {
+        title: 'Review', icon: 'chat', cardinality: 'many',
+        value: defineProtocolObject({ comment: defineProtocolString() }, { policy: 'closed' }),
+      } } },
+    });
+    const admitted = await createAuthoredAdmittedPluginRuntimeFixture({
+      plugins: [{ manifest: plugin.manifest, files: {} }], coldStart: true,
+    });
+    const lease = { pluginId: 'happier.agent.claude', pluginVersion: '1.0.0', agentId: 'happier.agent.claude/claude',
+      localAgentId: 'claude', occurrenceId: 'workflow-per-input', isCurrent: () => true };
+    const createNativeRuntime = (options: Parameters<typeof createNativeAgentExecutionRunHostRuntime>[0]['options']) => {
+      const createExecutionRunContext = createNativeAgentExecutionRunContextLeaseFactory({
+        lease, runId: options.runId!, controllerOccurrenceId: options.controllerOccurrenceId!,
+        callId: options.callId!, sidechainId: options.sidechainId!,
+        runtimeRegistry: admitted.registry, directory, machineId: 'machine-1', accountSettings: null,
+        permissionMode: options.permissionMode, start: options.start ?? {},
       });
+      return createNativeAgentExecutionRunHostRuntime({
+        runtime: { sessions: { open() { throw new Error('Expected the retained conversation adapter'); } } },
+        options, openRun: factory.openRun, supportsResume: true, lease, createExecutionRunContext,
+        resolveStructuredInputForDispatch: createExecutionRunContext.resolveStructuredInputForDispatch,
+      });
+    };
     // The existing fixture substitutes the loaded plugin/provider boundary.
     // Both Action dispatch and the detached Run receiver use their real owners.
     runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation(createNativeRuntime);
@@ -393,6 +414,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       },
     });
     try {
+      expect(admitted.registry.composerAttachments?.isDeclared(first.attachment)).toBe(true);
       await expect(runStep('first', 'Start with the first attachment', [first])).resolves.toEqual({ kind: 'completed', result: { turn: 1 }, resultEncoding: 'typed' });
       await expect(runStep('second', 'Text only', [])).resolves.toEqual({ kind: 'completed', result: { turn: 2 }, resultEncoding: 'typed' });
       if (lifecycle === 'reopened') {
@@ -405,11 +427,14 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       }
       await expect(runStep('third', 'Use the third attachment', [third])).resolves.toEqual({ kind: 'completed', result: { turn: 3 }, resultEncoding: 'typed' });
       expect(sent.map(({ input }) => input.structuredInput)).toEqual([
-        { v: 1, composerAttachments: [first] }, undefined, { v: 1, composerAttachments: [third] },
+        { v: 1, resolvedComposerAttachments: [first] }, undefined, { v: 1, resolvedComposerAttachments: [third] },
       ]);
       expect(new Set(sent.flatMap(input => input.inputIds)).size).toBe(3);
       expect(opens.map(request => request.kind)).toEqual(lifecycle === 'warm' ? ['create'] : ['create', 'resume']);
-    } finally { await manager.dispose(); }
+    } finally {
+      try { await manager.dispose(); }
+      finally { await admitted.dispose(); }
+    }
   });
 
   it.each([

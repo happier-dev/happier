@@ -10308,7 +10308,12 @@ describe('startDaemonSessionControlRuntime', () => {
             processCommandHash: 'a'.repeat(64),
             snapshotIdentity: 'snapshot:composer-attachment',
         });
-        const resolveForDispatch = vi.fn(async () => ({
+        type ResolveAttachmentInput = Parameters<
+            NonNullable<import('@/plugins/runtime/composition/executableTypes').ResolvedExecutablePluginRuntimeRegistry[
+                'composerAttachments'
+            ]>['resolveForDispatch']
+        >[0];
+        const resolveForDispatch = vi.fn(async (_input: Omit<ResolveAttachmentInput, 'withRequesterAccount'>) => ({
             attachments: [{
                 instanceId: 'review-1',
                 status: 'ready' as const,
@@ -10330,7 +10335,11 @@ describe('startDaemonSessionControlRuntime', () => {
                     isDeclared: vi.fn(() => true),
                     requires: vi.fn(() => true),
                     supports: vi.fn(() => true),
-                    resolveForDispatch,
+                    async resolveForDispatch({ withRequesterAccount, ...input }: ResolveAttachmentInput) {
+                        return await withRequesterAccount!((requesterAccount) =>
+                            resolveForDispatch({ ...input, requesterAccount }),
+                        );
+                    },
                     afterMessageAccepted,
                 },
             },

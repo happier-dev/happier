@@ -16371,48 +16371,20 @@ export async function startDaemonSessionControlRuntime(
                     message: 'Composer attachments are unavailable',
                   });
                 }
-                if (!attachments.isDeclared(operationRequest.attachment)) {
-                  throw new PluginError({
-                    code: 'composer_attachment_unavailable',
-                    message: `Composer attachment '${operationRequest.attachment.pluginId}/${operationRequest.attachment.localId}' is unavailable`,
-                  });
-                }
-                const result = attachments.requires({
+                const result = await attachments.resolveForDispatch({
                   attachment: operationRequest.attachment,
-                  phase: 'resolveForDispatch',
-                })
-                  ? await (async () => {
-                      if (
-                        !(await attachments.supports({
-                          attachment: operationRequest.attachment,
-                          phase: 'resolveForDispatch',
-                        }))
-                      ) {
-                        throw new PluginError({
-                          code: 'composer_attachment_callback_unavailable',
-                          message: `Composer attachment '${operationRequest.attachment.pluginId}/${operationRequest.attachment.localId}' does not provide 'resolveForDispatch'`,
-                        });
-                      }
-                      return await withRunnerSessionRequester(async requester => {
-                        if (!requester) throw new PluginError({ code: 'plugin_action_caller_unavailable',
-                          message: 'The admitted Session requester Account is unavailable' });
-                        return await attachments.resolveForDispatch({
-                          attachment: operationRequest.attachment,
-                          request: operationRequest.request, requesterAccount: requester.account,
-                          signal: context.signal ?? new AbortController().signal,
-                        });
+                  request: operationRequest.request,
+                  withRequesterAccount: (run) => withRunnerSessionRequester(async (requester) => {
+                    if (!requester) {
+                      throw new PluginError({
+                        code: 'plugin_action_caller_unavailable',
+                        message: 'The admitted Session requester Account is unavailable',
                       });
-                    })()
-                  : Object.freeze({
-                      attachments: Object.freeze(
-                        operationRequest.request.attachments.map((attachment) =>
-                          Object.freeze({
-                            instanceId: attachment.instanceId,
-                            status: 'ready' as const,
-                          }),
-                        ),
-                      ),
-                    });
+                    }
+                    return await run(requester.account);
+                  }),
+                  signal: context.signal ?? new AbortController().signal,
+                });
                 return {
                   ok: true as const,
                   result: {
