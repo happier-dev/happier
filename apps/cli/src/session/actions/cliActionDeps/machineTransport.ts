@@ -126,11 +126,24 @@ function isOwnMachineRootNativePhase(binding: ExternalActionExecutionAuthorizati
     && resolveCapabilityInvocationExternalActionEffectV1(body.method, binding) === actionId;
 }
 
-function isQuotaRefreshPreparation(input: Parameters<CliMachineActionCall>[0]): boolean {
+function isConnectedAccountControlPhase(actionId: string, input: Parameters<CliMachineActionCall>[0]): boolean {
   if (input.method !== CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD) return false;
   const parsed = ConnectedAccountControlCommandRequestSchema.safeParse(input.request);
-  return parsed.success && parsed.data.machineId === input.machineId
-    && parsed.data.command.operation === 'describeService' && parsed.data.command.requiredOperation === 'quota_refresh';
+  if (!parsed.success || parsed.data.machineId !== input.machineId) return false;
+
+  const { command } = parsed.data;
+  switch (command.operation) {
+    case 'describeService':
+      return actionId === CONNECTED_SERVICES_QUOTA_REFRESH_ACTION_ID_V1 && command.requiredOperation === 'quota_refresh';
+    case 'readConfiguration':
+      return actionId === 'connectedServices.configuration.get' && command.target.kind === 'account';
+    case 'replaceConfiguration':
+      return actionId === 'connectedServices.configuration.replace' && command.target.kind === 'account';
+    case 'testConnection':
+      return actionId === 'connectedServices.accounts.testConnection';
+    default:
+      return false;
+  }
 }
 
 export function createCliMachineActionServerScopeCurrent(
@@ -411,13 +424,13 @@ export function createCliMachineActionTransport(
     const effectSpec = input.effectActionId ? ActionIdSchema.safeParse(input.effectActionId) : undefined;
     const guardUndoWayBack = managedBinding?.actionId === 'machines.guard.activity.undo' && effectSpec?.success === true
       && effectSpec.data !== managedBinding.actionId && getActionSpec(effectSpec.data).bindings?.rpcMethod === input.method;
-    // The quota refresh Action runs its capability check on the receiving daemon.
-    // Only this command belongs to the admitted root; the generic control RPC
-    // remains on authenticated custodian ingress for other commands.
-    const admittedQuotaRefreshPreparation = managedBinding?.actionId === CONNECTED_SERVICES_QUOTA_REFRESH_ACTION_ID_V1
+    // The receiving Action opens the exact operand before invoking its native phase.
+    // Reuse its Machine admission here without granting the generic control RPC to the signed root.
+    const admittedConnectedAccountControl = boundToThisMachine && managedBinding
+      && managedBinding.actionId === input.effectActionId
       && managedBinding.accountId === managedBinding.custodianAccountId
       && managedBinding.target.kind === 'machine' && managedBinding.target.machineId === input.machineId
-      && isQuotaRefreshPreparation(input);
+      && isConnectedAccountControlPhase(managedBinding.actionId, input);
     const signedRollbackWake = externalRequest && input.effectActionId === SESSION_ROLLBACK_ACTION_ID_V1;
     const rollbackSessionId = managedBinding?.target.kind === 'session' ? managedBinding.target.sessionId : undefined;
     // Both resume phases run on the Machine that already admitted this Session
@@ -449,7 +462,7 @@ export function createCliMachineActionTransport(
       && (guardUndoWayBack || (managedBinding.actionId === input.effectActionId
         || readSessionAgentReadinessChildActionV1(managedBinding, reviewedChild) === input.effectActionId)
       && (managedBinding.requesterOperationRead ? admittedRequesterOperation
-        : admittedMoveStatusRead || admittedQuotaRefreshPreparation || admittedRollbackWake || admittedIssuedSessionRoot
+        : admittedMoveStatusRead || admittedConnectedAccountControl || admittedRollbackWake || admittedIssuedSessionRoot
           || resolveMachineRpcExternalActionEffectV1(input.method, managedBinding, undefined, reviewedChild) === input.effectActionId)));
     // This in-process admission was installed only after opening the exact
     // controller codec at Home. Reuse it for the two scoped reads; serializing

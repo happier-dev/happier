@@ -8,6 +8,7 @@ import {
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { readSignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 
 import { registerMachineConnectedAccountRpcHandlers } from '@/api/machine/rpcHandlers.connectedAccounts';
@@ -1236,16 +1237,50 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
       configurationRevision: null,
       scopes: [],
     }]);
-    await expect(runtime.control({
-      operation: 'replaceConfiguration',
-      target: { kind: 'account', account: otherModeAccount },
-      expectedRevision: 'account-configuration-1',
-      values: { tenant: 'new-tenant' },
-      secretValues: {},
-    })).resolves.toMatchObject({
-      status: 'configurationCommitted',
-      configuration: { revision: 'configuration-4' },
+    const machineId = 'installed-machine';
+    const installationId = 'installed-revision';
+    const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'e2ee', encryptionKey: new Uint8Array(32),
+      encryptionVariant: 'dataKey', logger: () => {} });
+    registerMachineConnectedAccountRpcHandlers({ machineId, rpcHandlerManager: rpc, getRuntime: () => runtime });
+    const home = vi.spyOn(machineRpc, 'callExactMachineRpc').mockRejectedValue(readSignedHomeAuthorizationHttpError(403,
+      { error: 'action_forbidden', authorizationRefusal: 'verification_purpose' }, `/v1/machines/${machineId}`));
+    const transport = createCliMachineActionTransport({
+      credentials: { token: 'installed-credential', encryption: null, credentialProvenance: 'stored_session' },
+      serverId: 'home', serverIdentityId: 'home-identity', serverHttpBaseUrl: 'https://home.invalid',
+      externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: new Uint8Array(64),
+      machineActionDirectTargetTransport: { machineId, invoke: (method, request, options) => rpc.invokeLocal(method, request, options) },
     });
+    const targetMachine = { kind: 'machine' as const, machineId };
+    const exactAccount = { kind: 'account' as const, account: otherModeAccount };
+    const callSigned = (actionId: string, command: Readonly<Record<string, unknown>>, actorAccountId = 'owner') => {
+      const machineAdmission = { actorAccountId, custodianAccountId: 'owner', machineId, installationId,
+        role: 'manage' as const, encryptionMode: 'e2ee' as const };
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'receiving-admission',
+        binding: { accountId: actorAccountId, custodianAccountId: 'owner', principalId: 'principal', credentialId: 'credential',
+          grant: API_TOKEN_FULL_GRANT_V1, accountEncryptionMode: 'e2ee', machineId, installationId, actionId,
+          requestId: 'configuration-request', target: targetMachine, serverIdentityId: 'home-identity',
+          requestEnvelopeDigest: 'a'.repeat(43) } });
+      const context = { surface: 'cli', authority: 'present_user', serverId: 'home', actionRequestId: 'configuration-request',
+        machineAdmission, externalActionExecutionAuthorization: authorization, externalActionTarget: targetMachine } satisfies RpcActionExecutorContext;
+      return transport.callMachineAction({ machineId, serverId: 'home', method: CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
+        effectActionId: actionId, request: { v: 1, machineId, command }, context, exactMachine: true });
+    };
+    const replaceAccount = { operation: 'replaceConfiguration', target: exactAccount,
+      expectedRevision: 'account-configuration-1', values: { tenant: 'new-tenant' }, secretValues: {} };
+    try {
+      await expect(callSigned('connectedServices.configuration.replace', replaceAccount, 'another-person'))
+        .rejects.toMatchObject({ code: 'action_forbidden' });
+      await expect(callSigned('connectedServices.configuration.get', replaceAccount))
+        .rejects.toMatchObject({ code: 'action_forbidden' });
+      await expect(callSigned('connectedServices.configuration.replace', replaceAccount)).resolves.toMatchObject({
+        status: 'configurationCommitted', target: exactAccount, configuration: { revision: 'configuration-4' },
+      });
+      await expect(callSigned('connectedServices.configuration.get', { operation: 'readConfiguration', target: exactAccount }))
+        .resolves.toMatchObject({ status: 'configuration', target: exactAccount,
+          configuration: { revision: 'configuration-4', values: { tenant: 'new-tenant' } } });
+    } finally {
+      home.mockRestore();
+    }
     expect(applyConfigurationConsequence).toHaveBeenLastCalledWith({
       account: otherModeAccount,
       authenticationModeId: 'account-oauth',
