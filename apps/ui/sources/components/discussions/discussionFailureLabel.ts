@@ -37,7 +37,7 @@ export function missingParticipantsLabel(accountIds: readonly string[], resolveA
  * One presenter for the typed refusal vocabulary the repository already
  * classifies: the reason a person can act on, not a generic "Failed".
  */
-export function discussionFailureLabel(errorCode: string | undefined): string {
+export function discussionFailureLabel(errorCode: string | undefined, inSession = false): string {
     const transient = readTransientAvailabilityFailure(errorCode, { safeToRetry: true });
     if (transient) return transient.message;
     switch (errorCode) {
@@ -49,7 +49,7 @@ export function discussionFailureLabel(errorCode: string | undefined): string {
         case 'discussion_content_unavailable': return t('common.unavailable');
         case 'offline': return t('session.collaboration.discussion.offline');
         case 'locked': return t('session.access.preparing');
-        case 'discussion_post_denied': return t('session.collaboration.discussion.postDenied');
+        case 'discussion_post_denied': return inSession ? t('session.collaboration.discussion.postDenied') : t('errors.permissionDenied');
         case 'discussion_task_share_required': return t('session.collaboration.discussion.controls.taskShareRequired');
         case 'discussion_access_forbidden':
         case 'discussion_manage_denied': return t('errors.permissionDenied');

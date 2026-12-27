@@ -16190,6 +16190,118 @@ it('preserves GitHub Settings caller and admitted source for Account Triage crea
 });
 
 describe('mounted Design browser Account placement', () => {
+    it.each(['plain', 'e2ee'] as const)('sends a reply from the Design comment card as the person (%s)', async mode => {
+        const { JSDOM } = await import('jsdom');
+        const { act: domAct } = await import('react');
+        const { DESIGN_PLUGIN_ID } = await import('../../../../../../packages/plugins/design/src/actions/designActionIds');
+        const { DESIGN_STUDIO_ID } = await import('../../../../../../packages/plugins/design/src/ui/designPage');
+        const { createPricingWork, layerIdByName } = await import('../../../../../../packages/plugins/design/src/testkit/pricingWork');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { executeDiscussionActionInAccountContext } = await import('@/sync/api/discussions/discussionActions');
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const { DiscussionPostRequestV1Schema } = await import('@happier-dev/protocol/discussions/api');
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        await homes.reset();
+        const accountId = 'design-reviewer';
+        const homeIdentity = 'srv_design_reply';
+        const serverId = await homes.addHome({ name: 'Design Home', serverUrl: 'https://design-reply.test',
+            accountId, currentAccount: true, accountEncryptionMode: mode,
+            ...(mode === 'e2ee' ? { serverIdentityId: homeIdentity, credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+                secret: Buffer.from(new Uint8Array(32).fill(24)).toString('base64url') } } : {}) });
+        if (mode === 'e2ee') {
+            homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
+                body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: new Uint8Array(32).fill(24), homeId: homeIdentity, accountId }),
+            });
+            serveItemShareRecord(homes, serverId, 'artifact');
+        }
+        const network = answerDiscussionThreadForTests(homes, serverId, { mode, accountId, loseCreate: false, loseFirstRejoin: false });
+        const account = await captureLazyActionAccountContext(serverId);
+        onTestFinished(() => account.dispose());
+        const lifetime = account.accountLifetime;
+        const scopeServerId = lifetime.scope.serverId;
+        const work = createPricingWork();
+        const artifact = await account.createArtifactDocument({ header: { kind: work.kind, title: 'Pricing' }, body: JSON.stringify(work) });
+        const frameId = 'pricing-page';
+        const target = { v: 1 as const, ref: { serverId: scopeServerId, artifactId: artifact.artifactId }, baseRevision: artifact.revision,
+            frameId, frameRevision: work.frames[frameId]!.frameRevision, nodeId: layerIdByName(work, frameId, 'Start a Team') };
+        const root = prepareCanvasDiscussionMutationV1({ target, localId: 'owner-canvas-comment',
+            content: { v: 1, parts: [{ t: 'text', text: 'Is the contrast enough?' }] } }, scopeServerId);
+        const context = { surface: 'ui' as const, serverId: scopeServerId, runtimeAccountId: accountId, authority: 'present_user' as const };
+        const execute = createFrontDoorActionExecute(createActionExecutor(createActionExecutorBoundaryFixture({
+            discussionAction: args => executeDiscussionActionInAccountContext(account, 'available', args),
+        })));
+        expect(await execute(root.actionId, root.input, context)).toMatchObject({ ok: true });
+        const stored = network.stored()!;
+        const rootMessage = stored.firstMessage;
+        const discussionId = stored.discussion.id;
+        homes.answer(serverId, 'GET /v1/discussions', { body: { discussions: [{ ...stored.discussion, firstMessage: rootMessage }], nextCursor: null } });
+        const outbound = vi.fn((header: string | null, contentType: string) => ({ header, contentType }));
+        homes.answer(serverId, `POST /v1/discussions/${discussionId}/messages`, { select: (input, request) => {
+            const post = DiscussionPostRequestV1Schema.parse(input);
+            const { header } = outbound(new Headers(request.init?.headers).get('x-happier-authority-ceiling'), post.content.t);
+            if (header) return { status: 403, body: { error: 'discussion_post_denied' } };
+            const message = { ...rootMessage, id: 'committed-reply', seq: 2, localId: post.localId,
+                content: post.content, replyTarget: post.replyTarget };
+            network.messages.push(message);
+            return { body: { message, messageSeq: 2 } };
+        } });
+        const requestSurface = { ...COMPOSED_SURFACE, pluginId: DESIGN_PLUGIN_ID, contributionId: DESIGN_STUDIO_ID };
+        const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface, callerPageOrigin: { kind: 'account' },
+            callerBinding: mountedCallerBinding({ pluginId: DESIGN_PLUGIN_ID, contributionLocalId: DESIGN_STUDIO_ID }),
+            callerSourceCustody: TARGET_SOURCE_CUSTODY, actionAccountLifetime: lifetime, hostAction: { execute, context },
+        });
+        onTestFinished(() => host.dispose?.());
+        const dom = new JSDOM('<main></main>', { url: 'https://design-reply.test' });
+        for (const key of ['window', 'document', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'Element', 'Node', 'ShadowRoot',
+            'MouseEvent', 'CustomEvent', 'DOMParser', 'XMLSerializer', 'HTMLImageElement', 'HTMLButtonElement', 'HTMLDivElement', 'SVGElement',
+            'MutationObserver', 'getComputedStyle'] as const) {
+            vi.stubGlobal(key, key === 'getComputedStyle' ? dom.window.getComputedStyle.bind(dom.window) : dom.window[key]);
+        }
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const view = new AbortController();
+        const mounted = createPluginSurfaceContextFixture({ accountEncryptionMode: mode, accountScope: lifetime.scope, target: { kind: 'app' },
+            mount: { kind: 'destination', destination: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_STUDIO_ID }, container: 'appPage' },
+        });
+        const carrier = await physicalHostApiCarrier('hosted-web', host, lifetime.isCurrent, mode, requestSurface, true, mounted);
+        Reflect.set(globalThis, 'window', dom.window);
+        let detach: (() => void) | undefined;
+        try {
+            const { mountDesignEditor } = await import('../../../../../../packages/plugins/design/src/ui/mountDesignEditor');
+            const element = document.querySelector<HTMLElement>('main')!;
+            await domAct(async () => { detach = mountDesignEditor({
+                element, executeAction: (id, input, options) => carrier.api.executeAction(id, input, options), signal: view.signal,
+                serverId: scopeServerId, chrome: 'studio', opened: { artifactId: artifact.artifactId, revision: artifact.revision,
+                    title: 'Pricing', work, canEdit: false }, canEdit: false, readOnly: true, selfAccountId: accountId, onStatus() {},
+            }); });
+            await vi.waitFor(() => expect(element.querySelector('.dce-pin'), element.dataset.status).not.toBeNull());
+            const pin = element.querySelector<HTMLButtonElement>('.dce-pin');
+            expect(pin, element.dataset.status).not.toBeNull();
+            await domAct(async () => pin!.click());
+            const composer = element.querySelector<HTMLTextAreaElement>('.dce-thread textarea');
+            expect(composer).not.toBeNull();
+            // This Node suite imports React before JSDOM exists, so React uses its input-event fallback.
+            Object.assign(composer!, { attachEvent() {}, detachEvent() {} });
+            await domAct(async () => {
+                composer!.focus();
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer, 'The contrast reads well.');
+                composer!.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+                composer!.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key: '.', bubbles: true }));
+            });
+            const send = element.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!;
+            expect(send.disabled).toBe(false);
+            await domAct(async () => send.click());
+            await vi.waitFor(() => expect(outbound).toHaveBeenCalledExactlyOnceWith(null, mode === 'e2ee' ? 'encrypted' : 'plain'));
+            expect(element.querySelector('.dce-thread')?.textContent).toContain('The contrast reads well.');
+        } finally {
+            await domAct(async () => detach?.());
+            view.abort();
+            await carrier.dispose();
+            dom.window.close();
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('reuses the admitted Artifact update basis while saving a Studio Text layer', async () => {
         const { JSDOM } = await import('jsdom');
         const { act: domAct } = await import('react');

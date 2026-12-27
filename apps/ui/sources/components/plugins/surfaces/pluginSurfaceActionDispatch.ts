@@ -6,6 +6,7 @@ import { isArtifactHeaderOnlyUpdateV1 } from '@happier-dev/protocol/artifacts/ar
 import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { ReviewGetHttpBodyV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
 import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
 import { isPortableRelativePath } from '@happier-dev/protocol/filesystem/portablePathSegment';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -2840,11 +2841,21 @@ async function executeHostAction(
         : actionId === ACTION_INVOKE_ACTION_ID_V1 || actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 || pressedMachineList
         ? origin : null;
     let context: ActionExecutorContext & AdmittedAccountActionRequester = mountedHostActionContext(input, caller, clientCaller, actionId, originSurface);
+    const lifetime = input.actionAccountLifetime;
+    const pressedOnOwnPage = caller !== null && isPressOnOwnComputersPage(input, binding.context);
+    const mountedDirect = getActionSpec(actionId).approvalPolicy?.mountedHostedUiDirect;
     // The Machine gives a pressed Action's own host effects the same answer.
-    if (input.actionAccountLifetime?.isCurrent() && (input[ownMountedActionEffect]
-        || caller && isPressOnOwnComputersPage(input, binding.context))
-        && getActionSpec(actionId).approvalPolicy?.mountedHostedUiDirect) {
+    if (lifetime?.isCurrent() && (input[ownMountedActionEffect] || pressedOnOwnPage) && mountedDirect) {
         context = { ...context, mountedHostedUiEffect: true };
+        // Design's hosted composer issues the native reply from its own page. Its
+        // reply policy keeps calls that explicitly address a Session on the approval path.
+        if (pressedOnOwnPage && caller?.pluginId === DESIGN_PLUGIN_ID && isDiscussionReplyActionIdV1(actionId)
+            && (mountedDirect === true || mountedDirect(input.input))) {
+            context = { ...context, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+                [admittedAccountActionRequester]: lifetime.scope,
+                externalActionTarget: undefined, bypassApprovals: false };
+        }
     }
     if (caller?.pluginId === DESIGN_PLUGIN_ID && isCloudDesignPreviewOwnerActionIdV1(actionId)
         && isPluginActionInputRecord(input.input) && input.input.cloudDestination !== undefined
@@ -2886,7 +2897,6 @@ async function executeHostAction(
             ? createConfirmedSessionSendClaimV1({ serverId: mountHome }, areServerProfileIdentifiersEquivalent) : undefined);
     const pressedSend = claimSend?.(actionId, input.input, context.serverId ?? undefined);
     if (pressedSend) context = { ...context, presentUserSessionSend: pressedSend };
-    const lifetime = input.actionAccountLifetime;
     const selection = input.mountedSelectionSignal;
     const requester = context[admittedAccountActionRequester];
     const linkedReview = actionId === 'review.get' && selection && lifetime

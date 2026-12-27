@@ -3527,7 +3527,9 @@ describe('DiscussionDetailsView selection', () => {
     ).not.toBe('post-local-failed');
   });
 
-  it.each([undefined, 'plain', 'e2ee'] as const)('keeps refused creation drafts (%s)', async (mode) => {
+  it.each([
+    [undefined, false], [undefined, true], ['plain', false], ['e2ee', false],
+  ] as const)('keeps refused creation drafts (%s, Session=%s)', async (mode, inSession) => {
     if (mode) {
       draftState.passage = captureDocPassageV1({
         ref: { kind: 'doc', artifactId: 'runbook', serverId: 'srv_discussion_selection_a' },
@@ -3566,7 +3568,8 @@ describe('DiscussionDetailsView selection', () => {
     draftState.text = 'Refused opener';
     const screen = await renderScreen(
       <DiscussionDetailsView
-        target={{ kind: 'new', address: { serverId: 'srv_discussion_selection_a' } }}
+        target={{ kind: 'new', address: { serverId: 'srv_discussion_selection_a' },
+          ...(inSession ? { anchor: { kind: 'session', sessionId: 'session-a' } } : {}) }}
         active
       />,
     );
@@ -3584,7 +3587,7 @@ describe('DiscussionDetailsView selection', () => {
     const failure = screen.findAllByType(SurfaceStateCard).find((node) => node.props.testID === 'session-discussion-create-failure');
     expect(failure?.props.title).toBe(mode
       ? 'This item’s encryption changed. Reopen it and start a new comment; your text is kept.'
-      : 'You can no longer post in this Session.');
+      : inSession ? 'You can no longer post in this Session.' : 'Permission denied');
     expect(screen.findByTestId('session-discussion-mutation-retry')).toBeNull();
 
     await press(screen, 'session-discussion-mutation-dismiss');

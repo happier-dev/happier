@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { deriveArtifactStoredKindV1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import tweetnacl from 'tweetnacl';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import Fastify, { type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import * as privacyKit from 'privacy-kit';
@@ -24,6 +25,10 @@ import { enqueuePendingMessageByAuthenticatedMachine, materializeNextPendingMess
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { commitArtifactRecipientKeyEnvelopesInTx, setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
+import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
+import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
+import { auth } from '@/app/auth/auth';
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -31,7 +36,8 @@ import { observePendingSessionFollowForDestinationInTx } from '@/app/session/fol
 import { updateAccountFollowCreationPreferencesInTx } from '@/app/session/follow/accountFollowCreationPreferences';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
-import { inviteDiscussionParticipant } from './accessService';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
+import { commitDiscussionRecipientKeyEnvelopes, inviteDiscussionParticipant, setDiscussionGrant } from './accessService';
 import { publisherSocket } from './discussionPublisher.testkit';
 import { archiveDiscussion, createDiscussion, postDiscussionMessage } from './mutations';
 
@@ -44,18 +50,17 @@ describe('resolved canvas discussions through the authenticated route and real w
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } }); }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
-    it.each([['plain', 'when_addressed'], ['e2ee', 'every_message']] as const)(
-        'delivers a Canvas reply to its answering parent as information with %s storage and %s policy', async (encryptionMode, answerPolicy) => {
+    async function createCanvasThread(encryptionMode: 'plain' | 'e2ee') {
         const encrypted = encryptionMode === 'e2ee';
         const owner = encrypted ? await createEnrolledE2eeFixtureAccount() : await db.account.create({ data: { encryptionMode } });
-        const receiver = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode, metadata: '{}' } });
-        const wrapForOwner = async (purpose: 'artifact' | 'discussion') => {
-            const current = await inTx(async tx => (await readCurrentAccountResourceRecipientsInTx(tx, [owner.id])).get(owner.id));
+        const sealForAccount = async (accountId: string, purpose: 'artifact' | 'discussion', dataKey: Uint8Array) => {
+            const current = await inTx(async tx => (await readCurrentAccountResourceRecipientsInTx(tx, [accountId])).get(accountId));
             if (!current) throw new Error('Missing current Account recipient for the Canvas fixture');
             return sealAccountRecipientDataKey({ purpose, recipient: { kind: 'other', recipient: current.recipient },
-                dataKey: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes });
+                dataKey, randomBytes: tweetnacl.randomBytes });
         };
-        const artifactKey = encrypted ? await wrapForOwner('artifact') : null;
+        const artifactDataKey = encrypted ? tweetnacl.randomBytes(32) : null;
+        const artifactKey = artifactDataKey && await sealForAccount(owner.id, 'artifact', artifactDataKey);
         const createdCanvas = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(),
             kind: deriveArtifactStoredKindV1({ kind: DESIGN_WORK_ARTIFACT_KIND_V1 }),
             header: encrypted ? new Uint8Array([1]) : privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: 'Canvas', kind: DESIGN_WORK_ARTIFACT_KIND_V1 })),
@@ -76,7 +81,8 @@ describe('resolved canvas discussions through the authenticated route and real w
         }
         const { anchor, creationLocalId, firstMessage } = initial.input;
         const title = { v: 1 as const, title: initial.input.title };
-        const discussionKey = encrypted ? await wrapForOwner('discussion') : null;
+        const discussionDataKey = encrypted ? tweetnacl.randomBytes(32) : null;
+        const discussionKey = discussionDataKey && await sealForAccount(owner.id, 'discussion', discussionDataKey);
         const root = await createDiscussion({ authentication, actorAccountId: owner.id, request: buildDiscussionMutationRequestBodyV1({
             kind: 'create', anchor, creationLocalId,
             ...(discussionKey ? { titleContent: { t: 'encrypted', c: 'sealed-title' }, creationEqualityEvidenceV1: evidence('A'),
@@ -90,7 +96,18 @@ describe('resolved canvas discussions through the authenticated route and real w
             },
         }) });
         if (!root.ok) throw new Error(root.error);
-        const discussionId = root.value.discussion.id;
+        return { owner, target, root: root.value, message, evidence, artifactKey, discussionKey,
+            sealArtifactKeyFor: (accountId: string) => artifactDataKey && sealForAccount(accountId, 'artifact', artifactDataKey),
+            sealDiscussionKeyFor: (accountId: string) => discussionDataKey && sealForAccount(accountId, 'discussion', discussionDataKey) };
+    }
+
+    it.each([['plain', 'when_addressed'], ['e2ee', 'every_message']] as const)(
+        'delivers a Canvas reply to its answering parent as information with %s storage and %s policy', async (encryptionMode, answerPolicy) => {
+        const { owner, target, root, message, evidence } = await createCanvasThread(encryptionMode);
+        const encrypted = encryptionMode === 'e2ee';
+        const ref = target.ref;
+        const receiver = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode, metadata: '{}' } });
+        const discussionId = root.discussion.id;
         const policy: FollowPolicyV1 = { preset: 'custom', events: { needs_you: { decision: { delivery: 'interrupt' } },
             person_wrote: { delivery: 'interrupt' } } };
         await inTx(tx => updateAccountFollowCreationPreferencesInTx(tx, { accountId: owner.id,
@@ -100,7 +117,7 @@ describe('resolved canvas discussions through the authenticated route and real w
         const parentText = message('I revised the contrast.');
         const parent = await postDiscussionMessage({ authentication, actorAccountId: owner.id, discussionId,
             request: buildDiscussionMutationRequestBodyV1({ kind: 'post', localId: randomUUID(), authoredContent: parentText, mentionedAccountIds: [],
-                replyTarget: { kind: 'message', messageId: root.value.firstMessage.id },
+                replyTarget: { kind: 'message', messageId: root.firstMessage.id },
                 ...(encrypted ? { content: { t: 'encrypted', c: 'sealed-parent' }, requestEqualityEvidenceV1: evidence('I') }
                     : { content: { t: 'plain', v: parentText } }),
             }), producer: { v: 1, kind: 'agent', sessionId: receiver.id } });
@@ -187,6 +204,69 @@ describe('resolved canvas discussions through the authenticated route and real w
         }
         expect(reply.value.message.addressingV1).not.toHaveProperty('informationalSessionIds');
         expect(reply.value.message.participantDeliveryV1 ?? []).toEqual([]);
+    });
+
+    it.each(['plain', 'e2ee'] as const)('admits a person replying on someone else’s shared Design (%s)', async encryptionMode => {
+        const { owner, target, root, message, evidence, artifactKey, discussionKey, sealArtifactKeyFor, sealDiscussionKeyFor }
+            = await createCanvasThread(encryptionMode);
+        const reviewer = encryptionMode === 'e2ee' ? await createEnrolledE2eeFixtureAccount()
+            : await db.account.create({ data: { encryptionMode } });
+        await makeShareEligibleForTest(owner.id, [reviewer.id]);
+        const discussionId = root.discussion.id;
+        const principal = { kind: 'account' as const, accountId: reviewer.id };
+        expect(await setDiscussionGrant({ authentication, actorAccountId: owner.id, discussionId,
+            request: { principal, accessLevel: 'view' } })).toMatchObject({ ok: true });
+        if (discussionKey) {
+            const recipient = await sealDiscussionKeyFor(reviewer.id);
+            if (!recipient) throw new Error('Expected the reviewer’s Discussion key envelope');
+            expect(await commitDiscussionRecipientKeyEnvelopes({ authentication, actorAccountId: owner.id, discussionId,
+                request: { expectedDataEncryptionKey: discussionKey.encryptedDataKey, recipientKeyEnvelopes: [recipient] } }))
+                .toMatchObject({ ok: true, value: { appliedRecipientAccountIds: [reviewer.id] } });
+        }
+        const prepared = prepareCanvasDiscussionMutationV1({
+            target, localId: randomUUID(), content: message('The contrast reads well.'),
+            parentMessageRef: createDiscussionMessageRefV1({ serverId: target.ref.serverId, discussionId }, root.firstMessage),
+        }, target.ref.serverId);
+        if (prepared.actionId !== 'discussion.reply' || !prepared.input.localId) throw new Error('Expected a reply');
+        const { content, localId, replyTarget } = prepared.input;
+        const request = buildDiscussionMutationRequestBodyV1({ kind: 'post', localId, replyTarget, authoredContent: content, mentionedAccountIds: [],
+            ...(discussionKey ? { content: { t: 'encrypted', c: 'sealed-reviewer-comment' }, requestEqualityEvidenceV1: evidence('J') }
+                : { content: { t: 'plain', v: content } }) });
+        const token = await auth.createToken(reviewer.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        enableErrorHandlers(app);
+        enableAuthentication(app);
+        registerDiscussionRoutes(app);
+        onTestFinished(() => app.close());
+        const post = (automated = false) => app.inject({ method: 'POST', url: `/v1/discussions/${discussionId}/messages`,
+            payload: request, headers: { authorization: `Bearer ${token}`,
+                ...(automated ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) },
+        });
+        const viewOnly = await post();
+        expect(viewOnly.statusCode).toBe(409);
+        expect(viewOnly.json()).toEqual({ error: 'discussion_content_unavailable' });
+        // Sharing the Design itself lets the reader comment without granting Design edit rights.
+        const artifactId = target.ref.artifactId;
+        expect(await inTx(tx => setArtifactAccessGrantInTx(tx, {
+            authentication, actorAccountId: owner.id, artifactId, principal, accessLevel: 'view',
+        }))).toMatchObject({ ok: true });
+        if (artifactKey) {
+            const recipient = await sealArtifactKeyFor(reviewer.id);
+            if (!recipient) throw new Error('Expected the reviewer’s Design key envelope');
+            expect(await inTx(tx => commitArtifactRecipientKeyEnvelopesInTx(tx, { authentication,
+                actorAccountId: owner.id, artifactId, expectedDataEncryptionKey: artifactKey.encryptedDataKey,
+                recipientKeyEnvelopes: [recipient],
+            }))).toMatchObject({ ok: true, value: { appliedRecipientAccountIds: [reviewer.id] } });
+        }
+        const automated = await post(true);
+        expect(automated.statusCode).toBe(403);
+        expect(automated.json()).toEqual({ error: 'discussion_post_denied' });
+        const reply = await post();
+        expect(reply.statusCode).toBe(200);
+        expect(reply.json()).toMatchObject({ messageSeq: 2, message: { authorAccountId: reviewer.id, producerV1: null, replyTarget } });
+        expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(2);
     });
 
     it('pages only roots published by the requested Run on the selected canvas', async () => {

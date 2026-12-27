@@ -288,10 +288,11 @@ function discussionLifecycleFailureLabel(
     return resolveActionExecutionErrorMessage(outcome, discussionFailureLabel(outcome.errorCode), { safeToRetry: true });
 }
 
-function mutationStatusLabel(mutation: DiscussionRepositoryMutation, plainItemReply = false): string | null {
+function mutationStatusLabel(mutation: DiscussionRepositoryMutation, options?: { plainItemReply?: boolean; discussionInSession?: boolean }): string | null {
     if (mutation.status === 'observed_success') return null;
     if (mutation.status === 'outcome_unknown' || mutation.status === 'failed')
-        return itemDiscussionSendRecoveryLabel(mutation, plainItemReply) ?? resolveActionExecutionErrorMessage(mutation, discussionFailureLabel(mutation.errorCode), {
+        return itemDiscussionSendRecoveryLabel(mutation, options?.plainItemReply) ?? resolveActionExecutionErrorMessage(mutation, discussionFailureLabel(mutation.errorCode), {
+            discussionInSession: options?.discussionInSession,
             safeToRetry: true,
             outcomeUnknownMessage: discussionFailureLabel('outcome_unknown'),
         });
@@ -528,7 +529,8 @@ function useNewDiscussionPresentation(props: Readonly<{ target: Extract<Discussi
         onOpen: draftPassage ? () => newRouter.push(artifactViewRoute(draftPassage.ref.artifactId, { serverId: draftPassage.ref.serverId }) as Href) : undefined,
         onRemove: () => setDraftPassage(null),
     })] : NO_CONTEXT_ITEMS, [draftPassage, newRouter, setDraftPassage, sourceRefused]);
-    const createFailure = mutation && !isTransientMutationStatus(mutation) ? mutationStatusLabel(mutation) : null;
+    const createFailure = mutation && !isTransientMutationStatus(mutation)
+        ? mutationStatusLabel(mutation, { discussionInSession: props.target.anchor?.kind === 'session' }) : null;
     const createRetryable = mutation?.status === 'outcome_unknown'
         || (mutation?.status === 'failed' && mutation.recovery !== 'dismiss');
     if (accessRevoked) return { header: null, content: <SurfaceStateCard
@@ -1780,7 +1782,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             replySendShown={item.message.id === newestSendableAnswerId}
             replySendLabel={anchorTitle ? t('session.collaboration.discussion.secondOpinion.sendTo', { name: anchorTitle }) : t('session.collaboration.discussion.secondOpinion.sendToSession')}
             pendingMutation={pendingMutation}
-            pendingMutationLabel={pendingMutation ? mutationStatusLabel(pendingMutation, plainItemReply) : null}
+            pendingMutationLabel={pendingMutation ? mutationStatusLabel(pendingMutation, { plainItemReply, discussionInSession: anchorSessionId !== null }) : null}
             onRetryMutation={repository.retry}
             onRetryDelivery={isCommittedDisplayMessage(item.message) && repository.canRetryDelivery(item.message)
                 ? repository.retryDelivery : undefined}

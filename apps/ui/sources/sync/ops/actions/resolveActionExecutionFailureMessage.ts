@@ -162,6 +162,7 @@ export type FailurePresentationOptions = Readonly<{ safeToRetry?: boolean; notAp
     outcomeUnknownMessage?: string;
     reviewStart?: boolean;
     retryIntent?: 'send-question-answer';
+    discussionInSession?: boolean;
     /** Replaces the generic "selected target is unavailable" sentence when the refusal names no more exact reason. */
     targetUnavailableMessage?: string;
     detailsAudience?: 'recipient';
@@ -508,7 +509,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'command_failed') return t('workflows.problem.commandFailed');
     const discussionCode = typeof code === 'string' && code.startsWith('discussion')
         ? DiscussionErrorCodeV1Schema.safeParse(code) : null;
-    if (discussionCode?.success) return discussionFailureLabel(discussionCode.data);
+    if (discussionCode?.success) return discussionFailureLabel(discussionCode.data, options?.discussionInSession);
     const prerequisite = describeActionExecutionPrerequisite(code);
     if (prerequisite) return record.kind === 'refused' && prerequisite.recovery === 'access'
         ? t('files.transfers.failureReasons.accessRefused') : prerequisite.message;

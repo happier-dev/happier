@@ -806,11 +806,11 @@ describe('Action failure presentation', () => {
     it('retains discussion refusal meanings across Action envelopes without assigning generic codes to Discussions', () => {
         const refused = { ok: false, errorCode: 'discussion_post_denied', error: 'discussion_post_denied' };
         for (const result of [refused, { ok: true, result: refused }, { ok: true, result: { results: [refused] } }]) {
-            expect(resolveActionExecutionFailureMessage(result, 'Fallback'))
+            expect(resolveActionExecutionFailureMessage(result, 'Fallback')).toBe(t('errors.permissionDenied'));
+            expect(resolveActionExecutionFailureMessage(result, 'Fallback', { discussionInSession: true }))
                 .toBe(t('session.collaboration.discussion.postDenied'));
         }
-        expect(resolveActionExecutionErrorMessage({ code: refused.errorCode }, 'Fallback'))
-            .toBe(t('session.collaboration.discussion.postDenied'));
+        expect(resolveActionExecutionErrorMessage({ code: refused.errorCode }, 'Fallback')).toBe(t('errors.permissionDenied'));
         expect(resolveActionExecutionErrorMessage({ code: 'invalid_parameters' }, 'Fallback')).toBe('Fallback');
         expect(resolveActionExecutionErrorMessage({ code: 'discussion_unknown_code' }, 'Fallback')).toBe('Fallback');
     });
