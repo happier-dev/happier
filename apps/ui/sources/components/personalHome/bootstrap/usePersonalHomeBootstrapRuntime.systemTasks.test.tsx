@@ -704,6 +704,7 @@ async function runHookOperation<Result>(operation: (() => Promise<Result>) | und
     });
     for (let attempt = 0; attempt < 80 && !settled; attempt += 1) {
         await act(async () => {
+            await vi.dynamicImportSettled();
             for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
         });
         act(() => {
