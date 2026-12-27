@@ -905,8 +905,14 @@ export type ScmWorktreeRemoveRequest = Pick<ScmStatusSnapshotRequest, 'cwd' | 'b
 export type ScmArchivedCleanWorktreeRequest = Readonly<{
     worktreePath: string;
     expectedBranchName: string;
-    expectedRemoteUrl: string;
-}>;
+}> & (
+    | Readonly<{ expectedRemoteUrl: string; matchesOrigin?: never }>
+    | Readonly<{
+        expectedRemoteUrl?: never;
+        /** The host compares the checkout's actual origin against its admitted repository identity. */
+        matchesOrigin(remoteUrl: string, signal?: AbortSignal): Promise<boolean>;
+    }>
+);
 export type ScmArchivedCleanWorktreeResult = Readonly<{ status: 'removed' }>
     | Readonly<{ status: 'retained'; reason: 'checkout_mismatch' | 'changed_files' | 'unpublished_commits' | 'in_use' }>
     | Readonly<{ status: 'unavailable' }>;

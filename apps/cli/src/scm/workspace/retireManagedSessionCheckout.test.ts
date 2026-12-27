@@ -1,9 +1,12 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Duplex } from 'node:stream';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { PLUGIN_MANIFEST as githubManifest } from '@happier-dev/plugins-scm-github/manifest';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { createScmBackendRegistry } from '@/scm/registry';
@@ -18,7 +21,17 @@ const helperPath = resolveProcessCustodySupportExecutable('linux');
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
 describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('archived managed checkout target route', () => {
-  it('reopens a holder after Session exit and retires only its exact clean linked checkout', async () => {
+  let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
+  beforeAll(async () => {
+    runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      runtimeOptions: { pluginIds: [githubManifest.id], accountStorageDependencies: { readCredentials: async () => null } } });
+  });
+  afterAll(async () => {
+    try { await runtime?.dispose(); }
+    finally { await pluginReloadController.shutdown(); }
+  });
+
+  it('reopens a holder after Session exit and retires only the clean checkout of the matching repository', async () => {
     const home = await mkdtemp(join(tmpdir(), 'happier-archive-target-'));
     const repositoryRoot = join(home, 'managed-repository');
     const checkoutPath = join(home, 'session-checkout');
@@ -37,7 +50,7 @@ describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('arc
       git(repositoryRoot, 'push', '-u', 'origin', 'main');
       git(repositoryRoot, 'fetch', 'origin');
       git(repositoryRoot, 'worktree', 'add', '-b', branch, checkoutPath, 'main');
-      git(repositoryRoot, 'remote', 'set-url', 'origin', 'https://github.com/acme/repo.git');
+      git(repositoryRoot, 'remote', 'set-url', 'origin', 'https://github.com/acme/another.git');
       let channels = 0;
       const target = { id: 'guest', home, holderPath: holderPath!, helperPath: helperPath!,
         openChannel: ([executable, ...args]: readonly string[]) => {
@@ -56,6 +69,15 @@ describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('arc
           executableDefinition: registration.runtime, registration,
         })]), signal: new AbortController().signal };
       expect(await retireManagedSessionCheckout({ ...request,
+        verifyArchivedAndCheckoutUnused: async () => true })).toEqual({ status: 'retained', reason: 'checkout_mismatch' });
+      await expect(readFile(join(checkoutPath, 'tracked'), 'utf8')).resolves.toBe('original');
+      git(repositoryRoot, 'remote', 'set-url', 'origin', 'https://github.com/Acme/RePo.git');
+      await writeFile(join(checkoutPath, 'tracked'), 'edited');
+      expect(await retireManagedSessionCheckout({ ...request,
+        verifyArchivedAndCheckoutUnused: async () => true })).toEqual({ status: 'retained', reason: 'changed_files' });
+      await expect(readFile(join(checkoutPath, 'tracked'), 'utf8')).resolves.toBe('edited');
+      await writeFile(join(checkoutPath, 'tracked'), 'original');
+      expect(await retireManagedSessionCheckout({ ...request,
         verifyArchivedAndCheckoutUnused: async () => false })).toEqual({ status: 'retained', reason: 'in_use' });
       await expect(access(checkoutPath)).resolves.toBeUndefined();
       expect(await retireManagedSessionCheckout({ ...request,
@@ -65,7 +87,7 @@ describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('arc
         } })).toEqual({ status: 'removed' });
       await expect(access(checkoutPath)).rejects.toMatchObject({ code: 'ENOENT' });
       expect(git(repositoryRoot, 'rev-parse', '--verify', `refs/heads/${branch}`)).toBeTruthy();
-      expect(channels).toBe(2);
+      expect(channels).toBe(4);
     } finally { await rm(home, { recursive: true, force: true }); }
   });
 });

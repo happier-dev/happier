@@ -24,8 +24,9 @@ export async function gitWorktreeRemoveArchivedClean(input: Readonly<{
 }>): Promise<ScmArchivedCleanWorktreeResult> {
   const { context, request, signal } = input;
   const beforeFilesystemMutation = context.beforeFilesystemMutation;
-  if (!beforeFilesystemMutation || !request.expectedBranchName || !request.expectedRemoteUrl
-      || !request.worktreePath || !parseScmRemoteUrl(request.expectedRemoteUrl)) return unavailable;
+  const expectedRemote = request.expectedRemoteUrl ? parseScmRemoteUrl(request.expectedRemoteUrl) : null;
+  if (!beforeFilesystemMutation || !request.expectedBranchName || !request.worktreePath
+      || (!request.matchesOrigin && !expectedRemote)) return unavailable;
   return withGitWorktreeMutation(context.cwd, async () => {
     try {
       signal?.throwIfAborted();
@@ -57,9 +58,11 @@ export async function gitWorktreeRemoveArchivedClean(input: Readonly<{
       ]);
       if (!branch.success || !origin.success || branch.stdout.trim() !== request.expectedBranchName)
         return retained('checkout_mismatch');
-      const actual = parseScmRemoteUrl(origin.stdout.trim());
-      const expected = parseScmRemoteUrl(request.expectedRemoteUrl);
-      if (!actual || !expected || JSON.stringify(actual) !== JSON.stringify(expected)) return retained('checkout_mismatch');
+      const remote = origin.stdout.trim();
+      const matchesOrigin = request.matchesOrigin
+        ? await request.matchesOrigin(remote, signal)
+        : JSON.stringify(parseScmRemoteUrl(remote)) === JSON.stringify(expectedRemote);
+      if (!matchesOrigin) return retained('checkout_mismatch');
       let verifiedHeadOid: string | null = null;
       const clean = async (): Promise<ScmArchivedCleanWorktreeResult | null> => {
         const [status, headRev] = await Promise.all([

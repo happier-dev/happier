@@ -6,6 +6,7 @@ import { runWithHolderWorkspaceSource } from '@/workspaces/source/holderWorkspac
 import { runScmRoute } from '@/scm/rpc/dispatch';
 import type { ScmBackendRegistry } from '@/scm/registry';
 import { managedSessionBranchName } from '@/scm/rpc/repositoryProvisioningDispatch';
+import { managedOriginMatchesRepository } from '@/scm/hostingProviders/resolveAddress';
 
 const unavailable: ScmArchivedCleanWorktreeResult = { status: 'unavailable' };
 
@@ -18,7 +19,6 @@ type RetireRequest = Readonly<{
 }>;
 
 async function retireAtScmOwner(input: RetireRequest & Readonly<{ allowedRoot: string }>): Promise<ScmArchivedCleanWorktreeResult> {
-  const expectedRemoteUrl = `${input.repository.deployment.replace(/\/+$/, '')}/${input.repository.repository}.git`;
   const routed = await runScmRoute<{ cwd: string }, { success: boolean; result?: ScmArchivedCleanWorktreeResult }>({
     request: { cwd: input.checkoutPath }, workingDirectory: input.checkoutPath,
     accessPolicy: { kind: 'restrictedRoots', roots: [input.allowedRoot] },
@@ -30,7 +30,9 @@ async function retireAtScmOwner(input: RetireRequest & Readonly<{ allowedRoot: s
           if (!await input.verifyArchivedAndCheckoutUnused()) throw new Error('Checkout is in use');
         },
       }, request: { worktreePath: input.checkoutPath,
-        expectedBranchName: managedSessionBranchName(input.checkoutPath), expectedRemoteUrl } });
+        expectedBranchName: managedSessionBranchName(input.checkoutPath),
+        matchesOrigin: (remote, signal) => managedOriginMatchesRepository(remote, input.repository, signal),
+      } });
       return { success: true, result };
     },
   });
