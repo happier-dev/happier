@@ -1303,6 +1303,15 @@ describe('requestSessionStop machine transport', () => {
     },
   );
 
+  it('accepts the Home’s terminal removal outcome with no daemon to signal', async () => {
+    boundary.mode = 'unavailable';
+    sessionMetadata.lifecycleStateReason = 'machine_deleted';
+    await expect(requestSessionStop({ stopIntent: 'explicit_stop', credentials, idOrPrefix: sessionId })).resolves.toEqual({
+      ok: true, sessionId, stopped: false, stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' },
+    });
+    expect(boundary.connections).toBe(0);
+  });
+
   it.each([false, true])('classifies a real empty Stop owner with session active=%s after decoding its acknowledgement', async (sessionActive) => {
     boundary.mode = 'no_runtime';
     active = sessionActive;

@@ -9,6 +9,7 @@ import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { listSessionMarkers, removeSessionMarkerIfOwned } from '@/daemon/sessionRegistry';
 import { createStopSession } from '@/daemon/sessions/stopSession';
 import { projectSessionStopOutcomeV1, SessionStopResultSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
 import type { SessionStopOutcome, SessionStopResult as SessionStopCommandResult } from '@happier-dev/protocol';
 import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
@@ -506,6 +507,10 @@ export async function requestSessionStop(params: Readonly<{
         classification: classifyServerEndpointError(error),
       });
     });
+    if (!rawSession.active && rawSession.lifecycleStateReason === MACHINE_DELETED_SESSION_LIFECYCLE_REASON) {
+      return { ok: true, sessionId: resolved.sessionId, stopped: false,
+        stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } };
+    }
     if (machineId) {
       phase = 'stop_owning_machine';
       const physicalStopResult = await runTracedExternalActionStage(actionId, traceRequestId, 'stop.owner_rpc', () => localStop
