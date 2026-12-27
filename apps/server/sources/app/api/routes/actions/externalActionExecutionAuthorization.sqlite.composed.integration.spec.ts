@@ -26579,7 +26579,8 @@ describe("external Action execution authorization", () => {
                     target: { kind: 'session', sessionId } } });
             const refused = await relay('S2');
             expect(refused.statusCode, refused.body).toBe(403);
-            expect(refused.json()).toEqual({ error: 'credential_scope_denied', requestId: fixture.envelope.requestId });
+            expect(refused.json()).toMatchObject({ error: 'credential_scope_denied', requestId: fixture.envelope.requestId,
+                diagnostic: { admissionStage: 'execution_authorization', grantReason: 'target_not_granted' } });
             expect(sentSessions).toEqual([]);
             const admitted = await relay('S1');
             expect(admitted.statusCode, admitted.body).toBe(200);
