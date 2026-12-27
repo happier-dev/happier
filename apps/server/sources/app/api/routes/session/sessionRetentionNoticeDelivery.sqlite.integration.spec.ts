@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { createPlainSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -51,6 +52,95 @@ describe('Session retention notice delivery', () => {
             expect(nextResponse.statusCode).toBe(200);
             expect(nextResponse.json()).toMatchObject(expected);
             await expect.poll(async () => (await db.simpleCache.findUniqueOrThrow({ where: { key } })).value).toBe(first);
+        } finally { await app.close(); }
+    });
+
+    it.each([
+        ['an empty answer that shows no notice', 'delete_inactive', -1, false],
+        ['an empty answer after the removal of copies has begun', 'remove_cloud_copy', -1, false],
+        ['an empty answer while the coming removal of copies is announced', 'remove_cloud_copy', 1, true],
+    ] as const)('treats %s correctly before the first due Session', async (_name, mode, startsInDays, starts) => {
+        const dayMs = 86_400_000;
+        const now = Date.now();
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__ENABLED', 'true');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__DRY_RUN', 'false');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__STARTS_AT', new Date(now + startsInDays * dayMs).toISOString());
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__NOTICE_DAYS', '1');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__MODE', mode);
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS', '30');
+        const accountId = `notice-empty-${mode}-${startsInDays}`;
+        await db.account.create({ data: { id: accountId, encryptionMode: 'plain' } });
+        const app = createAuthenticatedTestApp();
+        registerSessionLeavingRoutes(app);
+        const receipt = () => db.simpleCache.findUnique({ where: { key: 'retention.session-notice.v1:' + accountId } });
+        const leaving = async (query = '') => {
+            const response = await app.inject({ method: 'GET', url: '/v2/sessions/leaving' + query, headers: { 'x-test-user-id': accountId } });
+            expect(response.statusCode).toBe(200);
+            await new Promise(resolve => setTimeout(resolve, 100));
+            return response.json();
+        };
+        try {
+            expect((await leaving('?projection=ids')).count).toBe(0);
+            expect((await leaving()).count).toBe(0);
+            expect(await receipt() !== null).toBe(starts);
+            await db.session.create({ data: { id: accountId, accountId, tag: accountId, metadata: '{}', encryptionMode: 'plain',
+                currentStorageState: 'hosted', updatedAt: new Date(now - 60 * dayMs), lastActiveAt: new Date(now - 60 * dayMs) } });
+            expect((await leaving('?projection=ids')).count).toBe(1);
+            await expect.poll(receipt).not.toBeNull();
+        } finally { await app.close(); }
+    });
+
+    it('starts no notice time when the answer failed', async () => {
+        const dayMs = 86_400_000;
+        const now = Date.now();
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__ENABLED', 'true');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__DRY_RUN', 'false');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__STARTS_AT', new Date(now - dayMs).toISOString());
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__MODE', 'delete_inactive');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS', '30');
+        const accountId = 'notice-failed';
+        await db.account.create({ data: { id: accountId, encryptionMode: 'plain' } });
+        await db.session.create({ data: { id: accountId, accountId, tag: accountId, metadata: '{}', encryptionMode: 'plain',
+            updatedAt: new Date(now - 60 * dayMs), lastActiveAt: new Date(now - 60 * dayMs) } });
+        const app = createAuthenticatedTestApp();
+        let fails = true;
+        app.addHook('preSerialization', async (_request, _reply, payload) => {
+            if (!fails) return payload;
+            fails = false;
+            throw new Error('serialization failed');
+        });
+        registerSessionLeavingRoutes(app);
+        const receipt = () => db.simpleCache.findUnique({ where: { key: 'retention.session-notice.v1:' + accountId } });
+        const leaving = () => app.inject({ method: 'GET', url: '/v2/sessions/leaving?projection=ids', headers: { 'x-test-user-id': accountId } });
+        try {
+            expect((await leaving()).statusCode).toBe(500);
+            await new Promise(resolve => setTimeout(resolve, 100));
+            expect(await receipt()).toBeNull();
+            expect((await leaving()).statusCode).toBe(200);
+            await expect.poll(receipt).not.toBeNull();
+        } finally { await app.close(); }
+    });
+
+    it('answers the full page for a Session with separate owner metadata', async () => {
+        const dayMs = 86_400_000;
+        const now = Date.now();
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__ENABLED', 'true');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__DRY_RUN', 'false');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__STARTS_AT', new Date(now - dayMs).toISOString());
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__MODE', 'delete_inactive');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS', '30');
+        const accountId = 'notice-owner-metadata';
+        await db.account.create({ data: { id: accountId, encryptionMode: 'plain' } });
+        await db.session.create({ data: { id: accountId, accountId, tag: accountId, metadata: '{"v":1}', encryptionMode: 'plain',
+            metadataLayoutVersion: 1, ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1({ v: 1 })),
+            updatedAt: new Date(now - 60 * dayMs), lastActiveAt: new Date(now - 60 * dayMs) } });
+        const app = createAuthenticatedTestApp();
+        registerSessionLeavingRoutes(app);
+        try {
+            const response = await app.inject({ method: 'GET', url: '/v2/sessions/leaving', headers: { 'x-test-user-id': accountId } });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ count: 1, sessions: [{ id: accountId, metadataLayoutVersion: 1 }] });
+            await expect.poll(() => db.simpleCache.findUnique({ where: { key: 'retention.session-notice.v1:' + accountId } })).not.toBeNull();
         } finally { await app.close(); }
     });
 

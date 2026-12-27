@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { z } from 'zod/mini';
 import {
     computeSessionLeavesAt,
@@ -20,6 +21,7 @@ import { SESSION_PIN_LIMIT_EXCEEDED_ERROR_CODE_V1 } from '@happier-dev/protocol/
 
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { accountLeavingSessionWhere, latestActivityMs, readAccountLeavingNoticeInTx } from '@/app/retention/sessionRetentionNoticeProjection';
+import { readSessionMetadataOwnerAccountMode } from '@/app/session/metadata/sessionMetadataRecipientProjection';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { storageSql, storedDateTimestamp } from '@/storage/storageSql';
 import { retentionSessionStorageWhere } from '@/app/retention/retentionEligibleSessionWhere';
@@ -442,10 +444,13 @@ export function registerSessionLeavingRoutes(app: Fastify) {
         const notice = await inReadSnapshot(tx => readAccountLeavingNoticeInTx(tx, userId, now, env));
         if (!notice) return reply.code(404).send({ error: 'Retention notice unavailable' });
         const { rule, notice: identity, recorded } = notice;
-        // The first successful notice for this policy starts the Account window; later pages reuse that receipt.
-        const recordDelivery = () => {
-            if (recorded) return;
+        // The first notice a person was shown for this policy starts the Account window; later pages reuse that receipt.
+        // Without a due Session, only the announcement of a coming removal of cloud copies shows one.
+        const recordDelivery = (count: number) => {
+            const announced = identity.mode === 'remove_cloud_copy' && now.getTime() < identity.startsAt;
+            if (recorded || (count === 0 && !announced)) return;
             reply.raw.once('finish', () => {
+                if (reply.raw.statusCode !== 200) return;
                 void recordDeliveredSessionRetentionNotice(identity, userId, now)
                     .catch(() => request.log.warn('Session retention notice delivery could not be recorded'));
             });
@@ -471,7 +476,7 @@ export function registerSessionLeavingRoutes(app: Fastify) {
                 return { summary, rows };
             });
             const page = rows.slice(0, limit);
-            recordDelivery();
+            recordDelivery(summary.count);
             return reply.send({
                 rule,
                 ...summary,
@@ -483,7 +488,7 @@ export function registerSessionLeavingRoutes(app: Fastify) {
                 nextCursor: rows.length > limit ? encodeV2SessionListCursorV1(page[page.length - 1]!.id) : null,
             });
         }
-        const { summary, rows, supporterEnabled } = await inReadSnapshot(async (tx) => {
+        const { summary, rows, supporterEnabled, ownerAccountMode } = await inReadSnapshot(async (tx) => {
             const rows = await tx.session.findMany({
                 where: pageWhere,
                 select: createV2SessionOwnerRowSelect(userId),
@@ -494,15 +499,17 @@ export function registerSessionLeavingRoutes(app: Fastify) {
                 ? summarizeLeavingCohortRows(rows, rule)
                 : await readLeavingBatchSummaryInTx(tx, where, notice, userId, now);
             const supporterEnabled = await readSessionResponsibilitySupporterDecision(rows, { tx });
-            return { summary, rows, supporterEnabled };
+            const ownerAccountMode = rows.some(row => row.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1)
+                ? await readSessionMetadataOwnerAccountMode(tx, userId) : undefined;
+            return { summary, rows, supporterEnabled, ownerAccountMode };
         });
         const page = rows.slice(0, limit);
-        recordDelivery();
+        recordDelivery(summary.count);
         return reply.send({
             rule,
             ...summary,
             sessions: page.map(row => ({
-                ...mapV2SessionOwnerRow(row, { supporterEnabled }),
+                ...mapV2SessionOwnerRow(row, { supporterEnabled, ownerAccountMode }),
                 leavesAt: computeSessionLeavesAt(latestActivityMs(row.updatedAt, row.lastActiveAt), rule),
             })),
             nextCursor: rows.length > limit ? encodeV2SessionListCursorV1(page[page.length - 1]!.id) : null,
