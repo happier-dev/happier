@@ -818,7 +818,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                             teamId: z.optional(z.nullable(z.string())),
                             teamInvitationContinuation: z.optional(TeamInvitationPostAuthContinuationV1Schema),
                         }),
-                        z.strictObject({ success: z.literal(true), pending: z.string() }),
+                        z.strictObject({ success: z.literal(true), pending: z.string(), teamInvitation: z.optional(z.literal(true)) }),
                         z.strictObject({ success: z.literal(true), connected: z.literal(true) }),
                     ]),
                     400: z.object({ error: z.literal("invalid-code") }),
@@ -893,7 +893,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         if (admission.kind === "existing_plain") {
                             return await finalizeMtlsAuthenticationInTx(tx, { ...context, claim: acquired }, admission.prepared);
                         }
-                        return { pending: body.code };
+                        return { pending: body.code, teamInvitation: team?.invitation ? true as const : undefined };
                     }
                     const team = acquired.claim.team;
                     return await finalizeMtlsAuthenticationInTx(tx, {
@@ -915,7 +915,11 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                     teamInvitationContinuation: finalized.teamInvitationContinuation,
                 });
                 if ("connected" in finalized) return reply.send({ success: true, connected: true });
-                if ("pending" in finalized) return reply.send({ success: true, pending: finalized.pending });
+                if ("pending" in finalized) return reply.send({
+                    success: true,
+                    pending: finalized.pending,
+                    ...(finalized.teamInvitation ? { teamInvitation: finalized.teamInvitation } : {}),
+                });
                 return reply.send({
                     success: true,
                     token: finalized.token,

@@ -61,6 +61,8 @@ export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
     current: () => boolean | Promise<boolean>;
     post: (path: string, body: object, signal?: AbortSignal) => Promise<Response>;
     signal?: AbortSignal;
+    confirmTeamInvitation?: boolean;
+    onInvitationDeclined?: () => Promise<void>;
 }>): Promise<Readonly<{ answer: ClaimAnswer | Readonly<{ token: string }>; recoverySecret: Uint8Array }> | null> {
     const hostedTermsRequired = isHappierCloudServerUrl(input.home.canonicalServerUrl);
     if (hostedTermsRequired && !await requestHostedTermsAcceptance(input.signal)) return null;
@@ -73,6 +75,17 @@ export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
         onCompleted: () => { mayStart = true; },
     });
     if (!mayStart || input.signal?.aborted || !await input.current()) return null;
+
+    if (input.confirmTeamInvitation) {
+        const accepted = await Modal.confirm(t('teams.join.joinThisTeamTitle'), t('teams.join.createCertificateAccountAndJoin'), {
+            confirmText: t('teams.join.createAccountAndJoin'), cancelText: t('teams.join.notNow'), signal: input.signal,
+        });
+        if (input.signal?.aborted || !await input.current()) return null;
+        if (!accepted) {
+            await input.onInvitationDeclined?.();
+            return null;
+        }
+    }
 
     const operation = createMtlsAccountEnrollmentContinuationV1(input.claim.code);
     const issued = await input.post('/v1/auth/challenge', { continuation: operation }, input.signal);

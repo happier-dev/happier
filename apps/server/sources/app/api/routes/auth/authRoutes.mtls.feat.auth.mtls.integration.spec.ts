@@ -1977,7 +1977,7 @@ describe("authRoutes (mTLS) (integration)", () => {
         await app.close();
     });
 
-    it.each(["join", "paid seat", "encrypted return"] as const)(
+    it.each(["join", "paid seat", "encrypted return", "keyed enrollment probe"] as const)(
         "keeps the browser invitation exact and handles %s",
         async (outcome) => {
         const proof = "native-certificate-sign-in-initiating-app-proof";
@@ -2081,6 +2081,7 @@ describe("authRoutes (mTLS) (integration)", () => {
                 returnTo: "happier://auth/return",
                 proofHash,
                 teamId: team.id,
+                ...(outcome === "keyed enrollment probe" ? { purpose: "mtls_account_enrollment" } : {}),
                 admission: { kind: "team_invitation", token: invitationToken },
             },
         });
@@ -2096,6 +2097,29 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(started.statusCode, started.body).toBe(302);
         const completeUrl = String(started.headers.location);
         expect(completeUrl).not.toContain(invitationToken);
+        if (outcome === "keyed enrollment probe") {
+            const completed = await app.inject({
+                method: "GET", url: completeUrl,
+                headers: {
+                    "x-happier-client-cert-email": "native-joiner@example.com",
+                    "x-happier-client-cert-issuer": "CN=Example Root CA",
+                },
+            });
+            expect(completed.statusCode).toBe(302);
+            const code = new URL(String(completed.headers.location)).searchParams.get("code");
+            expect(code).toEqual(expect.any(String));
+            const probe = await app.inject({
+                method: "POST", url: "/v1/auth/mtls/claim",
+                payload: { purpose: "mtls_account_enrollment", proof, code, admissionReference: preparation.admissionReference },
+            });
+            expect(probe.statusCode, probe.body).toBe(200);
+            expect(probe.json()).toEqual({ success: true, pending: code, teamInvitation: true });
+            expect(await db.account.count()).toBe(1);
+            expect(await db.teamMembership.count({ where: { teamId: team.id } })).toBe(1);
+            expect(await db.teamSeatRequest.count({ where: { teamId: team.id } })).toBe(0);
+            await app.close();
+            return;
+        }
         process.env.HAPPIER_BUILD_FEATURES_DENY = "teams";
         const deniedAfterStart = await app.inject({
             method: "GET",

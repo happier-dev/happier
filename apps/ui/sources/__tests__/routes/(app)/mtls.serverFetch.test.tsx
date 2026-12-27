@@ -434,6 +434,32 @@ describe('MtlsCallbackScreen', () => {
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
     });
 
+    it('asks before enrolling a first key that would also join a Team', async () => {
+        const pending = await seedPending(true);
+        expect(await TokenStorage.setPendingExternalAuth({
+            ...pending, intent: 'signup', serverId: 'srv_home_a',
+            teamContinuation: { ...pending.teamContinuation!, homeServerIdentityId: 'srv_home_a' },
+        }, { serverId: 'srv_home_a', serverUrl: home.serverUrl })).toBe(true);
+        claimResponse = { success: true, pending: boundary.params.code, teamInvitation: true };
+        const confirm = vi.mocked(Modal.confirm);
+        const defaultConfirm = confirm.getMockImplementation();
+        confirm.mockResolvedValue(false);
+        try {
+            await mountRoute();
+
+            await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+            expect(confirm.mock.calls[0]?.[2]).toMatchObject({ confirmText: 'teams.join.createAccountAndJoin', signal: expect.any(AbortSignal) });
+            await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/teams/team-1/sign-in?target=srv_home_a'));
+            expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+            expect(claimCalls()).toHaveLength(1);
+            expect(request.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/auth/challenge')).toBe(false);
+            expect(login).not.toHaveBeenCalled();
+        } finally {
+            confirm.mockReset();
+            if (defaultConfirm) confirm.mockImplementation(defaultConfirm);
+        }
+    });
+
     it.each(['direct sign-in', 'browser return'] as const)(
         'offers the key for an enrolled Account when credential storage fails (%s)',
         async (host) => {

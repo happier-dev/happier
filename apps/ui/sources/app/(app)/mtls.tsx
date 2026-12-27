@@ -318,6 +318,12 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                             runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
                         },
                         current: async () => currentProfileAddress() === address && await ownsContinuation(),
+                        confirmTeamInvitation: json.teamInvitation === true,
+                        onInvitationDeclined: async () => {
+                            if (await ownsContinuation() && await clearExact() && mounted) {
+                                replaceAdmitted(admitInternalRouteHref(failureReturnTo));
+                            }
+                        },
                         post: (path, body, signal) => requestAtTarget(path, {
                             method: 'POST',
                             headers: { 'content-type': 'application/json' },

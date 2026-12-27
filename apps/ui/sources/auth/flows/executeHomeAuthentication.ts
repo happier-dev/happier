@@ -712,6 +712,7 @@ async function runExecutableHomeAuthentication(
                 target: persistenceTarget,
                 endpoint: { ...resolvedTarget, ...ordinaryTransport },
                 current: isCurrentCertificateHome,
+                confirmTeamInvitation: options.teamAdmission?.invitationToken !== undefined,
                 post,
                 signal: options.signal,
             });
