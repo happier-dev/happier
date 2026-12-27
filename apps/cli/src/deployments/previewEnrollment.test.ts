@@ -390,6 +390,30 @@ it('stops watching pull requests when previews are turned off and none is open',
     } finally { await f.app.close(); }
 });
 
+it.each([false, null])('turns previews off without the GitHub account when none is open, status reports included (%s)', async disabled => {
+    const f = await fixture();
+    try {
+        expect(await f.save(true)).toMatchObject({ previewEnrollment: { status: 'enrolled' } });
+        expect(f.saved.map(set => set.enabled)).toEqual([true, true]);
+        await f.clearSetupAccount();
+        f.connectedOptions.length = 0;
+        expect(await f.save(disabled)).toMatchObject({ ok: true, previewEnrollment: { status: 'disabled' } });
+        expect(f.saved.map(set => set.enabled)).toEqual([false, false]);
+    } finally { await f.app.close(); }
+});
+
+it('keeps watching an open preview when the GitHub account is gone', async () => {
+    const f = await fixture();
+    try {
+        await f.save(true);
+        await f.clearSetupAccount();
+        f.connectedOptions.length = 0;
+        f.openPreviews.push(createDeploymentEnvironmentHeaderV1({ id: 'open-preview' }));
+        expect(await f.save(false)).toMatchObject({ ok: true, previewEnrollment: { status: 'unavailable', errorCode: 'credential_scope_denied' } });
+        expect(f.saved.map(set => set.enabled)).toEqual([true, true]);
+    } finally { await f.app.close(); }
+});
+
 it.each([false, null])('detaches the managed hook, retains the terminal listener, and requests registration after re-enable (%s)', async disabled => {
     const f = await fixture();
     try {

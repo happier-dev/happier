@@ -234,7 +234,11 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
                             serverId: host.serverId, previewTemplateEnvironmentId: edit.environmentId }, context));
                         watch = !open.ok || open.items.length > 0 || open.coverage !== 'complete';
                     }
-                    return await withEvents(policy.repository.kind, async (events, lease): Promise<DeploymentPreviewEnrollmentV1> => {
+                    const statusSet = sets.find(set => set.deploymentEnvironment
+                        && set.deploymentEnvironment.previewRole === undefined
+                        && set.triggers.some(item => item.kind === 'pluginEvent' && isDeploymentReceiptChangedEventV1(item)));
+                    const statusTrigger = statusSet?.triggers.find(item => item.kind === 'pluginEvent' && isDeploymentReceiptChangedEventV1(item));
+                    const enrollment = await withEvents(policy.repository.kind, async (events, lease): Promise<DeploymentPreviewEnrollmentV1> => {
                         const event = events[0];
                         if (!event || events.length !== 1) return unavailable();
                         const source = event.event.automation.source;
@@ -303,10 +307,6 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
                                 environmentId: eventField('environmentId'),
                                 deploymentId: eventField('deploymentId'),
                             } }] } };
-                            const statusSet = sets.find(set => set.deploymentEnvironment
-                                && set.deploymentEnvironment.previewRole === undefined
-                                && set.triggers.some(item => item.kind === 'pluginEvent' && isDeploymentReceiptChangedEventV1(item)));
-                            const statusTrigger = statusSet?.triggers.find(item => item.kind === 'pluginEvent' && isDeploymentReceiptChangedEventV1(item));
                             const receiptTrigger = { kind: 'pluginEvent' as const, eventRef: receiptEvent.event.identity,
                                 sourceInstanceId: receiptConfigured.sourceInstanceId,
                                 sourceContractVersion: receiptConfigured.sourceContractVersion,
@@ -324,6 +324,19 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
                         }
                         return { status: policy.enabled ? 'enrolled' : 'disabled' };
                     }) ?? unavailable();
+                    if (watch) return enrollment;
+                    // With no preview open, turning them off needs neither the provider nor its account.
+                    const remaining = [
+                        ...(enrollment.status === 'disabled' ? [] : [[existing, existing?.triggers.find(item => item.kind === 'pluginEvent')] as const]),
+                        [statusSet, statusTrigger] as const,
+                    ];
+                    for (const [set, trigger] of remaining) {
+                        if (!set || !trigger) continue;
+                        const off = await invoke({ action: 'workflow.trigger.update', role: TRIGGER_ROLE, input: {
+                            automationId: set.automationId, triggerId: trigger.id, expectedRevision: set.revision, patch: { enabled: false } } });
+                        if (!off.ok) return refused(off);
+                    }
+                    return { status: 'disabled' };
                 })();
                 return { ...updated, previewEnrollment: enrollment };
             } catch (error) {
