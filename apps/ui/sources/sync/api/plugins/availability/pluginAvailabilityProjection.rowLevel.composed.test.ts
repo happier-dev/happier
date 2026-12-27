@@ -36,7 +36,7 @@ function jsonResponse(body: unknown): Response {
  */
 function createFakeHome(input: Readonly<{ machines: number; plugins: number }>) {
     let cursor = 10;
-    let failedCensusPluginId: string | undefined;
+    const failedCensusPluginIds = new Set<string>();
     let censusUnavailable = false;
     const pluginIds = Array.from({ length: input.plugins }, (_, index) => `com.acme.p${String(index).padStart(2, '0')}`);
     const machineIds = Array.from({ length: input.machines }, (_, index) => `machine-${String(index).padStart(2, '0')}`);
@@ -84,8 +84,8 @@ function createFakeHome(input: Readonly<{ machines: number; plugins: number }>) 
             if (censusUnavailable) return new Response(null, { status: 503 });
             const ids = [...new Set([...pluginIds, ...(parsed.knownPluginIds ?? [])])].sort();
             return respond({ availabilityCursor: cursor, pluginIds: ids, nextCursor: null,
-                failedPluginIds: failedCensusPluginId ? [failedCensusPluginId] : [],
-                intentReads: ids.filter(pluginId => pluginId !== failedCensusPluginId)
+                failedPluginIds: [...failedCensusPluginIds],
+                intentReads: ids.filter(pluginId => !failedCensusPluginIds.has(pluginId))
                     .map(pluginId => ({ pluginId, response: intentResponse(pluginId) })) });
         }
         if (path === paths.intentRead) {
@@ -100,7 +100,7 @@ function createFakeHome(input: Readonly<{ machines: number; plugins: number }>) 
         machineIds,
         served,
         request,
-        failCensusFor: (pluginId: string) => { failedCensusPluginId = pluginId; },
+        failCensusFor: (pluginId: string) => { failedCensusPluginIds.add(pluginId); },
         setCensusUnavailable: (unavailable: boolean) => { censusUnavailable = unavailable; },
         resetCounts: () => Object.assign(served, { fullMaterializationReads: 0, materializationRows: 0, intentListReads: 0, intentReads: 0, bytes: 0 }),
         /** One Machine report that reinstalls `pluginId` on one Machine and removes it from another. */
@@ -338,16 +338,32 @@ describe('row-level Account Availability refresh', () => {
         expect(home.served).toMatchObject({ fullMaterializationReads: 1 });
     });
 
-    it('falls back to an exact read when the full census fails to admit a demanded intent', async () => {
+    it('recovers demanded and undemanded census failures without repeating the census', async () => {
         const home = createFakeHome({ machines: 3, plugins: 4 });
         const hydrator = createHydrator(home);
         const pluginId = home.pluginIds[1]!;
+        const undemandedPluginId = home.pluginIds[2]!;
+        const healthyPluginId = home.pluginIds[3]!;
         hydrator.requestPlugins([pluginId]);
         home.failCensusFor(pluginId);
+        home.failCensusFor(undemandedPluginId);
 
-        await refreshPluginAccountAvailabilityProjection(hydrator);
+        await expect(refreshPluginAccountAvailabilityProjection(hydrator)).rejects.toThrow(undemandedPluginId);
 
         expect(home.served).toMatchObject({ fullMaterializationReads: 1, intentListReads: 1, intentReads: 1 });
         expect(publishedFacts().intentReads.find(entry => entry.pluginId === pluginId)?.response.intent?.pluginId).toBe(pluginId);
+        const beforeRetry = publishedFacts();
+        expect(beforeRetry.intentReads.some(entry => entry.pluginId === undemandedPluginId)).toBe(false);
+        const healthyRow = beforeRetry.materializations.find(row => row.pluginId === healthyPluginId);
+        expect(healthyRow).toBeDefined();
+
+        home.resetCounts();
+        await refreshPluginAccountAvailabilityProjection(hydrator, { onlyPending: true });
+
+        const afterRetry = publishedFacts();
+        expect(afterRetry.intentReads.find(entry => entry.pluginId === undemandedPluginId)?.response.intent?.enabled).toBe(true);
+        expect(afterRetry.materializations.find(row => row.pluginId === healthyPluginId)).toEqual(healthyRow);
+        expect(home.served).toMatchObject({ fullMaterializationReads: 0, intentListReads: 0,
+            intentReads: 1, materializationRows: home.machineIds.length });
     });
 });

@@ -529,7 +529,6 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
                         accountedPluginIds.add(pluginId);
                     } else {
                         failedPluginIds.add(pluginId);
-                        pendingPluginIds.add(pluginId);
                         if (isPluginAvailabilityResponseFailure(outcome.reason)) terminalFailure = outcome.reason;
                     }
                 });
@@ -538,7 +537,10 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
             for (const pluginId of sortedPluginIds) {
                 if (!accountedPluginIds.has(pluginId)) failedPluginIds.add(pluginId);
             }
-            for (const pluginId of failedPluginIds) pluginIds.add(pluginId);
+            for (const pluginId of failedPluginIds) {
+                pluginIds.add(pluginId);
+                pendingPluginIds.add(pluginId);
+            }
             knownPluginIds = pluginIds;
             fullRefreshesSatisfied = Math.max(fullRefreshesSatisfied, fullRequestsAtStart);
             materializationsForIntentRetry = intentCensusIncomplete && terminalFailure?.retryable !== false
