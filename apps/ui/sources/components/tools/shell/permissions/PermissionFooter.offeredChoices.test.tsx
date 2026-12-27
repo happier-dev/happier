@@ -230,7 +230,7 @@ describe('PermissionFooter offered native choices', () => {
       <PermissionComposerPlacementContext.Provider value={{
         kind: 'mounted', sessionId: 's1', targets: [],
         textSource: createComposerTextStore(''),
-        hasNonTextDraft: false, attachmentState: 'ready', uploadingAttachmentCount: 0,
+        readRedirectDraftPresent: () => false, attachmentState: 'ready', uploadingAttachmentCount: 0,
         recoveringDelivery: false, redirect: vi.fn(),
       }}>
         <PermissionFooter sessionId="s1" toolName="Edit" canApprovePermissions
@@ -336,11 +336,12 @@ describe('PermissionFooter offered native choices', () => {
     if (!refusal) throw new Error('Expected the offered denial');
     const clicked = { requestId: 'edit-1', turnId: 'turn-3', label: 'Edit', choice: refusal };
     const unrelated = { ...clicked, requestId: 'edit-2', turnId: 'turn-4' };
+    const textSource = createComposerTextStore('Use the other file');
     const screen = await renderWithSessionTranscriptSource(
       <PermissionComposerPlacementContext.Provider value={{
         kind: 'mounted', sessionId: 's1', targets: [clicked, unrelated],
-        textSource: createComposerTextStore('Use the other file'),
-        hasNonTextDraft: false, attachmentState, uploadingAttachmentCount: attachmentState === 'uploading' ? 1 : 0,
+        textSource,
+        readRedirectDraftPresent: textSource.getHasText, attachmentState, uploadingAttachmentCount: attachmentState === 'uploading' ? 1 : 0,
         recoveringDelivery: false, redirect,
       }}>
         <PermissionFooter sessionId="s1" toolName="Edit" messageId="message-1" canApprovePermissions

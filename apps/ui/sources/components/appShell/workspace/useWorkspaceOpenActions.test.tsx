@@ -257,8 +257,8 @@ describe('workspace Session window menu', () => {
         const foregroundAccount = `${foreground}-account`;
         const sessionId = `${chosen}-session`;
         try {
-            const foregroundHome = await homes.addHome({ serverUrl: `https://${foreground}.example`, accountId: foregroundAccount });
-            const chosenHome = await homes.addHome({ serverUrl: `https://${chosen}.example`, accountId: knownAccount });
+            const foregroundHome = await homes.addHome({ name: foreground, serverUrl: `https://${foreground}.example`, accountId: foregroundAccount });
+            const chosenHome = await homes.addHome({ name: chosen, serverUrl: `https://${chosen}.example`, accountId: knownAccount });
             if (knownAccount) {
                 const credential = await resolveServerCredentialAccountScope(chosenHome);
                 if (credential.kind !== 'bound') throw new Error(`Expected a bound Home, got ${credential.kind}`);

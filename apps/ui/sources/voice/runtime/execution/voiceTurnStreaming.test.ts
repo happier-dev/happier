@@ -270,7 +270,7 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
                 const request = ExecutionRunEnsureOrStartRequestSchema.parse(input);
                 const retained = runs.get(runId);
                 if (retained) return { ok: true, runId, callId: retained.callId, sidechainId: retained.sidechainId, created: false };
-                if (!request.start) throw new Error('Expected the App to start a Voice Run');
+                if (!request.start?.backendTarget) throw new Error('Expected the App to start a Voice Run with a backend target');
                 const backendTarget = convertBackendTargetRefV2ToV1(readBackendTargetRefV2(request.start.backendTarget));
                 const started = await startExecutionRun({
                     ...bridge,

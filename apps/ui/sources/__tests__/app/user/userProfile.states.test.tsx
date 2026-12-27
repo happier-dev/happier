@@ -75,8 +75,8 @@ describe('UserProfileScreen states', () => {
         homes.answer(serverId, '/v1/features/authenticated', { body: features });
         const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
-        storage.getState().applyFriends([{ id: 'user-1', firstName: 'Ada', lastName: null, username: 'ada',
-            bio: null, avatar: null, status: 'friend', publicKey: null }]);
+        storage.getState().applyFriends([{ id: 'user-1', name: 'Ada', firstName: 'Ada', lastName: null, username: 'ada',
+            bio: null, avatar: null, badges: [], status: 'friend', publicKey: null }]);
         storage.setState({ isDataReady: true, sessions: {
             private: createSessionFixture({ id: 'private', serverId, owner: 'user-1', metadata: { name: 'Secret launch', path: '/secret', host: 'tester.local' } }),
             public: createSessionFixture({ id: 'public', serverId, owner: 'user-1', accessLevel: 'edit', metadata: { name: 'Public plan', path: '/public', host: 'tester.local' } }),

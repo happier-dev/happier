@@ -23,9 +23,9 @@ const { default: UserProfileScreen } = await import('@/app/(app)/user/[id]');
 
 const accountId = 'viewer';
 const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
-const alice = { id: 'alice', firstName: 'Alice', lastName: null, username: 'alice', bio: null,
+const alice = { id: 'alice', name: 'Alice', firstName: 'Alice', lastName: null, username: 'alice', bio: null,
     avatar: null, status: 'none', publicKey: null, badges: [] } as const;
-const bob = { ...alice, id: 'bob', firstName: 'Bob', username: 'bob' } as const;
+const bob = { ...alice, id: 'bob', name: 'Bob', firstName: 'Bob', username: 'bob' } as const;
 let serverId: string;
 
 async function openAlice() {
@@ -44,7 +44,7 @@ afterEach(async () => { await homes.reset(); });
 
 describe('Person route profile settlement', () => {
     it.each(['relationship event', 'friends snapshot'] as const)('updates the open Person page after remote decline and accept via %s', async (delivery) => {
-        const viewer = { ...alice, id: accountId, username: accountId };
+        const viewer = { ...alice, id: accountId, name: 'Viewer', firstName: 'Viewer', username: accountId };
         const requestedAlice = { ...alice, status: 'requested' } as const;
         const originalProfile = storage.getState().profile;
         storage.setState({ profile: { ...originalProfile, id: accountId } });

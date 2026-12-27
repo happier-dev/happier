@@ -85,8 +85,8 @@ export async function createRetainedVoiceAgentRpcBoundary(params: Readonly<{
                     ? ExecutionRunEnsureOrStartResponseSchema.parse({ ok: true, runId: retainedRun.runId,
                         callId: retainedRun.callId, sidechainId: retainedRun.sidechainId, created: false })
                     : { ok: false, error: 'Run not found', errorCode: 'execution_run_not_found' };
-                if (!request.start || request.start.intent !== 'voice_agent') {
-                    throw new Error('Voice boundary requires its actual launch admission');
+                if (request.start?.intent !== 'voice_agent' || !request.start.backendTarget) {
+                    throw new Error('Voice boundary requires a Voice Run launch with a backend target');
                 }
                 retainedRun ??= ExecutionRunPublicStateSchema.parse({
                     runId: params.runId ?? 'local-agent-run', callId: 'local-call', sidechainId: 'local-sidechain',

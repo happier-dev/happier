@@ -65,9 +65,9 @@ let rootRunnerPid = 123;
 let stallRootRunnerStatus = false;
 let rootRunnerStatusEntered = createDeferred<void>();
 function admittedStart() {
-    const request = start.mock.calls.at(-1)?.[0];
-    if (!request?.start) throw new Error('Expected the real daemon start admission');
-    return request.start;
+    const admission = start.mock.calls.at(-1)?.[0].start;
+    if (!admission?.backendTarget) throw new Error('Expected the real daemon start admission with a backend target');
+    return { ...admission, backendTarget: admission.backendTarget };
 }
 function admittedPolicy() {
     return ExecutionRunVoiceAgentIntentInputV1Schema.parse(admittedStart().intentInput).voicePolicy;
@@ -224,7 +224,9 @@ describe('initializeVoiceAgentHandle', () => {
     let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
     let sessionServerId: string;
     let unsubscribeStorage: (() => void) | undefined;
-    beforeAll(loadSyncSingletonForTests, 60_000);
+    beforeAll(async () => {
+        await loadSyncSingletonForTests();
+    }, 60_000);
     afterEach(async () => {
         unsubscribeStorage?.();
         await connection?.dispose();
