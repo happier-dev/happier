@@ -44,6 +44,9 @@ const en = {
   editBody: 'What a failure starts stays as it is.',
   pause: 'Pause check',
   resume: 'Resume check',
+  pauseSource: 'Pause all checks on this source',
+  resumeSource: 'Resume all checks on this source',
+  sourcePaused: 'All checks on this source paused',
   deleteKeepsWorkflow: 'The Workflow it starts stays in Workflows.',
 };
 
@@ -90,6 +93,9 @@ export const homeCheckTranslations = {
     editBody: 'El que engega una fallada no canvia.',
     pause: 'Posa la comprovació en pausa',
     resume: 'Reprèn la comprovació',
+    pauseSource: 'Pausa totes les comprovacions d’aquesta font',
+    resumeSource: 'Reprèn totes les comprovacions d’aquesta font',
+    sourcePaused: 'Totes les comprovacions d’aquesta font en pausa',
     deleteKeepsWorkflow: 'El flux de treball que inicia es conserva a Fluxos de treball.',
   },
   de: {
@@ -131,6 +137,9 @@ export const homeCheckTranslations = {
     editBody: 'Was ein Fehler startet, bleibt unverändert.',
     pause: 'Check pausieren',
     resume: 'Check fortsetzen',
+    pauseSource: 'Alle Checks dieser Quelle pausieren',
+    resumeSource: 'Alle Checks dieser Quelle fortsetzen',
+    sourcePaused: 'Alle Checks dieser Quelle pausiert',
     deleteKeepsWorkflow: 'Der Workflow, den er startet, bleibt unter Workflows.',
   },
   es: {
@@ -172,6 +181,9 @@ export const homeCheckTranslations = {
     editBody: 'Lo que inicia un fallo no cambia.',
     pause: 'Pausar comprobación',
     resume: 'Reanudar comprobación',
+    pauseSource: 'Pausar todas las comprobaciones de esta fuente',
+    resumeSource: 'Reanudar todas las comprobaciones de esta fuente',
+    sourcePaused: 'Todas las comprobaciones de esta fuente en pausa',
     deleteKeepsWorkflow: 'El flujo de trabajo que inicia se queda en Flujos de trabajo.',
   },
   fr: {
@@ -213,6 +225,9 @@ export const homeCheckTranslations = {
     editBody: 'Ce qu’un échec démarre ne change pas.',
     pause: 'Mettre la vérification en pause',
     resume: 'Reprendre la vérification',
+    pauseSource: 'Suspendre toutes les vérifications de cette source',
+    resumeSource: 'Reprendre toutes les vérifications de cette source',
+    sourcePaused: 'Toutes les vérifications de cette source en pause',
     deleteKeepsWorkflow: 'Le workflow qu’elle lance reste dans Workflows.',
   },
   it: {
@@ -254,6 +269,9 @@ export const homeCheckTranslations = {
     editBody: 'Ciò che un errore avvia non cambia.',
     pause: 'Metti in pausa il controllo',
     resume: 'Riprendi il controllo',
+    pauseSource: 'Metti in pausa tutti i controlli di questa fonte',
+    resumeSource: 'Riprendi tutti i controlli di questa fonte',
+    sourcePaused: 'Tutti i controlli di questa fonte in pausa',
     deleteKeepsWorkflow: 'Il workflow che avvia resta in Workflow.',
   },
   ja: {
@@ -295,6 +313,9 @@ export const homeCheckTranslations = {
     editBody: '失敗時に開始する内容は変わりません。',
     pause: 'チェックを一時停止',
     resume: 'チェックを再開',
+    pauseSource: 'このソースのすべてのチェックを一時停止',
+    resumeSource: 'このソースのすべてのチェックを再開',
+    sourcePaused: 'このソースのすべてのチェックを一時停止中',
     deleteKeepsWorkflow: '開始するワークフローは「ワークフロー」に残ります。',
   },
   pl: {
@@ -336,6 +357,9 @@ export const homeCheckTranslations = {
     editBody: 'To, co uruchamia błąd, pozostaje bez zmian.',
     pause: 'Wstrzymaj sprawdzenie',
     resume: 'Wznów sprawdzenie',
+    pauseSource: 'Wstrzymaj wszystkie sprawdzenia tego źródła',
+    resumeSource: 'Wznów wszystkie sprawdzenia tego źródła',
+    sourcePaused: 'Wszystkie sprawdzenia tego źródła wstrzymane',
     deleteKeepsWorkflow: 'Uruchamiany przez nie workflow pozostanie w sekcji Workflow.',
   },
   pt: {
@@ -377,6 +401,9 @@ export const homeCheckTranslations = {
     editBody: 'O que uma falha inicia não muda.',
     pause: 'Pausar verificação',
     resume: 'Retomar verificação',
+    pauseSource: 'Pausar todas as verificações desta fonte',
+    resumeSource: 'Retomar todas as verificações desta fonte',
+    sourcePaused: 'Todas as verificações desta fonte em pausa',
     deleteKeepsWorkflow: 'O fluxo de trabalho que ela inicia fica em Fluxos de trabalho.',
   },
   ru: {
@@ -418,6 +445,9 @@ export const homeCheckTranslations = {
     editBody: 'То, что запускает сбой, не меняется.',
     pause: 'Приостановить проверку',
     resume: 'Возобновить проверку',
+    pauseSource: 'Приостановить все проверки этого источника',
+    resumeSource: 'Возобновить все проверки этого источника',
+    sourcePaused: 'Все проверки этого источника приостановлены',
     deleteKeepsWorkflow: 'Рабочий процесс, который она запускает, останется в разделе рабочих процессов.',
   },
   'zh-Hans': {
@@ -459,6 +489,9 @@ export const homeCheckTranslations = {
     editBody: '失败时启动的内容保持不变。',
     pause: '暂停检查',
     resume: '继续检查',
+    pauseSource: '暂停此来源的所有检查',
+    resumeSource: '恢复此来源的所有检查',
+    sourcePaused: '此来源的所有检查已暂停',
     deleteKeepsWorkflow: '它启动的工作流会保留在“工作流”中。',
   },
   'zh-Hant': {
@@ -500,6 +533,9 @@ export const homeCheckTranslations = {
     editBody: '失敗時啟動的內容保持不變。',
     pause: '暫停檢查',
     resume: '繼續檢查',
+    pauseSource: '暫停此來源的所有檢查',
+    resumeSource: '恢復此來源的所有檢查',
+    sourcePaused: '此來源的所有檢查已暫停',
     deleteKeepsWorkflow: '它啟動的工作流程會保留在「工作流程」中。',
   },
 } satisfies Record<SupportedLanguage, HomeCheckTranslations>;

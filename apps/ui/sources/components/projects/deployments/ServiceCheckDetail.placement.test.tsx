@@ -635,6 +635,49 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
     }
   });
 
+  it('states that Pause and Resume affect the whole source before the list or detail control is pressed', async () => {
+    const view = await mount('pro', { source: { subject: service, checks: [check, otherCheck] }, home: HOME_DEFINITION,
+      homeSelectorId: '00000000-0000-4000-8000-000000000022' });
+    const query = { scope: view.scope, machine: null, projectKey: null, presented: true, kinds: ['configuredCheck'] as const };
+    const inventory = await renderHook(() => useManagedConfiguredCheckInventory(query), {
+      wrapper: ({ children }) => <InboxArtifactSourceBoundary>{children}</InboxArtifactSourceBoundary>,
+    });
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+      await act(async () => { await sync.refreshAutomations(); });
+      const readRows = () => inventory.getCurrent().operationalFamilies.configuredCheck.rows;
+      await vi.waitFor(() => expect(readRows().filter(row => row.triggerId === triggerId).map(row => row.checkId))
+        .toEqual([check.checkId, otherCheck.checkId]));
+      const content = () => <ModalProvider><ServiceCheckList testID="monitoring.checks" rows={readRows()} scope={view.scope}
+        selection={{ selectedKey: null, onSelect: () => {}, onSelectedRow: () => {} }} accessibilityLabel="Checks" />
+        <ServiceCheckDetail row={readRows().find(row => row.checkId === otherCheck.checkId)!} checkId={otherCheck.checkId} nowMs={NOW}
+          renderHeader={actions => actions} /></ModalProvider>;
+      screen = await renderScreen(content());
+      const menu = (suffix: string) => screen!.root.findAll(node => typeof node.props.onSecondaryAction === 'function'
+        && node.props.testID === `services.checks.row.${id}.${suffix}`)[0]?.props;
+      const pauseLabel = (suffix: string) => menu(suffix)?.secondaryActions.find((item: { id: string }) => item.id === 'pause')?.label;
+      expect(pauseLabel(`${triggerId}.${check.checkId}`)).toBe('Pause all checks on this source');
+      expect(pauseLabel(`${homeTriggerId}.${homeTriggerId}`)).toBe(t(`${h}.pause`));
+      await vi.waitFor(() => expect(screen!.findByTestId('services.check.settings.paused')).not.toBeNull());
+      expect(screen.getTextContent()).toContain('All checks on this source paused');
+      await screen.pressByTestIdAsync('services.check.menu');
+      await vi.waitFor(() => expect(screen!.findByTestId('services.check.menu.pause')).not.toBeNull());
+      expect(screen.getTextContent()).toContain('Pause all checks on this source');
+      await screen.pressByTestIdAsync('services.check.menu.pause');
+      await vi.waitFor(() => expect(view.source()?.enabled).toBe(false));
+      expect(view.automations.rows.get(id)?.triggers.find(trigger => trigger.id === homeTriggerId)?.enabled).toBe(true);
+      await act(async () => { await sync.refreshAutomations(); });
+      await vi.waitFor(() => expect(readRows().find(row => row.checkId === otherCheck.checkId)?.native.triggers
+        .find(trigger => trigger.id === triggerId)?.enabled).toBe(false));
+      await screen.update(content());
+      expect(pauseLabel(`${triggerId}.${otherCheck.checkId}`)).toBe('Resume all checks on this source');
+    } finally {
+      await screen?.unmount();
+      await inventory.unmount();
+      await view.screen.unmount();
+    }
+  });
+
   it('says plainly what to do when no computer is left to take the check back', async () => {
     const never = await mount('pro', { home: HOME_DEFINITION });
     try {

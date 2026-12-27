@@ -320,7 +320,7 @@ export function ServiceCheckDetail(
   const menu = <PageHeaderMenu triggerTestID="services.check.menu" actions={[
     ...(home && !canEditHomeCheck(home) ? [] : [
       { id: 'edit', testID: 'services.check.menu.edit', title: t(`${k}.editCheck`), onSelect: () => openEditor() }]),
-    { id: 'pause', testID: 'services.check.menu.pause', title: t(enabled ? `${m}.homeCheck.pause` : `${m}.homeCheck.resume`),
+    { id: 'pause', testID: 'services.check.menu.pause', title: actions.pauseLabel,
       disabled: actions.busy, onSelect: () => void actions.setPaused(enabled) },
     { id: 'delete', testID: 'services.check.menu.delete', title: t(`${k}.deleteCheck`), destructive: true,
       disabled: actions.busy || !(home || settings)
@@ -539,7 +539,7 @@ export function ServiceCheckDetail(
           : <HomeCheckWhenFailsRow row={row} />}
         <Item
           testID="services.check.settings.paused"
-          title={t(`${k}.paused`)}
+          title={actions.pausedLabel}
           rightElement={
             <Switch
               testID="services.check.settings.paused.switch"

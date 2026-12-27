@@ -140,13 +140,13 @@ const NO_ROW_ACTIONS: CollectionRowActions = Object.freeze({});
 /** A saved check's row menu: the pause and delete its page has. A colleague's check offers neither. */
 function useCheckRowActions(row: ServiceCheckRow): CollectionRowActions {
   const saved = row.kind === 'configuredCheck' ? row : null;
-  const { busy, enabled, setPaused, remove } = useServiceCheckActions(saved, { checkId: saved?.checkId });
+  const { busy, enabled, pauseLabel, setPaused, remove } = useServiceCheckActions(saved, { checkId: saved?.checkId });
   const inSharedSource = React.useContext(SharedSourcesContext).has(sourceKeyOf(row));
   if (!saved) return NO_ROW_ACTIONS;
   return {
     busy,
     secondaryActions: [
-      { id: 'pause', label: t(enabled ? `${m}.homeCheck.pause` : `${m}.homeCheck.resume`), disabled: busy },
+      { id: 'pause', label: pauseLabel, disabled: busy },
       { id: 'delete', label: t(`${k}.deleteCheck`), destructive: true,
         disabled: busy || saved.definitionFacts.kind !== 'available' || (inSharedSource && !sharedCheckWatcherMachineId(saved)) },
     ],

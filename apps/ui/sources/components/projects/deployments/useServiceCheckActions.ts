@@ -161,5 +161,10 @@ export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, op
       setDeleting(false);
     }
   };
-  return { busy, enabled: pendingPaused === null ? row !== null && serviceCheckEnabled(row) : !pendingPaused, setPaused, remove };
+  const enabled = pendingPaused === null ? row !== null && serviceCheckEnabled(row) : !pendingPaused;
+  const pauseLabel = row?.sourceHasSiblingChecks
+    ? t(enabled ? `${h}.pauseSource` : `${h}.resumeSource`)
+    : t(enabled ? `${h}.pause` : `${h}.resume`);
+  const pausedLabel = row?.sourceHasSiblingChecks ? t(`${h}.sourcePaused`) : t(`${k}.paused`);
+  return { busy, enabled, pauseLabel, pausedLabel, setPaused, remove };
 }
