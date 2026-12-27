@@ -9,6 +9,7 @@ import { refuseExternalActionPhase, readSessionInputAdmissionDiagnostic } from '
 import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { logger } from '@/ui/logger';
 import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ExternalActionHttpErrorCodeSchema, projectExternalActionHttpFailureV1, type ExternalActionHttpErrorCode } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -158,7 +159,17 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
         ? { retryable: true as const } : {}) };
   }
   const authorization = ExternalActionExecutionAuthorizationV1Schema.safeParse(response.data);
-  return authorization.success
-    ? { ok: true, authorization: authorization.data }
-    : { ok: false, code: 'auth_unavailable' };
+  if (authorization.success) return { ok: true, authorization: authorization.data };
+
+  // Field names only: the answer's values are secrets.
+  logger.warnLocalFile('[Home] Invalid execution-authorization response', {
+    issues: authorization.error.issues.map(issue => ({
+      code: issue.code,
+      path: issue.path,
+      ...(issue.code === 'unrecognized_keys' ? { keys: issue.keys } : {}),
+    })),
+  });
+  return { ok: false, code: 'auth_unavailable', failureCause: readActionFailureCauseV1({
+    phase: 'home.authorization.mint', errorClass: '$ZodError', errorCode: 'client-upgrade-required', httpStatus: response.status,
+  }) };
 }

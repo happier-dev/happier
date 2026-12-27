@@ -86,6 +86,9 @@ export function resolveActionFailureMessage(
   details?: unknown,
   options?: CliActionFailurePresentationOptions,
 ): string | undefined {
+  if (failureCause?.phase === 'home.authorization.mint' && failureCause.errorCode === 'client-upgrade-required') {
+    return 'This CLI does not understand this Home’s answer. Update the Happier CLI, then try again. If it is already up to date, the Home needs an update.';
+  }
   const certificate = describeHomeCertificateActionFailure(failureCause, configuration.activeServerId);
   if (certificate) return certificate;
   const settings = describeAccountRoleSettingsStartRefusalV1({ errorCode, details, failureCause, reviewStart: options?.reviewStart });

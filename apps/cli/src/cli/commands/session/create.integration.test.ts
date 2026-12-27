@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 
 import { DEFAULT_CATALOG_AGENT_ID } from '@/agent/catalog/ids';
@@ -18,6 +18,7 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { clearDaemonStateForTestTeardown, writeDaemonState } from '@/persistence';
+import { logger } from '@/ui/logger';
 import { SESSION_HELP_LINES } from './shared/sessionCommandUsage';
 import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 
@@ -45,6 +46,7 @@ describe('happier session create (integration)', () => {
   let observedSpawnBody: ReturnType<typeof SessionSpawnNewMachineActionInputV2Schema.parse> | null;
   let observedTarget: unknown;
   let fixtureFailure: unknown;
+  let mintAnswer: 'compatible' | 'unknown-field' | 'auth-unavailable';
 
   beforeEach(async () => {
     happyHomeDir = await createTempDir('happier-cli-session-create-');
@@ -67,6 +69,7 @@ describe('happier session create (integration)', () => {
     observedSpawnBody = null;
     observedTarget = null;
     fixtureFailure = null;
+    mintAnswer = 'compatible';
 
     const currentness = await createAccountEncryptionCurrentnessRequestFixture({
       token,
@@ -158,7 +161,13 @@ describe('happier session create (integration)', () => {
           const binding = { accountId, authentication: { kind: 'account' as const, tokenEpoch: 1 },
             serverIdentityId, actionId, requestId: envelope.requestId, target: envelope.target };
           if (url.pathname.endsWith('/execution-authorization')) {
+            if (mintAnswer === 'auth-unavailable') {
+              res.statusCode = 503;
+              res.end(JSON.stringify({ error: 'auth_unavailable' }));
+              return;
+            }
             res.end(JSON.stringify({ v: 1, token: 'fixture-authorization',
+              ...(mintAnswer === 'unknown-field' ? { futureInstallationRecipient: 'private-response-value' } : {}),
               installationRecipient: installationRecipientAnswerFixture(installationKeys, installationId), binding: { ...binding,
               machineId, installationId, custodianAccountId: accountId, accountEncryptionMode: 'e2ee',
               requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
@@ -271,6 +280,50 @@ describe('happier session create (integration)', () => {
       expect(observedHttpRequests).not.toContain(`GET /v2/sessions/${sessionId}`);
       expect(observedHttpRequests.some(request => request.startsWith('PATCH /v2/sessions/'))).toBe(false);
     } finally {
+      output.restore();
+    }
+  });
+
+  it.each([
+    'unknown-field',
+    'auth-unavailable',
+  ] as const)('reports the %s mint answer without submitting the Session start', async answer => {
+    mintAnswer = answer;
+    const { handleSessionCommand } = await import('./index');
+    const output = captureConsoleJsonOutput();
+    const warnFile = vi.spyOn(logger, 'warnLocalFile');
+
+    try {
+      await handleSessionCommand(['create', '--machine-id', machineId, '--json'], {
+        readCredentialsFn: async () => ({
+          token,
+          credentialProvenance: 'stored_session',
+          encryption: {
+            type: 'dataKey',
+            publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKeySeed).publicKey,
+            machineKey: machineKeySeed,
+          },
+        }),
+      });
+
+      const observed = output.json();
+      expect(fixtureFailure).toBeNull();
+      expect(observedHttpRequests).toContain(`POST /v1/actions/${actionId}/execution-authorization`);
+      expect(observedHttpRequests).not.toContain(`POST /v1/actions/${actionId}`);
+      expect(observed).toMatchObject({ ok: false, kind: 'session_create', error: { code: 'auth_unavailable' } });
+      const schemaWarnings = warnFile.mock.calls.filter(([message]) => message.includes('Invalid execution-authorization response'));
+      if (answer === 'unknown-field') {
+        expect(observed.error).toMatchObject({ message: expect.stringMatching(/CLI.*Home.*[Uu]pdate/u), failureCause: { errorCode: 'client-upgrade-required' } });
+        expect(schemaWarnings).toEqual([[
+          expect.stringContaining('Invalid execution-authorization response'),
+          { issues: [{ code: 'unrecognized_keys', path: [], keys: ['futureInstallationRecipient'] }] },
+        ]]);
+      } else {
+        expect(observed.error.message ?? '').not.toMatch(/update/iu);
+        expect(schemaWarnings).toEqual([]);
+      }
+    } finally {
+      warnFile.mockRestore();
       output.restore();
     }
   });
