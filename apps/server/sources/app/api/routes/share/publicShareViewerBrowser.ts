@@ -41,11 +41,11 @@ if (root) {
         control.append(button, status);
         return control;
     };
-    const paint = (result: NonNullable<typeof current>, updatedMessageIds?: ReadonlySet<string>) => {
+    const paint = (result: NonNullable<typeof current>) => {
         const beforeSeq = result.nextBeforeSeq;
         if (result.messages && token) newerMessagesControl ??= createNewerMessagesControl();
         renderPublicShareViewer(root, result, beforeSeq === null ? undefined : () => { void load(beforeSeq); }, {
-            ...renderOptions, newerMessagesControl, updatedMessageIds,
+            ...renderOptions, newerMessagesControl,
         });
     };
     const load = async (beforeSeq?: number): Promise<void> => {
@@ -98,7 +98,7 @@ if (root) {
         const fragment = location.hash;
         const newestSeq = messages.at(-1)?.seq ?? 0;
         const byId = new Map(messages.map(message => [message.id, message]));
-        const updatedMessageIds = new Set<string>();
+        let changed = false;
         let beforeSeq: number | undefined;
         try {
             do {
@@ -118,21 +118,21 @@ if (root) {
                     const shown = byId.get(message.id);
                     // The decoded rows are JSON data apart from the visual loader.
                     if (shown && JSON.stringify(shown) === JSON.stringify(message)) continue;
-                    if (shown) updatedMessageIds.add(message.id);
+                    changed = true;
                     byId.set(message.id, message);
                 }
                 // Commit only once all pages above the visible high-water mark have arrived.
                 beforeSeq = result.nextBeforeSeq !== null && result.nextBeforeSeq > newestSeq ? result.nextBeforeSeq : undefined;
                 token = result.messagesAccessToken ?? token;
             } while (beforeSeq !== undefined);
-            if (byId.size === messages.length && updatedMessageIds.size === 0) {
+            if (!changed) {
                 newerStatus.textContent = "No newer messages.";
                 return;
             }
             const { scrollX, scrollY } = globalThis;
             messages = [...byId.values()].sort((left, right) => left.seq - right.seq);
             current = { ...current, messages };
-            paint(current, updatedMessageIds);
+            paint(current);
             if (globalThis.scrollX !== scrollX || globalThis.scrollY !== scrollY) globalThis.scrollTo(scrollX, scrollY);
         } finally {
             if (location.hash === fragment) {

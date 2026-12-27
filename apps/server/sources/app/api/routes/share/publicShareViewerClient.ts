@@ -222,7 +222,12 @@ const widgetPresentations = new WeakMap<HTMLElement, { active: boolean; dispose?
 type SessionVisualRow = { body: HTMLElement; source: PublicSessionOpenedMessage; referenceIndex: number;
     loading: boolean; loaded: boolean; visible: boolean; result?: PublicSessionVisualResult;
     request?: AbortController; dispose?: () => void; observer?: IntersectionObserver };
-type SessionMessageRow = { element: HTMLElement; body: HTMLElement; visuals: Map<string, SessionVisualRow> };
+type MountedTranscriptMessage =
+    | { kind: 'user-text' | 'agent-text'; source: string; thinking: boolean }
+    | { kind: 'tool-call'; title: string; status: ToolStatusIndicatorKind }
+    | { kind: 'agent-event' };
+type SessionMessageRow = { element: HTMLElement; body: HTMLElement; visuals: Map<string, SessionVisualRow>;
+    transcript?: MountedTranscriptMessage };
 type SessionPresentation = { active: boolean; rows: Map<string, SessionMessageRow> };
 const sessionPresentations = new WeakMap<HTMLElement, SessionPresentation>();
 
@@ -280,60 +285,66 @@ const toolStatusLabels: Readonly<Record<ToolStatusIndicatorKind, string>> = {
 };
 
 function renderTranscriptMessage(document: Document, message: Message, renderText: PublicShareViewerRenderOptions['renderText'],
-    row?: SessionMessageRow): HTMLElement {
-    const element = row?.element ?? document.createElement('section');
-    const wasOpen = row?.element.firstElementChild?.hasAttribute('open') ?? false;
-    const show = (...nodes: HTMLElement[]): void => {
-        if (!row) { element.append(...nodes); return; }
+    row: SessionMessageRow): void {
+    const { element, body, transcript: mounted } = row;
+    const show = (next: MountedTranscriptMessage, ...nodes: HTMLElement[]): void => {
+        row.transcript = next;
+        element.setAttribute('data-message-kind', next.kind);
+        element.hidden = next.kind === 'agent-event';
+        if (next.kind === 'tool-call') element.setAttribute('data-tool-status', next.status);
+        else if (mounted?.kind === 'tool-call') element.removeAttribute('data-tool-status');
         // Keep the transcript row and any attached visuals mounted.
         for (const child of Array.from(element.childNodes)) {
-            if (child === row.body) break;
+            if (child === body) break;
             element.removeChild(child);
         }
-        for (const node of nodes) element.insertBefore(node, row.body);
+        for (const node of nodes) element.insertBefore(node, body);
     };
-    element.setAttribute('data-message-id', message.realID ?? message.id);
-    element.setAttribute('data-message-kind', message.kind);
-    element.hidden = false;
-    element.removeAttribute('data-tool-status');
     if (message.kind === 'user-text' || message.kind === 'agent-text') {
         const source = readMessageDisplayText(message);
+        const thinking = message.kind === 'agent-text' && message.isThinking === true;
+        if (mounted?.kind === message.kind && mounted.source === source && mounted.thinking === thinking) return;
+        const next = { kind: message.kind, source, thinking };
         const text = renderOpenedText(document, projectInlineReferenceLabelsV1(source), renderText);
-        if (message.kind === 'agent-text' && message.isThinking) {
+        if (thinking) {
             // Folded as in the app, so a reader never takes a draft thought for the reply.
-            const thinking = document.createElement('details');
+            const details = mounted?.kind === 'agent-text' && mounted.thinking ? element.firstElementChild : null;
+            if (details) {
+                details.removeChild(details.childNodes[1]!);
+                details.append(text);
+                row.transcript = next;
+                return;
+            }
+            const disclosure = document.createElement('details');
             const summary = document.createElement('summary');
             summary.textContent = 'Thinking';
-            thinking.append(summary, text);
-            if (wasOpen) thinking.setAttribute('open', '');
-            show(thinking);
-            return element;
+            disclosure.append(summary, text);
+            show(next, disclosure);
+            return;
         }
         // The link carries an attachment's name, never its content, so the reader is told.
         const attachments = scanInlineReferenceTokensV1(source)
             .filter(token => token.ref.startsWith(`${INLINE_REFERENCE_ATTACHMENT_SCHEME_V1}:`)).length;
-        if (!attachments) { show(text); return element; }
+        if (!attachments) { show(next, text); return; }
         const note = document.createElement('p');
         note.setAttribute('data-public-attachment-note', '');
         note.textContent = attachments === 1 ? 'Attachment not included in this link' : 'Attachments not included in this link';
-        show(text, note);
-        return element;
+        show(next, text, note);
+        return;
     }
     if (message.kind === 'tool-call') {
         const tool = normalizeToolCallForRendering(message.tool);
-        const presentation = resolveToolRowPresentation(tool);
+        const { title, statusKind } = resolveToolRowPresentation(tool);
+        if (mounted?.kind === 'tool-call' && mounted.title === title && mounted.status === statusKind) return;
         const heading = document.createElement('h2');
-        heading.textContent = presentation.title;
+        heading.textContent = title;
         const status = document.createElement('p');
-        status.textContent = toolStatusLabels[presentation.statusKind];
-        element.setAttribute('data-tool-status', presentation.statusKind);
-        show(heading, status);
-        return element;
+        status.textContent = toolStatusLabels[statusKind];
+        show({ kind: message.kind, title, status: statusKind }, heading, status);
+        return;
     }
     // A lifecycle event has no words for a reader; the row only keeps its place in the transcript.
-    element.hidden = true;
-    show();
-    return element;
+    if (mounted?.kind !== message.kind) show({ kind: message.kind });
 }
 
 function sessionRowKey(messageId: string, blockIndex = 0): string {
@@ -347,38 +358,31 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
     if (!presentation) { presentation = { active: true, rows: new Map() }; sessionPresentations.set(root, presentation); }
     const current = presentation;
     const visible = readPublicSessionVisualMessages(messages);
-    const rowsByElement = new Map<HTMLElement, TranscriptOrderFields>();
-    for (const message of readPublishedSessionTranscript(messages).messages) {
-        const messageId = message.realID ?? message.id;
-        const key = sessionRowKey(messageId, message.transcriptBlockIndex);
+    const rowFor = (messageId: string, blockIndex?: number): SessionMessageRow => {
+        const key = sessionRowKey(messageId, blockIndex);
         let row = current.rows.get(key);
         if (!row) {
-            const element = renderTranscriptMessage(document, message, options.renderText);
+            const element = document.createElement('section');
+            element.setAttribute('data-message-id', messageId);
             const body = document.createElement('div');
             body.setAttribute('aria-live', 'polite');
             element.append(body);
             row = { element, body, visuals: new Map() };
             current.rows.set(key, row);
-        } else if (options.updatedMessageIds?.has(messageId)) {
-            renderTranscriptMessage(document, message, options.renderText, row);
         }
+        return row;
+    };
+    const rowsByElement = new Map<HTMLElement, TranscriptOrderFields>();
+    for (const message of readPublishedSessionTranscript(messages).messages) {
+        const row = rowFor(message.realID ?? message.id, message.transcriptBlockIndex);
+        renderTranscriptMessage(document, message, options.renderText, row);
         rowsByElement.set(row.element, message);
     }
     for (const message of messages) {
         const visuals = visible.get(message.id);
         if (!visuals?.length) continue;
         // A stored message's visuals share its first block's slot, including when it renders no transcript blocks.
-        const rowKey = sessionRowKey(message.id);
-        let row = current.rows.get(rowKey);
-        if (!row) {
-            const element = document.createElement('section');
-            element.setAttribute('data-message-id', message.id);
-            const body = document.createElement('div');
-            body.setAttribute('aria-live', 'polite');
-            element.append(body);
-            row = { element, body, visuals: new Map() };
-            current.rows.set(rowKey, row);
-        }
+        const row = rowFor(message.id);
         if (!rowsByElement.has(row.element)) rowsByElement.set(row.element, { ...message, transcriptBlockIndex: 0 });
         for (const visual of visuals) {
             const key = visual.status === 'available' ? `available:${visual.referenceIndex}` : `not_copied:${visual.sourceKey}`;
@@ -518,7 +522,6 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
 export interface PublicShareViewerRenderOptions {
     delivery?: 'main-origin' | 'isolated-origin';
     newerMessagesControl?: HTMLElement;
-    updatedMessageIds?: ReadonlySet<string>;
     /** Where this Home's app opens, for a viewer that can hand its content over. */
     appUrl?: string;
     /** Opened text as escaped reading HTML, as the app presents it; absent, it shows as written. */

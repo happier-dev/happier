@@ -33,6 +33,7 @@ interface ElementBoundary {
     value: string; hidden: boolean; disabled: boolean;
     style: { cssText: string; minHeight?: string }; attributes: Record<string, string>;
     childNodes: ElementBoundary[];
+    readonly firstElementChild?: ElementBoundary | null;
     append(...children: ElementBoundary[]): void;
     replaceChildren(...children: ElementBoundary[]): void;
     insertBefore?(child: ElementBoundary, next: ElementBoundary): void;
@@ -63,6 +64,7 @@ function createBrowserBoundary(delivery?: string) {
     const document: DocumentBoundary = { getElementById: () => root, addEventListener() {}, createElement: (tag: string): ElementBoundary => ({ tag, textContent: null, ownerDocument: document,
         value: '', hidden: false, disabled: false,
         style: { cssText: '' }, attributes: {}, childNodes: [],
+        get firstElementChild() { return this.childNodes[0] ?? null; },
         append(...children) { this.childNodes.push(...children); },
         replaceChildren(...children) { this.childNodes.splice(0, this.childNodes.length, ...children); },
         insertBefore(child, next) { this.childNodes.splice(this.childNodes.indexOf(next), 0, child); },
@@ -1381,7 +1383,7 @@ describe("isolated public viewer browser boundary", () => {
         expect(empty()).toBe(false);
     });
 
-    it("keeps thinking, the streaming answer and one opened visual through public Session updates", async () => {
+    it("updates a completed tool and keeps thinking, the streaming answer and one opened visual through public Session updates", async () => {
         const { elements, document, detached } = createBrowserBoundary();
         const revision = 'ssr1.AAAACHN5c3JlY18xAAAAAQ';
         const reference = { v: 1, itemId: 'visual', itemRevision: revision, sourceAddress: { serverId: 'home', sessionId: 'session' } };
@@ -1401,12 +1403,15 @@ describe("isolated public viewer browser boundary", () => {
         const assistant = (id: string, seq: number, content: unknown[]) => row(id, seq, { type: 'output', data: {
             type: 'assistant', uuid: id, message: { role: 'assistant', content },
         } });
-        const page = (reply: string, secondMessage = false) => Response.json({
+        const pendingTool = row('pending-tool', 4, { type: 'codex', data: { type: 'tool-call', callId: 'pending', name: 'Bash',
+            input: { command: 'pwd' } } });
+        const pendingResult = row('pending-result', 6, { type: 'codex', data: { type: 'tool-call-result', callId: 'pending', output: '/fixture' } });
+        const page = (reply: string, thought = 'Drafting the answer', secondMessage = false) => Response.json({
             subject: { kind: 'session', id: 'session' }, encryptionMode: 'plain', encryptedDataKey: null,
             keyDerivation: 'fragment_v1', isConsentRequired: false, messagesAccessToken: 'grant', content: {
                 kind: 'session', metadata: null, metadataVersion: 0, agentState: null, agentStateVersion: 0,
-                messages: [call, assistant('reply', 2, [{ type: 'thinking', thinking: 'Drafting the answer' }, { type: 'text', text: reply }]), result,
-                    ...(secondMessage ? [assistant('next', 4, [{ type: 'text', text: 'Next message.' }])] : [])],
+                messages: [call, assistant('reply', 2, [{ type: 'thinking', thinking: thought }, { type: 'text', text: reply }]), result, pendingTool,
+                    ...(secondMessage ? [assistant('next', 5, [{ type: 'text', text: 'Next message.' }]), pendingResult] : [])],
                 hasMore: false, nextBeforeSeq: null,
             },
         });
@@ -1416,27 +1421,40 @@ describe("isolated public viewer browser boundary", () => {
         const fetch = vi.fn<BrowserFetchBoundary>()
             .mockResolvedValueOnce(page('First piece.'))
             .mockResolvedValueOnce(visual)
-            .mockResolvedValueOnce(page('First piece. Final piece.'))
-            .mockResolvedValueOnce(page('First piece. Final piece.', true));
+            .mockResolvedValueOnce(page('First piece. Final piece.', 'Checking the answer'))
+            .mockResolvedValueOnce(page('First piece. Final piece.', 'Checking the answer', true));
         runInNewContext(viewerBrowserScript, { document, location, fetch, TextEncoder, TextDecoder, URL, URLSearchParams, AbortController,
             crypto: globalThis.crypto, Uint8Array, addEventListener() {} });
         const attached = () => attachedElements(elements);
         const newer = () => attached().find(element => element.tag === 'button' && element.textContent === 'Show newer messages');
         const frames = () => attached().filter(element => element.tag === 'iframe');
+        const thinking = () => attached().find(element => element.tag === 'details');
+        const tool = () => attached().find(element => element.attributes['data-message-id'] === pendingTool.id);
         await vi.waitFor(() => expect(openedTexts(elements)).toEqual(['Drafting the answer', 'First piece.']));
-        expect(openedTexts(attached().filter(element => element.tag === 'details'))).toEqual(['Drafting the answer']);
+        const openedThinking = thinking()!;
+        expect(openedTexts([openedThinking])).toEqual(['Drafting the answer']);
+        openedThinking.setAttribute('open', '');
+        const mountedTool = tool();
+        expect(mountedTool?.attributes['data-tool-status']).toBe('running');
+        expect(mountedTool?.childNodes.some(node => node.textContent === 'Running')).toBe(true);
         attached().find(element => element.tag === 'button' && element.textContent === 'Open visual')!.click?.();
         await vi.waitFor(() => expect(frames().map(frame => frame.title)).toEqual(['Result preview']));
         const [frame] = frames();
         newer()!.click?.();
-        await vi.waitFor(() => expect(openedTexts(elements)).toEqual(['Drafting the answer', 'First piece. Final piece.']));
-        expect(openedTexts(attached().filter(element => element.tag === 'details'))).toEqual(['Drafting the answer']);
+        await vi.waitFor(() => expect(openedTexts(elements)).toEqual(['Checking the answer', 'First piece. Final piece.']));
+        expect(openedTexts([openedThinking])).toEqual(['Checking the answer']);
         expect(frames()).toStrictEqual([frame]);
         newer()!.click?.();
-        await vi.waitFor(() => expect(openedTexts(elements)).toEqual(['Drafting the answer', 'First piece. Final piece.', 'Next message.']));
+        await vi.waitFor(() => expect(openedTexts(elements)).toEqual(['Checking the answer', 'First piece. Final piece.', 'Next message.']));
         expect(frames()).toHaveLength(1);
         expect(frames()[0]).toBe(frame);
+        expect(thinking()).toBe(openedThinking);
+        expect(thinking()?.hasAttribute('open')).toBe(true);
+        expect(tool()).toBe(mountedTool);
+        expect(tool()?.attributes['data-tool-status']).toBe('completed');
+        expect(tool()?.childNodes.some(node => node.textContent === 'Completed')).toBe(true);
         expect(detached).not.toContain('reply');
+        expect(detached).not.toContain(pendingTool.id);
     });
 
     it('the served browser bundle opens a binary image and releases its URL when the fragment changes', async () => {
