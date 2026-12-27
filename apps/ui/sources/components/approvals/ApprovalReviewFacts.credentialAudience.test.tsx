@@ -1,12 +1,15 @@
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { DeploymentEnvironmentCreationReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentTemplateInstantiationReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { TeamCredentialExternalApiKeySummaryV1Schema } from '@happier-dev/protocol/teams';
 
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { teamCredentialPoolProfileFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamMembershipFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 
 installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
@@ -298,5 +301,46 @@ it('names the account and the Team when an existing share is shared again', asyn
             for (const shown of ['Design studio', 'Fallbacks', 'Studio work', 'Spare seat']) expect(text).toContain(shown);
             for (const hidden of [teamId, 'pool-account-work', 'poolAccountIds']) expect(text).not.toContain(hidden);
         });
+    } finally { await screen.unmount(); }
+});
+
+it.each([
+    ['deployments.templates.instantiate', true],
+    ['deployments.templates.instantiate', false],
+    ['deployments.environments.create', true],
+    ['deployments.environments.create', false],
+] as const)('names who else gets the generated passwords in a %s review (shared %s)', async (actionId, shared) => {
+    const accountId = 'reviewer';
+    const serverId = await harness.addHome({ name: 'Review Home', serverUrl: 'https://generated-review.test', accountId, teamsEnabled: true });
+    await harness.selectHomes([serverId]);
+    harness.answer(serverId, 'POST /v1/session-access/principals/resolve', {
+        select: input => ({ body: { v: 1, principals: (input as { subjects: { kind: string }[] }).subjects.map(subject => subject.kind === 'team'
+            ? { kind: 'team', teamId, name: 'Design studio' }
+            : { kind: 'account', accountId: 'ada-account', firstName: 'Ada', lastName: null, username: null, avatarUrl: null }) } }),
+    });
+    const templateRef = { sourceId: 'catalog', itemId: 'status', version: '1', ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } };
+    const template = { templateRef, services: ['status-web'], profiles: [], bindings: [], domains: [],
+        generatedSecrets: [{ name: 'STATUS_PASSWORD', phase: 'runtime', key: 'STATUS_PASSWORD', profile: { kind: 'hex-32-bytes' } }] };
+    const audience = shared ? { accountGrants: ['ada-account'], teamGrants: [teamId], groupGrants: [groupId] }
+        : { accountGrants: [], teamGrants: [], groupGrants: [] };
+    const environment = { name: 'Status', requestKey: 'status', protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers' };
+    const create = actionId === 'deployments.environments.create';
+    const actionArgs = getActionSpec(actionId).inputSchema.parse({ mode: 'apply', serverId, projectSourceId: 'project', bindings: [], generatedSecretAudience: audience,
+        ...(create ? { ...environment, controllerMachineId: 'machine', definition: { from: 'catalogApp', templateRef } }
+            : { machineId: 'machine', templateRef, environment: { kind: 'create', ...environment, controllerMachineId: 'machine' },
+                target: { kind: 'new', installationId: 'installation' }, destination: { kind: 'stored' } }) });
+    const deploymentReview = create ? DeploymentEnvironmentCreationReviewV1Schema.parse({ template,
+        creationDefaults: { values: { controllerMachineId: 'machine', retainPreviousDeployments: 1 },
+            sources: { controllerMachineId: 'explicit', retainPreviousDeployments: 'builtin' } } })
+        : DeploymentTemplateInstantiationReviewV1Schema.parse(template);
+    const screen = await renderScreen(<ApprovalReviewFacts actionId={actionId} actionArgs={actionArgs}
+        preview={{ deploymentReview }} status="open" serverId={serverId} testID="generated-audience" />);
+    try {
+        expect(screen.getTextContent()).toContain('STATUS_PASSWORD');
+        const title = t('capabilities.store.appPage.secretsSharedWith');
+        // A Group's grant carries no Team to read its name with, so it stays its exact ID rather than disappearing.
+        if (shared) await waitForHomeGovernance(() => expect(screen.getTextContent())
+            .toContain(`STATUS_PASSWORD ${title} ${joinList(['Ada', 'Design studio', groupId])}`));
+        else expect(screen.getTextContent()).not.toContain(title);
     } finally { await screen.unmount(); }
 });

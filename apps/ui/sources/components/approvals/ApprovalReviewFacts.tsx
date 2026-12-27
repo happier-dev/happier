@@ -17,7 +17,7 @@ import { readNonEmptyString, readRecord } from '@happier-dev/protocol/inputs/inp
 import { HandoffTargetReplacementApprovalV1Schema, type HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
 import { DeploymentEnvironmentCreationReviewV1Schema, type DeploymentEnvironmentCreationReviewV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentNewProjectV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
-import { DeploymentTemplateInstantiationReviewV1Schema, type DeploymentTemplateInstantiationReviewV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
+import { DeploymentTemplateGeneratedSecretAudienceV1Schema, DeploymentTemplateInstantiationReviewV1Schema, type DeploymentTemplateInstantiationReviewV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { DeploymentDomainNativeSetupReviewV1Schema, type DeploymentDomainNativeSetupReviewV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import {
   DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
@@ -65,6 +65,7 @@ import { ActionApprovalFieldsCard } from './ActionApprovalFieldsCard';
 import { ApprovalIncludedSteps } from './ApprovalIncludedSteps';
 import { ApprovalPreviewFacts, ApprovalPreviewSummary } from './ApprovalPreviewCard';
 import { ApprovalVisualPreview } from './ApprovalVisualPreview';
+import { useApprovalPrincipalName } from './approvalPrincipalReading';
 const LazyPetImportConfirmationCard = React.lazy(() =>
   import('./PetImportConfirmationCard').then((module) => ({
     default: module.PetImportConfirmationCard,
@@ -140,6 +141,7 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
   const deploymentRequest = React.useMemo(() => readDeploymentRequest(request), [request]);
   const deployment = deploymentRequest?.kind === 'review' ? deploymentRequest.approval : null;
   const template = React.useMemo(() => readDeploymentTemplateApprovalReview(preview), [preview]);
+  const generatedSecretRecipients = React.useMemo(() => readGeneratedSecretRecipients(actionArgs), [actionArgs]);
   const domainSetup = React.useMemo((): DeploymentDomainNativeSetupReviewV1['domainNativeSetup'] | null => {
     if (actionId !== DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1) return null;
     if (props.execution?.ok === false && props.execution.errorCode) {
@@ -222,9 +224,9 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
       {domainSetup.map(machine => <DomainSetupMachineRow key={machine.machineId} machine={machine}
         serverId={serverId} testID={`${testID}.domain-setup.${machine.machineId}`} />)}
     </ItemGroup> : null}
-    {template ? <DeploymentTemplateFacts review={template} serverId={serverId ?? null} testID={`${testID}.template`} /> : null}
+    {template ? <DeploymentTemplateFacts review={template} generatedSecretRecipients={generatedSecretRecipients} serverId={serverId ?? null} testID={`${testID}.template`} /> : null}
     {creation ? <DeploymentCreationReviewFacts review={creation} authoredCompose={props.authoredCompose}
-      newProjectName={newProject?.data?.name} serverId={serverId} testID={`${testID}.creation-review`} />
+      newProjectName={newProject?.data?.name} generatedSecretRecipients={generatedSecretRecipients} serverId={serverId} testID={`${testID}.creation-review`} />
       : props.authoredCompose && (actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 || actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1)
         ? <DeploymentAddPortsFacts document={props.authoredCompose} serverId={serverId}
           machineId={(deployment ? readDeploymentReviewMachineIds(deployment.review)[0] : null) ?? readDeploymentCreateMachineId(actionArgs, serverId)}
@@ -398,6 +400,7 @@ export function DeploymentCreationReviewFacts(props: Readonly<{
   plan?: DeploymentCreationReviewPlan;
   newProjectName?: string;
   authoredCompose?: string;
+  generatedSecretRecipients?: readonly GeneratedSecretRecipient[];
   /** A draft's cost facts (the chosen platform's declared plans), their own group before what happens next. */
   cost?: React.ReactNode;
 }>) {
@@ -470,7 +473,7 @@ export function DeploymentCreationReviewFacts(props: Readonly<{
       {review.copy?.omitted.length ? <ItemGroup title={t('projects.deployments.copy.omit')}>
         {review.copy.omitted.map((value, index) => <Item key={`${value}:${index}`} mode="info" title={deploymentCopyReviewLabel(value)} />)}
       </ItemGroup> : null}
-      {review.template ? <DeploymentTemplateFacts review={review.template} serverId={props.serverId} testID={`${testID}.template`} />
+      {review.template ? <DeploymentTemplateFacts review={review.template} generatedSecretRecipients={props.generatedSecretRecipients} serverId={props.serverId} testID={`${testID}.template`} />
         : props.authoredCompose ? <DeploymentAddPortsFacts document={props.authoredCompose}
           serverId={props.serverId} machineId={review.creationDefaults.values.controllerMachineId ?? null}
           testID={`${testID}.ports`} /> : null}
@@ -523,8 +526,36 @@ function deploymentCopyReviewLabel(value: string): string {
   return value;
 }
 
+type GeneratedSecretRecipient = Readonly<{ kind: 'account' | 'team' | 'teamGroup'; id: string }>;
+
+/** Who the request gives the generated secrets to, besides the person themselves. */
+function readGeneratedSecretRecipients(actionArgs: unknown): readonly GeneratedSecretRecipient[] {
+  const audience = DeploymentTemplateGeneratedSecretAudienceV1Schema.safeParse(readRecord(actionArgs).generatedSecretAudience).data;
+  return [
+    ...(audience?.accountGrants ?? []).map(id => ({ kind: 'account' as const, id })),
+    ...(audience?.teamGrants ?? []).map(id => ({ kind: 'team' as const, id })),
+    ...(audience?.groupGrants ?? []).map(id => ({ kind: 'teamGroup' as const, id })),
+  ];
+}
+
+/** Names one recipient after another, then shows them in one row. Without a readable name the exact ID stays. */
+function GeneratedSecretRecipientsRow(props: Readonly<{
+  recipients: readonly GeneratedSecretRecipient[];
+  serverId: string | null;
+  names?: readonly string[];
+}>) {
+  const { recipients, serverId, names = [] } = props;
+  const recipient = recipients[names.length];
+  // A Group's grant names no Team, and a Group's name is read with its Team.
+  const { name } = useApprovalPrincipalName(recipient && recipient.kind !== 'teamGroup' ? { kind: recipient.kind, id: recipient.id } : undefined, serverId);
+  return recipient
+    ? <GeneratedSecretRecipientsRow recipients={recipients} serverId={serverId} names={[...names, name ?? recipient.id]} />
+    : <Item mode="info" title={t('capabilities.store.appPage.secretsSharedWith')} subtitle={joinList(names)} />;
+}
+
 function DeploymentTemplateFacts(props: Readonly<{
   review: DeploymentTemplateInstantiationReviewV1;
+  generatedSecretRecipients?: readonly GeneratedSecretRecipient[];
   serverId?: string | null;
   testID: string;
 }>) {
@@ -536,6 +567,8 @@ function DeploymentTemplateFacts(props: Readonly<{
       {review.bindings.length ? <Item mode="info" title={t('projects.deployments.variablesTitle')} subtitle={review.bindings.map(binding => binding.name).join(', ')} /> : null}
       {review.generatedSecrets.length ? <Item mode="info" title={t('capabilities.store.appPage.secretsTitle', { count: review.generatedSecrets.length })}
         subtitle={review.generatedSecrets.map(secret => secret.name).join(', ')} /> : null}
+      {review.generatedSecrets.length && props.generatedSecretRecipients?.length
+        ? <GeneratedSecretRecipientsRow recipients={props.generatedSecretRecipients} serverId={props.serverId ?? null} /> : null}
       {review.domains.map(domain => <Item key={domain.key} mode="info" title={domain.hostname}
         subtitle={t('capabilities.store.appPage.addressBody', { service: domain.service, port: domain.containerPort })} />)}
     </ItemGroup>

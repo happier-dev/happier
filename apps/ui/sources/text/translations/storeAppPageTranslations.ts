@@ -35,6 +35,8 @@ export type StoreAppPageTranslation = Readonly<{
   keptBody: (params: Readonly<{ count: number }>) => string;
   secretsTitle: (params: Count) => string;
   secretsBody: string;
+  /** The people and Teams who get the generated secrets besides the person. */
+  secretsSharedWith: string;
   firstRunTitle: string;
   /** The exact catalog pin, short: a Git commit or a content digest. */
   catalogCommit: (params: Readonly<{ ref: string }>) => string;
@@ -119,6 +121,7 @@ const en: StoreAppPageTranslation = {
       ? 'One secret, generated and saved for you'
       : `${count} secrets, generated and saved for you`,
   secretsBody: 'Kept in Saved Secrets, never shown here',
+  secretsSharedWith: 'Also shared with',
   firstRunTitle: 'Whoever opens it first creates the admin',
   firstRunBody:
     'Open it right after it starts; its page reminds you until you do',
@@ -209,6 +212,7 @@ const ca: StoreAppPageTranslation = {
       ? 'Un secret, generat i desat per a tu'
       : `${count} secrets, generats i desats per a tu`,
   secretsBody: 'Mai no es mostren aquí; obre’ls a Secrets desats',
+  secretsSharedWith: 'També es comparteixen amb',
   firstRunTitle: 'Qui l’obri primer crea l’administrador',
   firstRunBody:
     'Obre-la tan bon punt arrenqui; la seva pàgina t’ho recorda fins que ho facis',
@@ -299,6 +303,7 @@ const de: StoreAppPageTranslation = {
       ? 'Ein Secret, für dich erzeugt und gespeichert'
       : `${count} Secrets, für dich erzeugt und gespeichert`,
   secretsBody: 'Nie hier angezeigt; öffne sie unter Gespeicherte Secrets',
+  secretsSharedWith: 'Auch geteilt mit',
   firstRunTitle: 'Wer sie zuerst öffnet, legt den Admin an',
   firstRunBody:
     'Öffne sie direkt nach dem Start; ihre Seite erinnert dich, bis du es tust',
@@ -390,6 +395,7 @@ const es: StoreAppPageTranslation = {
       ? 'Un secreto, generado y guardado para ti'
       : `${count} secretos, generados y guardados para ti`,
   secretsBody: 'Nunca se muestran aquí; ábrelos en Secretos guardados',
+  secretsSharedWith: 'También se comparten con',
   firstRunTitle: 'Quien la abra primero crea el administrador',
   firstRunBody:
     'Ábrela en cuanto arranque; su página te lo recuerda hasta que lo hagas',
@@ -480,6 +486,7 @@ const fr: StoreAppPageTranslation = {
       ? 'Un secret, généré et enregistré pour toi'
       : `${count} secrets, générés et enregistrés pour toi`,
   secretsBody: 'Jamais affichés ici ; ouvre-les dans Secrets enregistrés',
+  secretsSharedWith: 'Aussi partagés avec',
   firstRunTitle: 'La première personne qui l’ouvre crée l’administrateur',
   firstRunBody:
     'Ouvre-la dès son démarrage ; sa page te le rappelle tant que ce n’est pas fait',
@@ -570,6 +577,7 @@ const it: StoreAppPageTranslation = {
       ? 'Un segreto, generato e salvato per te'
       : `${count} segreti, generati e salvati per te`,
   secretsBody: 'Mai mostrati qui; aprili in Segreti salvati',
+  secretsSharedWith: 'Condivisi anche con',
   firstRunTitle: 'Chi la apre per primo crea l’amministratore',
   firstRunBody:
     'Aprila appena parte; la sua pagina te lo ricorda finché non lo fai',
@@ -655,6 +663,7 @@ const ja: StoreAppPageTranslation = {
   keptBody: ({ count }) => (count === 1 ? '実行後、その環境からバックアップできます' : '実行後、その環境からバックアップできます'),
   secretsTitle: ({ count }) => `${count} 個のシークレットを生成して保存`,
   secretsBody: 'ここには表示されません。保存済みシークレットで開けます',
+  secretsSharedWith: 'ほかの共有先',
   firstRunTitle: '最初に開いた人が管理者を作成します',
   firstRunBody:
     '起動したらすぐに開いてください。完了するまでページで案内します',
@@ -745,6 +754,7 @@ const pl: StoreAppPageTranslation = {
       ? 'Jeden sekret, wygenerowany i zapisany dla ciebie'
       : `Sekrety (${count}), wygenerowane i zapisane dla ciebie`,
   secretsBody: 'Nigdy nie są tu pokazywane; otwórz je w Zapisanych sekretach',
+  secretsSharedWith: 'Udostępnione także',
   firstRunTitle: 'Kto otworzy ją pierwszy, tworzy administratora',
   firstRunBody:
     'Otwórz ją zaraz po starcie; jej strona przypomina o tym, dopóki tego nie zrobisz',
@@ -835,6 +845,7 @@ const pt: StoreAppPageTranslation = {
       ? 'Um segredo, gerado e guardado para ti'
       : `${count} segredos, gerados e guardados para ti`,
   secretsBody: 'Nunca mostrados aqui; abre-os em Segredos guardados',
+  secretsSharedWith: 'Também partilhados com',
   firstRunTitle: 'Quem a abrir primeiro cria o administrador',
   firstRunBody: 'Abre-a assim que arrancar; a página lembra-te até o fazeres',
   reviewTitle: 'Precisa de revisão',
@@ -920,6 +931,7 @@ const ru: StoreAppPageTranslation = {
   secretsTitle: ({ count }) =>
     `Секретов: ${count}, созданы и сохранены для вас`,
   secretsBody: 'Здесь не показываются; откройте их в «Сохранённых секретах»',
+  secretsSharedWith: 'Доступ также получат',
   firstRunTitle: 'Кто откроет первым, тот создаст администратора',
   firstRunBody:
     'Откройте сразу после запуска; страница будет напоминать, пока вы этого не сделаете',
@@ -1004,6 +1016,7 @@ const zhHans: StoreAppPageTranslation = {
   keptBody: ({ count }) => (count === 1 ? '运行后可从其环境中备份' : '运行后可从其环境中备份'),
   secretsTitle: ({ count }) => `${count} 个密钥，已为你生成并保存`,
   secretsBody: '不会在此显示；在“已保存的密钥”中打开',
+  secretsSharedWith: '同时共享给',
   firstRunTitle: '第一个打开它的人创建管理员',
   firstRunBody: '启动后请立即打开；在你完成之前，它的页面会一直提醒',
   reviewTitle: '需要审核',
@@ -1085,6 +1098,7 @@ const zhHant: StoreAppPageTranslation = {
   keptBody: ({ count }) => (count === 1 ? '執行後可從其環境中備份' : '執行後可從其環境中備份'),
   secretsTitle: ({ count }) => `${count} 個密鑰，已為你產生並儲存`,
   secretsBody: '不會在此顯示；在「已儲存的密鑰」中開啟',
+  secretsSharedWith: '同時共用給',
   firstRunTitle: '第一個開啟它的人建立管理員',
   firstRunBody: '啟動後請立即開啟；在你完成之前，它的頁面會持續提醒',
   reviewTitle: '需要審核',
