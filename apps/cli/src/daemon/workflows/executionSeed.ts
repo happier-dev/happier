@@ -3,7 +3,7 @@ import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/
 import { rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowInvocationPathV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { readWorkflowValuePathV1, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { readWorkflowValuePathV1, type WorkflowAuthoredProducerRef, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
   resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1,
@@ -79,7 +79,12 @@ function compareCapturedInputs(params: Readonly<{
     };
     requireSame(read(params.previous), read(params.current));
   };
-  const reference = (reference: WorkflowValueReference) => {
+  const producer = (producer: WorkflowAuthoredProducerRef): WorkflowAuthoredProducerRef => {
+    if (producer.scope.kind === 'item') reference(producer.scope.index);
+    return producer;
+  };
+  const reference = (reference: WorkflowValueReference): WorkflowValueReference => {
+    if ('producer' in reference) producer(reference.producer);
     if (reference.kind === 'input') requireInput(reference.name, reference.path);
     if (reference.kind === 'trigger_event') {
       const read = (events: readonly WorkflowTriggerEventValueV1[] | undefined) => events?.find(entry =>
@@ -100,7 +105,7 @@ function compareCapturedInputs(params: Readonly<{
   }
   const keep = <T>(value: T) => value;
   rewriteWorkflowBlockReferences(block, {
-    producer: keep, child: keep,
+    producer, child: keep,
     inputName: name => { requireInput(name); return name; },
     reference,
   });

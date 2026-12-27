@@ -152,6 +152,38 @@ describe('occurrence-seeded workflow execution', () => {
     }
   });
 
+  it('reuses completed input only while its loop item selector is unchanged', async () => {
+    const workflow: WorkflowDefinitionV1 = {
+      ...definition([
+        { kind: 'loop', id: 'choices', repetition: { kind: 'items', execution: 'sequential', failurePolicy: 'fail_stop',
+          items: { kind: 'literal', value: ['first choice', 'second choice'] } }, body: [step('first')] },
+        step('second', [{ ...previous, producer: { blockId: 'first', scope: { kind: 'item', loopBlockId: 'choices',
+          index: { kind: 'input', name: 'selected', path: ['index'] } } } }]),
+        step('third', [{ ...previous, producer: { blockId: 'second', scope: { kind: 'current' } } }]),
+      ]),
+      inputs: [{ name: 'selected', valueType: 'json', required: true }],
+    };
+    const source = await sourceFacts(workflow, { selected: { index: 0 } });
+    const fromOccurrencePath = { blockId: 'third', scope: [] };
+    const sourceAttemptId = source.facts.find(row => row.progress.invocationPath.blockId === 'third')!.index.id;
+    const executionSeed = { kind: 'replay', fromOccurrencePath, source: { ...source, sourceAttemptId } } as const;
+
+    const calls: unknown[] = [];
+    const reused = coordinator(undefined, async ({ step, input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push([step.id, input.values]);
+      return { kind: 'completed', result: 'new' };
+    });
+    await expect(reused.run({ runId: targetRunId, definition: workflow, inputs: { selected: { index: 0 } }, executionSeed }))
+      .resolves.toMatchObject({ state: 'succeeded' });
+    expect(calls).toEqual([['third', ['second']]]);
+
+    const refused = coordinator(undefined, async () => ({ kind: 'completed', result: 'unexpected' }));
+    await expect(refused.run({ runId: targetRunId, definition: workflow, inputs: { selected: { index: 1 } }, executionSeed }))
+      .resolves.toEqual({ state: 'failed', reason: 'workflow_seed_input_changed' });
+    expect(refused.store.list()).toEqual([]);
+  });
+
   it('refuses an attempt from a different occurrence even when the block id matches', async () => {
     const workflow = definition([{ kind: 'loop', id: 'loop', body: [step('first')],
       repetition: { kind: 'count', count: { kind: 'literal', value: 2 } } }]);
