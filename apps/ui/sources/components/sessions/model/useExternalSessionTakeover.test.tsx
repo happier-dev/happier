@@ -797,9 +797,11 @@ describe('useExternalSessionTakeover', () => {
       ready = await harness.getCurrent().ensureReadyForSend();
     });
 
-    expect(ready).toBe(true);
+    expect(ready).toBe(false);
     expect(refreshNow).toHaveBeenCalledTimes(1);
-    expect(takeoverDialog).not.toHaveBeenCalled();
+    expect(takeoverDialog).toHaveBeenCalledWith(expect.objectContaining({
+      props: expect.objectContaining({ runningProcessPid: null }),
+    }));
     expect(requests).toHaveLength(0);
     await harness.unmount();
   });

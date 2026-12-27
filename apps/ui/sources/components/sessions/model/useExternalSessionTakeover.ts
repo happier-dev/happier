@@ -276,6 +276,15 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
         }
     }, [normalizedSessionId, params.accountLifetime, params.externalSessionRuntime, params.hasWriteAccess, params.directorySuggestion.machineHomeDir, takeoverScopeKey]);
 
+    const showRunningTakeoverDialog = React.useCallback((trustedPid: number | null | undefined) => (
+        showExternalSessionTakeoverDialog({
+            canTakeOverDirect: false,
+            canTakeOverPersist: false,
+            runningProcessPid: trustedPid ?? null,
+            sourceIdentity,
+        })
+    ), [sourceIdentity]);
+
     const ensureReadyForSend = React.useCallback<UseExternalSessionTakeoverResult['ensureReadyForSend']>(async (continuation) => {
         const requestGeneration = preflightGenerationRef.current;
         const requestScopeKey = takeoverScopeKey;
@@ -294,37 +303,41 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
             return isRequestCurrent();
         }
 
-        let latestStatus: Awaited<ReturnType<typeof readLatestStatus>>;
-        try {
-            latestStatus = await readLatestStatus();
-        } catch (error) {
+        let latestStatus: NonNullable<Awaited<ReturnType<typeof readLatestStatus>>>;
+        while (true) {
+            let status: Awaited<ReturnType<typeof readLatestStatus>>;
+            try {
+                status = await readLatestStatus();
+            } catch (error) {
+                if (!isRequestCurrent()) {
+                    return false;
+                }
+                if (isTerminalAuthError(error)) {
+                    throw error;
+                }
+                status = null;
+            }
             if (!isRequestCurrent()) {
                 return false;
             }
-            if (isTerminalAuthError(error)) {
-                throw error;
+            if (!status) {
+                Modal.alert(t('common.error'), t('chatFooter.externalSessionStatusUnavailable'));
+                return false;
             }
-            Modal.alert(t('common.error'), t('chatFooter.externalSessionStatusUnavailable'));
-            return false;
-        }
-        if (!isRequestCurrent()) {
-            return false;
-        }
-        if (!latestStatus) {
-            Modal.alert(t('common.error'), t('chatFooter.externalSessionStatusUnavailable'));
-            return false;
-        }
-        if (latestStatus.runnerActive) {
-            return isRequestCurrent();
-        }
-        if (!latestStatus.machineOnline) {
-            Modal.alert(t('common.error'), t('chatFooter.externalSessionMachineOffline'));
-            return false;
+            if (!status.machineOnline) {
+                Modal.alert(t('common.error'), t('chatFooter.externalSessionMachineOffline'));
+                return false;
+            }
+            if (!status.runnerActive) {
+                latestStatus = status;
+                break;
+            }
+            const runningResolution = await showRunningTakeoverDialog(status.trustedPid);
+            if (!isRequestCurrent() || runningResolution.action !== 'recheck') {
+                return false;
+            }
         }
 
-        if (!isRequestCurrent()) {
-            return false;
-        }
         if (externalSessionNeedsNewSession(latestStatus)) {
             Modal.alert(t('common.error'), t('chatFooter.externalSessionLinkedContinuationUnavailable'));
             return false;
@@ -367,7 +380,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
             continuation.signal.addEventListener('abort', onAbort);
             observe();
         });
-    }, [normalizedSessionId, params.externalSessionRuntime, readLatestStatus, requestConfirmedTakeover, sourceIdentity, takeoverDialogTarget, takeoverScopeKey]);
+    }, [normalizedSessionId, params.externalSessionRuntime, readLatestStatus, requestConfirmedTakeover, showRunningTakeoverDialog, sourceIdentity, takeoverDialogTarget, takeoverScopeKey]);
 
     const requestTakeoverPreflight = React.useCallback((options?: TakeoverPreflightOptions): Promise<boolean> => {
         if (preflightPromiseRef.current) {
@@ -417,13 +430,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                     return false;
                 }
                 if (latestStatus?.runnerActive && !offersNativeImport) {
-                    const runningResolution =
-                        await showExternalSessionTakeoverDialog({
-                            canTakeOverDirect: false,
-                            canTakeOverPersist: false,
-                            runningProcessPid: latestStatus.trustedPid ?? null,
-                            sourceIdentity,
-                    });
+                    const runningResolution = await showRunningTakeoverDialog(latestStatus.trustedPid);
                     if (
                         !isRequestCurrent()
                         || runningResolution.action !== 'recheck'
@@ -491,7 +498,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
 
         preflightPromiseRef.current = preflightPromise;
         return preflightPromise;
-    }, [params.isOwnRun, params.directorySuggestion, readLatestStatus, requestConfirmedTakeover, sourceIdentity, takeoverDialogTarget, takeoverScopeKey]);
+    }, [params.isOwnRun, params.directorySuggestion, readLatestStatus, requestConfirmedTakeover, showRunningTakeoverDialog, sourceIdentity, takeoverDialogTarget, takeoverScopeKey]);
 
     return React.useMemo(() => ({
         takeoverInFlight,

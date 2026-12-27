@@ -2356,7 +2356,10 @@ describe('SessionView (direct sessions)', () => {
     };
   }
 
-  function installRunnerActiveDirectSubmitStatus() {
+  function installRunnerActiveDirectSubmitStatus(outside = false) {
+    if (!outside) {
+      storageState.sessions.s1.metadata = { ...storageState.sessions.s1.metadata, startedBy: 'daemon' };
+    }
     machineDirectSessionStatusGetSpy.mockResolvedValue({
       ok: true,
       machineOnline: true,
@@ -10145,9 +10148,20 @@ describe('SessionView (direct sessions)', () => {
     expect(externalRpcRequests.filter(({ method }) => method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER)).toEqual([]);
   });
 
-  it('sends the initiating message once after the confirmed takeover completes', async () => {
+  it.each([false, true])('sends the initiating message once after takeover (outside Agent initially busy: %s)', async (busy) => {
     await seatMachineSendRelay();
-    showDirectSessionTakeoverDialogSpy.mockResolvedValueOnce({ action: 'direct', targetDirectory: '/tmp' });
+    if (busy) {
+      const idleStatus = await machineDirectSessionStatusGetSpy.getMockImplementation()?.();
+      installRunnerActiveDirectSubmitStatus(true);
+      showDirectSessionTakeoverDialogSpy.mockResolvedValueOnce({ action: null });
+      showDirectSessionTakeoverDialogSpy.mockImplementationOnce(async () => {
+        machineDirectSessionStatusGetSpy.mockResolvedValue(idleStatus);
+        return { action: 'recheck' };
+      });
+      showDirectSessionTakeoverDialogSpy.mockResolvedValueOnce({ action: 'direct', targetDirectory: '/tmp' });
+    } else {
+      showDirectSessionTakeoverDialogSpy.mockResolvedValueOnce({ action: 'direct', targetDirectory: '/tmp' });
+    }
     storageState.sessions.s1 = { ...storageState.sessions.s1, metadata: { ...storageState.sessions.s1.metadata } };
     (storageState.sessions.s1 as any).metadata.directSessionV1 = {
       ...(storageState.sessions.s1 as any).metadata.directSessionV1,
@@ -10173,8 +10187,19 @@ describe('SessionView (direct sessions)', () => {
       agentInput.props.onChangeText('continue this session');
     });
 
+    if (busy) {
+      await act(async () => { await agentInput.props.onSend(); });
+      expect(showDirectSessionTakeoverDialogSpy).toHaveBeenCalledWith(expect.objectContaining({
+        runningProcessPid: null, canTakeOverDirect: false, canTakeOverPersist: false,
+      }));
+      expect(machineDirectSessionTakeoverSpy).not.toHaveBeenCalled();
+      expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
+      expect(readComposerText(findAgentInput(screen))).toBe('continue this session');
+
+    }
+
     let send: Promise<unknown> | undefined;
-    await act(async () => { send = agentInput.props.onSend(); });
+    await act(async () => { send = findAgentInput(screen).props.onSend(); });
     await vi.waitFor(() => expect(externalRpcRequests).toContainEqual(expect.objectContaining({
       method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME,
     })));
@@ -10208,7 +10233,7 @@ describe('SessionView (direct sessions)', () => {
       targetId: 'machine-1', method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME,
       payload: { sessionId: 's1', operationId: 'takeover-operation-1', revision: 1 },
     }));
-    expect(machineDirectSessionTakeoverSpy).toHaveBeenCalledWith({
+    expect(machineDirectSessionTakeoverSpy).toHaveBeenCalledExactlyOnceWith({
       request: {
         v: 1,
         idempotencyKey: expect.any(String),
