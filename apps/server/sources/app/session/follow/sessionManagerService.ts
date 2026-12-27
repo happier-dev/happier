@@ -97,7 +97,9 @@ type ManagerAdmission = Readonly<{ ok: true }> | Extract<SessionManagerSetResult
 function evaluateManagerEndpointAdmission(accountActive: boolean, access: readonly (EffectiveSessionAccess | null | undefined)[],
     sessionId: string, managerSessionId: string | null): ManagerAdmission {
     if (!accountActive || access.some(value => value?.capabilities.readTranscript !== true)) return forbidden('read');
-    if (access.some(value => value?.capabilities.submitAgentInput !== true)) return forbidden('input');
+    // The worker is the first endpoint. Detach only needs read access to the observed lead.
+    if (access.some((value, endpoint) => (endpoint === 0 || managerSessionId !== null)
+        && value?.capabilities.submitAgentInput !== true)) return forbidden('input');
     if (managerSessionId === sessionId) return { ok: false, error: 'manager_cycle' };
     return { ok: true };
 }
