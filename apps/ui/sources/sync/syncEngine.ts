@@ -14910,7 +14910,9 @@ class Sync {
 
         public async loadOlderMessagesForkAware(childSessionId: string, options?: LoadOlderMessagesOptions): Promise<TranscriptOlderPageLoadResult> {
             const fork = getForkedTranscriptSnapshotCached(storage.getState() as any, childSessionId);
-            if (!fork) return this.loadOlderMessages(childSessionId, options);
+            if (!fork || (fork.segments.length === 1 && this.isLiveAgentTranscriptSession(childSessionId))) {
+                return this.loadOlderMessages(childSessionId, options);
+            }
 
             const request = resolveNextForkedTranscriptLoadOlderRequest({
                 fork,

@@ -2,6 +2,9 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
+import type { ToolCallMessage } from '@happier-dev/session-core/messages';
+import { deriveSessionSubagents } from '@/sync/domains/session/subagents/deriveSessionSubagents';
+import { resolveSessionSubagentFullRoute } from '@/components/sessions/agents/navigation/resolveSessionSubagentFullRoute';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import { createSessionAgentActivityRowForTest, createUnloadedRunHelperForTest, installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
 
@@ -27,6 +30,39 @@ const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
 const { SessionSubagentRow } = await import('./SessionSubagentRow');
 
 describe('SessionSubagentRow', () => {
+    it.each([false, true])('opens the original text-only teammate transcript (shut down: %s)', async (terminated) => {
+        const spawn: ToolCallMessage = {
+            kind: 'tool-call', id: 'spawn', localId: null, createdAt: 1, seq: 1,
+            children: terminated ? [{ kind: 'agent-text', id: 'shutdown', localId: null, createdAt: 2,
+                text: '{"type":"shutdown_approved","from":"beta"}' }] : [],
+            tool: {
+                id: 'toolu_spawn', name: 'Agent', state: 'completed', createdAt: 1,
+                startedAt: 1, completedAt: 2, description: null, input: { description: 'Investigate' },
+                result: { content: [{ type: 'text', text: 'Spawned successfully. agent_id: beta@probe name: beta team_name: probe The agent is now running.' }] },
+            },
+        };
+        const later: ToolCallMessage = {
+            ...spawn, id: 'later', createdAt: 3, seq: 2, children: [],
+            tool: { ...spawn.tool, id: 'toolu_later', input: { name: 'beta', team_name: 'probe' }, result: undefined },
+        };
+        const subagent = deriveSessionSubagents({
+            session: { metadata: { flavor: 'claude' } } as Parameters<typeof deriveSessionSubagents>[0]['session'],
+            messages: [spawn, later],
+        }).find((item) => item.kind === 'agent_team_member');
+        if (!subagent) throw new Error('Expected the spawned teammate');
+        expect(subagent.capabilities.canSend).toBe(!terminated);
+        const navigate = vi.fn();
+        const open = () => navigate(resolveSessionSubagentFullRoute({ sessionId: 's1', subagent }));
+        const screen = await renderScreen(<SessionSubagentRow sessionId="s1"
+            row={createSessionAgentActivityRowForTest(subagent)}
+            onPress={open} onOpenFull={open} onOpenAdvanced={null} />);
+        const menu = screen.findByTestId(`session-subagent-actions:${subagent.id}`);
+        expect(menu).toBeTruthy();
+        await act(async () => { menu?.props.onSelect('open-full'); });
+        expect(navigate).toHaveBeenCalledWith('/session/s1/message/spawn');
+        expect(subagent.transcript.sidechainId).toBe('toolu_spawn');
+    });
+
     it('opens the parent Run from the unloaded helper and its menu', async () => {
         const openRun = vi.fn();
         const openHelper = vi.fn();

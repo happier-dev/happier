@@ -208,14 +208,15 @@ export function useNewSessionPreflightSessionModesState(params: Readonly<{
         const cacheEntry = readDynamicSessionModeProbeCache(preflightModesKey);
         setFailure({ reason: cacheEntry?.reason, errorCode: cacheEntry?.errorCode, retryable: cacheEntry?.retryable,
             requestDisposition: cacheEntry?.requestDisposition, failureCause: cacheEntry?.failureCause });
-        const cached = cacheEntry?.kind === 'success' ? cacheEntry.value : null;
+        const cached = cacheEntry?.value ?? null;
+        const cachedUpdatedAt = cacheEntry?.kind === 'error' ? cacheEntry.valueUpdatedAt : cacheEntry?.updatedAt;
         const scopeStable = lastScopeKeyRef.current !== null && probeScopeKey !== null && lastScopeKeyRef.current === probeScopeKey;
         lastScopeKeyRef.current = probeScopeKey;
         if (cached) {
             setPreflightModes(cached);
             preflightModesRef.current = cached;
-            setRefreshedAt(cacheEntry?.updatedAt ?? null);
-            refreshedAtRef.current = cacheEntry?.updatedAt ?? null;
+            setRefreshedAt(cachedUpdatedAt ?? null);
+            refreshedAtRef.current = cachedUpdatedAt ?? null;
         } else if (!scopeStable) {
             setPreflightModes(null);
             preflightModesRef.current = null;

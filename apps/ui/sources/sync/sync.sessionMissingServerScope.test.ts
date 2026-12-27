@@ -1,3 +1,4 @@
+import { EXTERNAL_NATIVE_IMPORT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -1745,6 +1746,79 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect((sync as any).transcriptAuthorityKeyBySessionId.get(sessionId)).toBe(
             'unavailable:initial_partial_not_permitted',
         );
+    });
+
+    it('loads the original teammate sidechain from its transcript route', async () => {
+        const sessionId = 'teammate_sidechain';
+        const { sync } = await import('./sync');
+        const { deriveSessionSubagents } = await import('@/sync/domains/session/subagents/deriveSessionSubagents');
+        const { resolveSessionSubagentFullRoute } = await import('@/components/sessions/agents/navigation/resolveSessionSubagentFullRoute');
+        const { resolveToolTranscriptSidechainId } = await import('@/components/tools/shell/views/resolveToolTranscriptSidechainId');
+        const { useMessage, useResolvedSessionMessageRouteId } = await import('@/sync/store/hooks');
+        const { createElement } = await import('react');
+        const { act } = await import('react-test-renderer');
+        const { renderHook } = await import('@/dev/testkit');
+        const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+        const { useSessionTranscriptSource } = await import('@/components/sessions/transcript/source/SessionTranscriptSourceContext');
+
+        installPlainRetirementEncryption(sync);
+        const internals = sync as unknown as Pick<UnlistedSessionSyncState, 'activeServerSessionIds'>;
+        const previousSessionIds = internals.activeServerSessionIds;
+        internals.activeServerSessionIds = new Set([sessionId]);
+        onTestFinished(() => { internals.activeServerSessionIds = previousSessionIds; });
+        const session = createSessionFixture({ id: sessionId, serverId: getActiveServerSnapshot().serverId,
+            encryptionMode: 'plain', metadata: { path: '/project', host: 'test', flavor: 'claude' } });
+        storage.getState().applySessions([session]);
+        storage.getState().applyMessages(sessionId, [{
+            id: 'spawn', seq: 1, localId: null, createdAt: 1, role: 'agent', isSidechain: false,
+            content: [{ type: 'tool-call', id: 'toolu_spawn', name: 'Agent', input: { description: 'Investigate' },
+                description: null, uuid: 'spawn', parentUUID: null }],
+        }, {
+            id: 'spawn-result', seq: 2, localId: null, createdAt: 2, role: 'agent', isSidechain: false,
+            content: [{ type: 'tool-result', tool_use_id: 'toolu_spawn', is_error: false, uuid: 'spawn-result', parentUUID: null,
+                content: 'Spawned successfully. agent_id: beta@probe name: beta team_name: probe The agent is now running.' }],
+        }, {
+            id: 'later', seq: 3, localId: null, createdAt: 3, role: 'agent', isSidechain: false,
+            content: [{ type: 'tool-call', id: 'toolu_later', name: 'Agent', input: { name: 'beta', team_name: 'probe' },
+                description: null, uuid: 'later', parentUUID: null }],
+        }]);
+        storage.getState().applyMessagesLoaded(sessionId);
+        const messages = Object.values(storage.getState().sessionMessages[sessionId]?.messagesById ?? {});
+        const teammate = deriveSessionSubagents({ session, messages }).find(item => item.kind === 'agent_team_member');
+        if (!teammate) throw new Error('Expected the spawned teammate');
+        const route = resolveSessionSubagentFullRoute({ sessionId, subagent: teammate });
+        if (!route) throw new Error('Expected a teammate transcript route');
+        const routeMessageId = decodeURIComponent(new URL(route, 'https://test.invalid').pathname.split('/').at(-1) ?? '');
+
+        requestMock.mockResolvedValueOnce(Response.json({ messages: [{
+            id: 'teammate-answer', seq: 4, localId: null, createdAt: 4, updatedAt: 4, sidechainId: 'toolu_spawn',
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'claude',
+                data: { type: 'message', message: 'Teammate answer', sidechainId: 'toolu_spawn' },
+            } } },
+        }], hasMore: false, nextBeforeSeq: null }));
+        const hook = await renderHook(() => {
+            const messageId = useResolvedSessionMessageRouteId(sessionId, routeMessageId);
+            const message = useMessage(sessionId, messageId ?? routeMessageId);
+            return { message, loadSidechain: useSessionTranscriptSource().loadSidechain };
+        }, { wrapper: ({ children }) => createElement(AppSessionTranscriptSourceProvider, { sessionId, children }) });
+        try {
+            const { message, loadSidechain } = hook.getCurrent();
+            if (message?.kind !== 'tool-call' || !loadSidechain) throw new Error('Expected the tool detail loader');
+            const sidechainId = resolveToolTranscriptSidechainId({ tool: message.tool, normalizedToolName: 'SubAgent' });
+            if (!sidechainId) throw new Error('Expected a transcript sidechain');
+            expect(sidechainId).toBe('toolu_spawn');
+            await act(async () => { await expect(loadSidechain(sidechainId)).resolves.toBe('loaded'); });
+            expect(requestMock).toHaveBeenCalledWith(
+                `/v1/sessions/${sessionId}/messages?scope=sidechain&sidechainId=toolu_spawn`,
+                expect.objectContaining({ method: 'GET' }),
+                { recoveryRead: 'paged' },
+            );
+            expect(hook.getCurrent().message).toMatchObject({
+                children: expect.arrayContaining([expect.objectContaining({ text: 'Teammate answer' })]),
+            });
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('defers a hosted replacement when the live external reader detaches before commit', async () => {
@@ -5926,10 +6000,20 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(machineExternalSessionTranscriptReadAfterMock).not.toHaveBeenCalled();
     });
 
-    it('pages older direct transcript messages using provider cursors', async () => {
+    it.each([false, true])('pages older direct transcript messages using provider cursors (import provenance: %s)', async (nativeImport) => {
         const sessionId = 'direct_session_paging';
         storage.getState().applyMachines([createMachine('machine-1')], false);
-        storage.getState().applySessions([createExternalSession(sessionId)]);
+        const session = createExternalSession(sessionId);
+        if (nativeImport) {
+            session.metadata = {
+                ...session.metadata!,
+                forkV1: {
+                    v: 1, parentSessionId: 'original_session', parentCutoffSeqInclusive: 0,
+                    createdAtMs: 1, strategy: EXTERNAL_NATIVE_IMPORT_FORK_STRATEGY,
+                },
+            };
+        }
+        storage.getState().applySessions([session]);
         machineExternalSessionTranscriptPageMock
             .mockResolvedValueOnce({
                 ok: true,
@@ -5968,7 +6052,28 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         (sync as any).hasFetchedSessionsSnapshotForActiveServer = true;
 
         await (sync as any).fetchMessages(sessionId);
-        const result = await (sync as any).loadOlderMessages(sessionId, { limit: 37 });
+        const loadOlderFromAppTranscript = async () => {
+            const { createElement } = await import('react');
+            const { renderHook } = await import('@/dev/testkit');
+            const { act } = await import('react-test-renderer');
+            const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+            const { useSessionTranscriptSource } = await import('@/components/sessions/transcript/source/SessionTranscriptSourceContext');
+            const hook = await renderHook(() => useSessionTranscriptSource().history.loadOlder, {
+                wrapper: ({ children }) => createElement(AppSessionTranscriptSourceProvider, { sessionId, children }),
+            });
+            try {
+                const loadOlder = hook.getCurrent();
+                if (!loadOlder) throw new Error('Expected App transcript paging');
+                let page: Awaited<ReturnType<typeof loadOlder>> | undefined;
+                await act(async () => { page = await loadOlder({ limit: 37 }); });
+                return page;
+            } finally {
+                await hook.unmount();
+            }
+        };
+        const result = nativeImport
+            ? await loadOlderFromAppTranscript()
+            : await sync.loadOlderMessages(sessionId, { limit: 37 });
 
         expect(result).toEqual({ loaded: 1, hasMore: false, status: 'no_more' });
         expect(machineExternalSessionTranscriptPageMock).toHaveBeenNthCalledWith(2, expect.objectContaining({

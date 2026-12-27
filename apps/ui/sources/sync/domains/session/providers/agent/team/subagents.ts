@@ -96,8 +96,9 @@ function deriveHistoricalAgentTeamMembers(
         const toolName = toolMessage.tool?.name;
         if (!isAgentTeamSubagentSpawnToolName(descriptor, toolName)) continue;
 
-        const spawned =
-            coerceSpawnedTeammate(asRecord(toolMessage.tool.result)?.tool_use_result)
+        const spawnResult = deriveAgentTeamSpawnedTeammateFromTaskToolResult(toolMessage.tool.result);
+        const spawned = spawnResult
+            ?? coerceSpawnedTeammate(asRecord(toolMessage.tool.result)?.tool_use_result)
             ?? coerceSpawnedTeammate(toolMessage.tool.result)
             ?? coerceSpawnedTeammate(toolMessage.tool.input);
         if (!spawned) continue;
@@ -105,17 +106,12 @@ function deriveHistoricalAgentTeamMembers(
         const memberKey = `${spawned.teamId}:${spawned.memberId}`;
         const existing = historicalMembers.get(memberKey);
         const toolId = readNonEmptyString(toolMessage.tool?.id);
-        const hasExplicitSpawnSignal =
-            !isAgentTeamActiveTeamFallbackSubagentSpawnToolName(descriptor, toolName)
-            && (
-                deriveAgentTeamSpawnedTeammateFromTaskToolResult(toolMessage.tool.result) !== null
-                || deriveAgentTeamSpawnedTeammateFromTaskToolInput(toolMessage.tool.input) !== null
-            );
-        const routePriority = hasExplicitSpawnSignal
-            ? 3
-            : isAgentTeamActiveTeamFallbackSubagentSpawnToolName(descriptor, toolName)
+        const usesActiveTeamFallback = isAgentTeamActiveTeamFallbackSubagentSpawnToolName(descriptor, toolName);
+        const routePriority = spawnResult
+            ? 4
+            : usesActiveTeamFallback
                 ? 2
-                : 1;
+                : deriveAgentTeamSpawnedTeammateFromTaskToolInput(toolMessage.tool.input) !== null ? 3 : 1;
         const shouldReplaceTranscriptRoute = !existing || routePriority > (existing.routePriority ?? 0);
         const updatedAtMs = typeof toolMessage.createdAt === 'number' ? toolMessage.createdAt : undefined;
         historicalMembers.set(memberKey, {
@@ -152,7 +148,7 @@ export function deriveAgentTeamSubagents(params: Readonly<{
     }
     if (subagentHint && (!activeTeamId || subagentHint.teamId === activeTeamId)) {
         for (const member of subagentHint.members) {
-            if (activeMembersByKey.has(member.memberId)) continue;
+            if (activeMembersByKey.has(member.memberId) || snapshot.isMemberTerminated(activeTeamId, member.memberId)) continue;
             activeMembersByKey.set(member.memberId, {
                 memberId: member.memberId,
                 ...(member.memberLabel ? { memberLabel: member.memberLabel } : {}),
@@ -161,7 +157,7 @@ export function deriveAgentTeamSubagents(params: Readonly<{
     }
     if (participantHint && (!activeTeamId || participantHint.teamId === activeTeamId)) {
         for (const member of participantHint.members) {
-            if (activeMembersByKey.has(member.memberId)) continue;
+            if (activeMembersByKey.has(member.memberId) || snapshot.isMemberTerminated(activeTeamId, member.memberId)) continue;
             activeMembersByKey.set(member.memberId, {
                 memberId: member.memberId,
                 ...(member.memberLabel ? { memberLabel: member.memberLabel } : {}),

@@ -3,6 +3,7 @@ import { standardCleanup } from '@/dev/testkit';
 import * as React from 'react';
 import { describe, expect, it, vi, afterAll, afterEach, beforeEach } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
+import { Text } from 'react-native';
 import { resetDynamicSessionModeProbeCacheForTests } from '@/sync/domains/sessionModes/dynamicSessionModeProbeCache';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { NEW_SESSION_CAPABILITY_PROBE_TIMEOUT_MS } from '@/components/sessions/new/modules/newSessionCapabilityProbeTimeoutMs';
@@ -282,9 +283,9 @@ describe('useNewSessionPreflightSessionModesState (cwd)', () => {
     expect(readLatest().modeOptions).toEqual([]);
   });
 
-  it('replaces a previous successful mode list when a forced refresh reports unavailable', async () => {
+  it.each([false, true])('retries unavailable mode discovery after reopening (cooldown elapsed: %s)', async (cooldownElapsed) => {
 
-    capabilityRpc.mockClear();
+    capabilityRpc.mockReset();
     resetDynamicSessionModeProbeCacheForTests();
 
     const { useNewSessionPreflightSessionModesState } = await import('./useNewSessionPreflightSessionModesState');
@@ -297,6 +298,10 @@ describe('useNewSessionPreflightSessionModesState (cwd)', () => {
       .mockImplementationOnce(async () => ({
           ok: true as const,
           result: { availableModes: [], source: 'unavailable' },
+        }))
+      .mockImplementationOnce(async () => ({
+          ok: true as const,
+          result: { availableModes: [{ id: 'review', name: 'Review' }] },
         }));
 
     let latest: ReturnType<typeof useNewSessionPreflightSessionModesState> | null = null;
@@ -312,7 +317,7 @@ describe('useNewSessionPreflightSessionModesState (cwd)', () => {
         capabilityServerId: preflight.serverId,
         cwd: '/repo-success-to-unavailable',
       });
-      return null;
+      return <Text testID="discovered-modes">{latest.modeOptions.map(({ id }) => id).join(',')}</Text>;
     }
 
     const root = (await renderScreen(React.createElement(Harness))).tree;
@@ -340,6 +345,32 @@ describe('useNewSessionPreflightSessionModesState (cwd)', () => {
     await act(async () => {
       root.unmount();
     });
+
+    const now = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(now + (cooldownElapsed ? probeCache.DYNAMIC_SESSION_MODE_PROBE_ERROR_BACKOFF_MS + 1 : 0));
+    try {
+      const reopened = await renderScreen(React.createElement(Harness));
+      try {
+        if (!cooldownElapsed) {
+          expect(readLatest().modeOptions).toEqual([]);
+          expect(capabilityRpc).toHaveBeenCalledTimes(2);
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(probeCache.DYNAMIC_SESSION_MODE_PROBE_ERROR_BACKOFF_MS + 1);
+          });
+        }
+        await waitForHomeGovernance(async () => {
+          await flushHookEffects();
+          expect(reopened.findByTestId('discovered-modes')?.props.children).toBe('review');
+        });
+        expect(capabilityRpc).toHaveBeenCalledTimes(3);
+      } finally {
+        await reopened.unmount();
+      }
+    } finally {
+      vi.useRealTimers();
+      capabilityRpc.mockReset();
+    }
   });
 
   it('forwards probeContext.capabilityParams to capabilities.invoke(cli.* probeModes)', async () => {
