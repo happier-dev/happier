@@ -657,16 +657,17 @@ run_there() {
   done
 }
 
-# Waits ten seconds if at least so many others have waited longer for the same thing.
+# Waits if at least so many others have waited longer for the same thing, until the first of them takes a place or ends:
+# it lets go of its mark then. Hundreds of runs that looked again every ten seconds kept this computer busy.
 ahead() { # places
-  local one older=0
+  local one older=0 oldest=
   for one in "${turn%/*}"/*; do
     [ "$older" -lt "${1:-0}" ] && [[ "$one" < "$turn" ]] || break
-    if (lock -n 5) 5<"$one"; then rm -f "$one"; else older=$((older + 1)); fi
+    if (lock -n 5) 5<"$one"; then rm -f "$one"; else older=$((older + 1)) oldest=${oldest:-$one}; fi
   done 2>/dev/null
   [ "$older" -gt 0 ] && [ "$older" -ge "$1" ] || return 1
   [ -n "${said-}" ] || say 'waiting; the next place is for a run that came earlier'
-  said=turn; sleep 10
+  said=turn; (lock -s 5) 5<"$oldest" 2>/dev/null || sleep 10
 }
 
 # Asks the worker $one whether it can take this run. All launchers here that wait for the same thing share its answer
@@ -713,7 +714,7 @@ prelude() {
 # One session with a worker; it bears five minutes of silence from a busy host. Fails when its places were taken meanwhile.
 connect() {
   rm -f "$own/in" "$own/out"; mkfifo "$own/in" "$own/out"
-  ssh -F "$ssh_config" -o BatchMode=yes -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=20 "$host" bash <"$own/in" >"$own/out" & session=$!
+  ssh -F "$ssh_config" -o BatchMode=yes -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=20 "$host" bash <"$own/in" >"$own/out" 7>&- & session=$!
   exec 3>"$own/in" 4<"$own/out"
   {
     prelude
@@ -722,7 +723,8 @@ connect() {
   } >&3
   read -r answer <&4 || { wait "$session"; status=$?; [ "$status" != 255 ] || say "no connection to $name"; return 0; }
   if [ "$answer" = full ]; then exec 3>&- 4<&-; return 1; fi
-  [ -z "$turn" ] || rm -f "$turn"
+  # Those behind wait for this mark to be let go.
+  [ -z "$turn" ] || { rm -f "$turn"; exec 7>&-; }
   say "running on $name"
   # A file without edits is marked with the name of its content in Git, so it is equal in every checkout, and may be
   # missing in a partial one.

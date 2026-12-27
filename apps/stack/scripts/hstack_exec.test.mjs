@@ -862,6 +862,41 @@ test('of the runs that wait for a worker, the one that has waited longest goes f
   assert.deepEqual(order, ['long', 'late']);
 });
 
+test('a run behind another one waits without asking again, and goes on as soon as that one leaves', { skip, timeout: 90_000 }, async t => {
+  const { base, repo, env, worker, launcher: command } = checkout(t);
+  mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
+  const holder = spawn('flock', ['-F', join(worker, '.happier-stack/run/places/large-1'), 'sleep', '80'], { stdio: 'ignore' });
+  t.after(() => holder.kill());
+  // Each ten-second pause of a launcher is written down: hundreds of waiting runs that look again every ten seconds kept a computer busy.
+  const realSleep = execFileSync('bash', ['-c', 'command -v sleep'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'bin/sleep'), `#!/bin/bash
+[ "$1" != 10 ] || echo "\${MARK-} $1" >>${join(base, 'slept')}
+exec ${realSleep} "$@"
+`, { mode: 0o755 });
+  const wait = name => {
+    const child = spawn(command, ['--worker', '--', 'echo', name], { cwd: repo, env: { ...env, MARK: name }, detached: true });
+    t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} });
+    let said = '';
+    const heard = (pattern, times = 1) => new Promise(resolve => { const look = () => (said.match(pattern) ?? []).length >= times && resolve(); child.stderr.on('data', data => { said += data; look(); }); look(); });
+    return { child, ended: once(child, 'close'), heard };
+  };
+  const front = wait('front');
+  await front.heard(/places for large runs are taken/g);
+  const behind = wait('behind');
+  // It asks the worker once, and then waits behind the first one.
+  await behind.heard(/places for large runs are taken/g);
+  await sleep(12_000);
+  const slept = () => (existsSync(join(base, 'slept')) ? readFileSync(join(base, 'slept'), 'utf8') : '').split('\n').filter(line => line.startsWith('behind ')).length;
+  assert.equal(slept(), 1);
+  process.kill(-front.child.pid, 'SIGKILL');
+  await front.ended;
+  const left = performance.now();
+  await behind.heard(/places for large runs are taken/g, 2);
+  assert.ok(performance.now() - left < 5000, 'the run behind went on only after a pause');
+  holder.kill();
+  assert.deepEqual(await behind.ended, [0, null]);
+});
+
 test('a run whose place another one took meanwhile asks again and starts', { skip }, t => {
   const { base, repo, env, launcher: command } = checkout(t);
   // The launcher sorts the answers before it takes a place. Here another one asks the worker again at that moment.
