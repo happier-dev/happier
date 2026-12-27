@@ -8367,7 +8367,7 @@ describe('startDaemonSessionControlRuntime', () => {
     type RefusedRequest = Readonly<{ sessionId?: string; accountId?: string; withoutPool?: true; fromRun?: true; httpStatus?: number; limitCategory?: 'usage_limit' | 'rate_limit' }>;
     type ClaudePoolIdentity = 'setup without organization row' | 'setup with organization row' | 'OAuth with shared organization' | 'OAuth with distinct organizations' | 'OAuth with distinct organizations, the second refused before its row';
     type RunOnPool = (pool: Readonly<{
-        staged: readonly unknown[]; readActive: () => string;
+        staged: readonly { sessionId: string; data: Record<string, unknown> }[]; readActive: () => string;
         askClaudePool: (resetsAtMs: number) => Promise<{ answer: string | null; requests: readonly string[]; memberStates: ReadonlyMap<string, unknown>; recoveries: readonly unknown[] }>;
         refuseCurrentAccount: (resetsAtMs?: number, request?: RefusedRequest) => Promise<unknown>; reportFailedTurn: (sessionId?: string, input?: { text: string; localId: string }) => Promise<unknown>;
         /** Sends a request on the pool's current key; the vendor refuses it only when the returned call runs. */
@@ -8543,7 +8543,7 @@ describe('startDaemonSessionControlRuntime', () => {
             const { capability } = JSON.parse(await readFile(activation.requestAuth!.capabilityPath, 'utf8')) as { capability: string };
             return requestAuthRegistry.authenticate(capability);
         };
-        const staged: unknown[] = [];
+        const staged: { sessionId: string; data: Record<string, unknown> }[] = [];
         const stagedEventIds = new Set<string>();
         const waits = new Map<string, string>();
         let waitMetadata: import('@happier-dev/protocol').SessionUsageLimitRecoveryV1 | undefined;
@@ -9458,6 +9458,8 @@ describe('startDaemonSessionControlRuntime', () => {
             await refreshPoolQuota('first', true);
             expect(sendSessionMessageMock).not.toHaveBeenCalled();
 
+            const switches = () => staged.filter(({ data }) => data.type === 'connected-service-account-switch');
+            const switchesBeforeWake = switches();
             advancePastPoolCooldown();
             await refreshPoolQuota(recoveredAccount, false);
             await vi.waitFor(() => expect({ sent, recovery: readRecoveryStatus(), wait: readLimitWait() })
@@ -9465,6 +9467,12 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(readActive()).toBe(recoveredAccount);
             await refreshPoolQuota(recoveredAccount === 'first' ? 'second' : 'first', false);
             expect(sent).toEqual([queuedInput ?? continuation.message]);
+            expect(switches()).toEqual(recoveredAccount === 'second' ? switchesBeforeWake : [
+                ...switchesBeforeWake, { sessionId: 'pool-session', data: expect.objectContaining({
+                    type: 'connected-service-account-switch', groupId: 'two-keys',
+                    fromProfileId: 'second', toProfileId: 'first', reason: 'usage_limit',
+                }) },
+            ]);
         }, true, agent);
     }, 90_000);
 

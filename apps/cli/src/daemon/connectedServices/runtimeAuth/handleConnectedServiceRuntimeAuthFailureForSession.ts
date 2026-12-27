@@ -734,6 +734,7 @@ async function maybeContinueAfterRuntimeGroupGeneration(input: Readonly<{
   result: ConnectedServiceAuthGroupSwitchResult;
   /** The owner's request or the Session's own due wait. */
   startsEndedSession?: boolean;
+  quotaObserved?: true;
   allowUnprovenUsageLimitRetry?: boolean;
   continueAfterRuntimeAuthSwitch?: RuntimeAuthSwitchContinuation | null;
 }>): Promise<void> {
@@ -757,9 +758,8 @@ async function maybeContinueAfterRuntimeGroupGeneration(input: Readonly<{
   const activeProfileId = normalizeSessionId(input.result.activeProfileId);
   if (!activeProfileId) return;
 
-  // A quiet application can install the replacement before the refused turn observes
-  // it. This event uses the same generation key as the application path.
-  if (input.result.status === 'observed_generation' && input.failedProfileId && input.failedProfileId !== activeProfileId) {
+  // Quota wakes and quiet applications leave the switch line to the Session that resumes.
+  if ((observedUsableReplacement || input.quotaObserved) && input.failedProfileId && input.failedProfileId !== activeProfileId) {
     await input.emitSessionEvent?.(input.sessionId, {
       type: 'connected_service_account_switch',
       serviceId: input.serviceId,
@@ -994,6 +994,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
   sessionId: string;
   switchesThisTurn?: number;
   recoveryInvocationSource?: RuntimeAuthRecoveryInvocationSource;
+  quotaObserved?: true;
   classification: ConnectedServiceRuntimeFailureClassification | null;
   sourceAuthorization?: RuntimeAuthFailureSourceAuthorization;
   /** The Session's owner asked for this move. */
@@ -1376,6 +1377,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       emitSessionEvent: input.emitSessionEvent,
       result: result.result,
       startsEndedSession: input.requestedSwitch === true || input.recoveryInvocationSource === 'scheduler_retry',
+      quotaObserved: input.quotaObserved,
       allowUnprovenUsageLimitRetry: classification.allowUnprovenUsageLimitRetry,
       // An unqualified inactive-profile report never restarts the runner, so it must not arm a
       // continuation that assumes the runner moved.

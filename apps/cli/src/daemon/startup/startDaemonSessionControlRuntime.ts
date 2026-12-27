@@ -9568,7 +9568,7 @@ export async function startDaemonSessionControlRuntime(
                 reason: input.classification.kind,
                 applyGeneration: async (generation) =>
                   await buildRuntimeAuthApplication({
-                    commitAccountSwitchEvents: true,
+                    commitAccountSwitchEvents: !input.quotaObserved,
                   })({
                     ...generation,
                     serviceId: runtimeAuthServiceKey,
@@ -9751,6 +9751,7 @@ export async function startDaemonSessionControlRuntime(
           ...(input.recoveryInvocationSource
             ? { recoveryInvocationSource: input.recoveryInvocationSource }
             : {}),
+          quotaObserved: input.quotaObserved,
           classification: input.classification,
           ...(input.requestedSwitch ? { requestedSwitch: true as const } : {}),
           ...(input.sourceAuthorization
