@@ -15,6 +15,7 @@ import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, projectAutomationActionTriggerStr
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -31,6 +32,7 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit';
+import { createExecutionRunBridgeRuntime } from '@/agent/runtime/bridges/executionRun/createExecutionRunBridgeRuntime';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { createCapabilitiesService } from '@/capabilities/service';
 import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
@@ -81,7 +83,7 @@ vi.mock('socket.io-client', async (importOriginal) => {
       ? actual.io(...args) : socket) };
 });
 vi.mock('@/agent/runtime/bridges/executionRun/createExecutionRunBridgeRuntime', () => ({
-  createExecutionRunBridgeRuntime: async () => createTestExecutionRunHostRuntime(),
+  createExecutionRunBridgeRuntime: vi.fn(async () => createTestExecutionRunHostRuntime()),
 }));
 vi.mock('@/daemon/controlHttp', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/daemon/controlHttp')>();
@@ -238,6 +240,140 @@ const { verifyExternalActionMachineRpcExecution }: {
       effectiveAuthority: 'present_user'; sessionRpcTarget?: { sessionId: string; machineId: string };
     } | null>;
 } = await import(verifierPath);
+
+it.each(['missing Run', 'settled Codex Run'] as const)('carries signed Side Question promotion for a %s', async fixture => {
+    const actionId = 'execution.run.action';
+    const method = SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1;
+    const serverId = 'srv_home';
+    const stateDir = await mkdtemp(join(tmpdir(), 'happier-signed-side-question-'));
+    vi.stubEnv('HAPPIER_HOME_DIR', stateDir);
+    reloadConfiguration();
+    const manager = new ExecutionRunHostBridge({
+        parentProvider: 'codex', cwd: stateDir, happyHomeDir: stateDir, runtimeAccountId: 'owner', sendAcp: async () => {},
+        resolveRunReportPolicy: async () => ({ preset: 'important' }),
+    });
+    onTestFinished(async () => {
+        await manager.dispose();
+        await rm(stateDir, { recursive: true, force: true });
+        reloadConfiguration();
+    });
+
+    let runId = 'absent-side-question';
+    if (fixture === 'settled Codex Run') {
+        // Simulate the native conversation while retaining the real Run lifecycle.
+        const runtime = createTestExecutionRunHostRuntime({
+            resumeSupported: true, providerSessionId: 'native-side-question',
+            onSendPrompt: () => runtime.emitMessage({ type: 'model-output', fullText: 'Here is why.' }),
+            onWaitForTurnCompletion: () => {},
+        });
+        vi.mocked(createExecutionRunBridgeRuntime).mockReturnValueOnce(runtime);
+        ({ runId } = await manager.start({
+            ...start, sessionId, intent: 'side_question', instructions: 'Why?', permissionMode: 'read_only',
+            runClass: 'bounded', modelSelection: null, connectedServices: null, launchOrigin: { kind: 'session', sessionId },
+            requesterWorkAttributionV1: { serverId, accountId: 'owner', machineId: target.machineId, installationId },
+        }));
+        await manager.waitForTerminal(runId);
+        const settled = manager.getPublic(runId);
+        expect(settled, JSON.stringify(settled?.error)).toMatchObject({
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, status: 'succeeded',
+        });
+    }
+    const request = { runId, actionId: SIDE_QUESTION_PROMOTE_ACTION_ID };
+    const envelope = { v: 1 as const, requestId: 'side-question-promotion', target, input: { sessionId, ...request } };
+    const serverHttpBaseUrl = 'https://side-question-promotion.example.test';
+    const features = FeaturesResponseSchema.parse({
+        features: {}, capabilities: { serverIdentity: { serverIdentityId: serverId } },
+    });
+    vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0]) => {
+        if (String(url) === `${serverHttpBaseUrl}/v1/features` || String(url) === `${serverHttpBaseUrl}/v1/features/authenticated`) {
+            return Response.json(features);
+        }
+        throw new Error(`Unexpected fetch: ${String(url)}`);
+    });
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 1 })).toString('base64url')}.test`;
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+    const readHome = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation((url, config) =>
+        new URL(String(url)).pathname === '/v1/account/encryption'
+            ? Promise.resolve({ status: 200, data: { mode: 'plain', updatedAt: 1 } })
+            : readHome(url, config));
+    vi.spyOn(axios, 'post').mockImplementation(async url => {
+        if (new URL(String(url)).pathname === '/v1/actions/execution.run.action/execution-authorization/verify') {
+            return { status: 200, data: { ok: true } };
+        }
+        throw new Error(`Unexpected Home HTTP write: ${new URL(String(url)).pathname}`);
+    });
+    vi.stubEnv('HANDY_MASTER_SECRET', 'signed-side-question-test');
+    vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
+    vi.stubEnv('HAPPIER_SERVER_IDENTITY_ID', undefined);
+    vi.stubEnv('HAPPIER_STACK_SHARED_DB_SOURCE_STACK', undefined);
+    homeDb.current = createInstalledMachineRpcDatabaseBoundary({ machineId: target.machineId, ownerAccountId: 'owner',
+        installation: { installationId, createdAt: 1, publicKey: encodeBase64(keys.publicKey, 'base64url'),
+            privateKey: encodeBase64(keys.secretKey, 'base64url'), version: 1 } });
+    await auth.init();
+    const root = await auth.mintExternalActionExecutionAuthorization({
+        accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+        accountEncryptionMode: 'plain', serverIdentityId: serverId, machineId: target.machineId, installationId,
+        actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+    }, { input: envelope.input });
+    const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root,
+        credentials: { token }, invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
+        purpose: { kind: 'machine_rpc', method, params: request }, ...installationRecipientFixture(keys), randomBytes,
+    });
+    const receiver = createExecutionRunRpcActionExecutor({
+        manager, policy: resolveExecutionRunPolicy(), isExecutionRunsEnabled: () => true,
+        context: { sessionId, cwd: stateDir, serverId, machineId: target.machineId, runtimeAccountId: 'owner' },
+    });
+    const rpc = new RpcHandlerManager({ scopePrefix: sessionId, localMachineId: target.machineId, encryptionMode: 'plain',
+        prepareRequesterAccountContext: args => {
+            if (!args.purpose) throw new Error('Expected the signed Session RPC');
+            return prepareRequesterAccountActionContext({
+                ...args, purpose: args.purpose, machineId: target.machineId, installationId, installationPrivateKey: keys.secretKey,
+                serverId, serverIdentityId: serverId, serverHttpBaseUrl, ownCredentials: credentials,
+                isCurrent: async () => true, createExecutor: () => receiver,
+            });
+        },
+    });
+    registerExecutionRunActionRpcHandlers(rpc, { executor: receiver, defaultSessionId: sessionId, machineId: target.machineId, serverId });
+    const connectStub = sockets.createUserScopedSocketConnection;
+    const currentnessChannel = await createRequesterCurrentnessSocketHarness();
+    const connectCurrentness = vi.mocked(sockets.createUserScopedSocketConnection).getMockImplementation()!;
+    vi.mocked(sockets.createUserScopedSocketConnection).mockImplementation(options =>
+        options.clientPurpose === 'scoped-rpc' ? connectStub(options) : connectCurrentness(options));
+    currentnessServer.url = currentnessChannel.serverUrl;
+    onTestFinished(() => { currentnessServer.url = null; return currentnessChannel.close(); });
+    const replies: unknown[] = [];
+    deliver = async packet => {
+        const execution = packet.externalActionExecution;
+        const verified = execution && await verifyExternalActionMachineRpcExecution(execution, packet);
+        if (!verified?.sessionRpcTarget) return { ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN };
+        const result = await rpc.handleRequest({ method: packet.method, params: packet.params, requestId: packet.requestId,
+            authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
+            callerAuthority: verified.effectiveAuthority, callerInputAuthorization: execution.authorization,
+        }, undefined, 'authenticated_home_socket');
+        replies.push(result);
+        return { ok: true, result };
+    };
+    const deps = createCliActionDeps({ token, credentials, serverId, serverIdentityId: serverId, serverHttpBaseUrl,
+        sessionId: 'cli-global', mode: 'plain', ctx: null,
+        externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: keys.secretKey,
+        resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }),
+    });
+    const result = await deps.executionRunAction!(sessionId, request, {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'owner',
+        externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+    });
+    if (fixture === 'missing Run') {
+        expect(replies[0], JSON.stringify({ result, method: packets[0]?.method })).toMatchObject({
+            ok: false, errorCode: 'execution_run_not_found', error: 'Not found',
+        });
+        expect(result).toMatchObject({ ok: false, code: 'execution_run_not_found', message: 'Not found' });
+    } else {
+        expect(result, JSON.stringify({ result, reply: replies[0] })).toMatchObject({ ok: true, data: { result: { runId, promoted: true } } });
+        expect(manager.getPublic(runId)).toMatchObject({ runId, promoted: true, status: 'succeeded' });
+    }
+});
 
 describe('Account Run Start Automation admission', () => {
   it.each([

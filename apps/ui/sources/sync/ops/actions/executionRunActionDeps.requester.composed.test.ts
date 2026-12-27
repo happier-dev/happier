@@ -107,6 +107,53 @@ it.each([true, false])('admits attached Voice once through the signed Account fr
     expect(machineMethods).not.toContain('voice-session:execution.run.ensureOrStart');
 });
 
+it.each(['accepted', 'refused'] as const)('presents %s Side Question promotion through the signed Account front door', async outcome => {
+    await loadSyncSingletonForTests();
+    const serverId = await homes.addHome({ name: 'Side Question promotion', serverUrl: 'https://side-question-promotion.test',
+        serverIdentityId: 'srv_side_question_promotion', accountId: 'requester', currentAccount: true });
+    const sessionId = 'side-question-session';
+    const runId = 'answered-run';
+    const { SIDE_QUESTION_PROMOTE_ACTION_ID } = await import('@happier-dev/protocol/actions/actionIds');
+    const { ActionExecuteFailureSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+    const metadata = { machineId: 'machine', path: '/repo', host: 'question.test', homeDir: '/home/test' };
+    const session = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata });
+    homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session } });
+    const boundary = await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'machine', sessionId, actionId: 'execution.run.action', tokenEpoch: 0,
+        failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
+        execute(input, context) {
+            expect(input).toMatchObject({ sessionId, runId, actionId: SIDE_QUESTION_PROMOTE_ACTION_ID });
+            expect(context.invocation).toMatchObject({ surface: 'ui', authority: 'present_user', caller: { kind: 'host' } });
+            return outcome === 'accepted'
+                ? { ok: true, result: { runId, promoted: true } }
+                : { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
+        },
+    });
+    homes.answer(serverId, 'GET /v1/machines', { body: [boundary.machine] });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId, metadata, active: true })]);
+    const { promoteSessionSideQuestion } = await import('@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions');
+    const { openSessionSideQuestion, readSessionSideQuestionState } = await import('@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionUiState');
+    const target = { scope: { serverId, accountId: 'requester' }, sessionId };
+    openSessionSideQuestion(target, { runId, sidechainId: 'private-answer', question: 'Why?' });
+    const openDetails = vi.fn();
+    const result = await promoteSessionSideQuestion(target, runId, {
+        execute: createFrontDoorActionExecute(createDefaultActionExecutor()),
+    }, openDetails, () => true);
+    if (outcome === 'accepted') {
+        expect(result).toMatchObject({ ok: true, result: { ok: true, result: { runId, promoted: true } } });
+        expect(openDetails).toHaveBeenCalledWith(runId);
+        expect(readSessionSideQuestionState(target).presentation).toBe('dismissed');
+    } else {
+        expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_not_found', error: 'Not found' });
+        expect(openDetails).not.toHaveBeenCalled();
+        expect(readSessionSideQuestionState(target)).toMatchObject({ presentation: 'open', run: { runId } });
+        const { resolveActionExecutionErrorMessage } = await import('./resolveActionExecutionFailureMessage');
+        expect(resolveActionExecutionErrorMessage(result, 'Generic promotion failure')).toBe('Not found');
+    }
+});
+
 it('carries the mounted conversation draft through the signed Account front door', async () => {
     const serverId = await homes.addHome({ name: 'Conversation admission', serverUrl: 'https://conversation-admission.test',
         serverIdentityId: 'srv_conversation_admission', accountId: 'requester', currentAccount: true });

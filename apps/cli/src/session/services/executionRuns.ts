@@ -597,12 +597,13 @@ async function callExecutionRunControlRpc(
         methodSuffix: string;
         request: unknown;
         executionRunStart?: boolean;
+        preserveReceiverRefusal?: boolean;
         transportTimeoutMs?: number | null;
     }>,
 ): Promise<ExecutionRunServiceResult<unknown>> {
     try {
         const result = await callExecutionRunRpc(params);
-        if (result.ok || !isFallbackSafeExecutionRunServiceError(result)) {
+        if (result.ok || params.preserveReceiverRefusal || !isFallbackSafeExecutionRunServiceError(result)) {
             return result;
         }
         if (carriesTypedStartRefusal(result)) return result;
@@ -858,10 +859,13 @@ export async function stopExecutionRun(
 export async function executeExecutionRunAction(
     params: ExecutionRunStartRpcContext & Readonly<{ request: unknown }>,
 ): Promise<ExecutionRunServiceResult<unknown>> {
+    const isPromotion = readRecord(params.request).actionId === SIDE_QUESTION_PROMOTE_ACTION_ID;
     return await callExecutionRunControlRpc({
         ...params,
-        methodSuffix: params.externalAction && readRecord(params.request).actionId === SIDE_QUESTION_PROMOTE_ACTION_ID
+        methodSuffix: params.externalAction && isPromotion
             ? SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1 : SESSION_RPC_METHODS.EXECUTION_RUN_ACTION,
+        // A transcript lookup cannot replace the Session host's decision to refuse promotion.
+        preserveReceiverRefusal: isPromotion,
         transportTimeoutMs: null,
     });
 }
