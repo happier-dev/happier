@@ -75,10 +75,7 @@ describe('useSessionMessages', () => {
         },
     );
 
-    // PERFCI gate admission requires ten unchanged passes. STREAM changed the
-    // selector and fixture during calibration; the latest basis has one pass.
-    // Retain this contract and enable it after completing current-basis calibration.
-    it.skip('keeps mounted Home and another Session quiet while a sibling transcript streams', async () => {
+    it('keeps mounted Home and another Session quiet while a sibling transcript streams', async () => {
         const previous = storage.getState();
         const homeCounts = createRenderCommitCounter();
         const otherSessionCounts = createRenderCommitCounter();
