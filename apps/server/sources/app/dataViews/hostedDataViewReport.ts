@@ -7,7 +7,7 @@ import { HostedDataViewReportSnapshotV1Schema } from '@happier-dev/protocol/repo
 import { z } from 'zod';
 
 import { type HostedAnalyticsViewSource } from './hostedAnalyticsViewDefinition';
-import type { HostedDataViewRunProjection } from './hostedDataViewEffect';
+import { hostedDataViewProjectionBytes, type HostedDataViewRunProjection } from './hostedDataViewEffect';
 import { openHostedDataViewRunProjection, sealHostedDataViewRunProjection } from './hostedDataViewRunProjection';
 
 type View = Readonly<{ id: string; accountId: string; revision: number; outputBytesLimit: number }>;
@@ -111,8 +111,11 @@ export function freezeHostedDataViewReport(view: View, scheduledFor: number,
         ? openHostedDataViewRunProjection(owner, sourceInput)
         : sourceInput;
     if (!source || !display) return null;
-    const node = source.sourceKind === 'database_query' && display.kind !== 'analytics' ? databaseNode(display, source.projection, scheduledFor)
-        : source.sourceKind === 'analytics_view' && display.kind === 'analytics' ? nativeChart(display.definition, source.projection, scheduledFor) : null;
+    const { sourceKind, projection } = source;
+    const retainedSource = { sourceKind, projection };
+    if (hostedDataViewProjectionBytes(retainedSource) > view.outputBytesLimit) return null;
+    const node = sourceKind === 'database_query' && display.kind !== 'analytics' ? databaseNode(display, projection, scheduledFor)
+        : sourceKind === 'analytics_view' && display.kind === 'analytics' ? nativeChart(display.definition, projection, scheduledFor) : null;
     if (!node) return null;
     const asOf = new Date(scheduledFor).toISOString();
     const result = HostedDataViewReportSnapshotV1Schema.safeParse({
@@ -121,6 +124,8 @@ export function freezeHostedDataViewReport(view: View, scheduledFor: number,
             document: { version: 1, root: freezePluginDeclarativeDataNodeV1(node, node.data.kind === 'value' ? node.data.value : null) } },
     });
     if (!result.success) return null;
-    const ciphertext = sealHostedDataViewRunProjection(owner, { ...source, reportSnapshot: { projection: 'displayed', snapshot: result.data } });
-    return ciphertext.byteLength <= view.outputBytesLimit ? { snapshot: result.data, ciphertext } : null;
+    const reportSnapshot = { projection: 'displayed', snapshot: result.data };
+    if (Buffer.byteLength(JSON.stringify(reportSnapshot)) > view.outputBytesLimit) return null;
+    const ciphertext = sealHostedDataViewRunProjection(owner, { ...retainedSource, reportSnapshot });
+    return { snapshot: result.data, ciphertext };
 }

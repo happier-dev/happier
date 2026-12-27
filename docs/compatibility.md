@@ -14782,7 +14782,9 @@ It reads its hosted source under the same revision and requester authority
 and freezes a `ReportSnapshotV1` for the existing Home renderer. Home sends
 one HTML attachment with the rendered chart embedded when the View has an
 available series. Digest retries use the previously retained snapshot and
-Channels obligation. The raw View result keeps its existing API shape.
+Channels obligation. The retained source and frozen display each have the
+View's output byte limit and share one sealed Run result. The raw View result
+keeps its existing API shape.
 Use a Home build that supports the new sealed snapshot field when reading
 a digest occurrence's retained result.
 
