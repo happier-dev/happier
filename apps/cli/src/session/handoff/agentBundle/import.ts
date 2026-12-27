@@ -6,6 +6,7 @@ import type { ImportedSessionHandoffBundle, SessionHandoffAgentBundle } from '..
 import { projectSessionMetadataForAgentHandoff, type HandoffAvailabilityRequestV1, type HandoffImportResultV1 } from '@happier-dev/agents/runtime/surfaces';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
+import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents/session/controls/vendorHandoffPolicy';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { CurrentCatalogAgentExecutionSurfaces } from '@/agent/runtime/bridges/session/sessionBridgeContract';
 
@@ -115,8 +116,12 @@ export async function readSessionHandoffBundleRefusal(
   bundle: Readonly<{ agentId: string; format: string }>,
 ): Promise<Readonly<{ errorCode: string; error: string }> | null> {
   const runtime = await getSessionHostBridge().resolveCurrentExecutionSurfacesForCatalogAgent(bundle.agentId);
+  const handoff = runtime?.executionSurfaces.handoff;
+  if (!handoff) {
+    return { errorCode: VENDOR_HANDOFF_UNSUPPORTED, error: 'The Agent on the receiving computer cannot open this conversation.' };
+  }
   try {
-    const availability = await runtime?.executionSurfaces.handoff?.evaluateAvailability?.({
+    const availability = await handoff.evaluateAvailability?.({
       operation: 'importBundle', bundleFormat: bundle.format,
     });
     return availability?.available === false

@@ -1,6 +1,6 @@
 import { chmod, mkdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
@@ -38,7 +38,8 @@ describe('a move to a computer whose Agent version cannot open the conversation'
     { source: '1.19.6', target: '1.19.6', names: null, missingCarrier: 'conversation' },
     { source: '1.19.6', target: '1.19.6', names: null, missingCarrier: 'copy_once' },
     { source: '1.19.6', target: '1.19.6', names: null, missingCarrier: 'filled_copy_once' },
-  ])('from $source to $target is decided before the source starts ($missingCarrier)', async ({ source, target, names, missingCarrier }) => {
+    { source: '1.19.6', target: '1.19.6', names: null, targetDisabled: true },
+  ])('from $source to $target is decided before the source starts ($missingCarrier, disabled=$targetDisabled)', async ({ source, target, names, missingCarrier, targetDisabled }) => {
     await withTempDir('handoff-agent-version-', async root => {
       const executable = join(root, 'opencode');
       const install = async (version: string) => {
@@ -71,6 +72,12 @@ describe('a move to a computer whose Agent version cannot open the conversation'
           // The same process stands in for the other computer, which has its own OpenCode.
           if (target === null) await unlink(executable);
           else await install(target);
+          if (targetDisabled) {
+            const targetRuntime = await createAdmittedPluginRuntimeFixture({
+              controller: pluginReloadController, runtimeOptions: { pluginIds: [] },
+            });
+            onTestFinished(() => targetRuntime.dispose());
+          }
           return await receiving.invokeLocal(method, request, { rpcContext: { machineAdmission: {
             actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'target',
             installationId: 'target-installation', role: 'manage', encryptionMode: 'plain' } } });
@@ -104,6 +111,9 @@ describe('a move to a computer whose Agent version cannot open the conversation'
       if (missingCarrier) {
         expect(result).toMatchObject({ ok: false, errorCode: 'machine_carrier_unavailable' });
         expect(callMachine.mock.calls.map(([request]) => request.method)).toEqual([RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET]);
+        expect(start).not.toHaveBeenCalled();
+      } else if (targetDisabled) {
+        expect(result).toMatchObject({ ok: false, errorCode: 'handoff_unsupported' });
         expect(start).not.toHaveBeenCalled();
       } else if (target === null) {
         expect(result).toMatchObject({ ok: false, errorCode: 'agent_cli_missing' });
