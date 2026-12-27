@@ -182,8 +182,11 @@ There is nothing to switch on in Happier: the assistant subscribes, and
 disconnecting it ends its events. Whether an assistant uses events depends on the
 app. Home follows the MCP Events proposal (SEP-3415) and offers both its ways, an
 open stream (`events/stream`) and signed calls to an `https` address
-(`events/subscribe`). A signed-call subscription lasts up to 30 minutes, and the
-app renews it. When a Home restarts, events until the next renewal are lost.
+(`events/subscribe`). Each open stream delivers events in order. Signed calls
+can arrive out of order. A signed-call subscription lasts up to 30 minutes.
+Renewing before it expires keeps pending retries active. Expiration stops
+retries, and subscribing again starts a fresh subscription. When a Home
+restarts, events until the next renewal are lost.
 
 ### Choose what an assistant can do
 

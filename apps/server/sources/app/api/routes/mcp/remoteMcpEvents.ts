@@ -132,6 +132,7 @@ type Subscription = {
     /** Home can reach the same verdict for one Turn twice. */
     readonly sent: Set<string>;
     readonly ended: AbortController;
+    lastStreamDelivery?: Promise<void>;
     webhook?: { url: string; secret: string; expiresAt: number };
     readonly parentTokenId?: string | null;
     send: (event: McpEventEnvelopeV1) => Promise<void>;
@@ -195,12 +196,21 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
     const subscriptions = new Map<string, Subscription>();
 
     const release = (subscription: Subscription) => {
-        subscriptions.delete(subscription.id);
+        if (subscriptions.get(subscription.id) === subscription) subscriptions.delete(subscription.id);
         subscription.ended.abort();
     };
 
+    function readLiveSubscription(id: string): Subscription | undefined {
+        const subscription = subscriptions.get(id);
+        if (subscription?.webhook && subscription.webhook.expiresAt <= Date.now()) {
+            release(subscription);
+            return undefined;
+        }
+        return subscription;
+    }
+
     async function terminate(subscription: Subscription): Promise<void> {
-        if (subscriptions.get(subscription.id) !== subscription) return;
+        if (readLiveSubscription(subscription.id) !== subscription) return;
         subscriptions.delete(subscription.id);
         try {
             await subscription.terminate();
@@ -256,6 +266,7 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
     }
 
     async function deliver(subscription: Subscription, occurrence: McpEventOccurrence): Promise<void> {
+        if (readLiveSubscription(subscription.id) !== subscription) return;
         const principal = await auth.verifyCurrentApiTokenPrincipal({
             accountId: subscription.accountId, principalId: subscription.accountId, credentialId: subscription.credentialId,
         });
@@ -302,10 +313,7 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
         }
         const eventId = readEventId(notice);
         for (const subscription of [...subscriptions.values()]) {
-            if (subscription.webhook && subscription.webhook.expiresAt <= Date.now()) {
-                release(subscription);
-                continue;
-            }
+            if (readLiveSubscription(subscription.id) !== subscription) continue;
             const { subject } = subscription;
             const matches = subscription.name === notice.name && !subscription.sent.has(eventId) && (subject === undefined
                 ? subscription.accountId === notice.accountId
@@ -313,9 +321,16 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
                     : "sessionId" in notice && subject.sessionId === notice.sessionId);
             if (!matches) continue;
             subscription.sent.add(eventId);
-            void deliver(subscription, notice).catch((error: unknown) => {
+            const send = () => deliver(subscription, notice).catch((error: unknown) => {
                 warn({ module: "mcp-events", error }, "Delivering an event failed");
             });
+            if (subscription.webhook) {
+                void send();
+            } else {
+                subscription.lastStreamDelivery = subscription.lastStreamDelivery
+                    ? subscription.lastStreamDelivery.then(send)
+                    : send();
+            }
         }
     };
     const stopListening = eventRouter.onMcpEventNotice(receive);
@@ -341,7 +356,7 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
         const messageId = `msg_${randomBytes(18).toString("base64url")}`;
         for (const wait of [0, ...WEBHOOK_RETRY_DELAYS_MS]) {
             if (wait > 0) await delay(wait, subscription.ended.signal).catch(() => undefined);
-            if (!subscription.webhook || subscription.ended.signal.aborted) return;
+            if (readLiveSubscription(subscription.id) !== subscription || !subscription.webhook) return;
             const response = await post(subscription.id, subscription.webhook, messageId, body).catch(() => null);
             if (response && (response.ok || response.status === 410 || response.status === 413)) return;
         }
@@ -433,9 +448,10 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
             }
             const id = webhookSubscriptionId(principal.credentialId, url, name, args);
             const expiresAt = Date.now() + Math.max(WEBHOOK_MIN_TTL_MS, Math.min(params.ttlMs ?? WEBHOOK_TTL_MS, WEBHOOK_TTL_MS));
-            const verified = [...subscriptions.values()].some(other => other.credentialId === principal.credentialId && other.webhook?.url === url);
+            const verified = [...subscriptions.values()].some(other => other.credentialId === principal.credentialId
+                && other.webhook?.url === url && readLiveSubscription(other.id) === other);
             if (!verified) await verifyEndpoint(id, { url, secret });
-            const held = subscriptions.get(id);
+            const held = readLiveSubscription(id);
             if (held) {
                 held.webhook = { url, secret, expiresAt };
             } else {

@@ -6117,9 +6117,12 @@ Turn's end or a Run's end announce an id-only notice after their transaction
 (`eventRouter.announceMcpEventNotice`), which the cluster broadcast carries to every
 node. The node holding a subscription checks the credential and its access, reads the
 content through `session.status.get`, `session.transcript.get` or `workflow.run.get`,
-and sends. Subscriptions live in that node's memory for at most 30 minutes between
-renewals, so a restart loses them until the client renews. A renewal that reaches
-another node moves the subscription there.
+and sends. Each open stream delivers events in notice order, independently of other
+subscriptions. Webhook deliveries can arrive out of order. A webhook subscription
+lives in that node's memory for at most 30 minutes between renewals. A timely
+renewal keeps pending retries. Expiration stops retries, and subscribing again
+starts a fresh subscription. A restart loses webhook subscriptions until the
+client renews. A renewal that reaches another node moves the subscription there.
 
 ### Widget instance placement (development)
 
