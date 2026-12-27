@@ -19,11 +19,11 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
   let daemonStatus: Promise<boolean> | undefined;
   const readiness = await resolveActiveServerAuthReadiness({
     ...(signal ? { signal } : {}),
-    validateTokenFn: (token, validationSignal) => {
+    validateTokenFn: (token, validationSignal, prepareToken) => {
       daemonStatus = import('@/daemon/controlClientCore')
         .then(({ checkIfDaemonRunningAndCleanupStaleState }) => checkIfDaemonRunningAndCleanupStaleState())
         .catch(() => false);
-      return validateStoredAuthTokenAgainstActiveServer(token, validationSignal);
+      return validateStoredAuthTokenAgainstActiveServer(token, validationSignal, prepareToken);
     },
   });
   const credentials = readiness.credentials;

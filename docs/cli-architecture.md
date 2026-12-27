@@ -12206,6 +12206,9 @@ Doctor repair's auth context uses the process's selected Home unless an explicit
 `--server` target is supplied; reading a scoped report does not change the terminal's
 saved selection. It probes only that Home's API endpoint and renders other stored
 credentials as unverified. Successful `auth status --json` includes `serverId`.
+In 0.3 development, auth status renews a saved sign-in and validates it through
+the same acquired Home connection, including when the Home is reachable only
+over Iroh.
 Plain Accounts report `encryption.type: "none"` in the v1 success envelope.
 Otherwise it names the key material this computer holds: `legacy`, `dataKey` or
 `rotatedContent`. Session list and status report the same kinds, or `null` without any.

@@ -1,11 +1,11 @@
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createServer, type Server } from 'node:http';
+import { createServer, type RequestListener, type Server } from 'node:http';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol';
 import { createNodeIrohHomeTunnelSession, IrohError } from '@happier-dev/iroh-native/node';
 
 import { configuration, reloadConfiguration } from '@/configuration';
-import { updateSettings } from '@/persistence';
+import { readStoredCredentialsForServerId, updateSettings, writeCredentialsTokenOnlyForServerId } from '@/persistence';
 import { createAccountSessionClientTransport } from '@/api/client/createAccountSessionClientTransport';
 import { resolveServerHttpBaseUrl, resolveServerSocketIoTransports } from '@/api/client/serverHttpBaseUrl';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -14,6 +14,7 @@ import { createRequesterSessionCredentialCustody, readRequesterSessionCredential
 import { readMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
@@ -48,6 +49,7 @@ const DESCRIPTOR = HomeConnectionDescriptorV1Schema.parse({
 });
 
 function createNativeBoundary() {
+  let route: RequestListener | undefined;
   let nextEndpoint = 0;
   let nextTunnel = 0;
   let connectionActive = true;
@@ -92,6 +94,7 @@ function createNativeBoundary() {
       // intentionally exposes public features, not synthetic Session/RPC routes.
       const server = createServer((request, response) => {
         if (!connectionActive) { request.socket.destroy(); return; }
+        if (route && request.url !== '/v1/features') { route(request, response); return; }
         if (request.url === '/v1/auth/ping') { response.writeHead(200).end(); return; }
         if (request.url !== '/v1/features') { response.writeHead(404).end(); return; }
         response.writeHead(200, { 'content-type': 'application/json' });
@@ -121,6 +124,8 @@ function createNativeBoundary() {
     },
   } satisfies NativeModule;
   return { native, endpoints, listeners,
+    openedTunnels: () => nextTunnel,
+    serveAccountRoutes: (handler: RequestListener) => { route = handler; },
     failWith: (error: IrohError) => { failure = error; },
     disconnectHome: () => {
       connectionActive = false;
@@ -383,6 +388,67 @@ describe('runWithRunnerHomeTransport', () => {
         server.closeAllConnections();
         await new Promise<void>(resolve => { server.close(() => resolve()); });
       }
+    }
+  });
+
+  it('renews a saved sign-in inside the cold private Home connection used by auth status', async () => {
+    const { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } = await import('@happier-dev/protocol/auth/refreshCredential');
+    const { handleAuthStatus } = await import('@/cli/commands/auth/status');
+    const accountId = 'fixture-account';
+    const bearer = (exp: number) => `fixture.${Buffer.from(JSON.stringify({
+      sub: accountId,
+      sid: 'fixture-sign-in',
+      exp,
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+    })).toString('base64url')}.fixture`;
+    const expired = bearer(1);
+    const renewed = bearer(Math.floor(Date.now() / 1000) + 3600);
+    const oldRefresh = `hpr1.fixture.${'a'.repeat(43)}`;
+    const newRefresh = `hpr1.fixture.${'b'.repeat(43)}`;
+    await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: expired, refreshCredential: oldRefresh });
+    const observed: string[] = [];
+    boundary.serveAccountRoutes((request, response) => {
+      response.setHeader('content-type', 'application/json');
+      if (request.url === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1) {
+        const chunks: Buffer[] = [];
+        request.on('data', chunk => chunks.push(chunk));
+        request.on('end', () => {
+          if (Buffer.concat(chunks).toString() !== JSON.stringify({ refreshCredential: oldRefresh })) {
+            response.writeHead(401).end('{}');
+            return;
+          }
+          observed.push('renewal');
+          response.end(JSON.stringify({ token: renewed, refreshCredential: newRefresh }));
+        });
+        return;
+      }
+      if (request.headers.authorization !== `Bearer ${renewed}`) {
+        response.writeHead(401).end('{}');
+        return;
+      }
+      if (request.url === '/v1/features/authenticated') {
+        observed.push('authenticated features');
+        response.end(JSON.stringify({ features: {}, homeConnectionDescriptor: DESCRIPTOR, capabilities: {
+          ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: DESCRIPTOR.homeServerIdentityId },
+        } }));
+      } else if (request.url?.startsWith('/v1/account/profile')) {
+        observed.push('profile');
+        response.end(JSON.stringify({ id: accountId }));
+      } else {
+        response.writeHead(404).end('{}');
+      }
+    });
+    const output = captureStdoutJsonOutput();
+    try {
+      await handleAuthStatus(['--json']);
+      expect(observed).toEqual(['renewal', 'authenticated features', 'profile']);
+      expect(output.json()).toMatchObject({ ok: true, data: { authenticated: true, accountId } });
+      const saved = await readStoredCredentialsForServerId(SERVER_ID);
+      expect(saved?.token === renewed && saved.refreshCredential === newRefresh).toBe(true);
+      expect(boundary.openedTunnels()).toBe(1);
+      expect(boundary.listeners.size).toBe(0);
+    } finally {
+      output.restore();
     }
   });
 

@@ -19,6 +19,7 @@ import { readRestrictedMachineCredentialScope } from './restrictedMachineCredent
 import {
   TerminalAuthEnrollmentVerificationError,
   verifyTerminalAuthEnrollmentRuntime,
+  type TerminalAuthEnrollmentRuntime,
   type TerminalAuthEnrollmentVerificationErrorCode,
 } from './terminalAuthEnrollmentClient';
 import { acquireTerminalAuthEnrollmentRuntime } from './terminalAuthEnrollmentRuntime';
@@ -164,14 +165,16 @@ export async function validateStoredAuthTokenAgainstServer(
 export async function validateStoredAuthTokenAgainstActiveServer(
   token: string,
   signal?: AbortSignal,
+  prepareToken?: (serverHttpBaseUrl: string) => Promise<string>,
 ): Promise<ActiveServerStoredTokenValidationResult> {
   signal?.throwIfAborted();
   const target = await resolveCurrentCliHomeTarget().catch(() => null);
   signal?.throwIfAborted();
   if (!target?.descriptor) {
+    const baseUrl = resolveServerHttpBaseUrl();
     return validateStoredAuthTokenAgainstServer({
-      token,
-      baseUrl: resolveServerHttpBaseUrl(),
+      token: prepareToken ? await prepareToken(baseUrl) : token,
+      baseUrl,
       ...(signal ? { signal } : {}),
     });
   }
@@ -189,12 +192,29 @@ export async function validateStoredAuthTokenAgainstActiveServer(
     // The carrier's typed refusal (for example `identity_mismatch`) is the cause.
     return { state: 'unknown', httpStatus: null, reasonCode: acquired.carrierFailure.reason };
   }
+  const baseUrl = acquired.runtime.runtimeOrigin;
   try {
-    if (readRestrictedMachineCredentialScope(token) !== undefined) {
-      return await validateStoredAuthTokenAgainstServer({ token, baseUrl: acquired.runtime.runtimeOrigin, ...(signal ? { signal } : {}) });
+    if (prepareToken) token = await prepareToken(baseUrl);
+    signal?.throwIfAborted();
+    return await validateStoredAuthTokenOnEnrollmentRuntime(token, target, acquired.runtime, signal);
+  } finally {
+    await acquired.close().catch(() => undefined);
+  }
+}
+
+async function validateStoredAuthTokenOnEnrollmentRuntime(
+  token: string,
+  target: NonNullable<Awaited<ReturnType<typeof resolveCurrentCliHomeTarget>>>,
+  runtime: TerminalAuthEnrollmentRuntime,
+  signal?: AbortSignal,
+): Promise<ActiveServerStoredTokenValidationResult> {
+  const baseUrl = runtime.runtimeOrigin;
+  try {
+    if (!token || readRestrictedMachineCredentialScope(token) !== undefined) {
+      return await validateStoredAuthTokenAgainstServer({ token, baseUrl, ...(signal ? { signal } : {}) });
     }
     const snapshot = await observeServerFeaturesSnapshot({
-      serverUrl: acquired.runtime.runtimeOrigin,
+      serverUrl: baseUrl,
       token,
       ...(signal ? { signal } : {}),
     });
@@ -205,12 +225,12 @@ export async function validateStoredAuthTokenAgainstActiveServer(
     }
     verifyTerminalAuthEnrollmentRuntime({
       target,
-      runtime: acquired.runtime,
+      runtime,
       snapshot,
     });
     return await validateStoredAuthTokenAgainstServer({
       token,
-      baseUrl: acquired.runtime.runtimeOrigin,
+      baseUrl,
       ...(signal ? { signal } : {}),
     });
   } catch (error) {
@@ -222,7 +242,5 @@ export async function validateStoredAuthTokenAgainstActiveServer(
       // A verification refusal carries its own typed code, such as `HOME_AUTHORITY_MISMATCH`.
       reasonCode: error instanceof TerminalAuthEnrollmentVerificationError ? error.code : readRequestFailureReason(error),
     };
-  } finally {
-    await acquired.close().catch(() => undefined);
   }
 }
