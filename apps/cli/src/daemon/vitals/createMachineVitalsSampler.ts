@@ -405,9 +405,13 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             const points = after > 0 ? ring.slice(after) : ring.filter(point => point.sample.sampledAt > cursor);
             if (view === undefined) return points.map(point => point.sample);
             const interval = selectedInterval();
+            // A missing recent cursor can be the first watch's request baseline.
+            const agedOut = after === 0 && cursor > 0 && latest !== null && latest.sampledAt - cursor >= HOUR_MS;
             let previous = after > 0 ? ring[after - 1].monotonicAt : null;
             return points.filter((point) => {
-                if (previous !== null && point.monotonicAt - previous < interval) return false;
+                if (previous === null) {
+                    if (agedOut && point.sample.sampledAt - cursor < interval) return false;
+                } else if (point.monotonicAt - previous < interval) return false;
                 previous = point.monotonicAt;
                 return true;
             }).map(point => point.sample);

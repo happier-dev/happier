@@ -1028,6 +1028,27 @@ describe('createMachineVitalsSampler', () => {
             } finally { await sampler.stop(); }
         });
 
+        it('keeps the live interval after a two-hour viewer cursor leaves the ring', async () => {
+            await writeCounters();
+            const interval = 120 * MINUTE;
+            const sampler = await setup({ readPolicy: policyAtInterval(interval) });
+            try {
+                await sampler.start();
+                const cursor = sampler.latest()!.sampledAt;
+                for (let minute = 1; minute < 120; minute++) {
+                    await vi.advanceTimersByTimeAsync(MINUTE);
+                    await sampler.start();
+                }
+                expect(sampler.minutes(cursor)).toHaveLength(119);
+                expect(sampler.samplesSince(cursor).length).toBeGreaterThan(0);
+                expect(sampler.samplesSince(cursor, 'summary')).toEqual([]);
+                await vi.advanceTimersByTimeAsync(MINUTE);
+                await sampler.start();
+                expect(sampler.samplesSince(cursor, 'summary').map(sample => sample.sampledAt))
+                    .toEqual([cursor + interval]);
+            } finally { await sampler.stop(); }
+        });
+
         it('reads at the selected interval while a Live or Overview viewer holds demand, and stops when it leaves', async () => {
             await writeCounters();
             const reads: MachineVitalsReaderInput[] = [];
