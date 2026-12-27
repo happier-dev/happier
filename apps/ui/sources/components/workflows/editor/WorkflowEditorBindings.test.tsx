@@ -716,6 +716,65 @@ describe('workflow editor declared bindings', () => {
         expect(changed).not.toHaveBeenCalled();
     });
 
+    it('creates a Design MD registry using the Workflow kind choice', async () => {
+        const { WorkflowDefinitionArtifactBodyV1Schema: artifactSchema } = await import('@happier-dev/protocol/workflows/workflowDefinitionV1');
+        const { resolveWorkflowActionFieldBinding: resolveBinding } = await import('../../../../../cli/src/daemon/workflows/input');
+        const { createRegistryHostV1 } = await import('@happier-dev/protocol/registries/registryHostV1');
+        const repository = 'https://github.com/example/designs';
+        const api = 'https://api.github.com/repos/example/designs';
+        const commit = '1'.repeat(40);
+        const url = `${repository}/blob/main/systems/base/DESIGN.md`;
+        const initial: WorkflowActionLeafV1 = { kind: 'action', id: 'design', actionId: 'registries.sources.create',
+            input: { url: { kind: 'literal', value: url }, kinds: { kind: 'literal', value: [] } } };
+        let saved = initial;
+        function Editor() {
+            const [block, setBlock] = React.useState(initial);
+            const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'design', name: 'Add a design registry',
+                definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+            return <harness.WorkflowActionBlockEditor block={block} draft={draft} selected ordinal={1} total={1}
+                actions={[]} onSelect={() => {}} onChangeBlock={next => { saved = next; setBlock(next); }} testIDPrefix="editor" />;
+        }
+        const screen = await renderScreen(<Editor />);
+        await screen.pressByTestIdAsync('editor-action-design-field-kinds-literal');
+        const choice = screen.findAll(node => node.props.accessibilityLabel === 'Design systems' && typeof node.props.onPress === 'function')[0];
+        expect(choice).toBeDefined();
+        await act(async () => choice!.props.onPress());
+
+        const stored = JSON.stringify({ kind: 'workflow-definition.v1', definition: createWorkflowDefinitionFixture({ blocks: [saved] }) });
+        const reopened = artifactSchema.parse(JSON.parse(stored)).definition.blocks[0];
+        if (reopened?.kind !== 'action') throw new Error('Expected the saved Action block');
+        const unexpectedReference = async () => { throw new Error('This step uses literal inputs'); };
+        const entries = await Promise.all(Object.entries(reopened.input).map(async ([name, binding]) => [
+            name, await resolveBinding(binding, { inputs: {}, resolveResult: unexpectedReference, resolveWorkspace: unexpectedReference }),
+        ] as const));
+        const success = <T,>(value: T) => ({ ok: true as const, value, fetchedAt: 1 });
+        const missing = { ok: false as const, status: { state: 'unreachable' as const } };
+        const savedSources: unknown[] = [];
+        const host = createRegistryHostV1({ host: 'node', readSources: async () => [], http: {
+            async getJson(request) {
+                if (request === `${api}/commits/main`) return success({ sha: commit });
+                if (request === `${api}/git/trees/${commit}?recursive=1`) return success({ sha: 'c'.repeat(40), tree: [
+                    { path: 'systems/base', type: 'tree', mode: '040000', sha: 'a'.repeat(40) },
+                    { path: 'systems/base/DESIGN.md', type: 'blob', mode: '100644', sha: 'b'.repeat(40) },
+                ] });
+                if (request === api) return success({ name: 'designs' });
+                return missing;
+            },
+            async getText(request) {
+                return request === `https://raw.githubusercontent.com/example/designs/${commit}/systems/base/DESIGN.md`
+                    ? success('# Base\n\nUse a neutral surface.') : missing;
+            },
+            async getBytes() { throw new Error('Unexpected byte read'); },
+        }, mutateSources: async mutation => {
+            if (mutation.kind !== 'create') throw new Error('Expected a new registry source');
+            savedSources.push(mutation.source);
+            return { status: 'updated', revision: 1 };
+        } });
+        const source = { format: 'design-md', kinds: ['designSystem'], url };
+        await expect(host.execute('registries.sources.create', Object.fromEntries(entries))).resolves.toMatchObject({ source });
+        expect(savedSources).toMatchObject([source]);
+    });
+
     it('edits a plugin Action field on the selected machine without discarding unknown bindings', async () => {
         // Daemon-shaped: the Action keeps its local id under its qualified key, beside its installed package.
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {},
