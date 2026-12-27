@@ -31,6 +31,8 @@ import { handleProvidersCliCommand } from './providers';
 import { handleSessionCommand } from './session/handleSessionCommand';
 import { openSessionMcpBoundary } from './sessionMcpBoundary.testkit';
 import { executeSessionMcpAction } from './toolsSessionMcp';
+import { resolveAdmittedActionCliCommand } from '../commandRegistry';
+import { runCompiledActionCliCommand } from '../actions/executeCommand';
 
 const TOKEN_ID = '12345678-1234-4234-8234-123456789abc';
 const OTHER_SESSION_ID = 'cmvbeu0ig0041m203zcysq5v9';
@@ -116,6 +118,47 @@ async function runJson(run: () => Promise<unknown>) {
 }
 
 describe.skipIf(!supportsSessionMcpLocalTransport())("a `happier` command in an Agent's shell", () => {
+  it('refuses Watch on the one-result channel and lets Wait observe the same pending operation', async () => {
+    const sentAsPerson = await signInPerson();
+    const input = {
+      target: { kind: 'action_operation', serverId: 'home', machineId: 'machine', operationId: 'operation' },
+      condition: { kind: 'terminal' },
+    };
+    const entered = Promise.withResolvers<void>();
+    const completed = Promise.withResolvers<void>();
+    let delivered = 0;
+    const boundary = await openSessionMcpBoundary(false, { execute: async (_id, request) => {
+      expect(request).toEqual(input);
+      delivered++;
+      entered.resolve();
+      await completed.promise;
+      return { ok: true, result: { ...input, disposition: 'matched' } };
+    } });
+    cleanups.push(() => boundary.close());
+    const invoke = async (binding: 'watch' | 'wait') => {
+      const argv = [binding, '--json', '--input-json', JSON.stringify(input)];
+      const command = await resolveAdmittedActionCliCommand(argv);
+      if (!command) throw new Error('Expected the compiled observation command');
+      return await runJson(() => runCompiledActionCliCommand({ command, argv }));
+    };
+    const watch = invoke('watch');
+    let wait: Promise<unknown> | undefined;
+    try {
+      expect(await Promise.race([watch, entered.promise.then(() => 'entered the blocking wait')]))
+        .toMatchObject({ ok: true, data: { ...input, disposition: 'unsupported_condition' } });
+      wait = invoke('wait');
+      expect(await Promise.race([wait, entered.promise.then(() => 'entered the blocking wait')]))
+        .toBe('entered the blocking wait');
+      completed.resolve();
+      expect(await wait).toMatchObject({ ok: true, data: { ...input, disposition: 'matched' } });
+      expect(delivered).toBe(1);
+      expect(sentAsPerson).toEqual([]);
+    } finally {
+      completed.resolve();
+      await Promise.allSettled([watch, wait]);
+    }
+  });
+
   it('asks before `providers remove` and removes nothing', async () => {
     const sentAsPerson = await signInPerson();
     const shell = await openAgentShell();

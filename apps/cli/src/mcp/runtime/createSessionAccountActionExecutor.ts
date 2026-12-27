@@ -10,6 +10,7 @@ import { resolveOriginalAccountActionPlacement } from '@/api/externalActionExecu
 import { isHostExternalSessionActionId } from '@happier-dev/protocol/actions/executor/actionFamilies';
 import { isSessionActionRpcMethodV1 } from '@happier-dev/protocol/socketRpc';
 import { WaitActionInputV1Schema } from '@happier-dev/protocol/actions/specs/wait';
+import { projectUnsupportedWaitObservationV1 } from '@happier-dev/protocol/actions/executor/waitAction';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
 import { isSessionFieldLeftToOwnProcessV1, isSessionStateFieldActionId, type SessionStateFieldActionId } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -220,8 +221,7 @@ export function createSessionAccountActionExecutor(params: Readonly<{
           && await isServerProfileHomeIdentity(params.client.getServerBinding().serverId, target.serverId)) {
           return await params.base.execute(actionId, input, context);
         }
-        return { ok: true, result: { target: request.data.target, condition: request.data.condition,
-          disposition: 'unsupported_condition' } };
+        return { ok: true, result: projectUnsupportedWaitObservationV1(request.data, context.signal) };
       }
       const hostWitness = params.client.getActiveTurnAdmissionWitness?.();
       const signals = [context?.signal, params.client.getRuntimeLifetimeSignal?.(), hostWitness?.signal]

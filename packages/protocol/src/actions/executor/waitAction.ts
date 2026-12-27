@@ -22,11 +22,19 @@ export type WaitActionPortsV1 = Readonly<{
   plugin?: (request: WaitActionInputV1, options: WaitOwnerOptionsV1) => Promise<unknown>;
 }>;
 
+export function projectUnsupportedWaitObservationV1(input: WaitActionInputV1, signal?: AbortSignal): WaitActionResultV1 {
+  return WaitActionResultV1Schema.parse({ target: input.target, condition: input.condition,
+    disposition: signal?.aborted ? 'cancelled' : 'unsupported_condition' });
+}
+
 export async function executeWaitActionV1(
   input: WaitActionInputV1,
   ports: WaitActionPortsV1,
   options: Readonly<{ signal?: AbortSignal; onSnapshot?: (snapshot: unknown) => void | Promise<void> }> = {},
 ): Promise<WaitActionResultV1> {
+  if (input.target.kind === 'action_operation' && options.onSnapshot) {
+    return projectUnsupportedWaitObservationV1(input, options.signal);
+  }
   let deadlineReached = false;
   const complete = (result: WaitOwnerResultV1) => WaitActionResultV1Schema.parse({
     target: input.target, condition: input.condition, ...result,
@@ -54,7 +62,7 @@ export async function executeWaitActionV1(
   try {
     armDeadline();
     if (input.target.kind === 'action_operation') {
-      if (input.condition.kind !== 'terminal' || options.onSnapshot) return complete({ disposition: 'unsupported_condition' });
+      if (input.condition.kind !== 'terminal') return complete({ disposition: 'unsupported_condition' });
       if (!ports.operation) return complete({ disposition: 'target_unavailable' });
       const raw = await ports.operation(input.target, ownerOptions);
       const waited = WaitOwnerResultV1Schema.safeParse(raw);

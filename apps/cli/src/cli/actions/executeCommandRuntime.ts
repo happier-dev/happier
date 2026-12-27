@@ -9,6 +9,8 @@ import { ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { readMissingActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
+import { WaitActionInputV1Schema } from '@happier-dev/protocol/actions/specs/wait';
+import { projectUnsupportedWaitObservationV1 } from '@happier-dev/protocol/actions/executor/waitAction';
 import { SESSION_LIST_AWARENESS_VIEW_V1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { isManagedWorkspaceRefV2, type WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import {
@@ -351,13 +353,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
     }
     // This argument records provenance only. The admitted MCP endpoint owns
     // Session authority; neither it nor Action input is resolved via an Account.
-    const observation = command.binding.observation ? new AbortController() : null;
-    const onInterrupt = () => observation?.abort();
-    if (observation) process.on('SIGINT', onInterrupt);
-    const callerSignal = observation
-      ? params.signal ? AbortSignal.any([params.signal, observation.signal]) : observation.signal
-      : params.signal;
-    const requestSignal = requestSignalForCommand(command, callerSignal);
+    const requestSignal = requestSignalForCommand(command, params.signal);
     const execute = (actionId: Parameters<typeof prepareSavedSecretsCliInput>[0]['actionId'], actionInput: unknown) =>
       deps.executeSessionMcpActionFn(actionId, actionInput, { ...(requestSignal ? { signal: requestSignal } : {}) });
     followUpExecute = (actionId, actionInput, signal) =>
@@ -371,7 +367,9 @@ export async function runParsedActionCliCommand(params: Readonly<{
         input = validated.data as Readonly<Record<string, unknown>>;
         context = { command, json, input, callerInput };
       }
-      result = await execute(command.actionId, input);
+      result = command.binding.observation === 'changes'
+        ? { ok: true, result: projectUnsupportedWaitObservationV1(WaitActionInputV1Schema.parse(input), requestSignal) }
+        : await execute(command.actionId, input);
     } catch (error) {
       if (error instanceof SavedSecretsInputReadApproval) {
         await tryHandleApprovalRequestCreated({ envelopeKind: kind, json, result: error.result });
@@ -387,7 +385,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
       await reportFailure({ json, kind, failure: mapped.failure,
         extraFields: null, humanSuffix: null, unexpected: mapped.unexpected, help: null });
       return;
-    } finally { if (observation) process.removeListener('SIGINT', onInterrupt); }
+    }
   } else {
   let credentials: StoredCredentials | null;
   let fixedServer: ActionCliFixedServerTarget | null = null;
