@@ -41,6 +41,7 @@ import type {
 export type SessionAccessDirectoryTeamContext = Readonly<{
     teamId: string;
     name: string;
+    logoUrl?: string;
     sessionCreationPolicy?: TeamSessionCreationPolicyV1;
     externalSharingPolicy?: TeamExternalSharingPolicyV1;
     /** The Team's sign-in rule as its members read it, to name what a refused sign-in needs. */
@@ -119,6 +120,7 @@ function projectActiveTeams(teams: readonly TeamSummaryV1[]): Pick<Page, 'rows' 
         teamContexts: teams.map((team) => ({
             teamId: team.id,
             name: team.name,
+            ...(team.logo?.url ? { logoUrl: team.logo.url } : {}),
             sessionCreationPolicy: team.policy.sessionCreationPolicy,
             externalSharingPolicy: team.policy.externalSharingPolicy,
             authenticationPolicy: team.policy.authenticationPolicy,
@@ -763,7 +765,8 @@ export function useSessionAccessDirectory(input: Readonly<{
     ): Promise<readonly SessionAccessCandidateRowModel[]> => {
         const page = await resolveGroupAnswer();
         if (!page || currentScope.current !== scopeKey) return [];
-        return applyOperations(narrow(groupRows(page), query));
+        // The loaded page holds the names as the Home sent them; a sealed one is matched by the name opened since.
+        return narrow(applyOperations(groupRows(page)), query);
     }, [applyOperations, resolveGroupAnswer, scopeKey]);
 
     const resolveTeams = React.useCallback(async (

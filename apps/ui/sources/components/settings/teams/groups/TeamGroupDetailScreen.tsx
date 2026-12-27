@@ -54,6 +54,7 @@ import { t } from '@/text';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 
 import { TeamSection, type TeamPageStaleRead, type TeamSectionRenderHeader } from '../TeamSection';
+import { useLockedTeamGroup } from './useLockedTeamGroup';
 import { useEditedMetadataDraft } from '../useEditedMetadataDraft';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { teamMutationFailureLabel, teamReadFailureLabel } from '../teamMutationPresentation';
@@ -413,6 +414,8 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
     const openedLabels = useOpenedPrivateLabels({ scope: context.scope, requests: labelRequests });
     const groupName = openedLabels.name ?? null;
     const groupDescription = openedLabels.description ?? null;
+    const lockedGroup = useLockedTeamGroup(context.scope, React.useMemo(() => group ? [group] : [], [group]));
+    const locked = group !== null && groupName === null ? lockedGroup(group) : null;
     const archived = group !== null && group.archivedAt !== null;
     const managedBy = group === null ? null : groupManagementLabel(group);
     /**
@@ -1152,8 +1155,8 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
             <PageHeader
                 testID="team-group-header"
                 alwaysShowTitle
-                title={groupName ?? t('common.unavailable')}
-                description={group.description === null ? undefined : groupDescription ?? t('common.unavailable')}
+                title={groupName ?? locked?.title ?? t('common.unavailable')}
+                description={locked?.hint ?? (group.description === null ? undefined : groupDescription ?? t('common.unavailable'))}
                 leading={(
                     <PageHeaderMarkIcon name="users" />
                 )}

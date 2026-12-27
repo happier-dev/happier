@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { collectRenderedTestIds, renderScreen, standardCleanup, teamCapabilitiesFixture, teamGroupFixture, teamSummaryFixture } from '@/dev/testkit';
 import { expectHomePageReadCosts } from '@/dev/testkit/harness/expectHomePageReadCosts';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
@@ -93,6 +94,16 @@ afterEach(() => {
 });
 
 describe('TeamGroupsScreen', () => {
+    it('says why a reader with Home-managed storage can\'t open an encrypted Group', async () => {
+        const serverId = await addManagedHome();
+        const group = teamGroupFixture({ name: { kind: 'available',
+            label: { content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(1)) }, recipientEnvelope: null } } });
+        harness.answer(serverId, GROUPS_LIST_PATH, { body: { items: [group], nextCursor: null } });
+        const screen = await renderGroups(serverId);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('artifacts.browser.locked.plainHint'));
+        expect(screen.getTextContent()).toContain('artifacts.browser.locked.plainTitle');
+    });
+
     it('reads one Team and the active Groups sequence on cold open and zero on return', async () => {
         const serverId = await addManagedHome();
         harness.answer(serverId, GROUPS_LIST_PATH, {

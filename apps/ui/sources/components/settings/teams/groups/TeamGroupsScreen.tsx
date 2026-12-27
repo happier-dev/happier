@@ -25,6 +25,7 @@ import { groupManagementLabel } from '../teamLabels';
 import { teamReadFailureLabel } from '../teamMutationPresentation';
 import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import { teamGroupCreatePath, teamGroupDetailPath } from '../teamsRoutes';
+import { useLockedTeamGroup } from './useLockedTeamGroup';
 import { presentTeamGroups, type TeamGroupPresentation } from './teamGroupPresentation';
 
 const GROUP_CHUNK_SIZE = 12;
@@ -37,19 +38,22 @@ type GroupVirtualizedRow = Readonly<{
 type GroupPresentation = TeamGroupPresentation<TeamGroupV1>;
 
 const GroupRow = React.memo(function GroupRow(props: GroupPresentation & Readonly<{
+    lockedGroup: ReturnType<typeof useLockedTeamGroup>;
     testIdPrefix: string;
     onOpen: (groupId: string) => void;
 }>) {
     usePreferredLanguage();
     const { group } = props;
     const managedBy = groupManagementLabel(group);
+    const locked = props.name === null ? props.lockedGroup(group) : null;
     return (
         <Item
             testID={`${props.testIdPrefix}:${group.id}`}
-            title={props.name ?? t('common.unavailable')}
-            subtitle={[t('teams.groups.memberCount', { count: group.memberCount }), managedBy]
-                .filter((part): part is string => part !== null)
+            title={props.name ?? locked?.title ?? t('common.unavailable')}
+            subtitle={[t('teams.groups.memberCount', { count: group.memberCount }), managedBy, locked?.hint]
+                .filter(Boolean)
                 .join(' · ')}
+            subtitleLines={locked ? 0 : undefined}
             onPress={() => props.onOpen(group.id)}
         />
     );
@@ -57,6 +61,7 @@ const GroupRow = React.memo(function GroupRow(props: GroupPresentation & Readonl
 
 const GroupRows = React.memo(function GroupRows(props: Readonly<{
     groups: readonly GroupPresentation[];
+    lockedGroup: ReturnType<typeof useLockedTeamGroup>;
     /** Only a second list on the page (archived) is titled; the page's own list is not. */
     title?: string;
     testIdPrefix: string;
@@ -74,7 +79,7 @@ const GroupRows = React.memo(function GroupRows(props: Readonly<{
             {/* A browse list lies flat, its rows parted by the one list-row rule (LISTS-BUILD). */}
             <CollectionRows continued={!props.last}>
                 {props.groups.map(({ group, name }) => (
-                    <GroupRow key={group.id} group={group} name={name} testIdPrefix={props.testIdPrefix} onOpen={props.onOpen} />
+                    <GroupRow key={group.id} group={group} name={name} lockedGroup={props.lockedGroup} testIdPrefix={props.testIdPrefix} onOpen={props.onOpen} />
                 ))}
             </CollectionRows>
         </ItemGroup>
@@ -116,6 +121,7 @@ const GroupsList = React.memo(function GroupsList(props: Readonly<{
     });
     const activeNames = useTeamGroupDisplayNames({ scope: context.scope, groups: active.rows });
     const archivedNames = useTeamGroupDisplayNames({ scope: context.scope, groups: archived.rows });
+    const lockedGroup = useLockedTeamGroup(context.scope, React.useMemo(() => [...active.rows, ...archived.rows], [active.rows, archived.rows]));
     const archivedCount = context.team.counts?.archivedGroups ?? 0;
     // The Team summary already counts the active Groups: the first page holds at most its page of them.
     const groupCount = context.team.counts?.groups ?? null;
@@ -153,6 +159,7 @@ const GroupsList = React.memo(function GroupsList(props: Readonly<{
                 add(`${keyPrefix}:${chunk[0]!.group.id}`, () => (
                     <GroupRows
                         groups={chunk}
+                        lockedGroup={lockedGroup}
                         title={title}
                         testIdPrefix={testIdPrefix}
                         first={first}
@@ -319,7 +326,7 @@ const GroupsList = React.memo(function GroupsList(props: Readonly<{
         }
 
         return result;
-    }, [active, activeRows, archived, archivedCount, archivedRows, canCreate, canRead, context, knownNoGroups, moreRowsMayMatch, offerArchived, openGroup, queryHasNoVisibleRows, reservedGroups, router, showArchived, newGroup]);
+    }, [active, activeRows, archived, archivedCount, archivedRows, canCreate, canRead, context, knownNoGroups, lockedGroup, moreRowsMayMatch, offerArchived, openGroup, queryHasNoVisibleRows, reservedGroups, router, showArchived, newGroup]);
 
     const renderRow = React.useCallback(
         ({ item }: Readonly<{ item: GroupVirtualizedRow }>) => item.render(),

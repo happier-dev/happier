@@ -178,6 +178,17 @@ afterEach(() => {
 });
 
 describe('TeamGroupDetailScreen', () => {
+    it('says why a reader with Home-managed storage can\'t open an encrypted Group on its own page', async () => {
+        const serverId = await addManagedHome();
+        const group = teamGroupFixture({ capabilities: MANAGED_GROUP_CAPABILITIES, name: { kind: 'available',
+            label: { content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(1)) }, recipientEnvelope: null } } });
+        harness.answer(serverId, GROUP_GET_PATH, { body: group });
+        harness.answer(serverId, GROUP_MEMBERS_LIST_PATH, { body: { items: [], nextCursor: null } });
+        const screen = await renderGroupDetail(serverId);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('artifacts.browser.locked.plainHint'));
+        expect(screen.getTextContent()).toContain('artifacts.browser.locked.plainTitle');
+    });
+
     it('opens an E2EE description for the real editor and header, then clears it with explicit null', async () => {
         const secret = new Uint8Array(32).fill(52);
         const credentials = { token: createAccountTokenForTests('account-ada'), secret: encodeBase64(secret, 'base64url') };

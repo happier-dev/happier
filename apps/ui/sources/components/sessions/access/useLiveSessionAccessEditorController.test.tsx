@@ -31,7 +31,7 @@ import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflow
 import { teamGroupFixture, teamMembershipFixture, teamPolicyFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { encodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { decodeHex, encodeHex } from '@/encryption/hex';
 import { createAccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -66,6 +66,7 @@ const MANAGER = vi.hoisted(() => ({ accountId: 'manager', keys: null as null | {
 const TEAM_DIRECTORY = vi.hoisted(() => ({ items: [] as Array<{
     id: string;
     name: string;
+    logo?: ReturnType<typeof teamSummaryFixture>['logo'];
     policy: { sessionCreationPolicy: 'private_default' | 'team_default' | 'team_required'; externalSharingPolicy: 'allowed' | 'team_admins_only' | 'disabled' };
 }>, failed: false }));
 
@@ -216,6 +217,8 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
         removableTeamId: null as string | null,
         credentialBindingConsequences: undefined as SessionTeamCredentialBindingConsequenceV1[] | undefined,
         includeContextGroupGrant: false,
+        directoryGroups: [] as ReturnType<typeof teamGroupFixture>[],
+        directoryGroupReads: 0,
         contextMode: 'normal' as 'normal' | 'denied' | 'malformed_after_commit' | 'malformed_without_commit',
         contextArchived: false,
         candidatePolicyUnavailable: false,
@@ -293,10 +296,17 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
             }
             return Response.json({
                 items: TEAM_DIRECTORY.items.map((team) => teamSummaryFixture({
-                    id: team.id, name: team.name, policy: teamPolicyFixture(team.policy),
+                    id: team.id, name: team.name, logo: team.logo ?? null, policy: teamPolicyFixture(team.policy),
                 })),
                 nextCursor: null,
             });
+        }
+        if (path === '/v1/teams/groups/list' || path === '/v1/teams/groups/list-batch') {
+            state.directoryGroupReads += 1;
+            const page = { items: state.directoryGroups, nextCursor: null };
+            if (path.endsWith('/list')) return Response.json(page);
+            const { items } = JSON.parse(String(init?.body)) as { items: { teamId: string }[] };
+            return Response.json({ v: 1, results: items.map(({ teamId }) => ({ teamId, ok: true, ...page })) });
         }
         if (path === '/v2/sessions/access-candidates/inspect') {
             candidatePaths.push(path);
@@ -578,6 +588,47 @@ afterEach(async () => {
     MANAGER.keys = null;
     MANAGER.secret = null;
     webLocks.restore();
+});
+
+it('finds an encrypted Team Group by the name opened in Share', async () => {
+    const home = await setupHome({ sharing: true, encrypted: true, sealsOwnContent: true });
+    TEAM_DIRECTORY.items = [{ id: 'team-acme', name: 'Acme', policy: teamPolicyFixture() }];
+    const { sealAccountRecipientDataKey, requireOwnAccountSealRecipientV1 } = await import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1');
+    const { sealPrivateLabelV1, projectPrivateLabelForRecipientV1 } = await import('@happier-dev/protocol/crypto/privateLabelV1');
+    const { teamGroupNameBinding } = await import('@/sync/ops/teams/teamGroupLabels');
+    const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+        homeId: HOME_IDENTITY_ID, accountId: MANAGER.accountId, recoverySecret: MANAGER.secret!, randomBytes: tweetnacl.randomBytes,
+    });
+    const recipient = await requireOwnAccountSealRecipientV1({
+        homeId: HOME_IDENTITY_ID, signedXWingRecipient,
+        own: { accountId: MANAGER.accountId, xWingPublicKey: decodeBase64(signedXWingRecipient.binding.xWingDraft11Pk, 'base64url') },
+    });
+    const dataKey = tweetnacl.randomBytes(32);
+    const { recipientAccountId, ...envelope } = await sealAccountRecipientDataKey({ recipient, dataKey, purpose: 'private-label', randomBytes: tweetnacl.randomBytes });
+    const groupId = 'reviewers';
+    const name = 'Release Reviewers';
+    const stored = sealPrivateLabelV1({
+        mode: 'e2ee', binding: teamGroupNameBinding(groupId), value: name, dataKey,
+        recipients: [{ accountId: recipientAccountId, envelope }], randomBytes: tweetnacl.randomBytes,
+    });
+    home.state.directoryGroups = [teamGroupFixture({
+        id: groupId, teamId: 'team-acme',
+        name: { kind: 'available', label: projectPrivateLabelForRecipientV1({ stored, recipientAccountId }) },
+    })];
+    const controller = await mountController(home.profile.id);
+    const groups = () => controller().model.directory.sections.find(section => section.kind === 'group')!;
+    const find = async (query: string) => {
+        let rows: Awaited<ReturnType<NonNullable<ReturnType<typeof groups>['resolveCandidates']>>> = [];
+        await act(async () => { rows = await groups().resolveCandidates!(query, new AbortController().signal); });
+        return rows.map(row => row.principal.displayName);
+    };
+    await vi.waitFor(() => expect(groups()).toBeDefined());
+    await find('');
+    await vi.waitFor(() => expect(groups().candidates[0]?.principal.displayName).toBe(name));
+    const reads = home.state.directoryGroupReads;
+    expect(await find('release reviewers')).toEqual([name]);
+    expect(await find('unmatched')).toEqual([]);
+    expect(home.state.directoryGroupReads).toBe(reads);
 });
 
 describe('Team grant refusals', () => {
@@ -1659,6 +1710,33 @@ function expectNoDurableApproval(home: Parameters<typeof approvalIds>[0], contro
 }
 
 describe('useLiveSessionAccessEditorController native confirmation', () => {
+    it('keeps the existing grant without offering Retry when its Ask is dismissed', async () => {
+        const home = await setupHome({ sharing: true, encrypted: false });
+        home.state.granted = true;
+        await requireSharedActionConfirmation({ serverId: home.profile.id, accountId: MANAGER.accountId }, ['session.access.grant.set']);
+        const { LiveSessionAccessEditor } = await import('./LiveSessionAccessEditor');
+        const screen = await renderScreen(<AuthProvider initialCredentials={readManagerCredentials()}>
+            <LiveSessionAccessEditor target={{ serverId: home.profile.id, sessionId: SESSION_ID }} presentation="full" />
+        </AuthProvider>);
+        const grantId = 'session-access-grant-account:alice';
+        const editId = 'session-access-level:account:alice:edit';
+        const retryId = 'session-access-retry:account:alice';
+        await vi.waitFor(() => expect(screen.findByTestId(grantId)).not.toBeNull());
+        await screen.pressByTestIdAsync(grantId);
+        const answer = holdNativeConfirmation();
+        await screen.pressByTestIdAsync(editId);
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+        await act(async () => { answer.resolve(false); });
+        await vi.waitFor(() => expect(screen.findByTestId(editId)?.props.accessibilityState?.disabled).not.toBe(true));
+        expect(screen.findByTestId(retryId)).toBeNull();
+        expect(home.state.grantAccessLevel).toBe('view');
+
+        home.state.grantFailure = { code: 'unexpected', status: 500 };
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+        await screen.pressByTestIdAsync(editId);
+        await vi.waitFor(() => expect(screen.findByTestId(retryId)).not.toBeNull());
+    });
+
     it('settles a declined manual preparation without reading or writing envelopes', async () => {
         const home = await setupHome({ sharing: true, encrypted: true });
         await requireSharedActionConfirmation({ serverId: home.profile.id, accountId: MANAGER.accountId }, ['session.access.encryption.prepare']);
@@ -1669,7 +1747,8 @@ describe('useLiveSessionAccessEditorController native confirmation', () => {
         await act(async () => { controller().actions.prepareAccess(); });
         await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
         await act(async () => { answer.resolve(false); });
-        await vi.waitFor(() => expect(controller().model.encryption?.error?.code).toBe('approval_canceled'));
+        await vi.waitFor(() => expect(controller().model.encryption?.statusKey).toBe('ready'));
+        expect(controller().model.encryption?.error).toBeUndefined();
         expect(home.state.uploaded).toBeNull();
         expect(home.envelopeStates).toHaveLength(reads);
         expectNoDurableApproval(home, controller());
@@ -1769,6 +1848,19 @@ describe('useLiveSessionAccessEditorController native confirmation', () => {
         expect(home.paths.filter(path => path === '/v2/sessions/access-grants/set')).toHaveLength(1);
         expect(home.state.granted).toBe(true);
     });
+});
+
+it('draws the Team directory logo on an existing Share grant', async () => {
+    const home = await setupHome({ sharing: true, encrypted: false });
+    const logo = { url: 'https://collaboration.example.test/acme.png', path: 'acme.png', thumbhash: 'acme-thumbhash' };
+    TEAM_DIRECTORY.items = [{ id: 'team-acme', name: 'Acme', logo, policy: teamPolicyFixture() }];
+    home.state.includeRequiredTeamGrant = true;
+    const { LiveSessionAccessEditor } = await import('./LiveSessionAccessEditor');
+    const screen = await renderScreen(<AuthProvider initialCredentials={readManagerCredentials()}>
+        <LiveSessionAccessEditor target={{ serverId: home.profile.id, sessionId: SESSION_ID }} presentation="full" />
+    </AuthProvider>);
+    await vi.waitFor(() => expect(screen.findByTestId('session-access-grant-team:team-acme')).not.toBeNull());
+    await vi.waitFor(() => expect(screen.findAll(node => node.props.source?.uri === logo.url).length).toBeGreaterThan(0));
 });
 
 describe('useLiveSessionAccessEditorController waiting approval', () => {

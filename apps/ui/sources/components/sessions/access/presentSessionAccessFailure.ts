@@ -108,6 +108,15 @@ export function presentSessionAccessApprovalSettlement(code: string): SessionAcc
     ));
 }
 
+/** Why a change the person made here did not happen. `null` when they closed their own question: nothing changed. */
+export function presentSessionAccessChangeFailure(
+    error: unknown,
+    options?: Readonly<{ outcomeUnknown?: boolean }>,
+): SessionAccessUiError | null {
+    if (error instanceof SessionAccessApiError && isActionApprovalDeclinedErrorCode(error.code)) return null;
+    return presentSessionAccessFailure(error, options);
+}
+
 /** One presentation mapping for grant, context, and public-link access failures. */
 export function presentSessionAccessFailure(
     error: unknown,

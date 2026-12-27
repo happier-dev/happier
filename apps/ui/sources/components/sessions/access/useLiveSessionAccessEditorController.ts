@@ -45,7 +45,7 @@ import type {
     SessionAccessUiReason,
     SessionAccessCandidateRowModel,
 } from './sessionAccessEditorTypes';
-import { presentSessionAccessFailure, presentSessionAccessReason } from './presentSessionAccessFailure';
+import { presentSessionAccessChangeFailure, presentSessionAccessFailure, presentSessionAccessReason } from './presentSessionAccessFailure';
 import { useSessionAccessApprovalHold } from './useSessionAccessApprovalHold';
 import { createSessionAccessQuery } from './sessionAccessQuery';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
@@ -328,7 +328,9 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
                         // The grant was already acknowledged. Key preparation is a separate
                         // obligation, so its failure stays in this Session-scoped encryption
                         // state and never re-labels that committed mutation as failed.
-                        dispatch({type:'preparationFailed',scopeKey,origin:run.origin,error:presentSessionAccessFailure(error)});
+                        const issue=presentSessionAccessChangeFailure(error);
+                        dispatch(issue?{type:'preparationFailed',scopeKey,origin:run.origin,error:issue}
+                            :{type:'prepared',scopeKey,origin:run.origin,preparation:previousPreparation});
                     }
                     // A grant added during explicit repair schedules the ordinary audience pass,
                     // not another repair of the previously selected recipient.
@@ -383,8 +385,8 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
                 });
                 return;
             }
-            const issue=presentSessionAccessFailure(error);
-            if(isMigrationCurrent())setLayoutMigration({scopeKey,phase:'failed',error:issue});
+            const issue=presentSessionAccessChangeFailure(error);
+            if(isMigrationCurrent())setLayoutMigration(issue?{scopeKey,phase:'failed',error:issue}:null);
         }
     },[client,holdForApproval,input.scope.accountId,input.scope.serverId,input.sessionId,lifetime,scopeKey]);
     const updateHistoricalLayout=React.useCallback(()=>{
@@ -486,7 +488,12 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
                     },approvalKey);
                 return;
             }
-            await settleFailedMutation(key,mutation,subject,presentSessionAccessFailure(error, { outcomeUnknown: true }));
+            const issue=presentSessionAccessChangeFailure(error, { outcomeUnknown: true });
+            if(issue)await settleFailedMutation(key,mutation,subject,issue);
+            else {
+                dispatch({type:'operation',scopeKey,key,operation:{kind:'idle'}});
+                dispatch({type:'confirm',scopeKey,key:null});
+            }
         }
     },[client,holdForApproval,input.sessionId,isScopeCurrent,lifetime,openHeldApproval,scopeKey,settleCommittedMutation,settleFailedMutation]);
     const retryMutation = React.useCallback((subject: PrincipalRefV1) => {
@@ -564,7 +571,10 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
                 }, approvalKey);
                 return;
             }
-            await settleFailedContext(presentSessionAccessFailure(error, { outcomeUnknown: true }));
+            const issue = presentSessionAccessChangeFailure(error, { outcomeUnknown: true });
+            if (issue) { await settleFailedContext(issue); return; }
+            if (isNewest()) setContextOperation('idle');
+            endReview();
         });
     }, [client, contextOperation, holdForApproval, input.sessionId, isScopeCurrent, lifetime, openHeldApproval, refresh, scopeKey]);
     const current=state.scopeKey===scopeKey?state:createSessionAccessEditorState(scopeKey);
@@ -601,6 +611,14 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         teamSignInOrigin,
         operations:current.operations,revision:directoryRevision,enabled:detailsDemanded&&projection.accessMode==='editable',
     });
+    // The access list carries no logos; a Team this person belongs to is drawn with the one its directory row has.
+    const grants = React.useMemo(() => {
+        const teamLogoUrls = new Map(directory.teamContexts.map((team) => [team.teamId, team.logoUrl]));
+        return projection.grants.map((row) => {
+            const logoUrl = row.grant.kind === 'team' ? teamLogoUrls.get(row.grant.teamId) : undefined;
+            return logoUrl ? { ...row, principal: { ...row.principal, avatar: { id: row.principal.key, imageUrl: logoUrl } } } : row;
+        });
+    }, [directory.teamContexts, projection.grants]);
     const [candidatePolicy, setCandidatePolicy] = React.useState<Readonly<{
         scopeKey: string;
         primaryTeamId: string;
@@ -884,7 +902,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         ...(current.snapshot?.visibility === 'complete' && current.snapshot.credentialBindingConsequences
             ? { credentialBindings: current.snapshot.credentialBindingConsequences, openedCredentialDisplayNames } : {}),
     });
-    return {actions,query,model:{...projection,revision:directoryRevision,
+    return {actions,query,model:{...projection,grants,revision:directoryRevision,
         ...(current.snapshot && availability === 'available' ? { context: { primaryTeamId: current.snapshot.primaryTeamId, options: [{ teamId: null, label: t('session.access.noPrimaryTeam'),
             ...(contextLockedByTeamPolicy ? { blockedReason: { code: 'session_access_team_policy_required', message: t('session.access.required') } }
                 : currentContextPolicyUnavailable ? { blockedReason: { code: 'session_access_context_policy_unavailable', message: t('session.access.contextPolicyUnavailable') } } : {}) }, ...namedContextTeams, ...currentContextTeam], operation: contextOperation,
