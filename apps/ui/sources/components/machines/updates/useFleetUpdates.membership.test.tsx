@@ -1,3 +1,4 @@
+import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -32,7 +33,8 @@ vi.mock(
     (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module,
 );
 
-const { useFleetUpdates } = await import('./useFleetUpdates');
+const { useFleetUpdateAvailabilityCount, useFleetUpdates } = await import('./useFleetUpdates');
+const { fleetRolloutCandidates } = await import('./machineFleetUpdates');
 
 describe('fleet Updates membership', () => {
   it('lists the Machines collection members: an ended creation and a host-bound sandbox are not fleet rows', async () => {
@@ -91,21 +93,62 @@ describe('fleet Updates membership', () => {
     });
     try {
       const serverId = homes.homes.a!.id;
+      const accountId = 'account-a';
+      const activeAt = Date.now();
       await publishMachineInventoryForTest(
-        { serverId, accountId: 'account-a' },
+        { serverId, accountId },
         ['current', 'retained-enrollment', 'sandbox-enrollment'].map((id) =>
-          createMachineFixture({ id, active: false, activeAt: 1 }),
+          createMachineFixture({
+            id,
+            active: id === 'current',
+            activeAt,
+            presenceProtocolVersion: 1,
+            daemonState: {
+              status: 'running',
+              setup: {
+                version: 1, desiredRevision: 0, status: 'drifted', recipes: [],
+                updates: { status: 'drifted', backend: 'apt', pendingSecurity: 1, pendingAll: 2 },
+              },
+            },
+          }),
         ),
       );
-      const fleet = await renderHook(() => useFleetUpdates(serverId));
+      const { storage } = await import('@/sync/domains/state/storageStore');
+      const inventory = storage.getState().machineListByServerId[serverId];
+      const publish = (active: boolean, at: number) => act(async () => {
+        storage.getState().applyMachineActivityUpdates([{ id: 'current', active, activeAt: at }], {
+          sourceServerId: serverId, sourceAccountId: accountId,
+        });
+      });
+      let renders = 0;
+      const fleet = await renderHook(() => {
+        renders += 1;
+        return { page: useFleetUpdates(serverId), badge: useFleetUpdateAvailabilityCount(serverId) };
+      });
+      const eligible = () => fleetRolloutCandidates(fleet.getCurrent().page.rows, 'security');
       try {
-        await vi.waitFor(() =>
-          expect(
-            fleet.getCurrent().machines.map((machine) => machine.machineId),
-          ).toEqual(['current']),
-        );
-        // The page's count line and the column's Updates entry read this summary: one offline Machine, not three.
-        expect(fleet.getCurrent().summary.offline).toHaveLength(1);
+        await vi.waitFor(() => {
+          expect(fleet.getCurrent().page.machines.map((machine) => machine.machineId)).toEqual(['current']);
+          expect(fleet.getCurrent().badge).toBe(1);
+        });
+        expect(eligible().map(row => row.machineId)).toEqual(['current']);
+
+        await publish(false, activeAt + 1);
+        expect(storage.getState().machineListByServerId[serverId]).toBe(inventory);
+        expect(fleet.getCurrent().page.rows[0]).toMatchObject({ machineId: 'current', online: false, security: null });
+        expect(fleet.getCurrent().page.summary.offline).toHaveLength(1);
+        expect(fleet.getCurrent().badge).toBe(0);
+        expect(eligible()).toEqual([]);
+
+        const offlineRenders = renders;
+        await publish(false, activeAt + 2);
+        expect(renders).toBe(offlineRenders);
+
+        await publish(true, activeAt + 3);
+        expect(storage.getState().machineListByServerId[serverId]).toBe(inventory);
+        expect(fleet.getCurrent().page.summary.offline).toEqual([]);
+        expect(fleet.getCurrent().badge).toBe(1);
+        expect(eligible().map(row => row.machineId)).toEqual(['current']);
       } finally {
         await fleet.unmount();
       }

@@ -3,7 +3,7 @@ import * as React from 'react';
 import { selectMachineCollectionMembership } from '@/components/settings/machines/collection/machineCollectionModel';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { selectMachineFleet } from '@/sync/domains/machines/identity/filterVisibleMachines';
-import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
+import { useMachinePresenceSummaries, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { retainKeyedRows, retainShallow } from '@/sync/domains/state/structuralSharing';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useMachineListForServerSelection } from '@/sync/store/hooks';
@@ -21,6 +21,8 @@ import {
 } from './machineFleetUpdates';
 
 const identity = (machines: readonly Machine[]) => machines;
+const sameOnlineFlags = (left: readonly MachinePresenceSummary[], right: readonly MachinePresenceSummary[]) =>
+  left.length === right.length && left.every((summary, index) => summary.presenceOnline === right[index]?.presenceOnline);
 
 /**
  * The Machines collection's members. An ended creation stays in Archive and a sandbox belongs
@@ -34,13 +36,12 @@ function useFleetUpdateFacts(serverId: string) {
   const members = React.useMemo(() => managedMachines === null
     ? visible
     : selectMachineFleet(selectMachineCollectionMembership(visible, managedMachines).currentEnrolled), [managedMachines, visible]);
-  const previous = React.useRef<{ machineIds: readonly string[]; online: readonly (boolean | null)[] } | null>(null);
-  const { machineIds, online } = React.useMemo(() => {
-    const machineIds = retainShallow(previous.current?.machineIds, members.map(machine => machine.id));
-    const online = retainShallow(previous.current?.online, members.map(machine => isMachineOnline(machine)));
-    previous.current = { machineIds, online };
-    return previous.current;
+  const previousMachineIds = React.useRef<readonly string[] | undefined>(undefined);
+  const machineIds = React.useMemo(() => {
+    return previousMachineIds.current = retainShallow(previousMachineIds.current, members.map(machine => machine.id));
   }, [members]);
+  const presence = useMachinePresenceSummaries(serverId, machineIds, undefined, sameOnlineFlags);
+  const online = React.useMemo(() => presence.map(summary => summary.presenceOnline ?? null), [presence]);
   const entries = useMachineUpdatesPage({ serverId, machineIds, enabled: machineIds.length > 0 });
   return { members, online, entries };
 }
