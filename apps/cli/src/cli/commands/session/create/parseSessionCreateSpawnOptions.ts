@@ -15,6 +15,7 @@ import {
 import { readProviderConnectionFlag } from '../shared/readProviderConnectionFlag';
 import { assertSessionCommandArguments } from '../shared/assertSessionCommandArguments';
 import { readSessionTargetFlags } from '../shared/readSessionTargetFlags';
+import { readSessionWaitTimeoutSecondsFlag } from '../shared/sessionWaitAction';
 
 /**
  * CLI argv projection only. `normalizeSessionCreateSpawnRequest` owns its
@@ -57,6 +58,7 @@ export type ParsedSessionCreateSpawnOptions = Readonly<{
   backendTargetKey: string | null;
   spawnAttemptId: string | null;
   resumeSpawnAttempt: boolean;
+  waitTimeoutSeconds: number | undefined;
   spawnRequest: SessionCreateSpawnRequest;
 }>;
 
@@ -218,9 +220,11 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
       '--startup-instructions-json', '--agent-args-json',
     ],
   });
-  if (readFlagValue(argv, '--timeout') !== null && !hasFlag(argv, '--wait')) {
+  const wait = hasFlag(argv, '--wait');
+  if (readFlagValue(argv, '--timeout') !== null && !wait) {
     throw Object.assign(new Error('--timeout requires --wait.'), { code: 'invalid_arguments' });
   }
+  const waitTimeoutSeconds = wait ? readSessionWaitTimeoutSecondsFlag(argv) : undefined;
   const [positionalInitialPrompt = ''] = readCommandPositionals(argv, {
     startIndex: 1,
     valueFlags: [
@@ -331,6 +335,7 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
     backendTargetKey,
     spawnAttemptId,
     resumeSpawnAttempt,
+    waitTimeoutSeconds,
     spawnRequest: {
       directory: path,
       backendTargetKey,

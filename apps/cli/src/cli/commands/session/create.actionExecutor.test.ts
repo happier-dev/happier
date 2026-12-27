@@ -235,6 +235,48 @@ describe('happier session create (action executor)', () => {
     }
   });
 
+  it.each([
+    { entry: 'create', timeout: '5s', json: false },
+    { entry: 'create', timeout: '2.5', json: true },
+    { entry: 'create', timeout: 'nope', json: true },
+    { entry: 'spawn', timeout: '5s', json: true },
+    { entry: 'spawn', timeout: 'nope', json: false },
+  ])('refuses $entry --wait --timeout $timeout before starting a Session (json $json)', async ({ entry, timeout, json }) => {
+    execute.mockResolvedValueOnce(sessionSpawnSuccess('unwanted-session'));
+    const output = captureConsoleJsonOutput();
+    const argv = [entry, '--path', '/tmp', '--wait', '--timeout', timeout, ...(json ? ['--json'] : [])];
+    const command = () => entry === 'create'
+      ? handleSessionCommand(argv, { readCredentialsFn: readStoredCredentials })
+      : FIRST_CLASS_SESSION_COMMANDS.find(item => item.command === 'spawn')!.handler({
+        args: argv, rawArgv: ['happier', ...argv], terminalRuntime: null,
+      });
+    try {
+      if (json) {
+        await command();
+        expect(output.logs).toHaveLength(1);
+        expect(output.json()).toMatchObject({ ok: false, kind: 'session_create',
+          error: { code: 'invalid_arguments', message: expect.stringContaining('--timeout') } });
+      } else if (entry === 'spawn') {
+        const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const commandExited = new Error('CLI exited');
+        const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw commandExited; });
+        try {
+          await expect(command()).rejects.toBe(commandExited);
+          expect(exit).toHaveBeenCalledWith(1);
+          expect(reported).toHaveBeenCalledWith(expect.stringContaining('--timeout'));
+        } finally {
+          exit.mockRestore();
+          reported.mockRestore();
+        }
+      } else {
+        await expect(command()).rejects.toThrow('--timeout');
+      }
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      output.restore();
+    }
+  });
+
   it('keeps top-level spawn --wait JSON byte-identical to session create', async () => {
     execute
       .mockResolvedValueOnce(sessionSpawnSuccess('sess-parity'))
@@ -243,15 +285,20 @@ describe('happier session create (action executor)', () => {
         result: { ok: true, sessionId: 'sess-parity', observedAt: 123 },
       });
 
+    const expectOneSpawnAndWait = () => {
+      expect(execute.mock.calls.map(([actionId]) => actionId)).toEqual(['session.spawn_new', 'session.wait.idle']);
+      expect(execute.mock.calls[1]?.[1]).toEqual({ sessionId: 'sess-parity', timeoutSeconds: 4 });
+    };
     const nestedOutput = captureConsoleJsonOutput();
     let nestedLogs: string[] = [];
     try {
-      await handleSessionCommand(['create', '--path', '/tmp', '--wait', '--json'], {
+      await handleSessionCommand(['create', '--path', '/tmp', '--wait', '--timeout', '4', '--json'], {
         readCredentialsFn: async () => ({
           token: 'token_test',
           encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
         }),
       });
+      expectOneSpawnAndWait();
       nestedLogs = [...nestedOutput.logs];
     } finally {
       nestedOutput.restore();
@@ -270,11 +317,12 @@ describe('happier session create (action executor)', () => {
     const topLevelOutput = captureConsoleJsonOutput();
     try {
       await spawn!.handler({
-        args: ['spawn', '--path', '/tmp', '--wait', '--json'],
-        rawArgv: ['happier', 'spawn', '--path', '/tmp', '--wait', '--json'],
+        args: ['spawn', '--path', '/tmp', '--wait', '--timeout', '4', '--json'],
+        rawArgv: ['happier', 'spawn', '--path', '/tmp', '--wait', '--timeout', '4', '--json'],
         terminalRuntime: null,
       });
 
+      expectOneSpawnAndWait();
       expect(topLevelOutput.logs).toEqual(nestedLogs);
     } finally {
       topLevelOutput.restore();

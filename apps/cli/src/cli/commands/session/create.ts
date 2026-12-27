@@ -21,7 +21,6 @@ import { normalizeSessionCreateSpawnRequest } from './create/normalizeSessionCre
 import {
   executeSessionWaitAction,
   printSessionWaitSuccess,
-  readSessionWaitTimeoutSecondsFlag,
 } from './shared/sessionWaitAction';
 import { cmd, fail } from '@happier-dev/cli-common/output';
 import { logger } from '@/ui/logger';
@@ -103,7 +102,7 @@ export async function cmdSessionCreate(
     throw new Error('--jsonl requires --follow.');
   }
   const parsedOptions = parseSessionCreateSpawnOptions(argv);
-  const { json, backendRaw, backendTargetKey, spawnAttemptId, resumeSpawnAttempt } = parsedOptions;
+  const { json, backendRaw, backendTargetKey, spawnAttemptId, resumeSpawnAttempt, waitTimeoutSeconds } = parsedOptions;
   const structuredCreationOutput = json || jsonl;
   const effectiveSpawnAttemptId = spawnAttemptId ?? randomUUID();
   const startupStartedAt = performance.now();
@@ -292,17 +291,16 @@ export async function cmdSessionCreate(
     initialInput: created.initialInput,
   };
 
-  if (waitAfterCreation) {
+  if (waitTimeoutSeconds !== undefined) {
     const input = created.initialInput;
-    const timeoutSeconds = readSessionWaitTimeoutSecondsFlag(argv);
     const wait = input.status === 'notRequested'
-      ? executeSessionWaitAction({ executor, sessionId: created.sessionId, timeoutSeconds })
+      ? executeSessionWaitAction({ executor, sessionId: created.sessionId, timeoutSeconds: waitTimeoutSeconds })
       : waitForInitialTurn({
         credentials,
         serverId: created.executionTarget.serverId,
         sessionId: created.sessionId,
         input,
-        timeoutSeconds,
+        timeoutSeconds: waitTimeoutSeconds,
         signal: deps.signal,
       });
     const waitResult = await wait.catch(error => ({ ok: false as const, ...normalizeCliActionThrownError(error).failure }));
