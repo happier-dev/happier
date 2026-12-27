@@ -400,7 +400,7 @@ export const SETTINGS_DISCOVERY_ENGLISH: Readonly<Record<string, string>> = {
   "settingsSessionPages.wizard.stepsSection": "How each step shows its choices",
   "settingsSessionPages.wizard.wideScreensSection": "Wide screens",
   "settingsSourceControl.editor": "Editor",
-  "settingsSourceControl.gitIdentity.description": "Commits made from Happier use this name and email; a repository’s own setting wins. Leave both empty to use Git configuration.",
+  "settingsSourceControl.gitIdentity.description": "Commits you make from Happier use this name and email. In your own work, a repository’s own name and email come first, and Git configuration is used if you leave both empty. Fill them in to commit in someone else’s Session or on their computer.",
   "settingsSourceControl.page.commitStrategy.atomic": "Atomic",
   "settingsSourceControl.page.commitStrategy.gitStaging": "Git staging",
   "settingsSourceControl.page.commits.title": "Commits",
