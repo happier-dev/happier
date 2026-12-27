@@ -5,6 +5,7 @@ import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationSnapshotV1Schema } from
 import { readDeploymentActionOperationRequestIdV1, DeploymentTargetLinkCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { Platform } from 'react-native';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentCancelTransitionInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -2073,12 +2074,13 @@ it.each(['catalog Create', 'Deploy after reinstall'] as const)(
         }
     });
 
-it.each(['template applied', 'template partial', 'template reviewed partial', 'template front door', 'deploy front door', 'restore front door', 'restore failure front door'] as const)(
+it.each(['template applied', 'template partial', 'template reviewed partial', 'template front door', 'deploy front door', 'database start after reconnect front door', 'restore after reconnect front door', 'restore front door', 'restore failure front door'] as const)(
     'recovers a lost native Action response from its retained result (%s)', async scenario => {
     const writer = requireAccount();
     const detail = createDeploymentEnvironmentDetailV1();
     const machineId = detail.environment.controllerMachineId;
     const template = scenario.startsWith('template');
+    const interruptedRead = scenario.includes('after reconnect');
     const actionId = template ? 'deployments.templates.instantiate'
         : scenario.startsWith('restore') ? 'deployments.backups.restore' : 'deployments.deploy';
     const input = DeploymentActionInputSchemasV1[actionId].parse(template ? {
@@ -2092,7 +2094,8 @@ it.each(['template applied', 'template partial', 'template reviewed partial', 't
         installationId: `installation-${machineId}`, targetLinkId: 'target', deploymentId: 'capture',
         source: { kind: 'repository', snapshotId: 'backup' }, expectedRevision: 1,
         prepareOperationId: `prepared-restore-${scenario}`,
-    } : { serverId: writer.serverIdentityId, environmentId: detail.environment.id, expectedRevision: 1, requestKey: 'lost-deploy',
+    } : { serverId: writer.serverIdentityId, environmentId: detail.environment.id, expectedRevision: 1, requestKey: `lost-${scenario}`,
+        ...(scenario.startsWith('database start') ? { services: ['db'] } : {}),
         targetLinkId: 'target', expectedTargetLinkRevision: 1, ...content });
     const partial = scenario === 'template partial' || scenario === 'template reviewed partial';
     const reviewedPartial = scenario === 'template reviewed partial';
@@ -2125,6 +2128,7 @@ it.each(['template applied', 'template partial', 'template reviewed partial', 't
         ...(failure ? { error: failure } : {}),
     });
     const observations: string[] = [];
+    let reconnected = false;
     operationSocketBoundary = installDisconnectedServerSocketBoundary(socket => {
         configureConnectedServerSocketBoundary(socket);
         socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, request: SocketRpcRequestPayload) => {
@@ -2132,6 +2136,7 @@ it.each(['template applied', 'template partial', 'template reviewed partial', 't
             observations.push(request.method);
             if (request.method === `${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.list}`) {
                 expect(request.params).toEqual({ requestIdentity: { actionId, requestId: retainedRequestId } });
+                if (interruptedRead && !reconnected) throw new TypeError('Failed to fetch');
                 const { result: _result, ...summary } = operation;
                 return { ok: true, result: { items: [summary], nextCursor: null } };
             }
@@ -2141,18 +2146,31 @@ it.each(['template applied', 'template partial', 'template reviewed partial', 't
             throw new Error(`Unexpected Machine method: ${request.method}`);
         });
     }, { serverUrl: writer.endpointUrl, token: writer.credentials.token });
-    const context = { ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: requestId };
-    const recovered = scenario.endsWith('front door')
-        ? await (await import('@/sync/ops/actions/defaultActionExecutor')).createDefaultActionExecutor().executeConfirmed(actionId, input, context)
-        : await createUiDeploymentActionDeps(writer).deploymentTemplateInstantiate!(
+    const controller = new AbortController();
+    const context = { ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: requestId, signal: controller.signal };
+    const run = scenario.endsWith('front door')
+        ? (await import('@/sync/ops/actions/defaultActionExecutor')).createDefaultActionExecutor().executeConfirmed(actionId, input, context)
+        : createUiDeploymentActionDeps(writer).deploymentTemplateInstantiate!(
             DeploymentActionInputSchemasV1['deployments.templates.instantiate'].parse(input), context);
-    const expected = failure ? { ok: false, ...failure, ...(restoreFailure ? { details: {
-        steps: [{ id: 'safety', status: 'completed' }, { id: 'restore', status: 'failed' }] } } : {}) }
-        : scenario.endsWith('front door') ? { ok: true, result } : result;
-    expect(recovered, JSON.stringify({ recovered, observations })).toEqual(expected);
-    expect(effects).toEqual([input]);
-    expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(1);
-    expect(observations).toContain(`${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.get}`);
+    try {
+        if (interruptedRead) {
+            await vi.waitFor(() => expect(observations).toEqual([`${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.list}`]));
+            reconnected = true;
+            publishHomeAccountChange(serverId, undefined, { source: 'connected' });
+            await vi.waitFor(() => expect(observations).toContain(`${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.get}`));
+        }
+        const recovered = await run;
+        const expected = failure ? { ok: false, ...failure, ...(restoreFailure ? { details: {
+            steps: [{ id: 'safety', status: 'completed' }, { id: 'restore', status: 'failed' }] } } : {}) }
+            : scenario.endsWith('front door') ? { ok: true, result } : result;
+        expect(recovered, JSON.stringify({ recovered, observations })).toEqual(expected);
+        expect(effects).toEqual([input]);
+        expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(1);
+        expect(observations).toContain(`${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.get}`);
+    } finally {
+        controller.abort();
+        await run;
+    }
 });
 
 it('scopes the knownControllerMachineId fast-path strictly to deployments.data.size when externalActionTarget matches input.machineId', async () => {
