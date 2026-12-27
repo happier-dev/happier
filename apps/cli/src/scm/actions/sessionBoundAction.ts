@@ -242,9 +242,6 @@ export function createSessionBoundScmAction(
     const localRoot = context.authenticatedLocalRootCustody;
     const operation = scmRpcOperationContextStorage.getStore();
     const receivingContext = operation?.context;
-    // The folder this very request selected for comparing its Session's files.
-    const captureScope = actionId === 'scm.diffSummary.capture' && context.rpcSessionAuthorization
-      && receivingContext?.authorization === context.rpcSessionAuthorization ? operation : undefined;
     const localRootReviewAccess = !admission && !requesterBootstrap && localRoot
       && receivingContext?.localActionContext?.authenticatedLocalRootCustody === localRoot
       && receivingContext.directWorkspaceRequester?.kind === 'owner_person'
@@ -260,6 +257,12 @@ export function createSessionBoundScmAction(
       ? { kind: 'machine' as const, machineId: replay.machineId } : undefined;
     const target: ActionExecutorContext['externalActionTarget'] = retainedReplayTarget ?? context.externalActionTarget;
     const targetMachineId = target?.kind === 'machine' ? target.machineId : null;
+    // Continue a fresh comparison inside the SCM receiver that selected its requester and folder.
+    const signedCaptureContinuation = !retainedReviewAction && !context.rpcSessionAuthorization && context.externalActionContinuation
+      && signedAuthorization && signedAuthorization.binding.machineId === targetMachineId
+      && receivingContext?.localActionContext?.externalActionExecutionAuthorization === signedAuthorization;
+    const captureScope = actionId === 'scm.diffSummary.capture' && (signedCaptureContinuation
+      || (context.rpcSessionAuthorization && receivingContext?.authorization === context.rpcSessionAuthorization)) ? operation : undefined;
     const machineRequesterReviewAccess = isStoredScmReviewEvidenceAction(actionId, inputRecord)
       && !context.rpcSessionAuthorization
       && context.actionCaller?.kind !== 'session' && target?.kind === 'machine'
@@ -371,7 +374,7 @@ export function createSessionBoundScmAction(
         }
       }
       // A relay signs in as this Machine's Account, so another person's capture would come back as the owner's own.
-      if (captureScope && admission && !isCustodianMachineAdmission(admission)) {
+      if (captureScope && (signedCaptureContinuation || (admission && !isCustodianMachineAdmission(admission)))) {
         return { ok: false, errorCode: 'plugin_daemon_runtime_unavailable', error: 'plugin_daemon_runtime_unavailable' };
       }
       const admitPolicy = actionId === 'scm.commit.create'

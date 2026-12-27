@@ -591,7 +591,17 @@ it('uses the admitted Member’s own comparison through detached Review and Work
     const serverUrl = configuration.serverUrl;
     const target = { kind: 'machine', machineId: f.machineId, project: { machineId: f.machineId, directory: cwd } } as const;
     const signing = nacl.sign.keyPair();
-    const direct: MachineActionDirectTargetTransport = { machineId: f.machineId, invoke: f.manager.invokeLocal.bind(f.manager) };
+    const signedFreshRequest = 'member-signed-fresh';
+    let signedFreshCaptures = 0;
+    const direct: MachineActionDirectTargetTransport = {
+      machineId: f.machineId,
+      invoke: (method, input, options) => {
+        if (method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && options?.localActionContext?.actionRequestId === signedFreshRequest) {
+          expect(++signedFreshCaptures).toBe(1);
+        }
+        return f.manager.invokeLocal(method, input, options);
+      },
+    };
     const deps = (credentials: typeof installed, transport: typeof direct = direct) => createCliActionDeps({
       token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
       serverId, serverIdentityId: f.home, serverHttpBaseUrl: serverUrl,
@@ -794,6 +804,16 @@ it('uses the admitted Member’s own comparison through detached Review and Work
     if (fresh.ok) {
       const { reviewRound } = fresh.result as { reviewRound: { reviewId: string } };
       expect(await records.read(reviewRound.reviewId)).toMatchObject({ rounds: [{ comparisonId: expect.any(String) }] });
+    }
+
+    const signedFresh = await review.execute(REVIEW_START_ACTION_ID_V1, { ...input, source },
+      await admitted(signedFreshRequest));
+    expect(signedFresh, JSON.stringify(signedFresh)).toMatchObject({ ok: true, result: { reviewRound: { reviewId: expect.any(String) } } });
+    // The capture already runs on the person's chosen computer, so it is never sent there again.
+    expect(signedFreshCaptures).toBe(0);
+    if (signedFresh.ok) {
+      const { reviewRound } = signedFresh.result as { reviewRound: { reviewId: string } };
+      expect(await records.read(reviewRound.reviewId)).toMatchObject({ rounds: [{ comparisonId: capture.comparison.id }] });
     }
 
     const runId = globalThis.crypto.randomUUID();
