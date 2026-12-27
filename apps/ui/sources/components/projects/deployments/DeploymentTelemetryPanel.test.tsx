@@ -1,5 +1,5 @@
 import { Profiler, type ContextType } from 'react';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, DatabaseCaptureEndpointsListInputV1Schema, type DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import { DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
@@ -34,7 +34,11 @@ import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHa
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { parseSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
@@ -80,7 +84,14 @@ vi.mock('@/modal', () => modal.module);
 vi.mock('@/sync/domains/state/browserRecordStorage', async () =>
   (await import('@/dev/testkit/mocks/browserRecordStorage')).createBrowserRecordStorageModuleMock(),
 );
-afterEach(standardCleanup);
+beforeEach(() => {
+  // React DOM reads the browser event while the web fixture starts a transition.
+  vi.stubGlobal('window', new EventTarget());
+});
+afterEach(() => {
+  standardCleanup();
+  vi.unstubAllGlobals();
+});
 
 const { DeploymentTelemetryPanel, TelemetryRequestDetail } = await import('./DeploymentTelemetryPanel');
 const { DeploymentEnvironmentTelemetry } = await import('./DeploymentEnvironmentTelemetry');
@@ -775,6 +786,78 @@ describe('Environment Telemetry tabs', () => {
     }
   });
 
+  it('shows the Product snippet when the collector public listener is ready despite a private warning', async () => {
+    const app = { environmentId: 'production', targetLinkId: 'collector-link', deploymentId: 'collector-deploy',
+      controller: { machineId: 'collector-host', installationId: 'collector-installation' } };
+    const domainId = 'collector-domain';
+    const content = { contentArtifactId: 'collector-domain-artifact', contentHeaderVersion: 1, contentBodyVersion: 1 };
+    const account = await createSecretSettingsTestHarness({ async handleRequest(path, init) {
+      if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
+        return createMachineReadBatchResponseFixture(init.body, id => id === 'collector'
+          ? { ...createPlainMachineRowFixture({ id, accountId: account.scope.accountId }), deploymentApp: app } : null);
+      }
+      if (!path.startsWith(`/v1/deployments/environments/${app.environmentId}/domains`)) return null;
+      const placement = { ...account.scope, environmentId: app.environmentId, targetLinkId: app.targetLinkId, domainId,
+        ...app.controller, actionOperationId: 'domain-operation', requestId: 'domain-request', nativeServer: 'private' };
+      return Response.json({ ok: true, environmentId: app.environmentId, revision: 1, nextCursor: null, domains: [{
+        v: 1, id: domainId, environmentId: app.environmentId, targetLinkId: app.targetLinkId, revision: 1, state: 'warning',
+        ...content, createdByAccountId: account.scope.accountId, createdAtMs: 1, updatedAtMs: 1,
+        placements: [
+          { placement, content, desired: true, listener: 'privateOrigin', telemetryCollector: { machineId: 'collector', deploymentId: app.deploymentId } },
+          { placement: { ...placement, nativeServer: 'https' }, content, desired: true, listener: 'public' },
+        ],
+        dnsHealth: { status: 'up', evidence: { v: 1, items: [{ source: { kind: 'alert', label: 'dns' }, author: { kind: 'process' }, text: 'DNS ready' }] } },
+        networkExposure: [
+          { ...app.controller, nativeServer: 'private', listener: 'privateOrigin',
+            observation: { kind: 'unavailable', reason: 'private_scope_unenforceable', requiredFact: 'reachabilityPosture' } },
+          { ...app.controller, nativeServer: 'https', listener: 'public',
+            observation: { kind: 'ready', listener: 'public', localOrigin: true, fallback: false,
+              listeners: [{ tls: true, automaticHttpsDisabled: false, endpoints: [
+                { audience: 'wildcard', hostPort: 443, containerPort: 443, protocol: 'tcp' },
+              ] }] } },
+        ],
+      }] });
+    } });
+    account.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+      id: content.contentArtifactId, title: 'Collector', isDecrypted: true,
+      header: { kind: 'deployment-domain.v1', title: 'Collector' },
+      body: JSON.stringify({ hostname: 'collector.example.test', target: { kind: 'telemetry' } }),
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    }, account.scope.accountId));
+    const context = await captureLazyActionAccountContext(account.scope.serverId);
+    const emptyTrend = { totalEvents: 0, uniqueActors: null, buckets: [] };
+    const emptyBreakdown = { rows: [], hasMore: false };
+    const { invoke } = collector(call => {
+      switch (call.actionId) {
+        case TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1: return { trend: emptyTrend, previous: emptyTrend, pageviews: emptyTrend, breakdowns: {
+          device: emptyBreakdown, service: emptyBreakdown, path: emptyBreakdown, referrer: emptyBreakdown,
+          event: emptyBreakdown, browser: emptyBreakdown,
+        } };
+        case TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1: return emptyBreakdown;
+        default: return answers(call, { ...source, serverId: account.scope.serverId });
+      }
+    });
+    const base = setUpDetail();
+    const detail = { ...base, environment: { ...base.environment, serverId: account.scope.serverId }, secretRevisions: [], memberVersions: {},
+      content: { ...base.content, eventsPublicKey: 'pub_collector_123', telemetry: { ...base.content.telemetry, events: true } } };
+    const screen = await renderScreen(<AppPresentationPlatformProvider><ModalProvider>
+      <TelemetryCaptureFixtureProvider invoke={invoke}>
+        <DeploymentEnvironmentTelemetry detail={detail} environmentName="Production" lifetime={context.accountLifetime}
+          active servingReceipt={null} demand={{ mounted: true, visible: true, focused: true }}
+          initialTelemetryTab="product" onChanged={() => {}} />
+      </TelemetryCaptureFixtureProvider>
+    </ModalProvider></AppPresentationPlatformProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('project-deployments.telemetry.product.onboarding')).not.toBeNull());
+      await vi.waitFor(() => expect(screen.findAllByType(CodeBlockView).map(block => block.props.code).join('\n'))
+        .toContain('https://collector.example.test/v1/analytics/script.js'));
+    } finally {
+      await screen.unmount();
+      context.dispose();
+      await account.dispose();
+    }
+  });
+
   it.each([
     { pluginId: VERCEL_DEPLOYMENT_PLUGIN_ID_V1, targetKind: 'vercel', showsTracingIntegration: true },
     { pluginId: 'happier.deploy.cloudflare', targetKind: 'cloudflare-workers', showsTracingIntegration: false },
@@ -805,7 +888,6 @@ describe('Environment Telemetry tabs', () => {
             environmentName="Production"
             active={active}
             servingReceipt={null}
-            controller={null}
             demand={{ mounted: true, visible: active, focused: active }}
             onChanged={() => {}}
           />
