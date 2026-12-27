@@ -275,6 +275,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                         requestId: forkRequestId, spawnNonce: `${spawnNonce}:first-prompt`, forkPointType: 'seq',
                         replaySummaryRunner: null, replayMaxSeedChars: undefined, maxTextChars: undefined,
                         forkBackendResolution, inheritedForkOverrides, forkSurface: null, spawnSession, firstPrompt,
+                        ...(context?.signal ? { signal: context.signal } : {}),
                     });
                 }
                 let surfaceRoute = nativeFork?.strategy === 'native' && nativeFork.route !== 'open' ? nativeFork.route : null;
@@ -377,6 +378,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                     inheritedForkOverrides,
                     forkSurface,
                     spawnSession,
+                    ...(context?.signal ? { signal: context.signal } : {}),
                     deps: params.deps,
                 });
             })().then(async result => {

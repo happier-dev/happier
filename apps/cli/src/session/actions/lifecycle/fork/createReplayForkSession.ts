@@ -26,6 +26,7 @@ import type {
     ForkSpawnSession,
 } from './forkLifecycleTypes';
 import type { SessionLifecycleMachineDeps } from '../sessionLifecycleTypes';
+import { isForkRequestCancellation } from './forkCancellation';
 import { prepareForkSessionBirth } from './prepareForkSessionBirth';
 
 type ReplaySummaryRunner = NonNullable<Parameters<typeof resolveReplaySeedDraft>[0]['summaryRunner']>;
@@ -46,6 +47,7 @@ export async function createReplayForkSession(params: Readonly<{
     inheritedForkOverrides: ForkInheritedOverrides;
     forkSurface: ForkBridgeSurface;
     spawnSession: ForkSpawnSession;
+    signal?: AbortSignal;
     deps?: SessionLifecycleMachineDeps;
     firstPrompt?: SelectedForkDraft;
     draftPrompt?: SelectedForkDraft;
@@ -128,6 +130,7 @@ export async function createReplayForkSession(params: Readonly<{
             ? { deps: { runReplaySummaryForDialog: params.deps.runReplaySummaryForDialog } }
             : {}),
     });
+    params.signal?.throwIfAborted();
     if (!recipeResult.ok) {
         return {
             ok: false,
@@ -147,6 +150,7 @@ export async function createReplayForkSession(params: Readonly<{
         // fork's own retry identity and its inherited launch configuration.
         const created = await createSpawnedSession({
             credentials: params.credentials,
+            ...(params.signal ? { signal: params.signal } : {}),
             directory: forkBirth?.directory ?? replayChildDirectory,
             ...(forkBirth ? {
                 directoryKind: forkBirth.directoryKind,
@@ -205,6 +209,7 @@ export async function createReplayForkSession(params: Readonly<{
         }
         return { ok: true, childSessionId: created.sessionId };
     } catch (error) {
+        if (isForkRequestCancellation(params.signal, error)) throw error;
         if (isAuthenticationError(error)) throw error;
         const errorCode = error && typeof error === 'object'
             && typeof (error as { code?: unknown }).code === 'string'

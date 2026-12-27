@@ -31,6 +31,7 @@ import { openSessionEncryptionContextFromCredentials, tryDecryptSessionOwnerMeta
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { CLI_HOME_SELECTION_ENV_KEYS, REPLACED_HOME_RECORD_REVISION, createTwiceReplacedRecoveryAccount, startReplacedRecoveryHome } from '@/testkit/auth/rotatedRecoveryAccount';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { registerSessionLifecycleRpcHandlers } from '@/rpc/handlers/sessionLifecycle';
 import { createRpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -88,9 +89,13 @@ function visualTurns(serverId: string, sessionId: string, itemId: string): reado
  * the fork at child creation (503), so the recorded creation body is the child the fork would have written; with
  * `creation: 'commit'` it commits that child and the daemon attaches it.
  */
-async function pairedMachine(dir: string, forkPeer?: { sourceId: string; ambiguous: boolean }) {
+async function pairedMachine(
+  dir: string,
+  forkPeer?: { sourceId: string; ambiguous: boolean },
+  configure?: Parameters<typeof startReplacedRecoveryHome>[0]['configure'],
+) {
   const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId });
-  const home = await startReplacedRecoveryHome({ homeId, accountId, account });
+  const home = await startReplacedRecoveryHome({ homeId, accountId, account, configure });
   onTestFinished(async () => { await home.close(); });
   env.patch({ HAPPIER_HOME_DIR: dir, ...Object.fromEntries(CLI_HOME_SELECTION_ENV_KEYS.map(key => [key, undefined])),
     HAPPIER_SERVER_URL: home.origin });
@@ -140,14 +145,14 @@ async function pairedMachine(dir: string, forkPeer?: { sourceId: string; ambiguo
   let forkSource: NonNullable<SpawnSessionOptions['nativeForkSource']> | undefined;
   const machineHandlers = {
     // The daemon attaches the committed child the creator names.
-    spawnSession: async (options: SpawnSessionOptions) => {
+    spawnSession: vi.fn(async (options: SpawnSessionOptions) => {
       if (options.nativeForkSource && forkPeer) {
         forkSource = options.nativeForkSource;
         return { type: 'success' as const, sessionId: nativeChildId };
       }
       if (!options.existingSessionId) throw new Error('A replay fork launches only a committed child');
       return { type: 'success' as const, sessionId: options.existingSessionId };
-    },
+    }),
     stopSession: async (sessionId: string) => {
       if (forkPeer && sessionId === nativeChildId) return true;
       throw new Error('A fork never stops its parent');
@@ -197,7 +202,12 @@ async function pairedMachine(dir: string, forkPeer?: { sourceId: string; ambiguo
    * Action failure rejects carrying its own `ok`/`errorCode`), its history reads and the child it asked the Home to create.
    */
   const requesterHandler = createForkSessionLifecycleActionHandler({ sessionHostBridge: getSessionHostBridge(),
-    handlers: machineHandlers, deps: { currentMachineId: machineId } });
+    handlers: machineHandlers, deps: {
+      currentMachineId: machineId,
+      awaitAgentSessionOpen: async ({ sessionId }) => ({
+        status: 'opened', request: { kind: 'create', sessionId, cwd: '/host/project' },
+      }),
+    } });
   const fork = async (parentSessionId: string, upToSeqInclusive: number, requester?: Parameters<SessionLifecycleActionHandler>[1]) => {
     const historyReads = home.state.historyReads;
     const created = home.state.createdSessions.length;
@@ -211,13 +221,83 @@ async function pairedMachine(dir: string, forkPeer?: { sourceId: string; ambiguo
       rawSession: { metadataLayoutVersion: 1, ownerMetadata: child.ownerMetadata } }) : null;
     return { outcome, historyReads: home.state.historyReads - historyReads, child: child ? { opened: childOwnerMetadata } : null };
   };
-  return { home, credentials, original, signedIn, store, fork, manager };
+  return { home, credentials, original, signedIn, store, fork, manager,
+    forkAction: requesterHandler, launch: machineHandlers.spawnSession };
 }
 
 const refusedAtCreation = { ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
   errorMessage: 'Unexpected status from /v1/sessions: 503' };
 
 describe('forking a Session written before two recovery-key replacements, through the lifecycle RPC', () => {
+  it('creates and launches no Replay child when cancelled during the seed read, then allows a retry', async () => {
+    await withTempDir('replay-fork-cancel-', async dir => {
+      const readingSeed = createDeferred();
+      const releaseSeed = createDeferred();
+      const f = await pairedMachine(dir, undefined, app => {
+        app.addHook('onRequest', async request => {
+          if (request.method === 'GET' && request.url.split('?')[0] === '/v1/sessions/retained/messages') {
+            readingSeed.resolve();
+            await releaseSeed.promise;
+          }
+        });
+      });
+      await f.store({ id: 'retained', writer: f.original, title: 'Source',
+        turns: [['user', 'Retained question'], ['agent', 'Retained answer']] });
+      f.home.state.creation = 'commit';
+
+      const request = { v: 1, parentSessionId: 'retained', forkPoint: { type: 'latest' },
+        strategy: 'replay', requestId: 'retry-replay-fork' };
+      const controller = new AbortController();
+      const firstAttempt = f.forkAction(request, { signal: controller.signal });
+      // If the request exits before reading the seed, expose its outcome instead of waiting for the HTTP hook.
+      try {
+        expect(await Promise.race([readingSeed.promise, firstAttempt])).toBeUndefined();
+        controller.abort(new Error('RPC request cancelled by caller'));
+      } finally {
+        releaseSeed.resolve();
+      }
+      const cancelled = await firstAttempt;
+      expect(f.home.state.createdSessions).toHaveLength(0);
+      expect([...f.home.state.sessions.keys()]).toEqual(['retained']);
+      expect(f.launch).toHaveBeenCalledTimes(0);
+      expect(cancelled).toMatchObject({ ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED });
+
+      await expect(f.forkAction(request, {})).resolves.toMatchObject({ ok: true, childSessionId: expect.any(String) });
+      expect(f.home.state.createdSessions).toHaveLength(1);
+      expect(f.launch).toHaveBeenCalledTimes(1);
+      expect(f.home.state.unexpected).toEqual([]);
+    });
+  });
+
+  it('keeps a committed Replay child when launch is cancelled and reuses it on retry', async () => {
+    await withTempDir('replay-fork-committed-', async dir => {
+      const f = await pairedMachine(dir);
+      await f.store({ id: 'retained', writer: f.original, title: 'Source',
+        turns: [['user', 'Retained question'], ['agent', 'Retained answer']] });
+      f.home.state.creation = 'commit';
+
+      const request = { v: 1, parentSessionId: 'retained', forkPoint: { type: 'latest' },
+        strategy: 'replay', requestId: 'retry-committed-replay-fork' };
+      const controller = new AbortController();
+      f.launch.mockImplementationOnce(async ({ existingSessionId }) => {
+        if (!existingSessionId) throw new Error('Expected the committed Replay child to launch');
+        expect(f.home.state.sessions.has(existingSessionId)).toBe(true);
+        controller.abort(new DOMException('Fork cancelled', 'AbortError'));
+        throw controller.signal.reason;
+      });
+      await expect(f.forkAction(request, { signal: controller.signal }))
+        .resolves.toMatchObject({ ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED });
+      const childId = f.launch.mock.calls[0]?.[0].existingSessionId;
+      if (!childId) throw new Error('Expected the launch to identify the committed Replay child');
+      expect(f.home.state.sessions.get(childId)?.archivedAt).toBeNull();
+
+      await expect(f.forkAction(request, {})).resolves.toEqual({ ok: true, childSessionId: childId });
+      expect([...f.home.state.sessions.keys()]).toEqual(['retained', childId]);
+      expect(f.launch).toHaveBeenCalledTimes(2);
+      expect(f.home.state.unexpected).toEqual([]);
+    });
+  });
+
   it.each([['auto', false], ['native', false], ['auto', true]] as const)(
     'handles a native Auggie fork refusal with strategy %s (ambiguous %s)', async (strategy, ambiguous) => {
       await withTempDir('acp-process-fork-', async dir => {
