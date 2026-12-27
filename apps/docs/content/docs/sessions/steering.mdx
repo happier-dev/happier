@@ -28,10 +28,12 @@ In the app, open **Settings → Sessions → Composer and sending** and choose *
 - **Queue**: keep the message in Pending; it is sent after the turn.
 - **Interrupt**: stop the current turn, then send.
 
-Some messages need a separate choice. If a slash command or a permission change
-cannot apply mid-turn, the composer can ask you to **Queue for after turn** or
-**Interrupt & send now**. When supported, it can also apply the change and steer
-or steer with the current settings.
+For one message, long-press or right-click the send button and choose **Steer now**, **Queue**, or **Interrupt**, depending on what the session supports.
+
+If a slash command or a permission change cannot apply mid-turn, the composer
+can ask you to **Queue for after turn** or **Interrupt & send now**. When the
+session supports applying the change mid-turn, it offers **Apply setting & steer now**
+or names the setting and value in that label. **Steer now without applying (applies on next message)** uses the current setting for this message.
 
 See [Pending queue](/sessions/pending-queue#message-sending-settings) for details.
 
