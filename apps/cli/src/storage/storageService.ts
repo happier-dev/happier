@@ -556,7 +556,11 @@ export function createStorageService(deps: StorageServiceDeps) {
         pileChanged: () => { if (!disposed) { revision += 1; notify(); } },
         setTrashRoots: paths => { currentTrashRoots = paths; },
         readSizedItems: () => items,
-        measureForAction: signal => join(begin(), signal),
+        async sizeItemsIfCold(signal) {
+            if (cached) return false;
+            await join(begin(), signal);
+            return true;
+        },
         readIncomplete: () => cached?.incomplete ?? [],
     });
     const protectedFolders = createStorageProtectedFolders({ resourcesPolicy: deps.resourcesPolicy,

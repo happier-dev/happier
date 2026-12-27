@@ -229,6 +229,8 @@ Collecting an item from a whole-disk scan reuses the saved sizes. If the scan on
 
 Opening **Free up space** from a low-disk alert preselects verified **Safe** items for that disk. You can deselect any of them. **Undo** restores a trashed worktree's Git registration along with its files. **Put back** waits while the protection policy is unavailable. Happier leaves protected folders out of suggestions and automatic cleanup. Custom durations must fit the setting's precision without rounding.
 
+Declining a cleanup suggestion stops agents from suggesting that item again until Happier sees that it changed. You can still find the item in **Suggestions**.
+
 ### Guard
 
 The **Guard** tab controls which idle work Happier may stop on the machine. Sleep prevention defaults to **On** while the daemon runs. Choose **On power** to keep the machine awake only while plugged in. In 0.3 development builds, **While working** keeps it awake until work such as sessions, runs, terminals and transfers settles. That includes sessions waiting for you.

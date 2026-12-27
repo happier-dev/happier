@@ -2362,12 +2362,15 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             const beforeDecline = await service.summary({ actor: agent });
             const review = await service.itemsCheck(offered.slice(0, 3).map(({ itemId, path }) => ({ itemId, path })), { actor });
             expect(review.items).toHaveLength(3);
+            const declineMeasurements = () => vi.mocked(childProcess.spawn).mock.calls.filter(([, args]) => args?.[0] === 'disk-measure').length;
+            const beforeSavingDeclines = declineMeasurements();
             expect((await service.suggestionsDecline({ machineId: 'machine', items: review.items.map(item => ({ ref: item.ref, expect: item.expect })) }, { actor })).declinedCount).toBe(3);
             expect((await service.summary({ actor: agent })).itemsRevision).not.toBe(beforeDecline.itemsRevision);
             opened.mockClear();
             const held = await service.suggestionsList({ machineId: 'machine' }, { actor: agent });
             expect(held.declinedCount).toBe(3);
             expect(held.items.filter(item => paths.includes(item.path))).toHaveLength(3);
+            expect(declineMeasurements() - beforeSavingDeclines).toBe(0);
             expect(reads()).toBe(1);
             // Recreate one declined directory: the other declines must remain,
             // while a genuinely new identity is offered through the same owner.
@@ -2388,7 +2391,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         } finally { opened.mockClear(); service.dispose(); resourceSummary.stop(); await sampler.stop(); }
     });
 
-    it('declines the current descendant timestamp from the same real review measurement, not a cached snapshot', async () => {
+    it('declines the listed snapshot until a new summary measures a changed descendant', async () => {
         const home = join(scratch, 'decline-home');
         const server = join(home, 'servers', 'fixture');
         const cache = join(home, 'cache', 'unused');
@@ -2427,6 +2430,8 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect((await service.suggestionsList({ machineId: 'machine' }, { actor })).items.some(item => item.path === cache)).toBe(true);
             expect((await service.summary({ actor: { ...actor, kind: 'agent' } })).suggestionsTop.some(item => item.path === cache)).toBe(false);
             expect((await service.summary({ actor })).suggestionsTop.some(item => item.path === cache)).toBe(true);
+            await service.refresh();
+            expect((await service.suggestionsList({ machineId: 'machine' }, { actor: { ...actor, kind: 'agent' } })).items.some(item => item.path === cache)).toBe(true);
         } finally { service.dispose(); resourceSummary.stop(); await sampler.stop(); }
     });
 

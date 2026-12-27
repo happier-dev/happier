@@ -16,7 +16,7 @@ import type { StorageOperationActor, StorageServiceDeps } from './storageService
 import type { createStorageCategoryCatalog, StorageCategoryItem } from './categoryCatalog';
 import { foldStorageDescendantVerdicts, projectRootsRequiringCheckoutProtection, publicStorageItem } from './categoryCatalog';
 import { createPileStore, minimalPileUnion } from './pileStore';
-import { PileFactError, reviewPile, type PileReviewDeps } from './reviewPile';
+import { PileFactError, readPileFacts, reviewPile, type PileReviewDeps } from './reviewPile';
 import { applyPile } from './applyPile';
 import { measureNativeDisk } from './measure/nativeDiskMeasure';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -93,7 +93,7 @@ function classifiedItemVerdict(item: StorageCleanupItem, classification: Storage
 /** The lazy service composes the catalog, pile and Trash owners; Actions do not own cleanup policy. */
 export function createStorageOperations(input: Readonly<{
     deps: StorageServiceDeps; catalog: Catalog; readSizedItems(): readonly SizedItem[];
-    measureForAction(signal?: AbortSignal): Promise<HappierStorageSummaryV1>;
+    sizeItemsIfCold(signal?: AbortSignal): Promise<boolean>;
     readIncomplete(): readonly StorageReadIssueV1[];
     /** The service's policy owner; throws `policy_unavailable` rather than defaulting. */
     readPolicy(): MachineStoragePolicyV1;
@@ -599,19 +599,28 @@ export function createStorageOperations(input: Readonly<{
         async suggestionsDecline(request: MachineStorageSuggestionsDeclineInputV1, { actor, signal }: ActorOptions) {
             policy();
             await assertActor(actor);
+            const listPublished = () => suggestions({ ...actor, kind: 'person' });
+            let published = await listPublished();
+            if (request.items.some(({ ref }) => !published.items.some(item => item.itemId === ref.itemId))
+                && await input.sizeItemsIfCold(signal)) {
+                published = await listPublished();
+            }
+            const publishedById = new Map(published.items.map(item => [item.itemId, item]));
             const review = await reviewDeps(actor);
-            const changedAt = new Map<string, number | undefined>();
-            const reviewed = await reviewPile(request.items.map(item => item.ref), { ...review, measure: async request => {
-                const measured = await review.measure(request);
-                for (const path of measured.perPath) changedAt.set(path.path, path.lastChangedAtMs);
-                return measured;
-            } });
-            const declined = reviewed.items.filter(item => request.items.some(chosen => chosen.ref.itemId === item.ref.itemId
-                && chosen.expect === item.expect)).map(item => ({ ref: item.ref, size: item.size,
-                lastChangedAt: changedAt.get(item.ref.path) }));
+            const declined = [];
+            for (const { ref, expect } of request.items) {
+                const item = publishedById.get(ref.itemId);
+                if (!item || !canonicalAbsolutePathsEqual(await physicalPathWithoutFollowingLeaf(item.path), ref.path)) continue;
+                try {
+                    const facts = await readPileFacts(ref, review);
+                    if (facts.expect === expect && facts.classification.verdict !== 'forbidden') {
+                        declined.push({ ref: facts.ref, size: item.size, lastChangedAt: item.lastChangedAt });
+                    }
+                } catch (error) {
+                    if (!(error instanceof PileFactError)) throw error;
+                }
+            }
             if (declined.length > 0) {
-                input.invalidate();
-                await input.measureForAction(signal);
                 await pile.decline(actor.accountId, declined, () => assertEffectActor(actor));
             }
             await assertActor(actor);
