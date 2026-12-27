@@ -22,6 +22,12 @@ const UI_AUDIT_AGENT_EXCLUSION_REASONS = {
   'plugins.change.decline': 'Only the App that showed the person the plugin change review can decline it (99e754be3515).',
   [SIDE_QUESTION_START_ACTION_ID]: 'Owner ruling on side questions in shared Sessions reserves this private flow for the person, using their own AI account (OWNER-RULINGS.md, Side questions in a shared Session).',
   'session.export': 'The Plans and Support plan of 2026-11-03 lists UI and CLI only. The connected app saves the file on the person’s device (PROGRAM.md, Canonical Actions).',
+  'operator.community_index.reports.list': 'Only the operators of the Community index moderate it, with their own operator access (PLAN-B-STORE-COMMUNITY-INDEX.md, Operator Moderation).',
+  'operator.community_index.listing.restrict': 'Only the operators of the Community index moderate it, with their own operator access (PLAN-B-STORE-COMMUNITY-INDEX.md, Operator Moderation).',
+  'operator.community_index.listing.restore': 'Only the operators of the Community index moderate it, with their own operator access (PLAN-B-STORE-COMMUNITY-INDEX.md, Operator Moderation).',
+  'operator.community_index.report.dismiss': 'Only the operators of the Community index moderate it, with their own operator access (PLAN-B-STORE-COMMUNITY-INDEX.md, Operator Moderation).',
+  'homes.clientCertificate.replace': 'Only the App that holds this device’s certificate for the Home can change it (82516a7d447).',
+  'homes.clientCertificate.remove': 'Only the App that holds this device’s certificate for the Home can change it (82516a7d447).',
 } satisfies Partial<Record<ActionId, string>>;
 
 function runCliDispatchProbe(source: string, args: readonly string[] = []): string {

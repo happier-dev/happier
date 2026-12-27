@@ -184,8 +184,9 @@ test('person-only Review verdict controls retain exact parity dispositions', () 
 test('statically resolved App Actions agree with canonical specs and declared catalogs', () => {
   assert.ok(report().actions.length > 0);
   assert.ok(report().settings.length > 0);
+  // An Action the App offers and an Agent can't use needs a reason in UI_AUDIT_AGENT_EXCLUSION_REASONS.
   const mismatches = report().findings.filter(finding => finding.code === 'unregistered_action'
-    || finding.code === 'mcp_unavailable' || finding.code === 'cli_command_missing');
+    || finding.code === 'agent_unavailable' || finding.code === 'mcp_unavailable' || finding.code === 'cli_command_missing');
   assert.deepEqual(mismatches, []);
 });
 
