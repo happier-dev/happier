@@ -63,7 +63,7 @@ function createTestApp(ingress: "ordinary" | "certificate_gateway" = "ordinary")
     homeGovernanceRoutes(typed);
     registerHomeSettingsRoutes(typed, {
         authEmailDelivery: createPerSendAuthEmailDelivery({
-            readEnv: () => readHomeConfigEnv({}),
+            readEnv: readHomeConfigEnv,
             createSmtpTransport: (config) => ({
                 async send(envelope) {
                     sent.push({ kind: "mail_delivery_test", to: envelope.to, password: config.password, host: config.host });
@@ -1096,6 +1096,12 @@ mOvMdRJP81r2IOKlyrTv1776KSzPjLQ=
     });
 
     it("saves SMTP from the console and the next test email uses the stored password, which no read ever returns", async () => {
+        const passwordKey = "HAPPIER_AUTH_EMAIL_SMTP_PASSWORD";
+        const deploymentPassword = "deployment-smtp-fixture";
+        vi.stubEnv(passwordKey, undefined);
+        vi.stubEnv("HAPPIER_AUTH_EMAIL_SMTP_HOST", undefined);
+        vi.stubEnv("HAPPIER_AUTH_EMAIL_SMTP_USERNAME", undefined);
+        vi.stubEnv("HAPPIER_AUTH_EMAIL_FROM_ADDRESS", undefined);
         const app = createTestApp();
         const owner = await createAccount("owner");
         const admin = await createAccount("admin");
@@ -1119,7 +1125,8 @@ mOvMdRJP81r2IOKlyrTv1776KSzPjLQ=
         const test = await post(app, "/v1/home/mail-delivery/test", owner.token, { to: "owner@home.test" });
         expect(test.statusCode).toBe(200);
         expect(test.json()).toEqual({ status: "sent" });
-        expect(sent).toEqual([{ kind: "mail_delivery_test", to: "owner@home.test", password: PASSWORD, host: "smtp.home.test" }]);
+        expect(sent.map(({ password, ...message }) => ({ ...message, usedStoredPassword: password === PASSWORD })))
+            .toEqual([{ kind: "mail_delivery_test", to: "owner@home.test", usedStoredPassword: true, host: "smtp.home.test" }]);
 
         const readiness = await post(app, "/v1/home/mail-delivery/get", admin.token, {});
         expect(readiness.json()).toMatchObject({ transportConfigured: true, passwordUnreadable: false });
@@ -1143,6 +1150,33 @@ mOvMdRJP81r2IOKlyrTv1776KSzPjLQ=
                 summary: { secret: true, key: "HAPPIER_AUTH_EMAIL_SMTP_PASSWORD", from: "unset", to: "set" },
             }),
         ]));
+
+        await db.homeSettings.update({
+            where: { id: "home" },
+            data: {
+                encryptedSecrets: new TextEncoder().encode(JSON.stringify({
+                    [passwordKey]: Buffer.from("unreadable test fixture").toString("base64"),
+                })),
+            },
+        });
+
+        vi.stubEnv(passwordKey, deploymentPassword);
+        const withOverride = await post(app, "/v1/home/mail-delivery/get", admin.token, {});
+        expect(withOverride.statusCode).toBe(200);
+        expect(withOverride.json()).toMatchObject({ transportConfigured: true, passwordUnreadable: false });
+        const sentWithOverride = await post(app, "/v1/home/mail-delivery/test", owner.token, { to: "owner@home.test" });
+        expect(sentWithOverride.statusCode).toBe(200);
+        expect(sentWithOverride.json()).toEqual({ status: "sent" });
+        expect(sent.at(-1)?.password === deploymentPassword).toBe(true);
+
+        vi.stubEnv(passwordKey, undefined);
+        const withoutOverride = await post(app, "/v1/home/mail-delivery/get", admin.token, {});
+        expect(withoutOverride.statusCode).toBe(200);
+        expect(withoutOverride.json()).toMatchObject({ passwordUnreadable: true });
+        const refused = await post(app, "/v1/home/mail-delivery/test", owner.token, { to: "owner@home.test" });
+        expect(refused.statusCode).toBe(200);
+        expect(refused.json()).toEqual({ status: "failed", reason: "password_unreadable" });
+        expect(sent).toHaveLength(2);
     });
 
     it("keeps writes and the test send to owners and names the refused key", async () => {

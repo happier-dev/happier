@@ -1,4 +1,5 @@
-import { readServerConfig, type ServerConfigEnv, type ServerConfigReadValue } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
+import { readServerConfig, readServerConfigRaw, type ServerConfigEnv, type ServerConfigReadValue } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import type { ServerConfigEntry } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
 
 import { buildHomeConfigEnvFromRecord, buildHomeLoginEligibilityEnv, isHomeSettingSecretUnreadable, readHomeConfigSnapshot, type HomeConfigSnapshot } from "./homeSettings";
@@ -147,5 +148,7 @@ export async function readRequestHomeMailConfig(request: object): Promise<Readon
 }>> {
     const snapshot = captureRequestHomeConfig(request).snapshot;
     const [{ record }, env] = await Promise.all([snapshot, readRequestHomeEnv(request)]);
-    return { env, passwordUnreadable: isHomeSettingSecretUnreadable(record, "HAPPIER_AUTH_EMAIL_SMTP_PASSWORD") };
+    const password = SERVER_CONFIG.HAPPIER_AUTH_EMAIL_SMTP_PASSWORD;
+    const passwordUnreadable = readServerConfigRaw(env, password) === null && isHomeSettingSecretUnreadable(record, password.key);
+    return { env, passwordUnreadable };
 }
