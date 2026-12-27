@@ -233,6 +233,32 @@ it('renders recorded Software and watches in Installed and shares the Software p
     expect(rpc.state.requests.filter(request => request.method !== 'capabilities.detect')).toHaveLength(0);
 });
 
+it.each([0, 4, 5])('keeps Open in Installed available with %i Machine rows', async count => {
+    const machine = createMachineFixture({ id: 'preview-machine', metadata: {
+        ...createMachineFixture().metadata!,
+        agentInventory: { checkedAt: 1, installedAgentIds: [] },
+        setup: { version: 1, revision: 1, exclusions: [], sources: [{ kind: 'direct', setup: { items:
+            Array.from({ length: count }, (_unused, index) => ({
+                kind: 'softwareRecipe', selection: { ref: { pluginId: 'example.software', recipeId: `preview-${index}`, revision: '1' }, inputs: {} },
+            })) } }] },
+    } });
+    await account.restore({ serverIdentityId: 'srv_installed_preview', machines: [machine] });
+    const scope = storage.getState().settingsScope!;
+    const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active>
+        <MachineInventoryBlock serverId={scope.serverId} machineId={machine.id} scope={scope} sections={['installed']} />
+    </PluginSurfaceFocusEligibilityProvider>);
+    const section = 'machine.inventory.section.installed';
+    if (count > 0) await vi.waitFor(() => expect(screen.getTextContent()).toContain('preview-0'));
+    if (count > 4) {
+        expect(screen.findHostByTestId(`${section}.all`)).not.toBeNull();
+        expect(screen.findHostByTestId('machine.inventory.openInInstalled')).not.toBeNull();
+        await screen.pressByTestIdAsync(`${section}.all`);
+        expect(screen.findHostByTestId(`${section}.fewer`)).not.toBeNull();
+    }
+    await screen.pressByTestIdAsync('machine.inventory.openInInstalled');
+    expect(routeMock.push.mock.calls.at(-1)?.[0]).toContain(machine.id);
+});
+
 it('shows each grouped recipe’s recorded presence, including a computer that has never reported it', async () => {
     const serverIdentityId = 'srv_installed_presence';
     const ref = { pluginId: 'example.software', recipeId: 'owned', revision: '1' };

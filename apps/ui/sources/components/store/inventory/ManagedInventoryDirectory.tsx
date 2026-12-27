@@ -177,7 +177,7 @@ function ManagedInventoryDirectoryContent(
       return kindSections.flatMap((entry) => {
         const rows = added.filter((row) => entry.kinds.includes(row.kind) && matches(row));
         const family = entry.kinds.length === 1 ? state.families.find((candidate) => candidate.kind === entry.kinds[0]) : undefined;
-        if (rows.length === 0 && !inventoryFamilyPageContinuation(family?.result)) return [];
+        if (rows.length === 0 && !entry.action && !inventoryFamilyPageContinuation(family?.result)) return [];
         return [{ key: entry.key, title: entry.title, ...(entry.description ? { description: entry.description } : {}),
           ...(entry.descriptionPlacement ? { descriptionPlacement: entry.descriptionPlacement } : {}),
           ...(entry.action ? { action: entry.action } : {}), rows, ...(family ? { family } : {}) }];
@@ -513,7 +513,7 @@ function InventorySection(
   ) : undefined;
   // The page rail moves only from a fully open page: under the preview, Next would skip this page's unseen rows.
   const rail = paging && !hidden && (paging.hasPreviousPage || paging.hasNextPage) ? paging : undefined;
-  if (section.rows.length === 0 && !canContinue) return null;
+  if (section.rows.length === 0 && !canContinue && !section.action) return null;
   // A section of names alone (Agents) is a genuinely title-only collection: compact rows, not the described floor
   // its columns would otherwise stand at; one described row keeps its peers on the catalog floor (S10 §5.2).
   const titleOnly = shown.every((row) => !state.presentations.get(row.key)?.facts.context);
@@ -553,7 +553,7 @@ function InventorySection(
       description={section.description}
       descriptionPlacement={section.descriptionPlacement}
       titleAccessory={known && !canContinue && section.rows.length > 0 ? <Count value={section.rows.length} /> : undefined}
-      action={all ?? section.action}
+      action={all && section.action ? <View style={styles.sectionActions}>{all}{section.action}</View> : all ?? section.action}
       // All / Fewer is a short continuation: it stays beside the title (lab ip:all), even above a description.
       actionLayout="trailing"
       surface="none"
@@ -773,6 +773,7 @@ function AttentionRow(
 
 const styles = StyleSheet.create((theme) => ({
   nestedTitle: { color: theme.colors.text.secondary },
+  sectionActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
   // The native collection's own page controls (the Deployments rail's Previous / Next), centred under the rows.
   paging: { flexDirection: 'row', justifyContent: 'center', gap: theme.space.s8, paddingVertical: theme.space.s8 },
 }));
