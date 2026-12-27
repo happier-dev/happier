@@ -1130,7 +1130,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }));
   } catch (error) {
     trace('target_resolution.threw');
-    refuseExternalActionPhase('target_resolution', input.currentMachineId, error, {
+    const refusal = refuseExternalActionPhase('target_resolution', input.currentMachineId, error, {
       ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
       refusalBranch: 'target_resolution_threw',
     });
@@ -1138,7 +1138,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       v: 1,
       actionId: actionId.data,
       ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
-      execution: targetUnavailable(),
+      execution: refusal.executionFailure ?? parseActionExecuteFailure(error) ?? targetUnavailable(),
     });
   }
   trace('target_resolution.end');

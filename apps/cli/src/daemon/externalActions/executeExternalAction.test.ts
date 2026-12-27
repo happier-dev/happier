@@ -4446,12 +4446,21 @@ describe('executeExternalAction', () => {
       encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine-1' }), share: null,
       metadataVersion: 1, dataEncryptionKey: null, machineId: 'machine-1' });
     const sessionReads: string[] = [];
+    let currentnessStatus = 200;
     // The Home is the boundary: it shows a Session only to an Account that can read it.
     const network = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const path = new URL(String(url)).pathname;
       const bearer = String(config?.headers?.Authorization ?? '');
-      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({
-        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }) };
+      if (path === '/v1/account/encryption/currentness') {
+        expect(bearer).toMatch(/^Bearer (requester|owner)-token$/);
+        return currentnessStatus === 200
+          ? { status: 200, data: createAccountEncryptionCurrentnessFixture({
+            mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }) }
+          : { status: currentnessStatus, data: { error: 'Home read refused' } };
+      }
+      if (path === '/v2/sessions' || path === '/v2/sessions/archived') {
+        return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
+      }
       if (path.startsWith('/v2/sessions/')) {
         sessionReads.push(bearer);
         return bearer === 'Bearer owner-token' && path === `/v2/sessions/${sessionId}`
@@ -4459,13 +4468,21 @@ describe('executeExternalAction', () => {
       }
       throw new Error(`Unexpected Home GET ${path}`);
     });
-    onTestFinished(() => network.mockRestore());
+    const tagLookup = vi.spyOn(axios, 'post').mockImplementation(async (url, _body, config) => {
+      expect(new URL(String(url)).pathname).toBe('/v2/sessions/lookup-by-tags');
+      expect(config?.headers?.Authorization).toBe('Bearer requester-token');
+      return { status: 200, data: { sessions: [] } };
+    });
+    onTestFinished(() => {
+      tagLookup.mockRestore();
+      network.mockRestore();
+    });
     // A reached executor would answer with Run content; the refusal must come first.
     const execute = vi.fn(async () => ({ ok: true as const, result: { runs: [{ runId: 'run-1' }] } }));
     // In the daemon, a signed requester's target resolver carries that requester's own admitted sign-in.
     const read = async (actionId: 'execution.run.get' | 'execution.run.list', targetSessionId: string) => await executeExternalAction({
       actionId,
-      envelope: { v: 1, target: { kind: 'session', sessionId: targetSessionId },
+      envelope: { v: 1, requestId: 'requester-run-read', target: { kind: 'session', sessionId: targetSessionId },
         input: actionId === 'execution.run.get' ? { sessionId: targetSessionId, runId: 'run-1' } : { sessionId: targetSessionId } },
       principal: { accountId: 'account-2', principalId: 'principal-2', credentialId: 'credential-2', authority: 'account_automation' },
       currentMachineId: 'machine-1',
@@ -4481,7 +4498,20 @@ describe('executeExternalAction', () => {
       expect(sessionReads.length, actionId).toBeGreaterThan(readsBefore);
       // Another person's Session answers exactly like one that does not exist.
       expect(await read(actionId, 'c222222222222222222222222')).toEqual(foreign);
+      if (actionId === 'execution.run.get') {
+        expect(foreign).toMatchObject({ response: { execution: { ok: false, errorCode: 'execution_run_not_found' } } });
+      }
     }
+    for (const [status, errorCode] of [[503, 'server_unreachable'], [401, 'not_authenticated']] as const) {
+      currentnessStatus = status;
+      expect(await read('execution.run.get', sessionId)).toMatchObject({
+        kind: 'response', response: {
+          requestId: 'requester-run-read',
+          execution: { ok: false, errorCode, failureCause: { httpStatus: status } },
+        },
+      });
+    }
+    currentnessStatus = 200;
     expect(execute).not.toHaveBeenCalled();
     expect(sessionReads.length).toBeGreaterThan(0);
     expect(sessionReads.every(bearer => bearer === 'Bearer requester-token')).toBe(true);
