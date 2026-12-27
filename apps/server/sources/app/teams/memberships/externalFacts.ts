@@ -23,7 +23,7 @@ import {
     type TeamGroupContributionOutcome,
 } from "../groups/groupContributions";
 import { publishTeamChangedInTx } from "../teamChanges";
-import { admitTeamMemberInTx, queueTeamSeatRequestInTx, setTeamMembershipStatusInTx } from "./membershipService";
+import { admitTeamMemberInTx, queueTeamSeatRequestInTx, setTeamMembershipStatusInTx, type TeamMemberAdmissionResult } from "./membershipService";
 import { revokeTeamCredentialExternalApiKeysForMembershipInTx, revokeTeamCredentialExternalApiKeysForMembershipsInTx } from "../credentials/externalApiKey";
 import { advanceBrokerJobRevisionsForGroupsInTx } from "../credentials/brokerJobWithdrawal";
 import { revokeTeamCredentialAudienceForMembershipInTx, revokeTeamCredentialAudienceForMembershipsInTx } from "../credentials/resourceAudience";
@@ -85,7 +85,7 @@ export type ExternalMembershipResult =
     | Readonly<{ status: "seat_pending"; requestId: string; accountId: string }>
     /** The source's own binding is corrupt — it names somebody else's row. */
     | Readonly<{ status: "management_conflict" }>
-    | Readonly<{ status: "team_archived" }>
+    | Readonly<{ status: "admission_refused"; refusal: Extract<TeamMemberAdmissionResult, { ok: false }> }>
     | Readonly<{ status: "source_not_found" }>;
 
 async function readSourceInTx(
@@ -264,11 +264,7 @@ export async function applyExternalTeamMembershipInTx(
                     : { teamIdentityConnectionId: input.source.teamIdentityConnectionId },
                 publishSeatRequestChange: input.publishChange,
             });
-            if (!admitted.ok) {
-                return admitted.error === "team_archived"
-                    ? { status: "team_archived" }
-                    : { status: "management_conflict" };
-            }
+            if (!admitted.ok) return { status: "admission_refused", refusal: admitted };
             if (admitted.outcome === "seat_pending") {
                 return { status: "seat_pending", requestId: admitted.requestId, accountId: input.accountId };
             }
@@ -323,7 +319,7 @@ export async function applyExternalTeamMembershipInTx(
             });
             return queued.ok
                 ? { status: "seat_pending", requestId: queued.requestId, accountId: input.accountId }
-                : { status: "management_conflict" };
+                : { status: "admission_refused", refusal: queued };
         }
         await setTeamMembershipStatusInTx(tx, {
             teamId: input.teamId,

@@ -1,5 +1,5 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import {
@@ -641,6 +641,90 @@ describe("directoryProjectionRepository", () => {
             status: "active",
             sessionAccessStartsAt: retainedMembership.sessionAccessStartsAt,
         });
+    });
+
+    it("continues directory events when a returning person cannot join a full Team", async () => {
+        const team = await db.team.create({ data: { name: "Full Team directory" } });
+        const owner = await db.account.create({ data: { publicKey: `full-team-owner-${team.id}` } });
+        const departing = await db.account.create({ data: { publicKey: `full-team-departing-${team.id}` } });
+        const returning = await db.account.create({ data: { publicKey: `full-team-returning-${team.id}` } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const departingMembership = await db.teamMembership.create({
+            data: { teamId: team.id, accountId: departing.id, role: "member", status: "active" },
+        });
+        const provider = await db.identityProviderInstance.create({
+            data: { ownerTeamId: team.id, kind: "workos_sso", displayName: "WorkOS", enabled: true, config: { v: 1, kind: "workos_sso" } },
+        });
+        const connection = await db.teamIdentityConnection.create({
+            data: { teamId: team.id, providerInstanceId: provider.id, externalReference: { v: 1 }, settings: { v: 1 } },
+        });
+        const source = await db.teamDirectorySource.create({
+            data: {
+                teamId: team.id,
+                kind: "workos_directory",
+                state: "active",
+                displayName: "Company directory",
+                externalSourceKey: `workos-full-team:${team.id}`,
+                bindingConfig: { v: 1, kind: "workos_directory", workosDirectoryId: "full-team" },
+                teamIdentityConnectionId: connection.id,
+                eventCursor: "before-return",
+            },
+        });
+        await db.teamProvisionedIdentity.createMany({
+            data: [
+                {
+                    directorySourceId: source.id,
+                    teamId: team.id,
+                    externalUserId: "departing",
+                    state: "active",
+                    boundAccountId: departing.id,
+                    teamMembershipId: departingMembership.id,
+                    teamMembershipTeamId: team.id,
+                },
+                {
+                    directorySourceId: source.id,
+                    teamId: team.id,
+                    externalUserId: "returning",
+                    state: "deleted",
+                    boundAccountId: returning.id,
+                },
+            ],
+        });
+
+        const returningMembership = () => db.teamMembership.findUnique({
+            where: { teamId_accountId: { teamId: team.id, accountId: returning.id } },
+        });
+        vi.stubEnv("HAPPIER_TEAMS__MAX_MEMBERS", "2");
+        try {
+            await expect(commitActiveWorkosProjectionEvent({
+                sourceId: source.id,
+                expectedPosition: { eventCursor: "before-return" },
+                eventId: "return",
+                people: [{ externalUserId: "returning", active: true }],
+            })).resolves.toEqual({ applied: true });
+            await expect(returningMembership()).resolves.toBeNull();
+
+            await expect(commitActiveWorkosProjectionEvent({
+                sourceId: source.id,
+                expectedPosition: { eventCursor: "return" },
+                eventId: "departure",
+                deletedPeople: [{ externalUserId: "departing", active: false }],
+            })).resolves.toEqual({ applied: true });
+            await expect(db.teamMembership.findUnique({ where: { id: departingMembership.id } })).resolves.toBeNull();
+            await expect(returningMembership()).resolves.toBeNull();
+
+            await expect(commitActiveWorkosProjectionEvent({
+                sourceId: source.id,
+                expectedPosition: { eventCursor: "departure" },
+                eventId: "returning-update",
+                people: [{ externalUserId: "returning", active: true }],
+            })).resolves.toEqual({ applied: true });
+            await expect(returningMembership()).resolves.toMatchObject({ status: "active", role: "member" });
+            await expect(db.teamDirectorySource.findUniqueOrThrow({ where: { id: source.id } }))
+                .resolves.toMatchObject({ eventCursor: "returning-update" });
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 
     it("suppresses new directory membership while a Team is archived without rolling back retained offboarding", async () => {

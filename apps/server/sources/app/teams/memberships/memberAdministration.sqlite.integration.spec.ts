@@ -1428,7 +1428,10 @@ describe("Team member administration (SQLite integration)", () => {
             await expect(inTx(tx => applyExternalTeamMembershipInTx(tx, {
                 teamId: acme.id, accountId: directoryTarget.id, desired: "active", historyAccess: "from_membership",
                 source: { kind: "directory_source", directorySourceId: source.id, externalUserId: "person" },
-            }))).resolves.toEqual({ status: "management_conflict" });
+            }))).resolves.toEqual({
+                status: "admission_refused",
+                refusal: { ok: false, error: "team_member_limit_reached" },
+            });
             await expect(db.teamMembership.count({ where: { teamId: acme.id } })).resolves.toBe(1);
         } finally {
             vi.unstubAllEnvs();

@@ -1703,9 +1703,9 @@ async function applyNativeDirectoryFactsInTx(
             if (applied.status === "management_conflict") {
                 throw new DirectoryProjectionInvariantError("bound identity disagrees with its Team membership owner");
             }
-            // An archived Team deliberately suppresses new admission while
-            // retained removals in the same complete observation still apply.
-            if (applied.status === "team_archived") continue;
+            // A declined admission affects only this person. Other directory
+            // changes, including removals, still apply.
+            if (applied.status === "admission_refused") continue;
             if (applied.status === "applied" || applied.status === "seat_pending") {
                 teamChanged = true;
                 changedAccountIds.add(applied.accountId);
