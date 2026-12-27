@@ -488,10 +488,14 @@ describe('runner managed-services Provider custody', () => {
             pluginId: scope.pluginId,
         });
         expect(requestSignal?.aborted).toBe(true);
-        await expect(runner.exactHandleRequestPort.isCurrent({
+        await expect(runner.exactHandleRequestPort.request({
             claim: providerClaim(scope),
             serviceId: spec.id,
-        })).resolves.toBe(false);
+            request: { pathAndQuery: '/session' },
+        })).rejects.toMatchObject({
+            code: 'plugin_managed_service_unavailable',
+        });
+        expect(request).toHaveBeenCalledOnce();
         await runner.dispose();
     });
 
@@ -546,10 +550,6 @@ describe('runner managed-services Provider custody', () => {
             code: 'plugin_managed_service_unavailable',
         });
         expect(request).not.toHaveBeenCalled();
-        await expect(runner.exactHandleRequestPort.isCurrent({
-            claim: providerClaim(scope),
-            serviceId: spec.id,
-        })).resolves.toBe(false);
         await runner.dispose();
     });
 

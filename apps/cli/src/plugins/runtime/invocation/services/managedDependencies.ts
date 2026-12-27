@@ -952,7 +952,17 @@ export function createStablePluginManagedDependenciesHost(params: Readonly<{
             }
             const installed = await selected.adapter.installOrUpgrade();
             if (!installed.ok) {
-                return fail('plugin_managed_dependency_install_failed', 'Managed dependency installation failed');
+                return fail(
+                    'plugin_managed_dependency_install_failed',
+                    'Managed dependency installation failed',
+                    installed.errorCode === undefined ? undefined : {
+                        failureCause: projectActionFailureCauseV1(
+                            { code: installed.errorCode },
+                            'managed_dependency.resolve',
+                            { allowUnknownErrorCode: true },
+                        ),
+                    },
+                );
             }
             const after = await inspect(owner, publicId);
             if (after.state !== 'ready' && after.state !== 'updateAvailable') {

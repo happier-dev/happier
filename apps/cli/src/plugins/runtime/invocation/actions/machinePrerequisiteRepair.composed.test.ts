@@ -5,6 +5,7 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { DEVCONTAINER_PLUGIN } from '@happier-dev/plugins-devcontainer/manifest';
 import { DOCKER_SANDBOXES_PLUGIN } from '@happier-dev/plugins-machine-docker-sandboxes/manifest';
 import { CRABBOX_PLUGIN } from '@happier-dev/plugins-machine-crabbox/manifest';
+import { CUA_PLUGIN } from '@happier-dev/plugins-machine-cua/manifest';
 
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
@@ -19,6 +20,12 @@ import { createCommittedContributedActionInvoker } from './createCommittedContri
 vi.mock('@/persistence', async original => ({ ...await original<typeof import('@/persistence')>(),
   readStoredCredentials: async () => null,
 }));
+
+// The real Details presenter imports the native Expo update adapter.
+vi.mock('expo-updates', async () => {
+  const { createExpoUpdatesMock } = await import('../../../../../../ui/sources/dev/testkit/mocks/expoUpdates');
+  return createExpoUpdatesMock();
+});
 
 describe('bundled Machine prerequisite repair parity', () => {
   it.each(['agent', 'mcp', 'cli'] as const)('admits active prerequisite repairs and retires the Docker docs Action on %s', async surface => {
@@ -75,5 +82,53 @@ describe('bundled Machine prerequisite repair parity', () => {
         .resolves.toMatchObject({ ok: false, errorCode: 'contributed_action_unavailable' });
       expect(executeClientAction).toHaveBeenCalledTimes(surface === 'agent' ? 1 : 0);
     } finally { await fixture.dispose(); }
+  });
+
+  it('shows the GitHub rate-limit cause in Install Cua Action Details', async () => {
+    const manifest = CUA_PLUGIN.manifest;
+    const bundled = loadCurrentBundledPluginLocatorResult();
+    const contributes = createResolvedContributionRegistry(projectLoadedPluginContributes({ loadResult: {
+      loadedPlugins: bundled.loadedPlugins.filter(plugin => manifest.id === plugin.pluginId)
+        .map(plugin => ({ ...plugin, manifest: normalizePluginManifestV2(manifest) })),
+      diagnosticsByPluginId: {},
+    }, provenance: 'first_party' }));
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
+      contributes, pluginIds: [manifest.id],
+      resolveCurrentMachineId: () => 'repair-machine',
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'repair-server', machineId: 'repair-machine' }),
+    } });
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      expect(String(input)).toMatch(/^https:\/\/api\.github\.com\/repos\/trycua\/cua\/releases\?/);
+      return new Response(null, { status: 429, headers: { 'x-ratelimit-remaining': '0' } });
+    });
+    vi.stubEnv('PATH', fixture.happyHomeDir);
+    vi.stubEnv('GITHUB_TOKEN', undefined);
+    try {
+      const action = { pluginId: manifest.id, localId: 'install' };
+      const actionsSettings = normalizeActionsSettingsV1({ v: 1, actions: {
+        [formatQualifiedPluginActionId(action)]: { approvalRequiredSurfaces: ['cli'] },
+      } });
+      const executor = createActionExecutor({
+        ...createUnavailableActionTransportDeps(),
+        invokeContributedAction: createCommittedContributedActionInvoker({
+          acquireRuntimeRegistryLease: () => fixture.controller.acquireRuntimeRegistry(),
+          requestCurrentIntent: async ({ fingerprint }) => ({ status: 'approved', fingerprint }),
+        }),
+      });
+      const result = await executor.execute('action.invoke', { action, input: {} }, { surface: 'cli', actionsSettings });
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(result).toMatchObject({ ok: false, errorCode: 'plugin_managed_dependency_install_failed' });
+      if (result.ok) throw new Error('Expected the install Action to fail');
+
+      const { presentActionExecutionFailure } = await import(
+        '../../../../../../ui/sources/sync/ops/actions/resolveActionExecutionFailureMessage'
+      );
+      expect(presentActionExecutionFailure(result).technicalDetails)
+        .toContainEqual(expect.objectContaining({ key: 'causeCode', value: 'rate-limited' }));
+    } finally {
+      vi.unstubAllEnvs();
+      fetch.mockRestore();
+      await fixture.dispose();
+    }
   });
 });

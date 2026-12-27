@@ -509,13 +509,7 @@ export function createRunnerManagedServiceEndpointProjectionBinding(
                     const exactRequest = request;
                     const exactPort =
                         options.resolveExactHandleRequestPort?.() ?? null;
-                    if (
-                        !exactPort
-                        || !await exactPort.isCurrent({
-                            claim: exactRequest.route.claim,
-                            serviceId: exactRequest.route.serviceId,
-                        })
-                    ) {
+                    if (!exactPort) {
                         cancelActiveRead(request.requestId);
                         return unavailable();
                     }
