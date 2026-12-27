@@ -8,10 +8,7 @@ import type {
 import {
     PetEnabledOverrideSchema,
 } from '@/sync/domains/settings/registry/local/localSettingDefinitions.activitySurfaces';
-import type {
-    LocalPetPreviewAsset,
-    LocalPetSourceMetadata,
-} from '@/sync/domains/pets/localPetSourceTypes';
+import type { LocalPetSourceMetadata } from '@/sync/domains/pets/localPetSourceTypes';
 
 import type {
     DetectedPet,
@@ -61,10 +58,10 @@ export const isManagedLocalPet = (pet: ImportedLocalPetPackageV1 | DiscoveredPet
     pet.kind === 'happierManagedLocal';
 export const isDetectedPet = (pet: DiscoveredPetPackageV1): pet is DetectedPet => pet.kind === 'detectedCodexHome';
 
-export function metadataToLocalPetRow(source: LocalPetSourceMetadata): LocalDevicePetRow | null {
+export function metadataToLocalPetRow([catalogKey, source]: [string, LocalPetSourceMetadata]): LocalDevicePetRow | null {
     if (source.kind !== 'happierManagedLocal') return null;
     return {
-        sourceKey: source.sourceKey,
+        sourceKey: catalogKey,
         petId: source.petId,
         displayName: source.displayName,
         source: { kind: source.kind, sourceKey: source.sourceKey },
@@ -75,26 +72,6 @@ export function metadataToLocalPetRow(source: LocalPetSourceMetadata): LocalDevi
             digest: source.digest ?? null,
             sizeBytes: source.sizeBytes ?? null,
             target: source.daemonTarget,
-        },
-    };
-}
-
-export function managedPetToLocalPetRow(
-    pet: ManagedLocalPet,
-    target: LocalPetPreviewAsset['target'],
-): LocalDevicePetRow {
-    return {
-        sourceKey: pet.sourceKey,
-        petId: pet.petId,
-        displayName: pet.displayName,
-        source: { kind: pet.kind, sourceKey: pet.sourceKey },
-        previewAsset: {
-            sourceKey: pet.sourceKey,
-            mediaType: pet.mediaType,
-            spriteVersionNumber: pet.manifest.spriteVersionNumber,
-            digest: pet.digest ?? null,
-            sizeBytes: pet.sizeBytes ?? null,
-            target,
         },
     };
 }

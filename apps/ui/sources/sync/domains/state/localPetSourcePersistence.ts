@@ -2,6 +2,7 @@ import { z } from 'zod/mini';
 import { DiscoveredPetPackageV1Schema } from '@happier-dev/protocol/pets/daemonRpc';
 
 import type { LocalPetSourceMetadata } from '@/sync/domains/pets/localPetSourceTypes';
+import { makeLocalPetCatalogKey } from '@/sync/domains/pets/normalizeLocalPetSources';
 
 import { getPersistenceStorage } from './persistenceStorage';
 
@@ -45,7 +46,7 @@ function parseLocalPetSourcesBySourceKey(input: unknown): Record<string, LocalPe
         }
         const parsed = LocalPetSourceMetadataSchema.safeParse(candidate);
         if (!parsed.success) continue;
-        if (parsed.data.sourceKey !== sourceKey) continue;
+        if (parsed.data.sourceKey !== sourceKey && makeLocalPetCatalogKey(parsed.data) !== sourceKey) continue;
         result[sourceKey] = parsed.data;
     }
 

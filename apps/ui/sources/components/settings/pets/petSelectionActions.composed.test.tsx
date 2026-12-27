@@ -9,7 +9,12 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { bindMachineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
+import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
+import * as machineRpc from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { getCurrentAuth, setCurrentAuth } from '@/auth/context/currentAuth';
@@ -17,8 +22,8 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AccountPetLibraryEntryV1Schema } from '@happier-dev/protocol/pets/accountLibrary';
 import { PET_PACKAGE_FORMAT_CODEX_ATLAS_V1 } from '@happier-dev/protocol/pets/constants';
-import { ImportedLocalPetPackageV1Schema } from '@happier-dev/protocol/pets/daemonRpc';
-import { normalizeLocalPetSourceMetadata } from '@/sync/domains/pets/normalizeLocalPetSources';
+import { ImportedLocalPetPackageV1Schema, PET_DAEMON_RPC_METHODS } from '@happier-dev/protocol/pets/daemonRpc';
+import { makeLocalPetCatalogKey, normalizeLocalPetSourceMetadata } from '@/sync/domains/pets/normalizeLocalPetSources';
 import { createClientActionReverseDispatcher } from '../../../../../cli/src/session/actions/clientActionReverseDispatch';
 import { createCliActionExecutor } from '../../../../../cli/src/session/actions/createCliActionExecutor';
 import { createActionSettingsProvider } from '../../../../../cli/src/settings/actionsSettingsProvider';
@@ -53,6 +58,10 @@ const accountPet = AccountPetLibraryEntryV1Schema.parse({ accountPetId: 'account
     spritesheetAssetRef: { assetId: 'asset-cat', mediaType: 'image/webp', digest: 'sha256:account', sizeBytes: 100 },
     digest: 'sha256:account', sizeBytes: 100, createdAt: 1, updatedAt: 1, origin: { kind: 'manualImport' } });
 
+function localPetKey(serverId: string): string {
+    return makeLocalPetCatalogKey({ daemonTarget: { serverId, machineId: 'pet-machine' }, sourceKey: localPet.sourceKey });
+}
+
 async function setup(policy: 'off' | 'ask' | 'allowed') {
     const account = await createSecretSettingsTestHarness({
         serverIdentityId: 'srv_pet_selection',
@@ -71,11 +80,55 @@ async function setup(policy: 'off' | 'ask' | 'allowed') {
         ? Response.json({ ok: true, pets: [accountPet] }) : request(input, init));
     storage.getState().upsertAccountPet(accountPet);
     storage.getState().upsertLocalPetSources(normalizeLocalPetSourceMetadata([localPet], { serverId: account.scope.serverId, machineId: 'pet-machine' }));
-    storage.getState().applyLocalSettings({ petsSelectedPetOverride: { kind: 'happierManagedLocal', sourceKey: localPet.sourceKey } });
+    storage.getState().applyLocalSettings({ petsSelectedPetOverride: { kind: 'happierManagedLocal', sourceKey: localPetKey(account.scope.serverId) } });
     return account;
 }
 
 describe('pet selection through the canonical Action', () => {
+    it('keeps the selected package on its Machine when another Machine discovers the same package', async () => {
+        const account = await setup('allowed');
+        const preferences = bindMachineAdministrationTargetPreferencesFixture(account.scope);
+        const remoteMachineId = 'other-pet-machine';
+        const profileId = getServerProfileById(account.scope.serverId)!.id;
+        const rpc = vi.spyOn(machineRpc, 'machineRpcWithServerScope').mockImplementation(async ({ method }) => {
+            if (method === PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES) return { ok: true, pets: [{ ...localPet, packageFormat: PET_PACKAGE_FORMAT_CODEX_ATLAS_V1 }] };
+            if (method === PET_DAEMON_RPC_METHODS.FORGET_LOCAL_PACKAGE) return { ok: true, sourceKey: localPet.sourceKey };
+            return null;
+        });
+        try {
+            storage.getState().applyMachines(
+                ['pet-machine', remoteMachineId].map((id) => createMachineFixture({ id, activeAt: Date.now() })),
+                true, { sourceServerId: account.scope.serverId },
+            );
+            preferences.replace({ [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.pets]: {
+                serverIdentityId: 'srv_pet_selection', machineId: remoteMachineId,
+            } });
+            const selected = await renderHook(useSelectedPetPackage);
+            const screen = await renderScreen(<PetsSettingsScreen />);
+            await screen.pressByTestIdAsync('settings-pets-select-source-local-local-cat');
+            expect(selected.getCurrent().source).toMatchObject({ daemonTarget: { machineId: 'pet-machine' } });
+
+            await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+            expect(rpc).toHaveBeenCalledWith(expect.objectContaining({
+                method: PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES, machineId: remoteMachineId, serverId: profileId,
+            }));
+            expect(Object.values(storage.getState().localPetSourcesBySourceKey).map((pet) => pet.daemonTarget.machineId))
+                .toEqual(['pet-machine', remoteMachineId]);
+            expect(selected.getCurrent().source).toMatchObject({ daemonTarget: { machineId: 'pet-machine' } });
+
+            const removals = screen.findAllHostsByTestId('settings-pets-remove-from-device-local-cat');
+            expect(removals).toHaveLength(2);
+            await act(async () => { await removals[1]!.props.onPress(); });
+            expect(rpc.mock.calls.filter(([call]) => call.method === PET_DAEMON_RPC_METHODS.FORGET_LOCAL_PACKAGE))
+                .toEqual([[expect.objectContaining({
+                    machineId: remoteMachineId, serverId: profileId, payload: { sourceKey: localPet.sourceKey },
+                })]]);
+            expect(Object.values(storage.getState().localPetSourcesBySourceKey).map((pet) => pet.daemonTarget.machineId))
+                .toEqual(['pet-machine']);
+            expect(selected.getCurrent().source).toMatchObject({ daemonTarget: { machineId: 'pet-machine' } });
+        } finally { rpc.mockRestore(); standardCleanup(); await account.dispose(); }
+    });
+
     it('admits mounted account selection under Off, rejected Ask, approved Ask and Allowed', async () => {
         const account = await setup('off');
         try {
@@ -151,7 +204,7 @@ describe('pet selection through the canonical Action', () => {
             expect(selected.getCurrent().source).toMatchObject({ kind: 'accountPet', accountPetId: accountPet.accountPetId });
             await screen.pressByTestIdAsync('settings-pets-select-source-local-local-cat');
             await vi.waitFor(() => expect(selected.getCurrent().source).toMatchObject({ kind: 'happierManagedLocal', sourceKey: localPet.sourceKey }));
-            await act(async () => { expect(await executor.execute('ui.pet.choose', { deviceOverride: { kind: 'happierManagedLocal', sourceKey: localPet.sourceKey } }, context)).toMatchObject({ ok: true }); });
+            await act(async () => { expect(await executor.execute('ui.pet.choose', { deviceOverride: { kind: 'happierManagedLocal', sourceKey: localPetKey(account.scope.serverId) } }, context)).toMatchObject({ ok: true }); });
             expect(selected.getCurrent().source).toMatchObject({ kind: 'happierManagedLocal', sourceKey: localPet.sourceKey });
             const override = storage.getState().localSettings.petsSelectedPetOverride;
             for (const input of [{ petRef: { kind: 'builtIn', petId: 'absent' } }, { petRef: { kind: 'accountPet', accountPetId: 'absent' } },
@@ -180,22 +233,22 @@ describe('pet selection through the canonical Action', () => {
         try {
             const screen = await renderScreen(<PetsSettingsScreen />);
             await screen.pressByTestIdAsync('settings-pets-remove-from-device-local-cat');
-            expect(storage.getState().localPetSourcesBySourceKey[localPet.sourceKey]).toBeDefined();
-            expect(storage.getState().localSettings.petsSelectedPetOverride).toEqual({ kind: 'happierManagedLocal', sourceKey: localPet.sourceKey });
+            expect(storage.getState().localPetSourcesBySourceKey[localPetKey(account.scope.serverId)]).toBeDefined();
+            expect(storage.getState().localSettings.petsSelectedPetOverride).toEqual({ kind: 'happierManagedLocal', sourceKey: localPetKey(account.scope.serverId) });
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, actions: { 'ui.pet.choose': { approvalRequiredSurfaces: ['ui'] } } },
             })); });
             await screen.pressByTestIdAsync('settings-pets-remove-from-device-local-cat');
             await vi.waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
-            expect(storage.getState().localPetSourcesBySourceKey[localPet.sourceKey]).toBeDefined();
+            expect(storage.getState().localPetSourcesBySourceKey[localPetKey(account.scope.serverId)]).toBeDefined();
             expect(account.artifacts.list()).toEqual([]);
-            expect(storage.getState().localPetSourcesBySourceKey[localPet.sourceKey]).toBeDefined();
-            expect(storage.getState().localSettings.petsSelectedPetOverride).toEqual({ kind: 'happierManagedLocal', sourceKey: localPet.sourceKey });
+            expect(storage.getState().localPetSourcesBySourceKey[localPetKey(account.scope.serverId)]).toBeDefined();
+            expect(storage.getState().localSettings.petsSelectedPetOverride).toEqual({ kind: 'happierManagedLocal', sourceKey: localPetKey(account.scope.serverId) });
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'ui.pet.choose': ['ui'] } },
             })); });
             await screen.pressByTestIdAsync('settings-pets-remove-from-device-local-cat');
-            await vi.waitFor(() => expect(storage.getState().localPetSourcesBySourceKey[localPet.sourceKey]).toBeUndefined());
+            await vi.waitFor(() => expect(storage.getState().localPetSourcesBySourceKey[localPetKey(account.scope.serverId)]).toBeUndefined());
             expect(storage.getState().localSettings.petsSelectedPetOverride).toEqual({ kind: 'inherit' });
         } finally { standardCleanup(); await account.dispose(); }
     });

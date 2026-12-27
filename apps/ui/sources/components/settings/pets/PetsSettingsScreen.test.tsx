@@ -21,6 +21,7 @@ import { act, type ReactTestInstance } from 'react-test-renderer';
 import { createPassThroughModule } from '@/dev/testkit/mocks/components';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { resolveLocalPetCatalogKey } from '@/sync/domains/pets/normalizeLocalPetSources';
 import type { LocalPetSourceMetadata } from '@/sync/domains/pets/localPetSourceTypes';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { StorageState } from '@/sync/store/types';
@@ -66,16 +67,27 @@ const upsertAccountPetSpy = vi.hoisted(() => vi.fn((pet: AccountPetLibraryEntryV
 const localPetSourcesState = vi.hoisted(() => ({
     current: {} as Record<string, LocalPetSourceMetadata>,
 }));
+const localPetSourceListeners = vi.hoisted(() => new Set<() => void>());
+function subscribeToLocalPetSources(listener: () => void): () => void {
+    localPetSourceListeners.add(listener);
+    return () => { localPetSourceListeners.delete(listener); };
+}
 const upsertLocalPetSourcesSpy = vi.hoisted(() => vi.fn((sources: readonly LocalPetSourceMetadata[]) => {
-    localPetSourcesState.current = {
-        ...localPetSourcesState.current,
-        ...Object.fromEntries(sources.map((source) => [source.sourceKey, source])),
-    };
+    const next = { ...localPetSourcesState.current };
+    const keys = sources.map((source) => {
+        const key = resolveLocalPetCatalogKey(next, source);
+        next[key] = source;
+        return key;
+    });
+    localPetSourcesState.current = next;
+    for (const listener of localPetSourceListeners) listener();
+    return keys;
 }));
 const removeLocalPetSourceSpy = vi.hoisted(() => vi.fn((sourceKey: string) => {
     const next = { ...localPetSourcesState.current };
     delete next[sourceKey];
     localPetSourcesState.current = next;
+    for (const listener of localPetSourceListeners) listener();
 }));
 const machinesState = vi.hoisted((): { current: Machine[] } => ({
     current: [
@@ -330,6 +342,13 @@ vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
         destroy: () => undefined,
     }) satisfies UseBoundStore<StoreApi<StorageState>>;
 
+    function usePetsStorage(): StorageState;
+    function usePetsStorage<U>(selector: (state: StorageState) => U): U;
+    function usePetsStorage<U>(selector?: (state: StorageState) => U): StorageState | U {
+        React.useSyncExternalStore(subscribeToLocalPetSources, () => localPetSourcesState.current);
+        return selector ? storage(selector) : storage();
+    }
+
     return createStorageModuleMock({
         importOriginal,
         overrides: {
@@ -351,6 +370,7 @@ vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
             })[name],
             useAllMachines: () => machinesState.current,
             storage,
+            useStorage: usePetsStorage,
         },
     });
 });

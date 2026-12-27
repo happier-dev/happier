@@ -65,7 +65,8 @@ export function useSelectedPetPackage(): ResolveSelectedPetPackageResult {
         );
         const detectedCodexHomeBySourceKey = new Map<string, SelectedPetPackageSource>();
         const happierManagedLocalBySourceKey = new Map<string, SelectedPetPackageSource>();
-        for (const source of localPetSource ? [localPetSource] : []) {
+        if (localPetSource && selectedLocalPetSourceKey) {
+            const source = localPetSource;
             const entry = {
                 kind: source.kind,
                 sourceKey: source.sourceKey,
@@ -75,9 +76,9 @@ export function useSelectedPetPackage(): ResolveSelectedPetPackageResult {
                 daemonTarget: source.daemonTarget,
             };
             if (source.kind === 'detectedCodexHome') {
-                detectedCodexHomeBySourceKey.set(source.sourceKey, entry);
+                detectedCodexHomeBySourceKey.set(selectedLocalPetSourceKey, entry);
             } else {
-                happierManagedLocalBySourceKey.set(source.sourceKey, entry);
+                happierManagedLocalBySourceKey.set(selectedLocalPetSourceKey, entry);
             }
         }
 
@@ -108,6 +109,7 @@ export function useSelectedPetPackage(): ResolveSelectedPetPackageResult {
         petsEnabledOverride,
         petsSelectedPetOverride,
         petsSelectedPetRef,
+        selectedLocalPetSourceKey,
         syncDecision,
     ]);
 }
