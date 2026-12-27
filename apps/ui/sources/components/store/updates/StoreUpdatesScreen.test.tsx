@@ -221,7 +221,7 @@ it("opens a plugin's update on the Machine it was found on, not the one the surf
     expect(readStoreMachineRoute(go.mock.calls[0]![0].params)).toEqual({ serverId: 'srv_updates', machineId: 'studio' });
 });
 
-it('keeps Check now available before the first Apps-only observation', async () => {
+it('keeps Check now available and pages through Apps with no update rows', async () => {
     const scope = await account.restore({ currentAccount: true, serverIdentityId: 'srv_store_updates', machines: [
         createMachineFixture({ id: 'app-machine', activeAt: Date.now(), metadata: {
             ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: [] },
@@ -240,8 +240,13 @@ it('keeps Check now available before the first Apps-only observation', async () 
         await context.createArtifactDocument({ artifactId: environment.contentArtifactId,
             header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'App' },
             body: JSON.stringify(createDeploymentEnvironmentDetailV1({ environment }).content) });
-        account.home.answer(scope.serverId, '/v1/deployments/environments', { body: { ok: true,
-            items: [environment], runtimeTargetLinks: [], nextCursor: null, coverage: 'complete' } });
+        const pages: (string | null)[] = [];
+        account.home.answer(scope.serverId, '/v1/deployments/environments', { select: (_input, request) => {
+            const cursor = new URL(request.url).searchParams.get('cursor');
+            pages.push(cursor);
+            return { body: { ok: true, items: cursor ? [] : [environment], runtimeTargetLinks: [],
+                nextCursor: cursor ? null : 'next-apps', coverage: 'complete' } };
+        } });
         account.home.answer(scope.serverId, '/v1/actions/browser.extensions.list', { select: body => {
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
             return { body: { v: 1, actionId: 'browser.extensions.list', requestId: envelope.requestId,
@@ -258,11 +263,22 @@ it('keeps Check now available before the first Apps-only observation', async () 
             <StoreUpdatesScreen />
         </PluginSurfaceFocusEligibilityProvider></ModalProvider>);
         // The real inventory must have admitted the App before we exercise its first check.
-        await vi.waitFor(() => expect(screen.findAll(node => Array.isArray(node.props.families))[0]?.props.families
-            .find((family: { kind: string }) => family.kind === 'app')?.result.rows).toHaveLength(1));
+        await vi.waitFor(() => {
+            const app = screen.findAll(node => Array.isArray(node.props.families))[0]?.props.families
+                .find((family: { kind: string }) => family.kind === 'app')?.result;
+            expect({ rows: app?.rows.length, next: app?.navigation.hasNextPage }).toEqual({ rows: 1, next: true });
+        });
         expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false);
         await screen.pressByTestIdAsync('store.updates.checkNow');
         await vi.waitFor(() => expect(checks).toContainEqual({}));
+        expect(screen.findHostByTestId('store.updates.coverage.incomplete.retry')).toBeNull();
+        await screen.pressByTestIdAsync('store.updates.section.app.next');
+        await vi.waitFor(() => expect(screen.findByTestId('store.updates.section.app.previous')).not.toBeNull());
+        expect(pages).toContain('next-apps');
+        expect(screen.findByTestId('store.updates.section.app.next')).toBeNull();
+        await screen.pressByTestIdAsync('store.updates.section.app.previous');
+        await vi.waitFor(() => expect(screen.findByTestId('store.updates.section.app.next')).not.toBeNull());
+        expect(screen.findByTestId('store.updates.section.app.previous')).toBeNull();
     } finally { clearPluginAccountAvailabilityProjection(); context.dispose(); }
 });
 

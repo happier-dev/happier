@@ -1,6 +1,7 @@
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useInstalledUpdates } from '@/updates/useInstalledUpdates';
 import { ManagedInventoryCoverage } from '@/components/store/inventory/ManagedInventoryCoverage';
+import { InventoryPaging } from '@/components/store/inventory/ManagedInventoryDirectory';
 import * as React from 'react';
 import { List } from '@happier-dev/plugin-ui/components';
 import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
@@ -98,6 +99,7 @@ export function StoreUpdatesScreen(): React.ReactNode {
     const family = families[kind].result;
     return typeof family.coverage === 'object' ? [{ kind, family, coverage: family.coverage }] : [];
   });
+  const appPaging = <InventoryPaging navigation={app.navigation} testID="store.updates.section.app" testIDPrefix="store.updates" />;
   const reasons = describeUncheckedSources([...check.results, ...copies.results]);
   const purpose =
     view.freshness.checkedAt !== null
@@ -179,7 +181,7 @@ export function StoreUpdatesScreen(): React.ReactNode {
                 />
               </View>
             ) : null}
-            <ManagedInventoryCoverage testIDPrefix="store.updates" families={coverageFamilies} />
+            <ManagedInventoryCoverage testIDPrefix="store.updates" families={coverageFamilies} sectionsPage />
             {loading ? (
               <ItemGroup surface="none" testID="store.updates.loading">
                 <SkeletonRows rows={3} testID="store.updates.loading.rows" />
@@ -215,6 +217,7 @@ export function StoreUpdatesScreen(): React.ReactNode {
                       />
                     )}
                   />
+                  {section.kind === 'app' ? appPaging : null}
                 </ItemGroup>
               ))}
               {copies.entries.length > 0 ? (
@@ -229,6 +232,9 @@ export function StoreUpdatesScreen(): React.ReactNode {
                 </ItemGroup>
               ) : null}</>
             )}
+            {(app.navigation.hasPreviousPage || app.navigation.hasNextPage) && !view.sections.some(section => section.kind === 'app') ? (
+              <ItemGroup testID="store.updates.section.app" title={KIND_TITLE.app()} surface="none">{appPaging}</ItemGroup>
+            ) : null}
           </>
         )}
       </PageContentColumn>

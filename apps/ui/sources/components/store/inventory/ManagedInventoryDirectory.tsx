@@ -578,7 +578,7 @@ function InventorySection(
 }
 
 /** Native page moves and additive continuations share the directory's end-of-list rail. */
-function InventoryPaging(props: Readonly<{
+export function InventoryPaging(props: Readonly<{
   navigation?: Extract<NonNullable<Section['family']>['result'], { navigation: unknown }>['navigation'];
   pages?: ManagedInventorySectionsState['families'];
   fewer?: () => void;
