@@ -540,7 +540,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 } else if (mode === 'e2ee') {
                     const recipient = await readAccountResourceSealRecipient({ request: options.request,
                         homeId: options.serverIdentityId, accountId: options.scope.accountId, signal, assertCurrent,
-                        readLocalXWingPublicKey: async () => await account.encryption?.readOwnAccountXWingPublicKey?.() });
+                        readLocalXWingPublicKey: async () => await account?.encryption?.readOwnAccountXWingPublicKey?.() });
                     key = await createResourceDataKey({ mode: 'e2ee', sealToAccount: { recipient, purpose: 'discussion' } });
                 } else key = await createResourceDataKey({ mode: 'plain',
                     ...(account?.encryption ? { encryptDataEncryptionKey: value => account.encryption!.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'discussion' }) } : {}) });
@@ -735,7 +735,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
             if (actionId === 'discussion.post' || actionId === 'discussion.reply') {
                 const args = DiscussionPostInputV1Schema.parse(input);
                 const value = DiscussionPostResponseV1Schema.parse(payload);
-                if (value.message.discussionId !== args.discussionId) throw refusal('outcome_unknown');
+                if (!mutationKey || value.message.discussionId !== args.discussionId) throw refusal('outcome_unknown');
                 return DiscussionPostResultV1Schema.parse({ ...envelope, message: await openMessage(serverId, mutationKey, value.message), encryptionMode: mutationKey.mode, messageSeq: value.messageSeq });
             }
             if (actionId === 'discussion.read_state.set') return DiscussionReadStateResultV1Schema.parse({ ...envelope, cursor: DiscussionReadResponseV1Schema.parse(payload) });
