@@ -376,12 +376,15 @@ export function HappierCapabilityAddBody<Item, Icon extends string = string>(
     [setSelection],
   );
   const land = React.useCallback(
-    (key: string | null) => {
+    (key: string | null, interacted = false) => {
       setSelections((previous) => {
         const current = previous.get(modeKey);
-        if (current?.key === key) return previous;
+        if (current?.key === key) {
+          if (!interacted || current.chosen) return previous;
+          return new Map(previous).set(modeKey, { ...current, chosen: true });
+        }
         const explicit = key !== null && key === config.initialItemKey;
-        return new Map(previous).set(modeKey, { key, explicit, chosen: explicit });
+        return new Map(previous).set(modeKey, { key, explicit, chosen: explicit || interacted });
       });
     },
     [modeKey, config.initialItemKey],
@@ -696,7 +699,7 @@ function AddCollection<Item>(
     footerWhileDetail?: boolean;
     selection: AddSelection;
     onOpenChange: (key: string | null) => void;
-    onLandingChange: (key: string | null) => void;
+    onLandingChange: (key: string | null, interacted?: boolean) => void;
     isAdded: (key: string) => boolean;
     operation: (key: string) => AddOperation;
     beginOperation: (key: string) => boolean;
@@ -730,8 +733,8 @@ function AddCollection<Item>(
       }).flatMap((section) => section.items.map(itemKey)),
     [groups, itemKey, items],
   );
-  // Only a row the person chose holds its place; an automatic landing follows the list's first displayed row, so a
-  // later catalog page that brings an earlier group never leaves the detail on a row below the fold (DR4 D8).
+  // Follow the displayed first row until the person chooses a row or interacts with its detail.
+  // Detail interaction retains the key without making it an explicit phone push.
   const openKey = resolveHappierCollectionInitialKey({
     keys,
     lastVisited: (props.selection.chosen ? props.selection.key : null) ?? props.initialItemKey ?? null,
@@ -781,6 +784,9 @@ function AddCollection<Item>(
         key={key}
         item={item}
         itemKey={key}
+        {...(props.selection.chosen && props.selection.key === key ? {} : {
+          onInteract: () => props.onLandingChange(key, true),
+        })}
         renderDetail={props.renderDetail}
         {...(props.detailFooter === undefined
           ? {}
@@ -1117,6 +1123,7 @@ function AddDetail<Item>(
     pushed: boolean;
     /** Beside the list: the details' title line stands level with the list's search, with no air above it. */
     besideTools?: boolean;
+    onInteract?: () => void;
     added: boolean;
     operation: AddOperation;
     beginOperation: () => boolean;
@@ -1256,6 +1263,13 @@ function AddDetail<Item>(
     <View
       style={styles.fill}
       testID={`${props.testID}:detail:${props.itemKey}`}
+      {...(props.onInteract ? {
+        onKeyDownCapture: props.onInteract,
+        onStartShouldSetResponderCapture: () => {
+          props.onInteract?.();
+          return false;
+        },
+      } : {})}
     >
       <ScrollView
         style={styles.fill}

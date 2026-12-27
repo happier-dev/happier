@@ -195,6 +195,7 @@ let holdCatalogReadsAfterWrite = false;
 let testResponseGate: ReturnType<typeof createDeferred<void>> | null = null;
 let runtimeMissing = false;
 let registryOAuth = false;
+let registryEnvironmentField = false;
 let registryDetailReads = 0;
 let registryPlaywrightShelf = false;
 const catalogWrites: unknown[] = [];
@@ -274,6 +275,7 @@ describe('MCP servers collection and tools', () => {
         rpcRequests.length = 0;
         runtimeMissing = false;
         registryOAuth = false;
+        registryEnvironmentField = false;
         registryDetailReads = 0;
         registryPlaywrightShelf = false;
         holdCatalogReadsAfterWrite = false;
@@ -373,7 +375,9 @@ describe('MCP servers collection and tools', () => {
                     return Response.json(decodeURIComponent(parsed.pathname).includes(unrelated.server.name) ? unrelated : official);
                 }
                 const item = { server: { name: registryOAuth ? 'example.test/oauth-docs' : 'example.test/stdio-docs', title: 'Docs', description: 'Read documentation.', version: '1.0.0',
-                    packages: registryOAuth ? [] : [{ registryType: 'npm', identifier: '@example/docs', version: '1.0.0', transport: { type: 'stdio' } }],
+                    packages: registryOAuth ? [] : [{ registryType: 'npm', identifier: '@example/docs', version: '1.0.0', transport: { type: 'stdio' },
+                        ...(registryEnvironmentField ? { environmentVariables: [{ name: 'REGION', default: 'eu' }] } : {}),
+                    }],
                     remotes: registryOAuth ? [{ type: 'streamable-http', url: 'https://docs.example.test/mcp' }] : [],
                 }, _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active', isLatest: true } } };
                 return Response.json(parsed.pathname.endsWith('/servers') ? { servers: [item], metadata: { count: 1 } } : item);
@@ -799,6 +803,58 @@ describe('MCP servers collection and tools', () => {
         expect(details).toHaveLength(1);
         expect(details[0]!.props.row.itemId).toBe('io.github.microsoft/playwright-mcp');
         expect(catalogWrites).toEqual([]);
+    });
+
+    it.each(['untouched', 'typing'] as const)('lands after delayed MCP suggestions when the initial detail is %s', async interaction => {
+        registryEnvironmentField = true;
+        const suggestions = createDeferred<void>();
+        const frontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const create = frontDoor.createFrontDoorActionExecute;
+        // Hold delivery of the real options response at the UI Action boundary.
+        const delivery = vi.spyOn(frontDoor, 'createFrontDoorActionExecute').mockImplementation((...args) => {
+            const execute = create(...args);
+            return Object.assign(async (...invocation: Parameters<typeof execute>) => {
+                const result = await execute(...invocation);
+                const [id, input] = invocation;
+                if (id === 'action.options.resolve' && input && typeof input === 'object'
+                    && 'actionId' in input && input.actionId === 'mcp.servers.create') {
+                    await suggestions.promise;
+                }
+                return result;
+            }, execute);
+        });
+        onTestFinished(() => { suggestions.resolve(); delivery.mockRestore(); });
+        const { ModalProvider } = await import('@/modal');
+        const screen = await renderInCollectionLayout(
+            <ModalProvider><McpServerCollection variant="rail" selectedServerId={null} /><McpSettingsIndex /></ModalProvider>,
+            'split',
+        );
+        await screen.pressByTestIdAsync('settings.mcpServers.addServer');
+        const row = 'builtin:mcp-registry|example.test/stdio-docs';
+        const detail = `mcp.add:detail:${row}`;
+        const field = 'mcp.add.env.row.0.value';
+        const collection = () => screen.find(node => node.props.testID === 'mcp.add:collection' && node.props.model !== undefined);
+        await vi.waitFor(() => expect(collection().props.model.keys).toEqual([row]));
+        await measureMountedCollections(screen, { width: 1080 });
+        await vi.waitFor(() => expect(screen.findByTestId(field)).not.toBeNull());
+        if (interaction === 'typing') {
+            await act(async () => {
+                // In the native host harness, deliver the enclosing detail's keyboard capture before typing.
+                screen.findAllByTestId(detail).find(node => typeof node.props.onKeyDownCapture === 'function')
+                    ?.props.onKeyDownCapture();
+                screen.changeTextByTestId(field, 'eu-west');
+            });
+            expect(screen.findAllByTestId(field).some(node => node.props.value === 'eu-west')).toBe(true);
+        }
+        await act(async () => { suggestions.resolve(); });
+        await vi.waitFor(() => expect(collection().props.model.keys[0]).toMatch(/^suggestion:/));
+        if (interaction === 'typing') {
+            expect(screen.findByTestId(detail)).not.toBeNull();
+            expect(screen.findAllByTestId(field).some(node => node.props.value === 'eu-west')).toBe(true);
+        } else {
+            expect(screen.findByTestId(detail)).toBeNull();
+            expect(screen.findByTestId(`mcp.add:detail:${collection().props.model.keys[0]}`)).not.toBeNull();
+        }
     });
 
     it.each(['split', 'stacked'] as const)('opens real header Add and returns the exact added server to the retained home (%s)', async mode => {
