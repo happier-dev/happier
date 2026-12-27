@@ -666,12 +666,14 @@ describe('Environment draft Machine Home', () => {
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
-  it.each(['the person picks', 'the newest is already chosen', 'the chosen backup has disappeared', 'listing the chosen backup fails once'] as const)('handles a verified PostgreSQL backup when %s', async choice => {
+  it.each(['the person picks', 'the newest is already chosen', 'the chosen backup has disappeared', 'listing the chosen backup fails once', 'two pickers share a pending list'] as const)('handles a verified PostgreSQL backup when %s', async choice => {
     const manual = choice === 'the person picks';
-    const latest = choice === 'the newest is already chosen';
+    const shared = choice === 'two pickers share a pending list';
+    const latest = choice === 'the newest is already chosen' || shared;
     const missing = choice === 'the chosen backup has disappeared';
     const retry = choice === 'listing the chosen backup fails once';
     const exact = missing || retry;
+    const twoDatabases = exact || shared;
     const requestedSnapshot = 'b'.repeat(64);
     const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
     const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
@@ -692,17 +694,17 @@ describe('Environment draft Machine Home', () => {
       content: { ...base.content, backup: DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
         destinationRef: { pluginId: 'happier.backup-local', localId: 'local' }, occurrenceId: 'local', config: { path: '/source' },
         sources: [{ kind: 'dump', sourceId: 'db', service: 'db', consistency: 'logical' },
-          ...(exact ? [{ kind: 'dump', sourceId: 'reporting', service: 'reporting', consistency: 'logical' }] : []),
+          ...(twoDatabases ? [{ kind: 'dump', sourceId: 'reporting', service: 'reporting', consistency: 'logical' }] : []),
           ...(manual ? [{ kind: 'dump', sourceId: 'shop', service: 'shop', consistency: 'logical' },
             { kind: 'dump', sourceId: 'events', service: 'events', consistency: 'logical' }] : []),
           { kind: 'volume', sourceId: 'uploads', service: 'files', volume: 'uploads', consistency: 'stopDuringCopy' }], credentialBindings: [],
         ownership: { environmentId, prefix: 'source' }, retention: { kind: 'keepEverything' } }),
         template: { templateRef: { sourceId: 'apps', itemId: 'pg', version: '17', ref: { kind: 'version', version: '17' } },
-          definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` }, services: ['db', ...(exact ? ['reporting'] : []), ...(manual ? ['shop', 'events'] : [])],
+          definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` }, services: ['db', ...(twoDatabases ? ['reporting'] : []), ...(manual ? ['shop', 'events'] : [])],
           data: [{ engine: 'postgres', service: 'db', logicalBackup: { adapter: 'postgres-v1' } },
             ...(manual ? [{ engine: 'mysql' as const, service: 'shop', logicalBackup: { adapter: 'mysql-v1' as const } },
               { engine: 'mongo' as const, service: 'events', logicalBackup: { adapter: 'mongo-v1' as const } }] : []),
-            ...(exact ? [{ engine: 'postgres' as const, service: 'reporting', logicalBackup: { adapter: 'postgres-v1' as const } }] : [])] } } });
+            ...(twoDatabases ? [{ engine: 'postgres' as const, service: 'reporting', logicalBackup: { adapter: 'postgres-v1' as const } }] : [])] } } });
     const snapshotId = 'c'.repeat(64);
     let authored: unknown;
     let inventoryReads = 0;
@@ -750,7 +752,7 @@ describe('Environment draft Machine Home', () => {
               { source: { sourceId: 'db', kind: 'dump' }, snapshot: { snapshotId: 'f'.repeat(64),
               treeId: 'd'.repeat(64), hostname: 'source', time: '2026-11-10T10:00:00Z', paths: ['dump'], tags: [] },
               verification: { kind: 'verified', backupOperationId: 'later-restore', configRevision: 1, fromRestore: true } },
-              ...(exact ? [reportingSnapshot] : []),
+              ...(twoDatabases ? [reportingSnapshot] : []),
               ...(retry ? [{ ...reportingSnapshot, snapshot: { ...reportingSnapshot.snapshot, snapshotId: requestedSnapshot,
                 time: '2026-11-07T10:00:00Z' }, verification: { ...reportingSnapshot.verification, backupOperationId: 'reporting-old' } }] : [])] });
         }, failure: result => result === null ? { error: 'deployment_unavailable', errorCode: 'deployment_unavailable' } : null });
@@ -823,6 +825,24 @@ describe('Environment draft Machine Home', () => {
             : [] } } }));
           return;
         }
+        if (shared) {
+          const reporting = 'project-deployments.draft.copy.native:reporting';
+          await waitForHomeGovernance(() => {
+            expect(inventoryReads).toBeGreaterThan(0);
+            expect(screen.findByTestId(`${id}.captures.loading`)).not.toBeNull();
+            expect(screen.findByTestId(`${reporting}.captures.loading`)).not.toBeNull();
+          });
+          await screen.pressByTestIdAsync(`${id}.omit`);
+          expect(screen.findByTestId(`${id}.captures.loading`)).toBeNull();
+          listBackups();
+          await waitForHomeGovernance(() => {
+            const remaining = screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${reporting}.capture`);
+            expect(remaining?.props.selectedId).toBe('9'.repeat(64));
+          });
+          expect(inventoryReads).toBe(1);
+          expect(create().disabled).toBe(false);
+          return;
+        }
         // A copy reviewed before the newest backup is known would start without its data.
         if (latest) {
           await waitForHomeGovernance(() => expect(inventoryReads).toBe(1));
@@ -870,7 +890,7 @@ describe('Environment draft Machine Home', () => {
         expect(onSaved).toHaveBeenLastCalledWith(environmentId, { projectSourceId: 'source-app' });
         await act(async () => screen.findAllByType(PageHeader)[0]!.props.primaryAction.onPress());
         expect(onSaved).toHaveBeenCalledWith('copied-environment', { projectSourceId: 'source-app' });
-      } finally { await screen.unmount(); }
+      } finally { listBackups(); await screen.unmount(); }
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 

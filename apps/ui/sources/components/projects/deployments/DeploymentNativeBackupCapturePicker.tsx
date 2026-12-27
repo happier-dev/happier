@@ -9,7 +9,7 @@ import { t } from '@/text';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { readDeploymentActionError } from './deploymentActionOutcome';
-import { createDeploymentActions } from './deploymentActions';
+import type { createDeploymentActions } from './deploymentActions';
 import { deploymentBackupCaptureChoices, type DeploymentBackupCaptureChoice } from './deploymentRestore';
 
 type Capture = DeploymentBackupCaptureChoice & { copyFrom: NonNullable<DeploymentBackupCaptureChoice['copyFrom']> };
@@ -18,6 +18,7 @@ type Capture = DeploymentBackupCaptureChoice & { copyFrom: NonNullable<Deploymen
 export function DeploymentNativeBackupCapturePicker(props: Readonly<{
   detail: Pick<DeploymentEnvironmentReadDetailV1, 'content' | 'environment' | 'runtimeTargetLink'>;
   lifetime: ServerAccountScopeLifetime;
+  actions: Pick<ReturnType<typeof createDeploymentActions>, 'backupInventory'>;
   service: string;
   selected: string | null;
   onSelect(capture: Capture): void;
@@ -25,9 +26,7 @@ export function DeploymentNativeBackupCapturePicker(props: Readonly<{
   preselect?: string;
   testID: string;
 }>) {
-  const { detail, lifetime, service } = props;
-  const actions = React.useMemo(() => createDeploymentActions(lifetime, detail.environment.projectSourceId),
-    [lifetime, detail.environment.projectSourceId]);
+  const { actions, detail, lifetime, service } = props;
   const [state, setState] = React.useState<Readonly<{ kind: 'loading' }> | Readonly<{ kind: 'failed'; failure: ActionExecuteFailure }>
     | Readonly<{ kind: 'ready'; choices: readonly Capture[] }>>({ kind: 'loading' });
   const [attempt, setAttempt] = React.useState(0);

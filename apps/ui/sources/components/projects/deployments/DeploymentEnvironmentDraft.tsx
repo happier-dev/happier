@@ -129,7 +129,7 @@ import { DeploymentRailpackFields, EMPTY_RAILPACK_FIELDS, readDeploymentRailpack
   type DeploymentRailpackFieldKey, type DeploymentRailpackPreparation } from './DeploymentRailpackFields';
 import { DeploymentManagedDataProvisionEditor, type ManagedDataProvisionDraft } from './DeploymentManagedData';
 
-import type { createDeploymentActions } from './deploymentActions';
+import { createDeploymentActions } from './deploymentActions';
 import { DeploymentDeployerFields } from './DeploymentDeployerFields';
 import { DeploymentTemplateDomainRows, projectDeploymentTemplateDomainChoices } from './DeploymentTemplateDomainRows';
 import { DeploymentTemplateChoices, missingDeploymentTemplateVariable, type DeploymentTemplateChoicesValue } from './DeploymentTemplateChoices';
@@ -623,6 +623,10 @@ export const DeploymentEnvironmentDraft = React.memo(
       if (!source?.content || !link) return null;
       return { environment: source.environment, content: source.content, runtimeTargetLink: link };
     }, [props.copyFrom]);
+    const copyLifetime = props.lifetime;
+    const copyProjectSourceId = nativeCopySource?.environment.projectSourceId;
+    const copyActions = React.useMemo(() => copyLifetime && copyProjectSourceId
+      ? createDeploymentActions(copyLifetime, copyProjectSourceId) : null, [copyLifetime, copyProjectSourceId]);
     const [provisionDrafts, setProvisionDrafts] = React.useState<Readonly<Record<string, ManagedDataProvisionDraft | null>>>({});
     const onProvisionDraftChange = React.useCallback((targetLinkId: string, draft: ManagedDataProvisionDraft | null) => {
       setProvisionDrafts(current => ({ ...current, [targetLinkId]: draft }));
@@ -2677,7 +2681,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           ) : null}
           {copyChoices && (copyChoices.data.length > 0 || nativeData.length > 0 || startsEmpty.length > 0) ? (
             <ItemGroup title={t('projects.deployments.copy.dataTitle')}>
-              {nativeCopySource && props.lifetime ? nativeData.map(({ service }) => {
+              {nativeCopySource && copyLifetime && copyActions ? nativeData.map(({ service }) => {
                 const id = `project-deployments.draft.copy.native:${service}`;
                 const selected = nativeRestores[service];
                 const waitingForChoice = requestedBackupServices.includes(service) && !(service in nativeRestores);
@@ -2688,7 +2692,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                     disabled={saving} title={t('projects.deployments.restoreTitle')}
                     onPress={() => setChoosingNative(current => current === service ? null : service)} />} />
                   {choosingNative === service || selected || waitingForChoice ? <DeploymentNativeBackupCapturePicker detail={nativeCopySource}
-                    preselect={preselect} lifetime={props.lifetime!} service={service} selected={selected?.snapshotId ?? null} testID={id}
+                    preselect={preselect} lifetime={copyLifetime} actions={copyActions} service={service} selected={selected?.snapshotId ?? null} testID={id}
                     onSelect={({ copyFrom: { targetLinkId, deploymentId, snapshotId, backupOperationId } }) =>
                       setNativeRestores(current => ({ ...current, [service]: {
                         kind: 'restoreBackup', service, targetLinkId, deploymentId, snapshotId, backupOperationId,
