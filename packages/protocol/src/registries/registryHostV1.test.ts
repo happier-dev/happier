@@ -43,6 +43,8 @@ describe('registry link operation',()=>{
     expect(JSON.stringify(list)).not.toContain('aGVsbG8=');
     const read = { op: 'read', sourceId: source.id, kind: 'asset', itemId: 'hello', version: '2' } as const;
     await expect(host.fetchRequest(read)).resolves.toMatchObject({ op: 'read', item: { summary, payload } });
+    const { op: _op, ...actionInput } = read;
+    await expect(host.execute('registries.items.read', actionInput)).resolves.toMatchObject({ item: { summary, payload } });
 
     text = JSON.stringify({ v: 1, kind: 'happier-catalog', items: [{ summary, payload: { ...payload,
       items: [{ ...payload.items[0], itemType: 'emoji' }],
@@ -355,18 +357,32 @@ describe('registry link operation',()=>{
   it('opens a skills.sh page link with or without its final slash', async () => {
     const bytes = new TextEncoder().encode('---\nname: pdf\n---\nInstructions');
     const file = { path: 'SKILL.md', unixMode: 0o644 as const, bytes };
+    const requests: string[] = [];
     const http: RegistryHttpV1 = {
-      getJson: async target => ({ ok: true, fetchedAt: 1, value: target.includes('/commits/') ? { sha: commit } : { sha: '2'.repeat(40), tree: [
+      getJson: async target => {
+        requests.push(target);
+        return { ok: true, fetchedAt: 1, value: target.includes('/commits/') ? { sha: commit } : { sha: '2'.repeat(40), tree: [
         { path: 'skills/pdf', type: 'tree', mode: '040000', sha: computeGitTreeShaV1([file]) },
         { path: 'skills/pdf/SKILL.md', type: 'blob', mode: '100644', sha: computeGitBlobShaV1(bytes), size: bytes.length },
-      ] } }),
+      ] } };
+      },
       getText: async () => ({ ok: true, fetchedAt: 1, value: new TextDecoder().decode(bytes) }),
       getBytes: async () => ({ ok: true, fetchedAt: 1, value: bytes }),
     };
-    const host = createRegistryHostV1({ host: 'node', http, readSources: async () => [] });
+    const skillsSource: RegistrySourceDescriptorV1 = {
+      id: 'skills', title: 'Skills', format: 'skills-sh', url: 'https://skills.sh', kinds: ['skill'],
+      enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true,
+    };
+    const host = createRegistryHostV1({ host: 'node', http, readSources: async () => [skillsSource] });
     const [plain, slashed] = await Promise.all(['', '/'].map(end => host.readLinkSkills(`https://skills.sh/owner/repo/pdf${end}`)));
     expect(plain).toMatchObject([{ summary: { itemId: 'owner/repo/pdf', title: 'pdf' } }]);
     expect(slashed?.map(item => item.summary)).toEqual(plain?.map(item => item.summary));
+    requests.length = 0;
+    await expect(host.readRegistryItem({ sourceId: skillsSource.id, itemId: 'owner/repo/pdf', version: commit }))
+      .resolves.toMatchObject({ summary: { itemId: 'owner/repo/pdf', version: commit } });
+    expect(requests.filter(url => url.includes('/git/trees/'))).toEqual([
+      `https://api.github.com/repos/owner/repo/git/trees/${commit}?recursive=1`,
+    ]);
   });
   it.each(['rate_limited','auth_failed'] as const)('preserves %s during detection without continuing quota requests',async state=>{
     const requests:string[]=[];

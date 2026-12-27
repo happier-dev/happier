@@ -1,5 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
-import { githubRegistryAdapterV1 } from './github.js';
+import { createGitHubRegistryOperationV1, githubRegistryAdapterV1 } from './github.js';
 import type { RegistryFormatAdapterV1, RegistrySkillFormatAdapterV1 } from './registryFormatAdapterV1.js';
 import { RegistryFetchErrorV1 } from '../registryListV1.js';
 import type { RegistrySourceV1 } from '../registrySourcesV1.js';
@@ -49,11 +49,12 @@ export const skillsShRegistryAdapterV1: Omit<RegistrySkillFormatAdapterV1, 'late
     const parsed=catalogRef.safeParse({source:`${owner}/${repo}`,skillId:parts.join('/')});
     if (!parsed.success) throw new RegistryFetchErrorV1({state:'invalid_source'});
     const source:RegistrySourceV1={...req.source,format:'git',url:`https://github.com/${parsed.data.source}`,ref:req.version??req.source.ref};
-    const list=await githubRegistryAdapterV1.list(ctx,{source,kind:'skill'});
+    const github = createGitHubRegistryOperationV1();
+    const list=await github.list(ctx,{source,kind:'skill'});
     if (list.status.state !== 'ok') throw new RegistryFetchErrorV1(list.status);
     const path=list.items.find(item=>item.itemId === parsed.data.skillId || item.itemId.endsWith('/'+parsed.data.skillId))?.itemId;
     if (path === undefined) throw new RegistryFetchErrorV1({state:'invalid_source'});
-    const item=await githubRegistryAdapterV1.read(ctx,{source,kind:'skill',itemId:path,version:req.version ?? list.items[0]?.version});
+    const item=await github.read(ctx,{source,kind:'skill',itemId:path,version:req.version ?? list.items[0]?.version});
     return {...item,summary:{...item.summary,itemId:req.itemId}};
   },
   async latest(ctx,items,options) {
