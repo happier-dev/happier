@@ -1,6 +1,7 @@
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import { buildSessionAwarenessListResultV1, markSessionListQueryResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import type { AccountSettings, ActionExecutorDeps } from '@happier-dev/protocol';
+import { matchSessionBotFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 
 import type { resolveExternalActionServerRequestHeaders, ExternalActionHomeBinding } from '@/api/externalActionExecutionAuthorization';
 import type { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -10,7 +11,6 @@ import type { listSessions, resolveAdmittedSessionListQueryAdmission, SessionLis
 import type { fetchSessionById, fetchSessionRuntimeManagedSubtreeQueryPage } from '@/session/transport/http/sessionsHttp';
 import type { buildCliSessionRowModel } from '@/cli/output/session/buildCliSessionRowModel';
 import type { summarizeSessionRecord } from '@/cli/output/session/sessionSummary';
-import type { projectCliSessionAwarenessFromMaterialV1, projectCliSessionAwarenessUnavailableMaterialV1 } from '@/cli/output/session/sessionAwareness';
 import type { SessionTransportEncryptionMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { CliActionDepsParams } from './cliActionDeps/types';
@@ -47,7 +47,16 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
     if (input.query?.underSessionId !== undefined && !underSelf) {
       return unsupportedSessionListQueryArmsResult(['underSessionId']);
     }
-    const [{ runWithServerHttpBaseUrl }, { resolveAdmittedSessionListQueryAdmission }, { fetchSessionRuntimeManagedSubtreeQueryPage, fetchSessionById }, { buildCliSessionRowModel }, { summarizeSessionRecord }, { isServerProfileHomeIdentity }] = await Promise.all([import("@/api/client/serverHttpBaseUrl"), import("@/session/services/listSessions"), import("@/session/transport/http/sessionsHttp"), import("@/cli/output/session/buildCliSessionRowModel"), import("@/cli/output/session/sessionSummary"), import("@/server/serverProfiles")]);
+    const [
+      { runWithServerHttpBaseUrl }, { resolveAdmittedSessionListQueryAdmission },
+      { fetchSessionRuntimeManagedSubtreeQueryPage, fetchSessionById }, { buildCliSessionRowModel },
+      { summarizeSessionRecord }, { isServerProfileHomeIdentity }, { readSessionPresentationContentFromMaterial },
+    ] = await Promise.all([
+      import("@/api/client/serverHttpBaseUrl"), import("@/session/services/listSessions"),
+      import("@/session/transport/http/sessionsHttp"), import("@/cli/output/session/buildCliSessionRowModel"),
+      import("@/cli/output/session/sessionSummary"), import("@/server/serverProfiles"),
+      import("@/session/transport/encryption/sessionEncryptionContext"),
+    ]);
     if (
       input.context.serverId != null
       && !await isServerProfileHomeIdentity(params.serverId, input.context.serverId)
@@ -100,6 +109,9 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
     }
     const queryMatches = admission === null || admission.kind === 'match';
     const accountEncryptionMode = params.material.mode;
+    const botFilter = query?.bot;
+    const needsPresentation = botFilter !== undefined || input.view === 'awareness';
+    let botFilterUnavailableCount = 0;
     const entries = (queryMatches ? page?.sessions ?? (detail ? [detail] : []) : []).flatMap(rawSession => {
       // The current Session key is never a worker's key. Encrypted workers stay
       // locked unless their own material is admitted by the existing key owner.
@@ -119,23 +131,35 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
           && row.archivedAt === null
           && row.active !== true
         ));
-      return presentationMatches ? [{ rawSession, row, credentials }] : [];
+      if (!presentationMatches) return [];
+
+      const plain = rawSession.encryptionMode === 'plain';
+      const presentation = needsPresentation && (plain || rawSession.id === params.sessionId)
+        ? readSessionPresentationContentFromMaterial({
+            rawSession, material: plain ? { mode: 'plain' } : params.material,
+          })
+        : null;
+      const match = matchSessionBotFilterV1(presentation?.metadata, botFilter);
+      if (match === 'unavailable') botFilterUnavailableCount += 1;
+      return match === 'match' ? [{ rawSession, row, credentials, presentation }] : [];
     });
-    const continuation = page ? { nextCursor: page.nextCursor, hasNext: page.hasNext,
-      attentionNextCursor: page.attentionNextCursor, attentionHasNext: page.attentionHasNext,
-      ...(page.metadataUpgradeRequiredCount !== undefined ? { metadataUpgradeRequiredCount: page.metadataUpgradeRequiredCount } : {}) }
-      : { nextCursor: null, hasNext: false };
+    const continuation = {
+      ...(page ? { nextCursor: page.nextCursor, hasNext: page.hasNext,
+        attentionNextCursor: page.attentionNextCursor, attentionHasNext: page.attentionHasNext,
+        ...(page.metadataUpgradeRequiredCount !== undefined ? { metadataUpgradeRequiredCount: page.metadataUpgradeRequiredCount } : {}) }
+        : { nextCursor: null, hasNext: false }),
+      ...(botFilterUnavailableCount > 0 ? { botFilterUnavailableCount } : {}),
+    };
 
     if (input.view === 'awareness') {
-      const { projectCliSessionAwarenessFromMaterialV1, projectCliSessionAwarenessUnavailableMaterialV1 } = await import("@/cli/output/session/sessionAwareness");
+      const { projectCliSessionAwarenessFromPresentationV1, projectCliSessionAwarenessUnavailableMaterialV1 } = await import("@/cli/output/session/sessionAwareness");
       const awarenessPage = {
-        sessions: entries.map(({ rawSession }) => rawSession.encryptionMode === 'plain' || rawSession.id === params.sessionId
-          ? projectCliSessionAwarenessFromMaterialV1({
-              row: rawSession,
-              material: rawSession.encryptionMode === 'plain' ? { mode: 'plain' } : params.material,
-              nowMs: Date.now(),
-            })
-          : projectCliSessionAwarenessUnavailableMaterialV1({ row: rawSession, nowMs: Date.now() })),
+        sessions: entries.map(({ rawSession, presentation }) => {
+          const projection = { row: rawSession, nowMs: Date.now() };
+          return presentation
+            ? projectCliSessionAwarenessFromPresentationV1(projection, presentation)
+            : projectCliSessionAwarenessUnavailableMaterialV1(projection);
+        }),
         ...continuation,
       };
       return input.query
