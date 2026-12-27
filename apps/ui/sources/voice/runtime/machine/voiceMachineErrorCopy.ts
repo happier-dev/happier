@@ -127,7 +127,8 @@ export function resolveVoiceMachineErrorTranslationKey(
     kind: VoiceMachineErrorKind,
     reason?: string,
 ): VoiceMachineErrorTranslationKey {
-    if (isActionOutcomeUnknownErrorCodeV1(reason)) return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS.outcome_unknown;
+    // A start whose answer was lost: Retry joins that same start.
+    if (isActionOutcomeUnknownErrorCodeV1(reason) || reason === 'VOICE_CONVERSATION_SPAWN_PENDING') return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS.outcome_unknown;
     // Capture retains the public error code; Send retains the safe message.
     const copyReason = reason?.toLowerCase();
     if (copyReason === 'observation_unavailable') return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS[copyReason];
