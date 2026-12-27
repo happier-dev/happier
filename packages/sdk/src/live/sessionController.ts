@@ -24,7 +24,6 @@ import { SessionTurnLifecycleStatusV1Schema } from '@happier-dev/protocol/sessio
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import type { SessionMessageV1, SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
-import type { TranscriptOpenedFollowOutputV1 } from '@happier-dev/protocol/actions/specs/session/persistedTranscript';
 import {
   callSocketRpc, createHappierSocket, fetchSessionMessagesPage, followSession,
   openSessionStateValue, openSessionStoredContent, repairSessionMessagesTargets,
@@ -40,6 +39,7 @@ import type { ActionExecute, HappierConnectOptions } from '../types.js';
 import type { HappierSessionController, HappierSessionLiveOptions, HappierSessionSnapshot } from './types.js';
 
 type SessionSnapshot = Record<string, unknown> & { encryptionMode: 'plain' | 'e2ee' };
+type TranscriptOpenedFollowOutputV1 = import('@happier-dev/protocol/actions/specs/session/persistedTranscript').TranscriptOpenedFollowOutputV1;
 type SnapshotPatch = { -readonly [K in keyof HappierSessionSnapshot]?: HappierSessionSnapshot[K] };
 type LiveParams = Readonly<{
   endpoint: string; token: string; sessionId: string; hasContentCredential: boolean;

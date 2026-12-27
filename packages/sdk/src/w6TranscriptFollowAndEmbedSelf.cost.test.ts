@@ -505,7 +505,7 @@ describe('SDK transcript follow & embed self-dedup cost contracts (W6-7)', () =>
       await expect(client.embed.createCredential({
         embedPublicKey: EMBED_PUBLIC_KEY,
         expiresInSeconds: 900,
-      })).rejects.toMatchObject({ code: 'private_label_unavailable' });
+      })).rejects.toMatchObject({ code: 'session_key_not_transferable' });
       expect(requests.map((r) => `${r.method} ${r.path}`)).toEqual([
         'GET /v1/auth/api-tokens/self',
       ]);
