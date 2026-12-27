@@ -9,8 +9,7 @@ export function resolveWebappUrlFromServerUrl(serverUrl: string): string {
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
             return normalized;
         }
-        const origin = parsed.origin.replace(/\/+$/, '');
-        return resolveDefaultWebappUrl(origin);
+        return resolveDefaultWebappUrl(`${parsed.origin}${parsed.pathname}`);
     } catch {
         return normalized;
     }
