@@ -5,10 +5,10 @@ import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
 import type { NativeSshAuthPromptEvent, NativeSshHostKeyPromptEvent, NativeSshModule } from '@happier-dev/ssh-native';
 import {
     createNativeSshBridge,
-    readNativeSshBridgeInterruptionKey,
     type NativeSshBridgeInterruptionMarker,
 } from './createNativeSshBridge';
 import { createNativeSshBridgeInterruptionStore } from './nativeSshBridgeInterruptionStore';
+import { readNativeSshBridgeInterruptionKey } from './remoteSshBootstrap/nativeTaskIdentity';
 import { runNativeRemoteSshBootstrapTask } from './remoteSshBootstrap/nativeTask';
 
 function createRemoteBootstrapSpec(overrides: Partial<SystemTaskSpec> = {}): SystemTaskSpec {
@@ -148,6 +148,7 @@ describe('createNativeSshBridge', () => {
         const runBootstrapTask = vi.fn(async () => ({ machineId: 'machine-a' }));
         const spec = createRemoteBootstrapSpec();
         const key = readNativeSshBridgeInterruptionKey(spec);
+        if (!key) throw new Error('A saved host has a marker');
         recoveryStore.set(key, {
             taskId: 'native_ssh_task_stale',
             key,
@@ -183,6 +184,35 @@ describe('createNativeSshBridge', () => {
         });
         expect(results[0]?.ok === false ? results[0].error.code : null).toBe('native_ssh_task_interrupted');
         expect(recoveryStore.has(key)).toBe(false);
+    });
+
+    it.each([
+        ['a password', { auth: 'password', password: 'typed-secret' }],
+        ['a pasted key', { auth: 'keyfile', identityPrivateKey: 'pasted-private-key' }],
+    ])('keeps nothing on the device while a computer that is not saved is set up with %s', async (_name, signIn) => {
+        const writes: string[] = [];
+        let finish: (value: unknown) => void = () => undefined;
+        const running = new Promise((resolve) => { finish = resolve; });
+        const bridge = createNativeSshBridge({
+            capability: { available: true, supportedTaskKinds: ['remote.ssh.bootstrapMachine.v1'] },
+            runBootstrapTask: async () => running,
+            interruptionStore: createNativeSshBridgeInterruptionStore({
+                getString: () => undefined,
+                set: (key, value) => { writes.push(key, value); },
+                delete: (key) => { writes.push(key); },
+            }),
+        });
+        const { remoteHostId: _saved, ...params } = createRemoteBootstrapSpec().params as Record<string, unknown>;
+        const spec = createRemoteBootstrapSpec({ params: { ...params, ssh: { target: 'dev@10.0.0.5', port: 2222, ...signIn } } });
+
+        const taskId = await bridge.start(spec);
+        expect(await bridge.start(spec)).toBe(taskId);
+        const results: unknown[] = [];
+        await bridge.subscribe(taskId, { onEvent: () => {}, onResult: (payload) => results.push(payload) });
+        finish({ machineId: 'machine-a' });
+        await vi.waitFor(() => expect(results).toHaveLength(1));
+
+        expect(writes).toEqual([]);
     });
 
     it('provides a durable interruption store backed by app persistence storage', async () => {

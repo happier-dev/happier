@@ -29,7 +29,8 @@ import { readLatestSystemTaskPrompt } from '@/components/systemTasks/prompts/rea
 import { useSshSystemTaskPromptModals } from '@/components/systemTasks/ssh/useSshSystemTaskPromptModals';
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
 import { resolveRemoteHostActionRefusal } from '../resolveRemoteHostActionRefusal';
-import { readNativeSshBridgeInterruptionKey, type NativeSshBridgeInterruptionMarker } from '@/components/systemTasks/createNativeSshBridge';
+import type { NativeSshBridgeInterruptionMarker } from '@/components/systemTasks/createNativeSshBridge';
+import { readNativeSshBridgeInterruptionKey } from '@/components/systemTasks/remoteSshBootstrap/nativeTaskIdentity';
 import { NATIVE_SSH_BOOTSTRAP_TASK_KIND } from '@/components/systemTasks/bridges/native';
 import { createDefaultNativeSshBridgeInterruptionStore } from '@/components/systemTasks/nativeSshBridgeInterruptionStore';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
@@ -125,7 +126,7 @@ function useNativeSshBootstrapInterruptions(
                 kind: NATIVE_SSH_BOOTSTRAP_TASK_KIND,
                 params: { remoteHostId: host.id },
             });
-            const marker = markers.get(key) ?? store.read(key);
+            const marker = key ? markers.get(key) ?? store.read(key) : null;
             return marker && !activeTaskIdSet.has(marker.taskId)
                 ? [{
                     remoteHostId: host.id,

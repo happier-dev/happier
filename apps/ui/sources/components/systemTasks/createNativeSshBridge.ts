@@ -23,7 +23,7 @@ import {
     runNativeRemoteSshBootstrapTask,
     type RunNativeRemoteSshBootstrapTaskParams,
 } from './remoteSshBootstrap/nativeTask';
-import { readNativeSshBootstrapDedupeKey } from './remoteSshBootstrap/nativeTaskIdentity';
+import { readNativeSshBootstrapDedupeKey, readNativeSshBridgeInterruptionKey } from './remoteSshBootstrap/nativeTaskIdentity';
 import { createDefaultNativeSshBridgeInterruptionStore } from './nativeSshBridgeInterruptionStore';
 import { resolveTrustedHostKeyDecision } from '@/sync/domains/remoteHosts/hostKeys/resolveTrustedHostKeyDecision';
 import type { RemoteHostTrustedHostKeyStore } from '@/sync/domains/remoteHosts/hostKeys/model';
@@ -83,13 +83,6 @@ const DEFAULT_COMPLETED_RECORD_RETENTION_MS = 5 * 60_000;
 
 function createTaskId(): string {
     return `native_ssh_task_${nextNativeTaskNumber++}`;
-}
-
-export function readNativeSshBridgeInterruptionKey(spec: Readonly<{
-    kind: string;
-    params: unknown;
-}>): string {
-    return `native-ssh-interrupted:${readNativeSshBootstrapDedupeKey(spec)}`;
 }
 
 function emitEvent(record: NativeTaskRecord, payload: unknown) {
@@ -404,7 +397,8 @@ export function createNativeSshBridge(
             for (const remove of record.removeNativeListeners) {
                 remove();
             }
-            interruptionStore?.remove(readNativeSshBridgeInterruptionKey(spec));
+            const interruptionKey = readNativeSshBridgeInterruptionKey(spec);
+            if (interruptionKey) interruptionStore?.remove(interruptionKey);
             taskIdByDedupeKey.delete(record.key);
             scheduleCompletedRecordCleanup(record);
         }
@@ -450,8 +444,8 @@ export function createNativeSshBridge(
                 removeNativeListeners: [],
             };
             records.set(taskId, record);
-            const interrupted = interruptionStore?.read(interruptionKey);
-            if (interrupted) {
+            const interrupted = interruptionKey && interruptionStore?.read(interruptionKey);
+            if (interruptionKey && interrupted) {
                 interruptionStore?.remove(interruptionKey);
                 emitResult(record, buildNativeSystemTaskFailureResult({
                     taskId,
@@ -461,11 +455,13 @@ export function createNativeSshBridge(
                 scheduleCompletedRecordCleanup(record);
                 return taskId;
             }
-            interruptionStore?.write({
-                taskId,
-                key: interruptionKey,
-                startedAtMs: Date.now(),
-            });
+            if (interruptionKey) {
+                interruptionStore?.write({
+                    taskId,
+                    key: interruptionKey,
+                    startedAtMs: Date.now(),
+                });
+            }
             taskIdByDedupeKey.set(dedupeKey, taskId);
             void runRecord(record, parsedSpec);
             return taskId;
