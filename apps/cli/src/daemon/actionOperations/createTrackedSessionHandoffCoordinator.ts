@@ -7,7 +7,7 @@ import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SE
 import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { resolveWorkspaceSyncEndpoint } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import type { ActionExecuteResult, SessionHandoffPrepareTargetResponse, SessionHandoffStorageMode } from '@happier-dev/protocol';
-import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionHandoffCapabilityV3Schema, SessionHandoffPrepareTargetObservationV3Schema,
   SessionHandoffPrepareTargetPrivateRequestV1Schema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
@@ -671,7 +671,12 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
         return { ok: false, ...normalizeActionExecutorThrownError(error, 'session.handoff.workspace_endpoints'), effectAttempted: false };
       }
     }
+    const acceptance = hostInput.context?.operationAcceptance;
     return await coordinateTrackedSessionHandoff({
+      ...(rawInput.observeAdmission === true && acceptance?.actionId === SESSION_HANDOFF_ACTION_ID_V1 ? {
+        acceptWorkspaceCopy: () => acceptance.accept({ status: 'accepted', machineId: source.sourceMachineId,
+          operationId: acceptance.operationId }),
+      } : {}),
       input: {
         operationId,
         sessionId,

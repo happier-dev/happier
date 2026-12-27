@@ -75,6 +75,7 @@ type CoordinatorInput = Readonly<{
   abort: (request: Readonly<{ machineId: string; handoffId: string; reason: string }>) => Promise<unknown>;
   publishOwnerUpdate: (update: ActionOperationOwnerUpdate) => void;
   workspaceSyncAdapter: WorkspaceSyncHandoffAdapter;
+  acceptWorkspaceCopy?: () => void;
   /** The ingress-admitted requester; workspace preparation observes the other endpoint with its custody. */
   workspaceSyncContext?: RpcHandlerContext;
 }>;
@@ -334,6 +335,11 @@ export async function coordinateTrackedSessionHandoff(
       sourceRootPath,
       targetRootPath,
       signal: input.signal,
+      ...(workspaceSyncAction.kind === 'copy_once' ? { onCopyStarted: () => {
+        if (input.signal.aborted) return;
+        publishPhase(input.publishOwnerUpdate, 'workspace_copy', 'Copying workspace');
+        input.acceptWorkspaceCopy?.();
+      } } : {}),
     };
     try {
       if (workspaceSyncAction.kind === 'linked_workspace') {

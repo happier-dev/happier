@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod/mini';
+import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { isProjectWorkspaceSyncOpenActionV1, PROJECT_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
@@ -80,6 +81,7 @@ export function resolveActionOperationReceiptKind(actionId: string | undefined,
 
 export function requiresActionOperationReceiptPersistence(actionId: string | undefined): boolean {
     return actionId === PROJECT_STARTER_CREATE_ACTION_ID_V1 || actionId === PROJECT_PREPARE_ACTION_ID_V1
+        || actionId === SESSION_HANDOFF_ACTION_ID_V1
         || isProjectWorkspaceSyncOpenActionV1(actionId)
         || actionId === MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1
         || (actionId !== undefined && (isDeploymentBackupEvidenceActionIdV1(actionId) || isDeploymentTargetLinkActionIdV1(actionId)));

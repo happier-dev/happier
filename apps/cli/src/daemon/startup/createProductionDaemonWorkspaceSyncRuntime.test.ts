@@ -2226,6 +2226,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     type ProductionInput = Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0];
     const controller = Object.freeze({
       marker: 'controller',
+      notifySourceSeedCopyStarted: vi.fn(),
       resolveLocalResolutionEndpoint: vi.fn(async () => null),
       borrowSourceRootForCopy: vi.fn(async (): Promise<{ handle: unknown; release: () => Promise<void> } | null> => null),
       withAuthorizedSourceSeedExport: vi.fn(async (

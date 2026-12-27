@@ -292,9 +292,13 @@ export async function materializeLocalWorkspaceSyncSeed(input: Readonly<{
   originalTargetExists?: boolean;
   targetFence?: WorkspaceTargetMaterializationFence;
   registry?: ScmBackendRegistry;
+  signal?: AbortSignal;
 }>): Promise<WorkspaceExportMaterializationCustody & Readonly<{ manifest: WorkspaceManifest; excludedPaths?: readonly string[] }>> {
+  const signal = input.signal;
+  signal?.throwIfAborted();
   const built = await (await import('@/scm/workspace/workspaceTransferResolution')).buildWorkspaceExportArtifactsWithBlobProviderFromWorkspaceIntegration(input);
   try {
+    signal?.throwIfAborted();
     const materialized = await (await import('@/scm/workspace/workspaceExportMaterialization')).materializeWorkspaceExportArtifactsWithScmWorkspace({
       workspaceExportArtifacts: built.workspaceExportArtifacts,
       targetPath: input.targetPath,
@@ -308,6 +312,7 @@ export async function materializeLocalWorkspaceSyncSeed(input: Readonly<{
       ...(input.materializationReceiptPath ? { materializationReceiptPath: input.materializationReceiptPath } : {}),
       ...(input.originalTargetExists === undefined ? {} : { originalTargetExists: input.originalTargetExists }),
       ...(input.targetFence ? { targetFence: input.targetFence } : {}),
+      ...(signal ? { assertCanContinue: async () => signal.throwIfAborted() } : {}),
     });
     return { ...materialized.custody, get receipt() { return materialized.custody.receipt; },
       manifest: built.workspaceExportArtifacts.manifest,

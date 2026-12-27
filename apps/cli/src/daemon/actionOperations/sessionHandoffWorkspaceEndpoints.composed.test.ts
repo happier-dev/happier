@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -14,16 +14,20 @@ import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachineSessionHandoffRpcHandlers } from '@/api/machine/sessionHandoff/handlers';
 import { createScmBackendRegistry } from '@/scm/registry';
+import { createDeferred } from '@/testkit/async/deferred';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { computeWorkspaceSyncPolicyDigest } from '@/workspaces/sync/workspaceSyncTypes';
 import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { createWorkspaceSyncTargetAuthority } from '@/workspaces/sync/workspaceSyncTargetAuthority';
 import { createWorkspaceRootOwnershipManager } from '@/workspaces/sync/workspaceSyncRootOwnership';
-import { materializeLocalWorkspaceSyncSeed, resolveWorkspaceSyncSeedTransfer } from '@/workspaces/sync/workspaceSyncSeedTransfer';
+import { materializeLocalWorkspaceSyncSeed, materializeWorkspaceSyncSeedExport, resolveWorkspaceSyncSeedTransfer } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 import { createProductionDaemonWorkspaceSyncRuntime, createWorkspaceDestinationApprovalAuthorizer } from '@/daemon/startup/createProductionDaemonWorkspaceSyncRuntime';
 import { createDaemonWorkspaceSyncRuntime, type DaemonWorkspaceSyncRuntimeDependencies } from '@/daemon/startup/createDaemonWorkspaceSyncRuntime';
 import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { createHostActionOperationRuntime } from './createHostActionOperationRuntime';
+import { createActionOperationStore } from './actionOperationStore';
+import { prepareProjectOpenReceiptPersistence } from './projectOpenReceiptPersistence';
 import { createTrackedSessionHandoffCoordinator } from './createTrackedSessionHandoffCoordinator';
 
 type MachineCallInput = Parameters<NonNullable<Parameters<typeof createTrackedSessionHandoffCoordinator>[0]['callMachine']>>[0];
@@ -43,7 +47,7 @@ const copyOnce = { kind: 'copy_once' as const, contentPolicy: keepSynced.content
  */
 async function runJourney(
   scenario: 'keep_synced' | 'app_leaves' | 'copy_once',
-  replacement?: { mode: 'plain' | 'e2ee'; yes: boolean; changeActionId?: true; local?: true; changeRoot?: true },
+  replacement?: { mode: 'plain' | 'e2ee'; yes: boolean; changeActionId?: true; local?: true; changeRoot?: true; stopDuringCopy?: true; waitForCopy?: true },
 ) {
   return await withTempDir('handoff-endpoints-', async activeServerDir => {
     const order: string[] = [];
@@ -150,11 +154,40 @@ async function runJourney(
       }
       throw Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' });
     });
+    const copyStarted = createDeferred<string>();
+    const releaseCopy = createDeferred();
+    const openReceipts = () => prepareProjectOpenReceiptPersistence({ directory: join(activeServerDir, 'operations'),
+      keyPath: join(activeServerDir, 'key.json'), accountId: 'account-1', machineId: 'source' });
+    const runtime = createHostActionOperationRuntime({ machineId: 'source', resolveAccountId: async () => 'account-1',
+      ...(replacement?.stopDuringCopy ? { projectOpenReceiptPersistence: await openReceipts() } : {}),
+      supportsCoreCancellation: actionId => actionId === 'session.handoff' });
     let selectRelationshipOwner: DaemonWorkspaceSyncRuntimeDependencies['resolveHandoffRelationshipOwner'];
     let sourceRuntime: Awaited<ReturnType<typeof createProductionDaemonWorkspaceSyncRuntime>> | undefined;
     let installationId: string | undefined;
     const prepare = vi.fn<WorkspaceSyncHandoffAdapter['prepare']>(async (input, _authority, context) => {
       order.push('sync_prepare');
+      if (replacement?.waitForCopy) {
+        input.onCopyStarted?.();
+        copyStarted.resolve(targetPath);
+        await releaseCopy.promise;
+      }
+      if (replacement?.stopDuringCopy) {
+        input.onCopyStarted?.();
+        await materializeWorkspaceSyncSeedExport({
+          operationId: input.operationId, targetPath, signal: input.signal,
+          requestPayload: async ({ destinationPath, signal }) => {
+            await writeFile(destinationPath, 'partial transfer');
+            copyStarted.resolve(destinationPath);
+            const onStop = () => releaseCopy.resolve();
+            signal.addEventListener('abort', onStop, { once: true });
+            try {
+              if (signal.aborted) return;
+              await releaseCopy.promise;
+            } finally { signal.removeEventListener('abort', onStop); }
+          },
+          materializeWorkspaceExportArtifacts: async () => { throw new Error('Unexpected target publication'); },
+        });
+      }
       if (replacement?.local) {
         if (!selectRelationshipOwner) throw new Error('Missing production Workspace Sync relationship owner');
         await selectRelationshipOwner(input, context);
@@ -189,7 +222,9 @@ async function runJourney(
       authorizeRequest: async () => ({ ok: true }), logger: () => undefined });
     registerMachineSessionHandoffRpcHandlers({
       rpcHandlerManager: daemon, localMachineId: 'source', runtimeConfig: { activeServerDir },
-      coordinateSessionHandoff: coordinate, loadSessionMetadata: async () => ({ machineId: 'source', path: sourcePath }),
+      coordinateSessionHandoff: coordinate,
+      ...(replacement?.stopDuringCopy || replacement?.waitForCopy ? { observeExecution: runtime.observeExecution } : {}),
+      loadSessionMetadata: async () => ({ machineId: 'source', path: sourcePath }),
       resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
         features: { sessions: { enabled: true, handoff: { enabled: true } }, machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: true } } } },
         capabilities: {},
@@ -246,7 +281,7 @@ async function runJourney(
           },
         });
       }
-      const result = replacement ? await createActionExecutor({
+      const pending = replacement ? createActionExecutor({
         sessionHandoffTargetReplacementApprovalPreflight: async ({ targetMachineId, targetPath, operationId, serverId, signal }) =>
           target.preflightHandoffTargetReplacementHere({
             v: 1, machineId: targetMachineId, targetPath: targetPath!, operationId, serverId: serverId!,
@@ -254,11 +289,68 @@ async function runJourney(
         presentUserActionConfirmation: confirm,
         sessionHandoffStart: async ({ serverId, signal: _signal, ...input }) =>
           await relayStart({ ...input, accountServerId: serverId,
+            ...(replacement.stopDuringCopy ? { observeAdmission: true } : {}),
             ...(replacement.changeActionId ? { actionRequestId: `rpc_${randomUUID()}` } : {}) }),
       }).execute('session.handoff', actionInput, {
         surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
         serverId: 'home-1', actionRequestId: appRequestId,
-      }) : await relayStart({ ...actionInput, accountServerId: 'home-1' }).catch((error: unknown) => error);
+      }) : relayStart({ ...actionInput, accountServerId: 'home-1' }).catch((error: unknown) => error);
+      if (replacement?.waitForCopy) {
+        let replied = false;
+        void pending.then(() => { replied = true; });
+        try {
+          await Promise.race([copyStarted.promise, pending.then(() => { throw new Error('CLI replied before the copy'); })]);
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(replied).toBe(false);
+        } finally {
+          releaseCopy.resolve();
+          await pending;
+        }
+      }
+      if (replacement?.stopDuringCopy) {
+        let reply: unknown;
+        void pending.then(result => { reply = result; });
+        try {
+          const stagingPath = await Promise.race([
+            copyStarted.promise,
+            pending.then(result => {
+              if (!result || typeof result !== 'object' || !('ok' in result) || result.ok !== true) {
+                throw new Error(`The copy was never held: ${JSON.stringify(result)}`);
+              }
+              return copyStarted.promise;
+            }),
+          ]);
+          expect(order).toEqual(['target_capture', 'sync_prepare']);
+          expect(confirm).toHaveBeenCalledOnce();
+          // The file transport remains held until the existing operation receives Stop.
+          await vi.waitFor(() => expect(reply).toMatchObject({
+            ok: true, result: { status: 'accepted', machineId: 'source', operationId: expect.any(String) },
+          }));
+          const accepted = reply as { result: { operationId: string } };
+          const { operationId } = accepted.result;
+          appLeaves.abort();
+          daemon.cancelTransportRequest(daemonRequestId);
+          const reopened = await runtime.handlers.getV2({ operationId });
+          expect(reopened).toMatchObject({ kind: 'found', operation: {
+            state: 'running', requestId: appRequestId, cancellation: 'supported', progress: { phase: 'workspace_copy' },
+          } });
+          await expect(stat(stagingPath)).resolves.toBeDefined();
+          const restarted = createActionOperationStore({ projectOpenReceiptPersistence: await openReceipts() });
+          expect(restarted.get({ accountId: 'account-1', machineId: 'source' }, operationId))
+            .toMatchObject({ state: 'failed', error: { errorCode: 'action_outcome_unknown' } });
+          await expect(runtime.handlers.cancel({ operationId })).resolves.toEqual({ kind: 'requested' });
+          await expect(runtime.handlers.getV2({ operationId, waitForTerminal: true })).resolves.toMatchObject({
+            kind: 'found', operation: { state: 'cancelled' },
+          });
+          await expect(stat(stagingPath)).rejects.toMatchObject({ code: 'ENOENT' });
+          expect(await readFile(join(targetPath, 'destination-only.txt'), 'utf8')).toBe('keep this file');
+          expect(sourceStop).not.toHaveBeenCalled();
+        } finally {
+          releaseCopy.resolve();
+          await pending;
+        }
+      }
+      const result = await pending;
       const destinationFile = replacement ? await readFile(join(targetPath, 'destination-only.txt'), 'utf8') : null;
       const copiedFile = replacement?.local
         ? await readFile(join(targetPath, 'source-only.txt'), 'utf8').catch((error: NodeJS.ErrnoException) => {
@@ -300,6 +392,15 @@ describe('App-issued kept-synced Handoff endpoints', () => {
     expect(run.prepare).not.toHaveBeenCalled();
     expect(run.sourceStop).not.toHaveBeenCalled();
     expect(run.captures.at(-1)).toMatchObject({ release: true });
+  });
+
+  it.each(['plain', 'e2ee'] as const)('accepts a confirmed %s copy while its transfer is held and leaves the source running when stopped', async mode => {
+    await runJourney('copy_once', { mode, yes: true, stopDuringCopy: true });
+  });
+
+  it('keeps the terminal RPC used by the CLI waiting while a copy runs', async () => {
+    const run = await runJourney('copy_once', { mode: 'plain', yes: true, waitForCopy: true });
+    expect(run.result).toMatchObject({ ok: false, errorCode: 'workspace_preparation_reached' });
   });
 
   it('never pauses a one-time copy', async () => {

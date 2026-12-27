@@ -202,6 +202,7 @@ export type WorkspaceSyncTargetBootstrapAuthorityDependencies = Readonly<{
     materializationReceiptPath: string;
     originalTargetExists: boolean;
     targetFence: WorkspaceTargetMaterializationFence;
+    signal?: AbortSignal;
   }>) => Promise<WorkspaceExportMaterializationCustody & Readonly<{ manifest?: WorkspaceManifest; excludedPaths?: readonly string[] }>>;
 }>;
 
@@ -4139,7 +4140,9 @@ export function createWorkspaceSyncTargetAuthority(
                 });
               }
               if (!bootstrap.materializeLocalSeed) throw authorityError('target_bootstrap_offline', 'Workspace sync local source seed is unavailable');
-              return await bootstrap.materializeLocalSeed({ ...common, sourcePath: localSourceRootPath! });
+              return await bootstrap.materializeLocalSeed({
+                ...common, sourcePath: localSourceRootPath!, ...(signal ? { signal } : {}),
+              });
             }
           : null;
         const prepared = await workspaceSyncTargetBootstrap({

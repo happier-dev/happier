@@ -909,7 +909,7 @@ describe('SessionHandoffProgressModal', () => {
 
     it.each([
         ['workspace_sync_update_required', 'workspaceSync.error.updateRequired'],
-        ['machine_carrier_unavailable', 'workspaceSync.error.machineOffline'],
+        ['machine_carrier_unavailable', 'workspaceSync.error.machineCarrierUnavailable'],
     ] as const)('presents the owned %s operation failure guidance and no retry control', async (errorCode, expectedKey) => {
         const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
         const setChrome = vi.fn();

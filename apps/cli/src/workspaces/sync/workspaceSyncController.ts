@@ -2653,6 +2653,11 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     }
     return await exportSource(canonicalSourcePath, admittedManagedSource);
   }
+  notifySourceSeedCopyStarted(operationId: string): void {
+    const endpoints = this.sourceSeedAuthorizations.get(operationId)?.endpoints;
+    endpoints?.onCopyStarted?.();
+  }
+
   async withSourceSeedAuthorization<T>(
     operation: WorkspaceSyncRelationshipV1 | WorkspaceSyncCopyOnceV1,
     ownershipHandles: readonly WorkspaceRootOwnershipHandle[],
@@ -2675,8 +2680,14 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       || !ownershipHandles.includes(managedSource.ownership))) {
       throw Object.assign(new Error('Workspace sync managed source does not match the active copy'), { code: 'workspace_machine_not_enrolled' });
     }
+    let onCopyStarted = endpoints.onCopyStarted;
     this.sourceSeedAuthorizations.set(operationId, { operation, ownershipHandles, endpoints: {
       ...(target ? { acceptedTarget: target } : {}),
+      ...(onCopyStarted ? { onCopyStarted: () => {
+        const notify = onCopyStarted;
+        onCopyStarted = undefined;
+        notify?.();
+      } } : {}),
       ...(managedSource ? { managedSource } : {}),
     } });
     this.notifyActivity();

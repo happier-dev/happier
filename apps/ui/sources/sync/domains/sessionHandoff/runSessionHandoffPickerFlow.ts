@@ -88,6 +88,7 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
     const movedFrom = readPlace();
     const workspaceSyncEnabled = selection.workspaceAction !== undefined
         && selection.workspaceAction.kind !== 'none';
+    const copiesWorkspace = selection.workspaceAction?.kind === 'copy_once';
     let result: ExecuteSessionHandoffActionResult | null = null;
     let progressDismissed = false;
     const machineName = readManagedMachineSelectionName(selection.managedTarget?.draft);
@@ -144,6 +145,8 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
             && operation.snapshot.requestId === requestId
             && operation.snapshot.actionId === 'session.handoff'
             && operation.snapshot.scope.accountId === accountId
+            && (!copiesWorkspace || result?.ok || (operation.snapshot.progress?.kind === 'phase'
+                && operation.snapshot.progress.phase === 'workspace_copy'))
         ));
         if (admitted) {
             setAwaitingAdmission(false);
@@ -159,7 +162,9 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
         onStart: 'current',
         origin: {
             resolve: (snapshot) => (
-                snapshot.state === 'accepted' || snapshot.state === 'running'
+                (snapshot.state === 'accepted' || snapshot.state === 'running')
+                    && (!copiesWorkspace || result?.ok || (snapshot.progress?.kind === 'phase'
+                        && snapshot.progress.phase === 'workspace_copy'))
                     ? () => {
                         progressDismissed = false;
                         const presentation = ensureProgress();
@@ -263,6 +268,9 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
             return result;
         }
         showAdmittedProgress();
+        if (result.ok && 'kind' in result && result.kind === 'accepted' && !progressDismissed && isPickerOpen()) {
+            ensureProgress();
+        }
         if (result.ok && 'result' in result && !progressDismissed && isPickerOpen()) {
             ensureProgress().showResult(result.result);
         }

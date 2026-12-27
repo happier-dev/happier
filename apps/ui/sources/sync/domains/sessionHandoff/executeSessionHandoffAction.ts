@@ -1,4 +1,4 @@
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, ActionOperationAcceptedResultSchema, type ActionExecuteResult, type ActionFailureCauseV1, type ActionOperationAcceptedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionHandoffActionResultV1Schema, type SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { WorkspaceSyncPrepareBetweenResultV1Schema, type HandoffWorkspaceActionV1, type WorkspaceSyncPrepareBetweenResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -29,6 +29,7 @@ type ExecuteSessionHandoffActionArgs = Readonly<{
 export type ExecuteSessionHandoffActionResult =
   | Readonly<{ ok: true; result: SessionHandoffActionResultV1 }>
   | Readonly<{ ok: true; kind: 'approval_required'; artifactId: string }>
+  | Readonly<{ ok: true; kind: 'accepted'; operation: ActionOperationAcceptedResult }>
   | Readonly<{
       ok: false;
       error: string;
@@ -83,6 +84,9 @@ export async function executeSessionHandoffAction(
   if (deferredApproval.success) {
     return { ok: true, kind: 'approval_required', artifactId: deferredApproval.data.artifactId };
   }
+
+  const accepted = ActionOperationAcceptedResultSchema.safeParse(actionResult.result);
+  if (accepted.success) return { ok: true, kind: 'accepted', operation: accepted.data };
 
   const terminalResult = SessionHandoffActionResultV1Schema.safeParse(actionResult.result);
   return terminalResult.success

@@ -1,5 +1,5 @@
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionOperationAcceptedResultSchema, type ActionExecuteFailure, type ActionExecuteResult, type ActionOperationAcceptedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectExternalActionRequesterInvocationV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -42,12 +42,13 @@ export type StartSessionHandoffOptions = Readonly<{
     stateTransfer?: 'transfer' | 'existing';
     workspaceAction?: HandoffWorkspaceActionV1;
     actionRequestId?: string | null;
+    observeAdmission?: true;
     handoffTargetReplacementApproval?: HandoffTargetReplacementApprovalV1 | null;
     handoffTargetReplacementApprovalReceiptId?: string | null;
     handoffTargetReplacementApprovalActionInput?: unknown;
     signal?: AbortSignal;
 }>;
-export type StartSessionHandoffResult = Readonly<{ ok: true; result: SessionHandoffActionResultV1 }> | HandoffErrorResult;
+export type StartSessionHandoffResult = Readonly<{ ok: true; result: SessionHandoffActionResultV1 | ActionOperationAcceptedResult }> | HandoffErrorResult;
 
 export type PreflightWorkspaceDestinationReplacementOptions = Readonly<{
     targetMachineId: string;
@@ -162,7 +163,8 @@ async function requestCoordinator(options: StartSessionHandoffOptions): Promise<
                 return invocation ? await send(invocation) ?? requesterResult : requesterResult;
             }
             return await machineRpcWithServerScope<unknown, unknown>({
-                machineId, method: RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, payload, requestId,
+                machineId, method: RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, requestId,
+                payload: options.observeAdmission ? { ...payload, observeAdmission: true, actionRequestId: requestId } : payload,
                 serverId: normalizeId(options.serverId) || null,
                 ...(options.signal ? { signal: options.signal } : {}),
                 // Only an authored kept-synced copy returns here once after its target capture; this App
@@ -282,6 +284,8 @@ export async function startSessionHandoff(options: StartSessionHandoffOptions): 
     }
     const raw = unwrap(response);
     const error = readError(raw); if (error) return error;
+    const accepted = ActionOperationAcceptedResultSchema.safeParse(raw);
+    if (accepted.success) return { ok: true, result: accepted.data };
     const record = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
     const status = SessionHandoffStatusSchema.safeParse(record?.status);
     const handoffId = normalizeId(record?.handoffId) || (status.success ? status.data.handoffId : '');

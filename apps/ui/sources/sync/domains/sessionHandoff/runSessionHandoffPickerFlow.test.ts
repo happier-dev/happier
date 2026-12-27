@@ -88,6 +88,25 @@ describe('runSessionHandoffPickerFlow', () => {
         randomUUIDMock.mockClear();
     });
 
+    it('opens the progress sheet from the accepted copy receipt before the first operation update arrives', async () => {
+        openSessionHandoffPickerMock.mockImplementationOnce(async ({ onRetained }) => {
+            onRetained(vi.fn(), vi.fn(), () => true, vi.fn());
+            return { targetMachineId: 'devbox', workspaceAction: { kind: 'copy_once', contentPolicy } };
+        });
+        const { executeSessionHandoffAction } = await vi.importActual<typeof import('./executeSessionHandoffAction')>('./executeSessionHandoffAction');
+        executeSessionHandoffActionMock.mockImplementationOnce(executeSessionHandoffAction);
+        const { runSessionHandoffPickerFlow } = await import('./runSessionHandoffPickerFlow');
+        const operation = { status: 'accepted', operationId: 'copy', machineId: 'source' };
+        const execute = vi.fn(async () => ({ ok: true as const, result: operation }));
+
+        await expect(runSessionHandoffPickerFlow({
+            execute, sessionId: 'sess_1', sourceMachineId: 'source', serverId: 'server', placement: 'session_info',
+        })).resolves.toMatchObject({ ok: true, kind: 'accepted', operation });
+
+        expect(openObservedProgressMock).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'new-request-id' }));
+        expect(showRequestFailureMock).not.toHaveBeenCalled();
+    });
+
     it.each([true, false])('hands off only after managed enrollment succeeds (enrolled=%s)', async (enrolled) => {
         const controller = { machineId: 'controller', installationId: 'installation' };
         const launch = { provider: { pluginId: 'custom.compute', localId: 'native' }, schemaVersion: 1, name: 'Guest', choices: {} };
@@ -250,6 +269,11 @@ describe('runSessionHandoffPickerFlow', () => {
             expect(openObservedProgressMock).not.toHaveBeenCalled();
             operationStore.mergeSnapshots({ serverId: 'server', snapshots: [{
                 ...previous, operationId: 'new-operation', requestId: 'new-request-id',
+            }] });
+            expect(openObservedProgressMock).not.toHaveBeenCalled();
+            operationStore.mergeSnapshots({ serverId: 'server', snapshots: [{
+                ...previous, operationId: 'new-operation', requestId: 'new-request-id', revision: 4,
+                progress: { kind: 'phase', phase: 'workspace_copy', label: 'Copying workspace' },
             }] });
             expect(openObservedProgressMock).toHaveBeenCalledOnce();
             return completedResult();

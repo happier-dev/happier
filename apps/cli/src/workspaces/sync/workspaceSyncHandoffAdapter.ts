@@ -108,6 +108,7 @@ export type PrepareWorkspaceSyncHandoffInput = Readonly<{
   sourceRootPath: string;
   targetRootPath: string;
   signal?: AbortSignal;
+  onCopyStarted?: () => void;
   onEffectsIssued?: (phase: 'prepare' | 'finalize' | 'commit') => void;
 }>;
 

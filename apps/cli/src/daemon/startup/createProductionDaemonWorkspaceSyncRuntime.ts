@@ -913,7 +913,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       if (!runtime) {
         throw compositionError('workspace_sync_unavailable', 'Workspace sync runtime is unavailable');
       }
-      return await runtime.managedWorkspaceSync.withAuthorizedSourceSeedExport({
+      const sync = runtime.managedWorkspaceSync;
+      const exported = await sync.withAuthorizedSourceSeedExport({
         operationId,
         sourceWorkspaceRefId,
         targetMachineId,
@@ -935,6 +936,17 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           workspaceTransfer: resolveSeedWorkspaceTransfer(contentPolicy, exclusionCandidates),
         });
       });
+      return {
+        ...exported,
+        onDemandScope: {
+          ...exported.onDemandScope,
+          resolvePayloadSourceOnOpen: async (request) => {
+            const source = await exported.onDemandScope.resolvePayloadSourceOnOpen(request);
+            sync.notifySourceSeedCopyStarted(operationId);
+            return source;
+          },
+        },
+      };
     },
     resolutionMaterialDirectory: join(input.activeServerDir, 'workspace-sync', 'resolution'),
     resolveLocalResolutionEndpoint: async (relationshipId, workspaceRefId) => await runtime?.managedWorkspaceSync.resolveLocalResolutionEndpoint(
@@ -1003,16 +1015,20 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       materializationDirectory: join(input.activeServerDir, 'workspace-sync', 'materialization'),
       rootOwnershipManager,
       prepareGitTarget: factories.prepareGitTarget,
-      materializeLocalSeed: async ({ operationId, sourcePath, canonicalRoot, contentPolicy, exclusionCandidates, materializationReceiptPath, originalTargetExists, targetFence }) => await factories.materializeLocalSeed({
-        operationId,
-        activeServerDir: input.activeServerDir,
-        sourcePath,
-        targetPath: canonicalRoot,
-        materializationReceiptPath,
-        originalTargetExists,
-        targetFence,
-        workspaceTransfer: resolveSeedWorkspaceTransfer(contentPolicy, exclusionCandidates),
-      }),
+      materializeLocalSeed: async ({ operationId, sourcePath, canonicalRoot, contentPolicy, exclusionCandidates, materializationReceiptPath, originalTargetExists, targetFence, signal }) => {
+        runtime?.managedWorkspaceSync.notifySourceSeedCopyStarted(operationId);
+        return await factories.materializeLocalSeed({
+          operationId,
+          activeServerDir: input.activeServerDir,
+          sourcePath,
+          targetPath: canonicalRoot,
+          materializationReceiptPath,
+          originalTargetExists,
+          targetFence,
+          ...(signal ? { signal } : {}),
+          workspaceTransfer: resolveSeedWorkspaceTransfer(contentPolicy, exclusionCandidates),
+        });
+      },
       materializeRemoteSeed: async (request) => {
         if (request.managedSourceOnController) {
           const sync = runtime?.managedWorkspaceSync;
@@ -1033,6 +1049,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
                   contentPolicy: request.contentPolicy, exclusionCandidates: request.exclusionCandidates }),
                 readBlob: chunk => reader.readSourceSeedBlob({ operationId: request.operationId, ...chunk }) });
               try {
+                sync.notifySourceSeedCopyStarted(request.operationId);
                 return await factories.materializeSeedExport({ ...request, targetPath: request.canonicalRoot,
                   requestPayload: async (payload) => {
                     const { transferId, signal } = payload;
@@ -2976,6 +2993,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
               contentPolicy: bootstrapInput.action.contentPolicy,
             }, [sourceOwnership], prepareTarget, {
               ...(sourceSeedTargetWorkspace ? { acceptedTarget: sourceSeedTargetWorkspace } : {}),
+              ...(bootstrapInput.onCopyStarted ? { onCopyStarted: bootstrapInput.onCopyStarted } : {}),
               ...(managedCopySource && managedSeedReader ? { managedSource: { workspace: managedCopySource.workspace,
                 ownership: managedCopySource.ownership, reader: managedSeedReader } } : {}),
             })

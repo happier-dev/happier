@@ -4627,6 +4627,7 @@ function deferActionPort<T>(create: () => T): () => T {
       const result = await startSessionHandoffOp({
         sessionId: sid,
         ...(sourceMachineId ? { sourceMachineId } : {}),
+        ...(context?.surface === 'ui' && workspaceAction?.kind === 'copy_once' ? { observeAdmission: true as const } : {}),
         targetMachineId: tid,
         ...(targetPath ? { targetPath } : {}),
         ...(targetSessionStorageMode ? { targetSessionStorageMode } : {}),

@@ -3,6 +3,7 @@ import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/ext
 import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isScopedHandoffSessionContinuationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readMachineTargetedActionRpcInputV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { readNonEmptyString, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { RuntimeDescriptorV1, SessionHandoffResumePlan, SessionHandoffStatus } from '@happier-dev/protocol';
@@ -506,28 +507,40 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
             if (actionId !== 'session.handoff') {
               return await lifecycleExecutor.execute(actionId, input, context);
             }
-            return await params.coordinateSessionHandoff!({
-              operationId: typeof context?.actionRequestId === 'string' && context.actionRequestId.trim()
-                ? context.actionRequestId.trim()
+            const execute = async (ownedContext: typeof context) => await params.coordinateSessionHandoff!({
+              operationId: typeof ownedContext?.actionRequestId === 'string' && ownedContext.actionRequestId.trim()
+                ? ownedContext.actionRequestId.trim()
                 : '',
               actionInput: input,
-              ...(context ? { context } : {}),
+              ...(ownedContext ? { context: ownedContext } : {}),
               start: async (privateActionInput) => await lifecycleExecutor.execute(
                 actionId,
                 privateActionInput,
-                context,
+                ownedContext,
               ),
               settleSource: (effect, request) => effect === 'abort' ? abortHandler(request)
                 : commitHandler({ handoffId: request.handoffId, mode: 'source_cleanup' }),
-              signal: context?.signal ?? new AbortController().signal,
+              signal: ownedContext?.signal ?? new AbortController().signal,
               publishOwnerUpdate: (update) => {
-                context?.operationOwnerUpdate?.update(update);
+                ownedContext?.operationOwnerUpdate?.update(update);
               },
             });
+            const workspaceAction = readRecord(readRecord(input).workspaceAction);
+            if (workspaceAction.kind === 'copy_once' && context?.runActionOperation
+              && context.operationAcceptance?.actionId !== actionId) {
+              return await context.runActionOperation({ actionId, input, context, execute });
+            }
+            return await execute(context);
           },
         }
       : lifecycleExecutor,
     scopes: SESSION_HANDOFF_LIFECYCLE_RPC_SCOPES,
+    mapRequestForMethod: ({ actionId, input }) => {
+      const actionInput = readRecord(readMachineTargetedActionRpcInputV1(input));
+      const requestId = actionId === SESSION_HANDOFF_ACTION_ID_V1 && actionInput.observeAdmission === true
+        ? readNonEmptyString(actionInput.actionRequestId) : undefined;
+      return { accepted: true, input, ...(requestId ? { actionRequestId: requestId } : {}) };
+    },
     ...(params.localMachineId ? { targetMachineId: params.localMachineId } : {}),
     ...(params.observeExecution ? { observeExecution: params.observeExecution } : {}),
   });

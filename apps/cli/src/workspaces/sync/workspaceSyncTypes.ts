@@ -34,6 +34,7 @@ type ManagedSourceSeedReader = Pick<import('@/workspaces/activation/privateProje
   & Partial<Pick<import('@/workspaces/activation/privateProjectSyncEffect').PrivateProjectNativeSync, 'releaseSourceSeedExport'>>;
 export type WorkspaceSyncSourceSeedEndpoints = Readonly<{
   acceptedTarget?: WorkspaceRefV1;
+  onCopyStarted?: () => void;
   managedSource?: Readonly<{ workspace: ManagedWorkspaceRefV2; ownership: WorkspaceRootOwnershipHandle; reader?: ManagedSourceSeedReader }>;
 }>;
 
