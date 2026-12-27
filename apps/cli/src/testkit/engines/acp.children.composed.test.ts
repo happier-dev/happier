@@ -107,9 +107,13 @@ describe.each(['Session', 'Run'] as const)('ACP children in a %s', surface => {
         expect(shown).toContain(parentText);
         expect(foreground(events)).not.toContain(first.text);
         expect(foreground(events)).not.toContain(second.text);
-        const firstSidechain = expectChild(shown, events, surface, first.text, first.id);
-        const secondSidechain = expectChild(shown, events, surface, second.text, second.id);
-        expect(firstSidechain).not.toBe(secondSidechain);
+        // A child's text is stored on its own, not by the end of the parent's turn.
+        await vi.waitFor(() => {
+          const stored = conversation.shown();
+          const firstSidechain = expectChild(stored, events, surface, first.text, first.id);
+          const secondSidechain = expectChild(stored, events, surface, second.text, second.id);
+          expect(firstSidechain).not.toBe(secondSidechain);
+        }, { timeout: 5_000 });
       } finally {
         await conversation.dispose();
       }

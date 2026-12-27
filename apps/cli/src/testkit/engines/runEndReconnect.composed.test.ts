@@ -274,10 +274,12 @@ it('relays the latest attached Run state when the link silently drops the termin
                         engine.vendor.failTurn('Vendor stopped the turn');
                         await vi.waitFor(async () => expect((await read(failed)).status).toBe('failed'), { timeout: 5_000 });
                         expect(sockets.at(-1)?.connected).toBe(true);
-                        expect(swallowed).toEqual(expect.arrayContaining([
+                        // Each end was sent into the dead link before the reconnect repeats it.
+                        await vi.waitFor(() => expect(swallowed).toEqual(expect.arrayContaining([
                             expect.objectContaining({ runId: oneOff, status: 'succeeded' }),
                             expect.objectContaining({ runId: kept, status: 'cancelled' }),
-                        ]));
+                            expect.objectContaining({ runId: failed, status: 'failed' }),
+                        ])), { timeout: 5_000 });
                         expect(delivered).toHaveLength(sentBeforeBreak);
                         expect(roster().runs.map(run => run.runId)).toEqual(expect.arrayContaining([oneOff, kept, ongoing]));
                         sockets.at(-1)!.disconnect();
