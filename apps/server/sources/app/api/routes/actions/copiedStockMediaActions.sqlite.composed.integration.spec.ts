@@ -84,7 +84,10 @@ it('returns the native copied-stock results across Action HTTP and MCP', async (
     const vectorUrl = 'https://pixabay.com/get/stock-action-fixture.svg';
     const vector = { id: 34, user: 'Fixture Illustrator', tags: 'tree', type: 'vector',
         pageURL: 'https://pixabay.com/vectors/tree-34/', vectorURL: vectorUrl,
-        webformatURL: 'https://cdn.pixabay.com/photo/tree_640.png', largeImageURL: 'https://cdn.pixabay.com/photo/tree.png' };
+        // The addresses Pixabay's API documents: only the small preview is on its CDN.
+        previewURL: 'https://cdn.pixabay.com/photo/2027/01/01/tree-34_150.png',
+        webformatURL: 'https://pixabay.com/get/tree_640.png', largeImageURL: 'https://pixabay.com/get/tree_1280.png' };
+    const illustration = { ...vector, id: 35, type: 'illustration', vectorURL: undefined };
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>';
     const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
         const request = new Request(input, init);
@@ -100,13 +103,13 @@ it('returns the native copied-stock results across Action HTTP and MCP', async (
         }
         if (url.origin === 'https://pixabay.com' && url.pathname === '/api/') {
             expect(url.searchParams.get('key')).toBe('catalog-pixabay-fixture');
-            if (url.searchParams.get('id') !== '34') {
+            if (!url.searchParams.has('id')) {
                 expect(url.searchParams.get('q')).toBe('tree');
                 expect(url.searchParams.get('image_type')).toBe('vector');
             }
-            return Response.json({ hits: [vector], totalHits: 1 });
+            return Response.json({ hits: [url.searchParams.get('id') === '35' ? illustration : vector], totalHits: 1 });
         }
-        if (url.href === imageUrl) {
+        if (url.href === imageUrl || url.href === illustration.largeImageURL) {
             expect(request.headers.has('authorization')).toBe(false);
             return new Response(Uint8Array.of(0xff, 0xd8, 0xff, 0xd9), { headers: { 'content-type': 'image/jpeg' } });
         }
@@ -118,11 +121,13 @@ it('returns the native copied-stock results across Action HTTP and MCP', async (
         [pexelsSearch, { query: 'trees & forests', cursor: '2' }, '/v1/media-sources/pexels/search?query=trees+%26+forests&cursor=2',
             { kind: 'results', items: [{ itemRef: '12', credit: { text: 'Fixture Photographer on Pexels' } }] }],
         [pixabaySearch, { query: 'tree', collection: 'vector' }, '/v1/media-sources/pixabay/search?query=tree&collection=vector',
-            { kind: 'results', items: [{ itemRef: '34', collection: 'vector', credit: { text: 'Fixture Illustrator on Pixabay' } }] }],
+            { kind: 'results', items: [{ itemRef: '34', collection: 'vector', previewUrl: vector.previewURL, credit: { text: 'Fixture Illustrator on Pixabay' } }] }],
         [pexelsAcquire, { itemRef: '12' }, '/v1/media-sources/pexels/acquire',
             { kind: 'bytes', mediaType: 'image/jpeg', contentBase64: '/9j/2Q==', credit: { url: photo.url } }],
         [pixabayAcquire, { itemRef: '34' }, '/v1/media-sources/pixabay/acquire',
             { kind: 'bytes', mediaType: 'image/svg+xml', contentBase64: Buffer.from(svg).toString('base64'), credit: { url: vector.pageURL } }],
+        [pixabayAcquire, { itemRef: '35' }, '/v1/media-sources/pixabay/acquire',
+            { kind: 'bytes', mediaType: 'image/jpeg', contentBase64: '/9j/2Q==', credit: { url: vector.pageURL } }],
     ] as const) {
         const isSearch = 'query' in input;
         const native = await app.inject({ method: isSearch ? 'GET' : 'POST', url, headers: person,
