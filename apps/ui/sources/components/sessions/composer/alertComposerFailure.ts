@@ -42,7 +42,7 @@ const MACHINE_REFUSAL_CODES: ReadonlySet<string | null> = new Set([
 
 function showComposerSendFailure(error: Readonly<{
     details?: unknown; failureCause?: unknown; requestId?: unknown;
-}>, reason: string, code: string | null, session?: ComposerSessionMachine): void {
+}>, reason: string, code: string | null, session?: ComposerSessionMachine, alert?: Parameters<typeof alertActionFailure>[1]): void {
     // The person declined their own confirmation: the Send did not run and nothing failed.
     if (isActionApprovalDeclinedErrorCode(code)) return;
     const cause = ActionFailureCauseV1Schema.safeParse(error.failureCause);
@@ -60,7 +60,7 @@ function showComposerSendFailure(error: Readonly<{
         context: { ...readSafeFailureDetails(error.details),
             ...(cause.success ? { causePhase: cause.data.phase, causeCode: cause.data.errorCode } : {}) },
         requestId: typeof error.requestId === 'string' ? error.requestId : undefined,
-    });
+    }, alert);
 }
 
 /** Whether this Send never reached the Home. The composer's status line says that, with its Retry; the message stays. */
@@ -85,14 +85,15 @@ export function alertComposerError(error: unknown, stopRetry?: SessionStopRetryP
 }
 
 /** A settled Action or Session submit refusal, with the producer's typed cause. */
-export function alertComposerActionResultFailure(result: unknown, session?: ComposerSessionMachine): void {
+export function alertComposerActionResultFailure(result: unknown, session?: ComposerSessionMachine,
+    alert?: Parameters<typeof alertActionFailure>[1]): void {
     const record = typeof result === 'object' && result !== null ? result as Readonly<Record<string, unknown>> : {};
     const fallback = t('common.requestFailed');
     const message = record.type === 'send_failed' || record.type === 'rejected'
         ? resolveActionExecutionErrorMessage(record, fallback, { closedCodesOnly: true })
         : resolveActionExecutionFailureMessage(result, fallback) ?? fallback;
     const { reason, code } = presentComposerFailure(record, message, fallback);
-    showComposerSendFailure(record, reason, code, session);
+    showComposerSendFailure(record, reason, code, session, alert);
 }
 
 /** A runner restart the daemon did not complete; its status and reason code are closed vocabularies. */

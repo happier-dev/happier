@@ -161,7 +161,7 @@ import { PROVIDER_REASONING_EFFORT_OPTION_ID } from "@happier-dev/protocol/provi
 import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix } from "@/sync/domains/scope/serverAccountScope";
 import type { SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
 import { readMessageDisplayText } from "@happier-dev/session-core/messages";
-import { observeSentMessageAtHome, returnUnarrivedSend, selectCanonicalOutboundHandoffForLocalId, settleSentMessageRow, showSentMessage, useAbandonedSends, type SentMessageAddress } from "@/components/sessions/composer/sentMessageCustody";
+import { alertUntilSentMessageAtHome, observeSentMessageAtHome, returnUnarrivedSend, selectCanonicalOutboundHandoffForLocalId, settleSentMessageRow, showSentMessage, useAbandonedSends, type SentMessageAddress } from "@/components/sessions/composer/sentMessageCustody";
 import { useWorkspaceScopeForSession } from "@/sync/domains/session/resolveWorkspaceScopeForSession";
 import { resolveSessionResumeEligibility } from "@/agents/runtime/resumeCapabilities";
 import { resolveConnectedServiceProfileActionRoute } from "@/sync/domains/connectedServices/resolveConnectedServiceProfileActionRoute";
@@ -7884,11 +7884,12 @@ export function useSessionComposerController({
                         ...(sessionMachineRecord && !isEmbedWindowContext() ? { openMachine: () => router.push(admitInternalRouteHref(
                             machineCollectionHref({ serverId: outboundAccountLifetime.scope.serverId, machineId: sessionMachineRecord.id }))) } : {}),
                     });
-                    const presentDeliveryRefusal = (result: SubmitSessionUserMessageResult) => {
+                    const presentDeliveryRefusal = (result: SubmitSessionUserMessageResult, message: SentMessageAddress) => {
                         if (!redirectTargets) {
                             if (showCloudConsent(result.errorCode ?? result.type, result.errorMessage)) return;
                             if (isComposerHomeUnreachable(result) && reportHomeUnanswered(true)) return;
-                            alertComposerActionResultFailure(result, readRefusedSessionMachine());
+                            alertComposerActionResultFailure(result, readRefusedSessionMachine(), isActionOutcomeUnknownErrorCodeV1(result.errorCode)
+                                ? (...alert) => alertUntilSentMessageAtHome(message, ...alert) : undefined);
                             return;
                         }
                         const errorCode = result.errorCode ?? result.type;
@@ -9340,7 +9341,7 @@ export function useSessionComposerController({
                                                 restoreAfterFailedOutboundHandoff(attachmentDraftsForRestore);
                                             }
                                         }
-                                        presentDeliveryRefusal(result);
+                                        presentDeliveryRefusal(result, { ...sentMessage, localId: submittedLocalId });
                                         return {
                                             status: 'rejected',
                                             reason: {
@@ -9622,7 +9623,7 @@ export function useSessionComposerController({
                                     if (result.persistence === 'none') {
                                         restoreAfterFailedOutboundHandoff();
                                     }
-                                    presentDeliveryRefusal(result);
+                                    presentDeliveryRefusal(result, { ...sentMessage, localId: submittedLocalId });
                                     return {
                                         status: 'rejected',
                                         reason: {

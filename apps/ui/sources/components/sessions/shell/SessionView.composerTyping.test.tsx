@@ -895,6 +895,7 @@ describe('SessionView composer typing', () => {
   ] as const)('settles a Send whose confirmation failed with $code when the message stands $name', async ({ holds, code, accepted, alerts }) => {
     const { Modal } = await import('@/modal');
     vi.mocked(Modal.alert).mockClear();
+    vi.mocked(Modal.alertAsync).mockClear();
     const text = 'sent while the daemon restarts';
     // A Session the Home runs answers this Action itself, so the refusal needs no Machine authorization fixture.
     storage.getState().applySessions([{ ...storage.getState().sessions.s1!, runtimePlacement: { kind: 'home' }, encryptionMode: 'plain' }]);
@@ -925,9 +926,66 @@ describe('SessionView composer typing', () => {
       expect(sends, JSON.stringify(admission)).toBe(1);
       expect(admission.status).toBe(accepted ? 'accepted' : 'rejected');
       await vi.waitFor(() => expect(composerText(findAgentInput(screen))).toBe(accepted ? '' : text));
-      expect(vi.mocked(Modal.alert).mock.calls).toHaveLength(alerts ? 1 : 0);
+      expect([...vi.mocked(Modal.alert).mock.calls, ...vi.mocked(Modal.alertAsync).mock.calls]).toHaveLength(alerts ? 1 : 0);
     } finally {
       await screen.unmount();
+      storage.getState().applyPendingMessages('s1', []);
+    }
+  });
+
+  it('takes the unknown-outcome notice away once the Home shows exactly that message', async () => {
+    const { Modal } = await import('@/modal');
+    const { Modal: modalOwner } = await import('@/modal/ModalManager');
+    const visible = new Map<string, string>();
+    let nextModalId = 0;
+    const unregister = modalOwner.registerProvider({
+      showModal: config => {
+        const id = String(++nextModalId);
+        if (config.type === 'alert') visible.set(id, config.title);
+        return id;
+      },
+      hideModal: id => { visible.delete(id); },
+      hideAllModals: () => { visible.clear(); },
+      updateCustomModalProps: () => {},
+    });
+    // A plain alert has no owner that could take it away: it stands until the person closes it.
+    vi.mocked(Modal.alert).mockImplementation(title => { visible.set('plain', title); });
+    vi.mocked(Modal.alertAsync).mockImplementation(modalOwner.alertAsync);
+    const text = 'cut off right after Send';
+    const arrive = (localId: string, seq: number) => renderer.act(async () => {
+      storage.getState().applyMessages('s1', [{
+        id: `row-${localId}`, localId, seq, createdAt: 1_000 + seq, isSidechain: false, role: 'user', content: { type: 'text', text },
+      }]);
+    });
+    storage.getState().applySessions([{ ...storage.getState().sessions.s1!, runtimePlacement: { kind: 'home' }, encryptionMode: 'plain' }]);
+    let sentLocalId = '';
+    sendActionReply = body => {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+      sentLocalId = SessionSendUserTextInputSchema.parse(envelope.input).localId ?? '';
+      const refusal = projectExternalActionHttpError('action_outcome_unknown', envelope.requestId);
+      return Response.json(refusal.payload, { status: refusal.statusCode });
+    };
+    const screen = await renderScreen();
+    try {
+      await typeCharacters(screen, '', text);
+      await renderer.act(async () => { findAgentInput(screen).props.onSend(); });
+      await vi.waitFor(() => expect([...visible.values()]).toEqual(['toolView.pending.unknownTitle']));
+      // Nothing shows that it arrived: the draft is back and the notice stays, also while the Session starts to run.
+      await vi.waitFor(() => expect(composerText(findAgentInput(screen))).toBe(text));
+      await renderer.act(async () => {
+        storage.getState().applySessions([{ ...storage.getState().sessions.s1!, active: true, activeAt: Date.now(), presence: 'online' }]);
+      });
+      await arrive('another-message', 1);
+      expect(visible.size).toBe(1);
+      expect(sentLocalId).not.toBe('');
+      await arrive(sentLocalId, 2);
+      expect([...visible.values()]).toEqual([]);
+    } finally {
+      await screen.unmount();
+      for (const id of visible.keys()) modalOwner.resolveAlert(id);
+      unregister();
+      vi.mocked(Modal.alert).mockReset();
+      vi.mocked(Modal.alertAsync).mockReset().mockResolvedValue(undefined);
       storage.getState().applyPendingMessages('s1', []);
     }
   });

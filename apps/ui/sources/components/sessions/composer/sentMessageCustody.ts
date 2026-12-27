@@ -8,6 +8,7 @@ import { clearLocalOutboundUserMessage, projectLocalOutboundUserMessage } from '
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ArmedAgentContinuationInputCustody } from '@/sync/domains/session/input/continueSessionWithArmedAgent';
+import { Modal } from '@/modal';
 import { storage } from '@/sync/domains/state/storage';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import type { StorageState } from '@/sync/store/types';
@@ -73,6 +74,13 @@ export function observeSentMessageAtHome({ lifetime, sessionId, localId }: SentM
     const unsubscribe = storage.subscribe(check, { sessionMessages: [sessionId], sessionPending: [sessionId] });
     check(storage.getState());
     return unsubscribe;
+}
+
+/** Says that a Send's outcome is unknown until the person closes it or the Home shows exactly this message. */
+export function alertUntilSentMessageAtHome(message: SentMessageAddress, ...[title, body, buttons]: Parameters<typeof Modal.alert>): void {
+    const arrived = new AbortController();
+    const stopObserving = observeSentMessageAtHome(message, () => arrived.abort());
+    void Modal.alertAsync(title, body, buttons, { signal: arrived.signal }).finally(stopObserving);
 }
 
 /** The message stands in the conversation from Send on, as its ordinary outgoing row. */
