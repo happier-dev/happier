@@ -3,7 +3,7 @@ import { AnalyticsViewReadChartV1Schema, AnalyticsViewReadInputV1Schema, Analyti
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionsService, type PluginActionDefinition, type PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
 import { DatabaseOperationResultV1Schema, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     defineProtocolLiteral,
     defineProtocolNumber,
@@ -125,21 +125,14 @@ function createOrdinaryReadAction(queryReadAction: PluginContributionRef): Ordin
                         || caller.contribution.id === ANALYTICS_VIEW_DETAIL_RESOURCE_ID);
                 return projectReadResult(await readProductAnalyticsChart(view, context, range, mounted));
             }
-            let operand: DatabaseStatementReadSavedQueryInputV1 = {
+            const chartRange = range && view.presentation.kind === 'chart';
+            const operand: DatabaseStatementReadSavedQueryInputV1 = {
                 operation: 'statement.run', mode: 'read',
                 savedQuery: view.source.savedQuery, parameters: [...(parameters ?? view.parameters ?? [])],
-                ...(range ? { range } : {}), ...(pricing === undefined ? {} : { pricing }),
+                ...(range ? { range: chartRange ? { ...range, binding: 'if-declared' } : range } : {}),
+                ...(pricing === undefined ? {} : { pricing }),
             };
-            let output: Awaited<ReturnType<ActionsService['execute']>>;
-            try {
-                output = await context.services.actions.execute(runViewStatement, operand, { signal: context.signal });
-            } catch (error) {
-                if (!range || view.presentation.kind !== 'chart' || !isPluginError(error) || error.code !== 'range_parameters_not_declared') throw error;
-                // Workbench refused before executing SQL. Apply the period to the chart's mapped rows instead.
-                const { range: _range, ...unranged } = operand;
-                operand = unranged;
-                output = await context.services.actions.execute(runViewStatement, operand, { signal: context.signal });
-            }
+            const output = await context.services.actions.execute(runViewStatement, operand, { signal: context.signal });
             if (isPluginActionApprovalRequestCreated(output)) return projectReadResult(output);
             // The registered Workbench Action validates its result before returning it.
             const result = output as DatabaseOperationResultV1;
@@ -154,7 +147,7 @@ function createOrdinaryReadAction(queryReadAction: PluginContributionRef): Ordin
                 ...(trustStatus === undefined ? {} : { trustStatus }),
             };
             const chartAccess = 'access' in view && canEditAnalyticsViewChartV1(view.access) ? { canEditChart: true } : {};
-            if (view.presentation.kind === 'chart' && (preview || (range && !operand.range))) {
+            if (view.presentation.kind === 'chart' && (preview || chartRange)) {
                 return projectReadResult({
                     ...data,
                     chart: projectDatabaseViewChart({ mapping: view.presentation.series, range, observedAtMs: data.observedAtMs, result }),

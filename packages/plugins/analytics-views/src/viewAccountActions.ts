@@ -39,7 +39,7 @@ export function createAnalyticsViewAccountActions(queryReadAction: PluginContrib
             inputSchema: AnalyticsViewSeriesInputV1Schema,
             resultSchema: defineProtocolUnion([WorkflowMetricSeriesResultV1ProtocolSchema, AnalyticsViewSourceEstimateV1Schema]),
             async run(input: AnalyticsViewSeriesInputV1, context: PluginAccountActionContext): ReturnType<typeof readAnalyticsViewSeries> {
-                const result = await readAnalyticsViewSeries(context, input, runViewStatement, queryReadAction);
+                const result = await readAnalyticsViewSeries(context, input, runViewStatement);
                 if ('provenance' in result && !('unavailable' in result)) {
                     Object.assign(result.provenance, { viewId: input.viewRef.artifactId });
                 }

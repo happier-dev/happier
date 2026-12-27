@@ -14189,6 +14189,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a saved database query range can carry
+`binding: 'if-declared'`. The statement binder applies the range only when the
+query declares both date-compatible range operands. Requests that omit
+`binding` retain strict binding. Machine Data Views and Workbench need matching
+0.3 builds because older strict Action readers reject the explicit option.
+Ranged View charts use the existing chart result variant.
+
 In unreleased 0.3, a Discussion message mention can carry an optional display
 `label` beside its existing participant reference. It stays inside the sealed
 body on encrypted Discussions. Addressing uses the participant reference. Older

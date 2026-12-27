@@ -22,7 +22,7 @@ const parameters = [
 ] as const;
 
 async function seriesFixture({ mode = 'complete' }: {
-    mode?: 'complete' | 'truncated' | 'undeclared' | 'refused';
+    mode?: 'complete' | 'truncated' | 'refused';
 } = {}) {
     const calls: { action: string | PluginContributionRef; input: JsonValue }[] = [];
     const artifact = encodeAnalyticsViewArtifact({
@@ -53,10 +53,6 @@ async function seriesFixture({ mode = 'complete' }: {
             if (action !== 'artifact.get') throw new Error('Unexpected artifact command');
             return { artifact: { ...artifact, ...viewRef, ownerAccountId: 'view-owner', access: 'view',
                 publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
-        }
-        if (mode !== 'refused' && typeof action === 'object' && action.localId === SAVED_DATABASE_QUERY_READ_ACTION_V1.localId) {
-            expect(input).toEqual(queryRef);
-            return { ...queryRef, parameters: mode === 'undeclared' ? [] : [{ name: 'from' }, { name: 'to' }] };
         }
         calls.push({ action, input });
         if (mode !== 'refused') expect(action).toEqual(statement);
@@ -122,22 +118,8 @@ describe('declared analytics view series Action', () => {
                 ...(mode === 'truncated' ? { truncatedTail: { from: range.from + 3 * week, to: range.to } } : {}),
             });
             expect(fixture.databaseCalls().map(({ input }) => input)).toEqual([{
-                savedQuery: queryRef, operation: 'statement.run', mode: 'read', parameters, range,
+                savedQuery: queryRef, operation: 'statement.run', mode: 'read', parameters, range: { ...range, binding: 'if-declared' },
             }]);
-        } finally { await fixture.kit.dispose(); }
-    });
-
-    it('reads a query that declares no from and to as it is saved, and keeps the periods asked for', async () => {
-        const fixture = await seriesFixture({ mode: 'undeclared' });
-        try {
-            const output = await fixture.read();
-            expect(output).toMatchObject({
-                periods: Array.from({ length: 7 }, (_, index) => ({ value: index })),
-                provenance: { queryRef, completeness: { complete: true } },
-            });
-            // No refused read with a range first: a refusal lands in the person's Inbox.
-            expect(fixture.databaseCalls().map(({ input }) => input))
-                .toEqual([{ savedQuery: queryRef, operation: 'statement.run', mode: 'read', parameters }]);
         } finally { await fixture.kit.dispose(); }
     });
 

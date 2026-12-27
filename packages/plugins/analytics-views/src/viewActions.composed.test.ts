@@ -1,3 +1,5 @@
+import { Worker } from 'node:worker_threads';
+import type { SqliteWorkerRequest } from '../../database-workbench/src/sqliteWorker.js';
 import { pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
 import { normalizePluginActionInputHintsV2, PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { describe, expect, it, vi } from 'vitest';
@@ -316,21 +318,27 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
         }
     });
 
-    it.each([true, false])('applies the Board period to a database chart with declaresRange=%s', async declaresRange => {
+    it.each([true, false, 'ordinary', 'text'] as const)('applies the Board period to a database chart and Machine series with declaresRange=%s', async declaresRange => {
         const plugin = registeredPlugin;
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
         const workbench = await createRegisteredWorkbenchFixture([savedQuery], {
             queryViewers: ['chart-viewer', 'agent-account', 'refused'],
             connectionViewers: ['chart-viewer', 'agent-account'],
         }, [{ period: '2026-12-09', total: 4 }, { period: '2026-12-10', total: 2 }], declaresRange);
-        const definitionReads: string[] = [];
+        const sourceActions: string[] = [];
+        const executions = vi.spyOn(Worker.prototype, 'postMessage');
+        const executedStatements = () => executions.mock.calls.filter(([message]) => {
+            const request = message as SqliteWorkerRequest | undefined;
+            return request?.kind === 'execute' && request.input.operation === 'statement.run'
+                && request.input.mode === 'read' && request.input.statement.sql.includes('daily_orders');
+        }).length;
         const resource = kit.registration('resources', ANALYTICS_VIEW_DOCUMENT_ID);
         if (!resource) throw new Error('The saved-view document is unavailable');
         let saved: { header: Record<string, unknown>; body: string } | undefined;
         function bindRequester(accountId: string, sessionId?: string) {
             const execute = async (action: string | PluginContributionRef, input: JsonValue) => {
                 if (typeof action === 'object') {
-                    if (action.localId === definitionRead.localId) definitionReads.push(accountId);
+                    sourceActions.push(action.localId);
                     return workbench.invoke(action, input, accountId, sessionId);
                 }
                 if (action === 'artifact.create') {
@@ -388,20 +396,42 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             })]));
             await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId }, bindRequester('refused')))
                 .rejects.toMatchObject({ code: sourceRefusalCode });
-            if (!declaresRange) {
+            clock.mockReturnValue(Date.parse('2026-12-11T12:00:00Z'));
+            for (const [window, value] of [[range, 2], [
+                { from: range.from - 86_400_000, to: range.from }, 4,
+            ]] as const) {
+                const reader = bindRequester('chart-viewer');
+                const series = { viewRef: { artifactId, revision }, range: window };
+                const actionCount = sourceActions.length;
+                const count = executedStatements();
+                await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.readSeries, {
+                    ...series, pricing: { kind: 'estimate' },
+                }, reader)).resolves.toMatchObject({ kind: 'source-estimate' });
+                expect(executedStatements()).toBe(count);
+                const result = await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.readSeries, series, reader);
+                expect(result).toMatchObject({ periods: [{ period: window, value }] });
+                expect(executedStatements()).toBe(count + 1);
+                const chartResult = await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, {
+                    definition, range: window,
+                }, reader);
+                expect(chartResult).toMatchObject({ chart: { style: 'line', rows: [
+                    { key: new Date(window.from).toISOString(), value, partial: false },
+                ] } });
+                expect(executedStatements()).toBe(count + 2);
+                expect(sourceActions.slice(actionCount)).toEqual(Array(3).fill(databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1)));
+            }
+            if (declaresRange !== true) {
                 const agent = bindRequester('agent-account', 'agent-session');
                 const result = await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, filtered, agent);
-                expect(result).toMatchObject({ chart: { ...chart, rows } });
+                expect(result).toMatchObject({ chart: { ...chart, rows: rows.map(row => ({ ...row, partial: false })) } });
                 expect(result).not.toHaveProperty('result');
                 await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.create, { ...definition, presentation: { kind: 'table' } },
                     bindRequester(surface.accountId));
                 await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, filtered, agent))
                     .rejects.toMatchObject({ code: 'range_parameters_not_declared' });
             }
-            expect(definitionReads).toEqual([]);
-            expect(workbench.readSecretsFor).toEqual(declaresRange
-                ? ['chart-viewer', 'chart-viewer'] : ['chart-viewer', 'chart-viewer', 'agent-account']);
         } finally {
+            executions.mockRestore();
             clock.mockRestore();
             try { await kit.dispose(); }
             finally { await workbench.dispose(); }

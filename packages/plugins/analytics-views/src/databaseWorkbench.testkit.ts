@@ -32,7 +32,7 @@ export async function createRegisteredWorkbenchFixture(
     refs: readonly SavedDatabaseQueryRefV1[],
     grants: { queryViewers: readonly string[]; connectionViewers: readonly string[] },
     series?: readonly Readonly<{ period: string; total: number }>[],
-    declaresRange = true,
+    declaresRange: boolean | 'ordinary' | 'text' = true,
 ) {
     const ownerAccountId = refs[0]!.ownerAccountId;
     const connectionRef = { ownerAccountId, connectionId: 'orders-db' };
@@ -46,12 +46,17 @@ export async function createRegisteredWorkbenchFixture(
         await queryRows.put({ rowId: ref.rowId, body: {
             ...ref, queryId: 'orders', label: 'Recent orders', connectionRef,
             sql: series ? `SELECT period, total FROM daily_orders
-                  ${declaresRange ? 'WHERE unixepoch(period) * 1000 >= ? AND unixepoch(period) * 1000 < ?' : ''} ORDER BY period` : `SELECT ? AS status, id AS "Order" FROM orders
+                  ${declaresRange === true ? 'WHERE unixepoch(period) * 1000 >= ? AND unixepoch(period) * 1000 < ?'
+                      : declaresRange === 'ordinary' ? 'WHERE ? = 7' : declaresRange === 'text' ? "WHERE ? = 'today' AND ? = 'tomorrow'" : ''} ORDER BY period` : `SELECT ? AS status, id AS "Order" FROM orders
                   WHERE CAST(substr(id, 3) AS INTEGER) BETWEEN ? AND ? ORDER BY id`,
-            parameters: series ? (declaresRange ? [
+            parameters: series ? (declaresRange === true ? [
                 { name: 'from', defaultValue: { type: 'integer', value: '0' } },
                 { name: 'to', defaultValue: { type: 'integer', value: String(Date.UTC(2100, 0, 1)) } },
-            ] : []) : [
+            ] : declaresRange === 'ordinary' ? [{ name: 'from', defaultValue: { type: 'integer', value: '7' } }]
+              : declaresRange === 'text' ? [
+                  { name: 'from', defaultValue: { type: 'text', value: 'today' } },
+                  { name: 'to', defaultValue: { type: 'text', value: 'tomorrow' } },
+              ] : []) : [
                 { name: 'status', defaultValue: { type: 'text', value: 'all' } },
                 { name: 'from', defaultValue: { type: 'integer', value: '1' } },
                 { name: 'to', defaultValue: { type: 'integer', value: '4096' } },

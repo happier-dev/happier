@@ -83,7 +83,10 @@ export const DatabaseStatementReadSavedQueryInputV1Schema = z.extend(SavedDataba
     operation: z.literal('statement.run'), mode: z.literal('read'), demand: z.optional(DatabaseReadStatementDemandV1Schema),
     pricing: z.optional(z.discriminatedUnion('kind', [freePricing, estimatePricing, executePricing, DatabaseStatementProviderPageV1Schema, billingPricing])),
     subscriptionId: databaseOperationContextV1.subscriptionId,
-    range: z.optional(z.strictObject({ from: nonnegativeInteger, to: nonnegativeInteger })),
+    range: z.optional(z.strictObject({
+        from: nonnegativeInteger, to: nonnegativeInteger,
+        binding: z.optional(z.literal('if-declared')),
+    })),
 });
 export const DatabaseWriteStatementInputV1Schema = z.strictObject({
     operation: z.literal('statement.run'), ...databaseOperationContextV1, mode: z.literal('write'),

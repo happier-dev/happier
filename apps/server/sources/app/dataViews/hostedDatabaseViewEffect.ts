@@ -68,14 +68,13 @@ export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffec
         const { duration } = alignment;
         const { range, maxPeriods } = planMetricAlertSeries(scheduledFor, series.granularity, seasonality);
         try {
-            const rebound = bindSavedDatabaseQueryParametersV1({ range, parameters: statement.parameters },
+            const rebound = bindSavedDatabaseQueryParametersV1({
+                range: { ...range, binding: 'if-declared' }, parameters: statement.parameters,
+            },
                 { connectionRef, sql: statement.sql, parameters: source.parameters });
             statement = rebound.statement;
         } catch (error) {
-            // The outer query can select the alert's periods even if the saved query declares no range parameters.
-            if (!isPluginError(error) || error.code !== 'range_parameters_not_declared') {
-                return refuse(409, isPluginError(error) ? error.code : 'data_view_source_unavailable');
-            }
+            return refuse(409, isPluginError(error) ? error.code : 'data_view_source_unavailable');
         }
         const latest = range.to - duration;
         const periods: number[] = [];
