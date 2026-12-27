@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
@@ -6,9 +8,14 @@ import type { SessionBulkActionTarget } from '@/components/sessions/actions/sess
 import { Modal } from '@/modal';
 import { buildSessionContextFacts } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { alertActionExecutionFailure, presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
+import { readTypedAppFailure } from '@/sync/ops/actions/typedAppFailure';
 import { t } from '@/text';
 
 const executeReadAction = createFrontDoorActionExecute();
+
+type ReadStatus = ReturnType<typeof AppShellActionOutputSchemas['inbox.mark_all_read']['parse']>['results'][number]['status'];
 
 export type InboxSessionReadMarking = Readonly<{
   pendingReadKeys: ReadonlySet<string>;
@@ -16,7 +23,7 @@ export type InboxSessionReadMarking = Readonly<{
   readUnavailableReasonBySessionAddress: ReadonlyMap<string, string>;
   markAllReadUnavailableReason: string | null;
   markAllPending: boolean;
-  markRead: (targets: readonly SessionBulkActionTarget[]) => Promise<void>;
+  markRead: (targets: readonly SessionBulkActionTarget[]) => Promise<ReadonlyMap<string, ReadStatus>>;
 }>;
 
 /**
@@ -100,7 +107,8 @@ export function useInboxSessionReadMarking(
           !readUnavailableReasonBySessionAddress.has(target.key) &&
           !pendingReadKeysRef.current.has(target.key),
       );
-      if (pending.length === 0) return;
+      const statuses = new Map<string, ReadStatus>(requested.map(({ key }) => [key, 'skipped']));
+      if (pending.length === 0) return statuses;
       const requestedKeys = new Set(pending.map((target) => target.key));
       applyPendingReadKeys(
         new Set([...pendingReadKeysRef.current, ...requestedKeys]),
@@ -119,10 +127,17 @@ export function useInboxSessionReadMarking(
             authority: 'present_user',
           },
         );
-        if (!outcome.ok) throw new Error(outcome.errorCode ?? 'unavailable');
+        if (!outcome.ok) throw createActionExecuteFailureError(outcome);
+        if (isDeferredApprovalResult(outcome)) {
+          presentActionExecutionResult(outcome);
+          return statuses;
+        }
         const result = AppShellActionOutputSchemas['inbox.mark_all_read'].parse(
           outcome.result,
         );
+        for (const { serverId, sessionId, status } of result.results) {
+          statuses.set(sessionAddressKey({ serverId, sessionId }), status);
+        }
         const failed = result.results.filter(
           ({ status }) => status === 'failed',
         ).length;
@@ -145,16 +160,18 @@ export function useInboxSessionReadMarking(
             t('sessionInfo.failedToMarkSessionRead'),
           );
         }
-      } catch {
-        Modal.alert(
-          t('common.error'),
-          t('sessionInfo.failedToMarkSessionRead'),
-        );
+      } catch (error) {
+        for (const key of requestedKeys) statuses.set(key, 'failed');
+        const fallbackMessage = t('sessionInfo.failedToMarkSessionRead');
+        const failure = readTypedAppFailure(error);
+        if (failure) alertActionExecutionFailure(failure, { fallbackMessage, closedCodesOnly: true });
+        else Modal.alert(t('common.error'), fallbackMessage);
       } finally {
         const next = new Set(pendingReadKeysRef.current);
         for (const key of requestedKeys) next.delete(key);
         applyPendingReadKeys(next);
       }
+      return statuses;
     },
     [applyPendingReadKeys, readUnavailableReasonBySessionAddress],
   );

@@ -64,7 +64,7 @@ import type { SessionActivityAttention } from '@/activity/attention/activityAtte
 import { useInboxFriendRequests } from './useInboxFriendRequests';
 import { InboxWorkProjectionBoundary, useInboxWorkProjection } from './useInboxWorkProjection';
 import { useInboxPluginDeclarationCoverage } from './InboxPluginDeclarationDemand';
-import { useInboxSessionReadMarking } from './useInboxSessionReadMarking';
+import { useInboxSessionReadMarking, type InboxSessionReadMarking } from './useInboxSessionReadMarking';
 import { useInboxMachineReachability, type InboxMachineReachabilityEntry } from './useInboxMachineReachability';
 import { useManagedMachineDeletionAttention } from '@/activity/source/useManagedMachineDeletionSource';
 import { projectExpectedHealthNotice } from '@/sync/domains/artifacts/projectExpectedHealthNotice';
@@ -80,7 +80,9 @@ import { createActionExecuteFailureError, type ActionExecuteResult } from '@happ
 
 import type { InboxPluginSessionControlInvoker } from './useInboxPluginSessionControls';
 import { executeSessionTriage, type SessionTriageTarget } from '@/components/sessions/actions/sessionTriage';
-import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
+import { alertActionExecutionFailure, presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
+import { readTypedAppFailure } from '@/sync/ops/actions/typedAppFailure';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { useInboxDiscussionSource } from './useInboxDiscussionSource';
 import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource } from './useInboxExecutionRunSource';
 import { InboxArtifactSourceBoundary, useInboxArtifactItems, type InboxArtifactSource } from './useInboxArtifactSource';
@@ -144,7 +146,7 @@ export type InboxModel = Readonly<{
     hasPrimaryAttention: boolean;
     hasContent: boolean;
     showCaughtUp: boolean;
-    markRead: (targets: readonly SessionBulkActionTarget[]) => Promise<void>;
+    markRead: InboxSessionReadMarking['markRead'];
     resolveActionOperation: (entry: InboxActionOperationEntry) => void;
     /** Everything that needs the person, grouped by the work it belongs to (ORC R-10). */
     workGroups: readonly InboxWorkGroup[];
@@ -573,15 +575,23 @@ function useCreateInboxModel(
                 const source = item.focus.kind !== 'execution_run' ? { kind: 'workflow_run' as const, runId: item.focus.id }
                     : item.focus.machineId !== undefined ? { kind: 'execution_run' as const, machineId: item.focus.machineId, runId: item.focus.id }
                         : { kind: 'execution_run' as const, sessionId: item.focus.sessionId, runId: item.focus.id };
-                if (!profileScope || !areServerProfileIdentifiersEquivalent(item.focus.serverId, profileScope.serverId)) throw new Error('action_account_scope_changed');
+                if (!profileScope || !areServerProfileIdentifiersEquivalent(item.focus.serverId, profileScope.serverId)) throw createActionExecuteFailureError({ ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' });
                 await executionRuns.markOpened(source);
             } else if (item.view === 'updates' && item.source.kind === 'session') {
                 const target = targetBySessionAddress.get(buildSessionOrganizationSessionKey(item.source.serverId, item.source.id));
                 if (target) await markRead([target]);
             }
         } catch (error) {
-            if (item.producer === 'notice') alertInboxNoticeDismissalFailure(error);
-            else Modal.alert(t('common.error'), t('errors.unknownError'));
+            if (item.producer === 'notice') {
+                alertInboxNoticeDismissalFailure(error);
+            } else {
+                const failure = error instanceof WorkflowActionError
+                    ? error.actionFailure ?? (error.code ? { ok: false as const, errorCode: error.code, error: error.message } : null)
+                    : readTypedAppFailure(error);
+                const fallbackMessage = t('errors.unknownError');
+                if (failure) alertActionExecutionFailure(failure, { fallbackMessage, closedCodesOnly: true });
+                else Modal.alert(t('common.error'), fallbackMessage);
+            }
         }
     }, [accountNotices, markRead, targetBySessionAddress, updateNotice, discussionAttention.markOpened, executionRuns.markOpened, profileScope]);
 

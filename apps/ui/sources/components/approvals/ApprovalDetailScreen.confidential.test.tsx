@@ -514,7 +514,7 @@ describe('confidential approval human continuation', () => {
             markAllPending: false, isLoading: false, hasPrimaryAttention: true, hasContent: true, showCaughtUp: false,
             workGroups,
             spansHomes: false,
-            markRead: async () => {}, dismissUsageNotice: async () => {}, resolveActionOperation: () => {}, settle: async () => {}, setReminder: async () => {},
+            markRead: async () => new Map(), dismissUsageNotice: async () => {}, resolveActionOperation: () => {}, settle: async () => {}, setReminder: async () => {},
         };
         const destinations: string[] = [];
         function InboxApprovalHost() {

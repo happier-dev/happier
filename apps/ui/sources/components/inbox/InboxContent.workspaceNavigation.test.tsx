@@ -48,7 +48,7 @@ function createModel(includeApproval = true): InboxModel {
         spansHomes: false, ...createInboxAttentionFixture(),
         items: buildInboxItems({ workGroups, sessionPresentation, workflowServerId: null, accountServerId: null, notices: [] }),
         openUsageNotices: [], dismissUsageNotice: async () => {},
-        markRead: async () => {}, resolveActionOperation: () => {}, settle: async () => {}, setReminder: async () => {},
+        markRead: async () => new Map(), resolveActionOperation: () => {}, settle: async () => {}, setReminder: async () => {},
     };
 }
 

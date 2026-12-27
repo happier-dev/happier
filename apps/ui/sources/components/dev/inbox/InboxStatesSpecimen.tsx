@@ -162,7 +162,7 @@ function buildModel(scene: InboxStatesSpecimenScene): InboxModel {
     showCaughtUp: false,
     workGroups: [],
     spansHomes: false,
-    markRead: async () => {},
+    markRead: async () => new Map(),
     resolveActionOperation: () => {},
     settle: async () => {},
     setReminder: async () => {},

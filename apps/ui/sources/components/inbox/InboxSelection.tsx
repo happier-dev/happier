@@ -83,18 +83,26 @@ export function InboxSelectionBar({ store, model, placement }: { store: HappierL
             for (const result of results) if (result.status === 'rejected') alertInboxNoticeDismissalFailure(result.reason);
         } finally { setBusy(false); }
     };
-    const readReason = targets.readTargets.length === 0 ? t('inbox.bulk.readUnavailable')
-        : targets.readTargets.every(target => model.readUnavailableReasonBySessionAddress.has(target.key))
-            ? model.readUnavailableReasonBySessionAddress.get(targets.readTargets[0]!.key) : undefined;
+    const read = async () => {
+        setBusy(true);
+        try {
+            const results = await model.markRead(targets.sessions.map(({ target }) => target));
+            const succeeded = new Set(targets.sessions.filter(({ target }) => results.get(target.key) === 'succeeded').map(({ key }) => key));
+            store.setSelectedKeys([...store.getSnapshot().selectedKeys].filter(key => !succeeded.has(key)));
+        } finally { setBusy(false); }
+    };
+    const readReason = targets.sessions.length === 0 ? t('inbox.bulk.readUnavailable')
+        : targets.sessions.every(({ target }) => model.readUnavailableReasonBySessionAddress.has(target.key))
+            ? model.readUnavailableReasonBySessionAddress.get(targets.sessions[0]!.target.key) : undefined;
     // A verb that applies to some rows runs on those. Keep a disabled read verb when none applies, so the
     // selection still explains what it can do rather than leaving an empty action bar.
     return <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.inbox} testID="inbox.selection" placement={placement} visible={count > 0} label={label} count={count}
-        status={targets.readTargets.length === 0 && targets.notices.length === 0 ? readReason : undefined} statusTestID="inbox.selection.reason"
+        status={targets.sessions.length === 0 && targets.notices.length === 0 ? readReason : undefined} statusTestID="inbox.selection.reason"
         dismiss={{ label: t('common.cancel'), onPress: store.exit }} actions={[
-            ...(targets.readTargets.length > 0 || targets.notices.length === 0 ? [{ id: 'read', testID: 'inbox.selection.read', label: t('inbox.bulk.read'),
+            ...(targets.sessions.length > 0 || targets.notices.length === 0 ? [{ id: 'read', testID: 'inbox.selection.read', label: t('inbox.bulk.read'),
                 renderIcon: (color: string, size: number) => <Icon name="envelope-open" size={size} color={color} />,
                 disabled: busy || Boolean(readReason), accessibilityLabel: readReason,
-                onPress: async () => { setBusy(true); try { await model.markRead(targets.readTargets); } finally { setBusy(false); } } }] : []),
+                onPress: read }] : []),
             ...(targets.notices.length > 0 ? [{ id: 'dismiss', testID: 'inbox.selection.dismiss', label: t('inbox.bulk.dismiss'),
                 renderIcon: (color: string, size: number) => <Icon name="bell-slash" size={size} color={color} />,
                 disabled: busy, emphasis: 'destructive' as const, onPress: dismiss }] : []),

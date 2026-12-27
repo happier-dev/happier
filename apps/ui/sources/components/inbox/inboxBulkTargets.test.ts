@@ -17,7 +17,7 @@ describe('Inbox selected bulk operands', () => {
         const artifact = createAccountNoticeArtifactFixture({ id: 'n' });
         const notice = { artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.header) };
         const result = projectInboxBulkTargets(rows, new Set(rows.map(row => row.key)), new Map([[target.key, target]]), [notice]);
-        expect(result.readTargets).toEqual([target]);
+        expect(result.sessions.map(({ target }) => target)).toEqual([target]);
         expect(result.notices).toEqual([{ key: 'n', entry: notice }]);
         expect(result.selectedActionTargets).toEqual([
             { kind: 'session', id: 's', serverId: 'home', label: 's' },

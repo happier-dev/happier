@@ -232,7 +232,7 @@ function createModel(options: Readonly<{
         isLoading: false,
         hasPrimaryAttention: true,
         showCaughtUp: false,
-        markRead: vi.fn(async () => {}),
+        markRead: vi.fn(async () => new Map()),
         resolveActionOperation: vi.fn(),
         workGroups,
         spansHomes: true,
@@ -1132,14 +1132,22 @@ it('selects as Collection rows do: no checkbox at rest, then the row itself is t
     expect(model.markRead).not.toHaveBeenCalled();
 });
 
-it('selects exact Inbox identities and sends selected unread Sessions to the existing batch owner once', async () => {
+it('removes Sessions marked read from selection and keeps the skipped Session selected', async () => {
     const { InboxContent } = await import('./InboxContent');
-    const model = createModel({ needsYou: false, readySessionIds: ['ready-a', 'ready-b'] });
+    const initial = createModel({ needsYou: false, readySessionIds: ['ready-a', 'ready-b', 'ready-c'] });
+    const markRead = vi.fn(async () => new Map(initial.sessionPresentation.markAllReadTargets.map(target => [
+        target.key, target.sessionId === 'ready-c' ? 'skipped' : 'succeeded',
+    ] as const)));
+    const model = { ...initial, markRead };
     const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
     await startSelection(screen, readyRow('ready-a'));
     await screen.pressByTestIdAsync(readyRow('ready-b'));
+    await screen.pressByTestIdAsync(readyRow('ready-c'));
     await screen.pressByTestIdAsync('inbox.selection.read');
     expect(model.markRead).toHaveBeenCalledTimes(1);
+    expect(isChecked(screen, readyRow('ready-a'))).toBe(false);
+    expect(isChecked(screen, readyRow('ready-b'))).toBe(false);
+    expect(isChecked(screen, readyRow('ready-c'))).toBe(true);
     expect(model.markRead).toHaveBeenCalledWith(model.sessionPresentation.markAllReadTargets);
     await screen.update(<InboxContent model={model} view="needs_you" />);
     const { SelectionActionBar } = await import('@/components/ui/selection/SelectionActionBar');

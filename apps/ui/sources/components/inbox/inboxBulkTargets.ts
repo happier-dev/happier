@@ -6,7 +6,7 @@ import type { InboxItem } from './inboxItems';
 
 /** Selected rows supply operands only to their existing domain mutation owner. */
 export function projectInboxBulkTargets(items: readonly InboxItem[], selected: ReadonlySet<string>, targets: ReadonlyMap<string, SessionBulkActionTarget>, accountNotices: readonly AccountNoticeArtifact[]) {
-    const readTargets: SessionBulkActionTarget[] = [];
+    const sessions: { key: string; target: SessionBulkActionTarget }[] = [];
     const notices: { key: string; entry: AccountNoticeArtifact }[] = [];
     const selectedActionTargets: CurrentUiSelectedActionTarget[] = [];
     const noticeById = new Map(accountNotices.map(entry => [entry.artifact.id, entry]));
@@ -26,8 +26,8 @@ export function projectInboxBulkTargets(items: readonly InboxItem[], selected: R
         if (item.producer === 'notice' && notice) notices.push({ key: item.key, entry: notice });
         else if (item.focus.kind === 'session') {
             const target = targets.get(buildServerScopedSessionKey(item.focus.id, item.focus.serverId));
-            if (target) readTargets.push(target);
+            if (target) sessions.push({ key: item.key, target });
         }
     }
-    return { readTargets, notices, selectedActionTargets };
+    return { sessions, notices, selectedActionTargets };
 }

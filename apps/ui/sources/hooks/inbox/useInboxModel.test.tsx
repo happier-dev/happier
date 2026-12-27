@@ -1486,8 +1486,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         expect(model!.readUnavailableReasonBySessionAddress.get(targets[0]!.key)).toBe(reason);
         expect(model!.markAllReadUnavailableReason).toBe(reason);
         await act(async () => {
-            await model!.markRead([targets[0]!]);
-            await model!.markRead(targets);
+            await expect(model!.markRead([targets[0]!])).resolves.toEqual(new Map([[targets[0]!.key, 'skipped']]));
+            await expect(model!.markRead(targets)).resolves.toEqual(new Map([[targets[0]!.key, 'skipped']]));
         });
         expect(executed.filter(entry => entry.actionId === 'session.read_state.set')).toHaveLength(0);
         expect(model!.pendingReadKeys.size).toBe(0);
@@ -1995,6 +1995,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
     ] as const)('keeps the unopened badge and opened $type row from $producer in agreement until its owner settles it', async ({ type, producer }) => {
         listRuns.mockResolvedValue(page([]));
         let lastReadSeq = 0;
+        let refuseRead = type === 'update';
         let proposalOpen = true;
         let message = DiscussionMessageV1Schema.parse({ id: 'mention-1', discussionId: 'doc-comments', localId: null,
             seq: 1, authorAccountId: null, accountActor: null,
@@ -2028,6 +2029,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             if (path === '/v1/discussions/doc-comments') return Response.json({ discussion: summary() });
             if (path === '/v1/discussions/doc-comments/messages') return Response.json({ messages: [message], hasMoreOlder: false, messageSeq: 1 });
             if (path === '/v1/discussions/doc-comments/read') {
+                if (refuseRead) return Response.json({ error: 'discussion_access_forbidden' }, { status: 403 });
                 const body = JSON.parse(String(init?.body)) as { lastReadSeq: number };
                 lastReadSeq = body.lastReadSeq;
                 return Response.json(DiscussionReadResponseV1Schema.parse({ discussionId: 'doc-comments', lastReadSeq, didChange: true }));
@@ -2076,6 +2078,20 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         await act(async () => { storage.setState({ sessions: { [bot.id]: { ...bot, encryptionMode: 'e2ee',
             encryptedContentAvailability: 'encrypted_content_unavailable' } } }); });
         expect(model!.items.find(item => item.source.kind === 'discussion')?.author).toBeNull();
+        if (refuseRead) {
+            const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+            try {
+                await act(async () => { await model!.markItemOpened(row!); });
+                expect(lastReadSeq).toBe(0);
+                expect(model!.items.some(item => item.source.kind === 'discussion')).toBe(false);
+                expect(alert.mock.calls.at(-1)?.[1]).toBe(t('errors.permissionDenied'));
+                const details = alert.mock.calls.at(-1)?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+                expect(details).toBeDefined();
+                details!.onPress?.();
+                expect(alert.mock.calls.at(-1)?.[1]).toContain('discussion_access_forbidden');
+            } finally { alert.mockRestore(); }
+            refuseRead = false;
+        }
         await act(async () => { await model!.markItemOpened(row!); });
         if (type === 'decision') {
             // Opening Needs you never marks it read. The Discussion's own visible-read

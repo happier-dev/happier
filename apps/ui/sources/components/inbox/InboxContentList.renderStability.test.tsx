@@ -82,7 +82,7 @@ function createModel(): InboxModel {
         items: buildInboxItems({ workGroups, sessionPresentation, workflowServerId: null, accountServerId: null, notices: [] }),
         openUsageNotices: [],
         dismissUsageNotice: async () => {},
-        markRead: async () => {},
+        markRead: async () => new Map(),
         resolveActionOperation: () => {},
         settle: async () => {},
         setReminder: async () => {},

@@ -109,7 +109,7 @@ it('takes a cold SQL/HTTP proposal through the real codec and repository into Ne
             actionOperationEntries: [], pendingReadKeys: new Set(), markAllPending: false, isLoading: false,
             readUnavailableReasonBySessionAddress: new Map(), markAllReadUnavailableReason: null,
             hasPrimaryAttention: true, hasContent: items().length > 0, showCaughtUp: items().length === 0, spansHomes: false,
-            dismissUsageNotice: async () => {}, markRead: async () => {}, resolveActionOperation: () => {},
+            dismissUsageNotice: async () => {}, markRead: async () => new Map(), resolveActionOperation: () => {},
             settle: async () => {}, setReminder: async () => {},
         };
     };

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { OtherAccountFollowV1, PersonalRunFollowOnceOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { GetOtherAccountFollowResponseV1Schema, SetOtherAccountFollowResponseV1Schema } from '@happier-dev/protocol/sessions/follow/api';
@@ -261,7 +262,7 @@ function useCreateSource(detailsDemanded: boolean): Source {
         return () => { retirement.dispose(); };
     }, [follows, lifetime, detailsDemanded, workflowFollows, workflowWindow.status, workflowFailed, headerReferences, headerReads.owner]);
     const markOpened = React.useCallback(async (source: RunWorkNotificationSource) => {
-        if (!lifetime?.isCurrent()) throw new Error('action_account_scope_changed');
+        if (!lifetime?.isCurrent()) throw createActionExecuteFailureError({ ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' });
         const current = await callWorkflowAction({ actionId: 'follow.get', input: { receiver: { kind: 'account' }, source },
             accountLifetime: lifetime, parseResult: value => GetOtherAccountFollowResponseV1Schema.parse(value) });
         if (!current.follow?.onceDeliveries?.length) return;
