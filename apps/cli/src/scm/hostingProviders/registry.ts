@@ -460,7 +460,6 @@ function resolveSafeCompareUrl(
     if (
         compareUrl.username
         || compareUrl.password
-        || compareUrl.search
         || compareUrl.hash
         || providerBaseUrl.username
         || providerBaseUrl.password
@@ -471,7 +470,10 @@ function resolveSafeCompareUrl(
     ) {
         return null;
     }
-    return compareUrl.toString().replace(/\/+$/, '');
+    const normalized = compareUrl.toString();
+    const queryStart = normalized.indexOf('?');
+    if (queryStart < 0) return normalized.replace(/\/+$/, '');
+    return normalized.slice(0, queryStart).replace(/\/+$/, '') + normalized.slice(queryStart);
 }
 
 export function createScmHostingProviderRegistry(params: Readonly<{

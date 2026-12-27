@@ -433,6 +433,7 @@ describe('SCM hosting provider registry', () => {
         ['https://other.example.test/scm/acme/repo/compare/main...feature', 'unsupported'],
         ['https://forge.example.test.evil/scm/acme/repo/compare/main...feature', 'unsupported'],
         ['https://forge.example.test/scmx/acme/repo/compare/main...feature', 'unsupported'],
+        ['https://forge.example.test/scmx/acme/repo/branch?dest=release%2Fstable', 'unsupported'],
         ['https://forge.example.test/scm/acme/repo/compare/main...feature', 'resolved'],
     ] as const)('keeps compare URL %s inside the detected provider base', (compareUrl, expected) => {
         const registry = createScmHostingProviderRegistry({
