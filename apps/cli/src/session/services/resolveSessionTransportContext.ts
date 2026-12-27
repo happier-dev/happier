@@ -172,16 +172,38 @@ type SessionTransportContextRequest = Readonly<{
     session?: RawSessionRecord;
 }>;
 
+export type TranscriptTransportResult = ResolveSessionTransportContextResult<AccountEncryptionCurrentnessResponse | null>;
+
+/** Lend one recovery history reader to the whole transcript, including inherited rows. */
+export function resolveSessionTransportContext<T>(
+    params: SessionTransportContextRequest & Readonly<{ usage: 'transcript-read' }>,
+    use: (target: TranscriptTransportResult, history: ResourceDataKeyHistory | undefined) => Promise<T>,
+): Promise<T>;
 /** Ordinary transcript reads also work on predecessor Homes that publish only the persisted Account mode. */
 export function resolveSessionTransportContext(
     params: SessionTransportContextRequest & Readonly<{ usage: 'transcript-read' }>,
-): Promise<ResolveSessionTransportContextResult<AccountEncryptionCurrentnessResponse | null>>;
+): Promise<TranscriptTransportResult>;
 export function resolveSessionTransportContext(
     params: SessionTransportContextRequest & Readonly<{ usage?: 'read' | 'owner-read' }>,
 ): Promise<ResolveSessionTransportContextResult>;
-export async function resolveSessionTransportContext(
+export async function resolveSessionTransportContext<T>(
     params: SessionTransportContextRequest,
-): Promise<ResolveSessionTransportContextResult<AccountEncryptionCurrentnessResponse | null>> {
+    use?: (target: TranscriptTransportResult, history: ResourceDataKeyHistory | undefined) => Promise<T>,
+): Promise<TranscriptTransportResult | T> {
+    if (!use) return resolveSessionTransport(params);
+    let history: ReturnType<typeof createRecoverySelectedResealHistoryReader> | undefined;
+    try {
+        const target = await resolveSessionTransport(params, reader => { history = reader; });
+        return await use(target, history);
+    } finally {
+        history?.dispose();
+    }
+}
+
+async function resolveSessionTransport(
+    params: SessionTransportContextRequest,
+    lendHistory?: (history: ReturnType<typeof createRecoverySelectedResealHistoryReader>) => void,
+): Promise<TranscriptTransportResult> {
     const resolutionStartedAt = performance.now();
     let phaseStartedAt = resolutionStartedAt;
     const phase = (name: 'account_currentness' | 'session_lookup' | 'session_record' | 'encryption_material', startedAt = phaseStartedAt) => {
@@ -394,6 +416,7 @@ export async function resolveSessionTransportContext(
         ...(readOnly && currentnessAuthorizationHeaders ? { authorizationHeaders: currentnessAuthorizationHeaders } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
     }).catch(error => refuseHomeRead(error, 'session_transport.recovery_history', 'Account recovery history'))) : undefined;
+    if (history) lendHistory?.(history);
     if (mode === 'plain') {
         let ownerMetadata: Record<string, unknown> | null = null;
         try {
@@ -401,7 +424,7 @@ export async function resolveSessionTransportContext(
                 rawSession, credentials: params.credentials, accountEncryptionMode: accountMode, ...(history ? { history } : {}),
             }));
         } finally {
-            history?.dispose();
+            if (!lendHistory) history?.dispose();
         }
         return {
             ok: true,
@@ -431,7 +454,7 @@ export async function resolveSessionTransportContext(
             });
         }
     } finally {
-        history?.dispose();
+        if (!lendHistory) history?.dispose();
     }
     phase('encryption_material');
     if (!ctx) {

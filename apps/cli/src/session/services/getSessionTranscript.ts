@@ -13,15 +13,14 @@ import { projectUncertainInputItems } from './transcript/uncertainInputItems';
 import { fetchTranscriptSemanticPage } from './transcript/fetchTranscriptSemanticPage';
 import { projectExternalShareableTranscriptPage } from './transcript/projectExternalShareableTranscriptPage';
 import type { TranscriptDirection, TranscriptScope } from './transcript/semanticTranscriptItem';
-import { resolveSessionTransportContext, type ResolvedSessionTransportTarget } from './resolveSessionTransportContext';
+import { resolveSessionTransportContext, type ResolvedSessionTransportTarget, type TranscriptTransportResult } from './resolveSessionTransportContext';
 import { readOutsideTranscriptPage } from './readOutsideReplyText';
 import { extractSemanticTranscriptItemFromDecryptedPayload } from './transcript/extractSemanticTranscriptItem';
 import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
-import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
-import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { hasRetiredSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 
 type GetSessionTranscriptErrorResult = Extract<SessionTranscriptGetResult, Readonly<{ ok: false }>>;
 
@@ -123,7 +122,7 @@ export async function getSessionTranscript(
   }
   // Reading a transcript only opens content, so it borrows the held, push-updated Account
   // observation (signed requests keep their own fresh read inside the resolver).
-  const sessionTarget = await resolveSessionTransportContext({
+  return resolveSessionTransportContext({
     reason: 'session-content',
     usage: 'transcript-read',
     credentials: params.credentials,
@@ -135,7 +134,14 @@ export async function getSessionTranscript(
     ...(params.signal ? { signal: params.signal } : {}),
     ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),
     ...(params.exactSessionMaterial ? { exactSessionMaterial: params.exactSessionMaterial } : {}),
-  });
+  }, (target, history) => readResolvedSessionTranscript(params, target, history));
+}
+
+async function readResolvedSessionTranscript(
+  params: GetSessionTranscriptParams,
+  sessionTarget: TranscriptTransportResult,
+  history: ResourceDataKeyHistory | undefined,
+): Promise<GetSessionTranscriptResult | GetExternalShareableSessionTranscriptResult> {
   if (!sessionTarget.ok) {
     return {
       ok: false,
@@ -232,7 +238,14 @@ export async function getSessionTranscript(
   const historyView = sessionTarget.historyView;
   if (!params.includeInheritedHistory || !historyView?.ownerMetadata
     || !readSessionInheritedTranscriptEdge(historyView.ownerMetadata.forkV1)) {
-    return getSessionTranscriptWithContext(params, child);
+    const result = await getSessionTranscriptWithContext(params, child);
+    if (result.ok && params.includeInheritedHistory && historyView && !historyView.ownerMetadata
+      && hasRetiredSessionOwnerMetadata({
+        credentials: params.credentials, rawSession: child.rawSession, accountEncryptionMode: historyView.accountMode,
+      })) {
+      return { ...result, diagnostics: { ...result.diagnostics, inheritedHistoryIncomplete: true } };
+    }
+    return result;
   }
   const startingMetadata = historyView.ownerMetadata;
 
@@ -240,8 +253,7 @@ export async function getSessionTranscript(
   const budget = { rowsRemaining: Math.max(40, limit * 20), payloadBytesSeen: { value: 0 } };
   const result = await getSessionTranscriptWithContext(params, child, budget);
   if (!result.ok || result.hasMore || result.items.length >= limit || budget.rowsRemaining === 0) return result;
-  const admittedCurrentness = sessionTarget.accountEncryptionCurrentness;
-  const readLineage = (history?: ResourceDataKeyHistory) => fetchForkTranscriptSegments({
+  const lineage = await fetchForkTranscriptSegments({
     credentials: params.credentials,
     ...(history ? { history } : {}),
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
@@ -250,13 +262,7 @@ export async function getSessionTranscript(
     startingRawSession: child.rawSession,
     startingMetadata,
     maxDepth: SESSION_INHERITED_TRANSCRIPT_MAX_ANCESTORS + 1,
-  });
-  // Ancestors from before a recovery-key replacement open with the Account's signed history, read at most once.
-  const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 });
-  const lineage = await (admittedCurrentness && authorizationHeaders !== null
-    ? withCliReadRecoveryHistory({ credentials: params.credentials, admittedCurrentness,
-      ...(authorizationHeaders ? { authorizationHeaders } : {}), ...(params.signal ? { signal: params.signal } : {}) }, readLineage)
-    : readLineage()).catch(() => {
+  }).catch(() => {
     params.signal?.throwIfAborted();
     return null;
   });

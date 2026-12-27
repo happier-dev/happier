@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { encryptWithDataKey, encodeBase64 } from '@/api/encryption';
 import { sealReviewCommentSensitiveEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
-import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, resolveAccountContentSecretKey, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -276,8 +276,13 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
             .rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
     });
 
-    it.each(['before', 'after'] as const)('opens a private Review Comment %s recovery rotation', async rotation => {
-        const original = { type: 'legacy' as const, secret: new Uint8Array(32).fill(19) };
+    it.each(['plain', 'e2ee'] as const)('opens an unbound %s Review Comment with only the history it needs', async mode => {
+        const original = { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(19)) };
+        const current = { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(29)) };
+        const readPredecessorHistory = vi.fn(async () => {
+            if (mode === 'plain') throw new Error('Recovery history is unavailable');
+            return { legacyContentKey: new Uint8Array(32), predecessorContentRoots: [original.contentRoot.slice()] };
+        });
         const comment: ReviewCommentV1 = { v: 1, id: 'private-comment', accountId: 'owner',
             projectId: 'project', anchor: { kind: 'file', filePath: 'private.ts' },
             snapshot: { kind: 'none', capturedAt: 1 }, body: 'private finding',
@@ -285,21 +290,19 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
             threadId: 'private-comment', transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 };
         const { structural, sensitive } = splitReviewCommentV1(comment);
         const sensitiveEnvelope = sealReviewCommentSensitiveEnvelopeV1({
-            structural, sensitive, mode: 'e2ee', material: original, writePolicy: fixtureAccountStorage('e2ee').admittedWritePolicy, randomBytes: size => new Uint8Array(size).fill(23),
+            structural, sensitive, mode, ...(mode === 'e2ee' ? { material: original } : {}),
+            writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: mode === 'e2ee' ? 1 : null }),
+            randomBytes: size => new Uint8Array(size).fill(23),
         });
         vi.mocked(axios.get).mockReset().mockResolvedValue({ status: 200, data: { comment: { v: 1, structural, sensitiveEnvelope } } });
         const execute = createCliReviewCommentActionExecutorFromCredentials({
-            credentials: { token: 'token', encryption: rotation === 'before' ? original : {
-                type: 'legacy', secret: new Uint8Array(32).fill(29), recoveryLocator: new Uint8Array(32).fill(31),
-                legacyContentKey: resolveAccountContentSecretKey(original),
-            } },
-            resolveAccountId: () => 'owner', resolveAccountStorage: async () => fixtureAccountStorage('e2ee', rotation === 'before' ? original : {
-                type: 'dataKey', machineKey: resolveAccountContentSecretKey(original), predecessorReadOnly: true,
-                contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(29)),
-            }),
+            credentials: { token: 'token', encryption: null },
+            resolveAccountId: () => 'owner',
+            resolveAccountStorage: async () => ({ ...fixtureAccountStorage(mode, mode === 'e2ee' ? current : null), readPredecessorHistory }),
         });
         try {
             await expect(execute('reviews.comments.get', { commentId: comment.id })).resolves.toMatchObject({ comment: { body: comment.body } });
+            expect(readPredecessorHistory).toHaveBeenCalledTimes(mode === 'e2ee' ? 1 : 0);
         } finally {
             vi.mocked(axios.get).mockReset();
         }

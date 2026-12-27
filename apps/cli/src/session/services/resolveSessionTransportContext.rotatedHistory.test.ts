@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import { encodeBase64, encrypt, getRandomBytes } from '@/api/encryption';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { CLI_HOME_SELECTION_ENV_KEYS, createTwiceReplacedRecoveryAccount, startReplacedRecoveryHome } from '@/testkit/auth/rotatedRecoveryAccount';
 import { createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -417,9 +418,9 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
         if (!created.ok) throw new Error('Expected owner metadata');
         return created.ownerMetadata;
       };
-      const sealRetired = (metadata: Parameters<typeof ownerDetails>[0]) => {
+      const sealOwner = (metadata: Parameters<typeof ownerDetails>[0], contentRoot = deriveAccountContentRootV2(f.account.original)) => {
         return sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: ownerDetails(metadata), randomBytes: getRandomBytes,
-          material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(f.account.original) },
+          material: { type: 'contentRoot', contentRoot },
           writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) });
       };
       const place = { path: '/work', host: 'computer', machineId: 'machine-1' };
@@ -427,11 +428,11 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
         strategy: 'transcript_replay' as const } };
       const message = (text: string) => ({ role: 'user', content: { type: 'text', text } });
       f.home.state.sessions.set('parent', createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture('parent'), ...f.sharedRow('parent', f.appStarted), encryptionMode: 'e2ee',
-        ownerMetadata: sealRetired(place) }));
+        ownerMetadata: sealOwner(place) }));
       f.home.state.messages.set('parent', [{ seq: 1, createdAt: 1, messageRole: 'user', content: { t: 'encrypted',
         c: encodeBase64(encrypt(f.appStarted.dataKey!, 'dataKey', message('in the parent'))) } }]);
       f.home.state.sessions.set('fork', createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture('fork'), encryptionMode: 'plain', metadataLayoutVersion: 1,
-        metadata: JSON.stringify({ v: 1 }), ownerMetadata: sealRetired(forked) }));
+        metadata: JSON.stringify({ v: 1 }), ownerMetadata: sealOwner(forked) }));
       f.home.state.messages.set('fork', [{ seq: 1, createdAt: 2, messageRole: 'user', content: { t: 'plain', v: message('in the fork') } }]);
       const read = async (credentials: typeof f.credentials) => {
         const { result, historyReads } = await f.counted(() => getSessionTranscript({ credentials, idOrPrefix: 'fork',
@@ -444,7 +445,38 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       const whole = { ok: true, texts: ['in the parent', 'in the fork'], incomplete: undefined };
       const encrypted = await read(f.credentials);
       expect(encrypted).toMatchObject(whole);
-      expect(encrypted.historyReads).toBeGreaterThan(0);
+      expect.soft(encrypted.historyReads).toBe(1);
+
+      const { handleSessionCommand } = await import('@/cli/commands/session');
+      const readCredentialsFn = async () => ({ token: f.credentials.token, encryption: null });
+      const plainOutput = captureConsoleText();
+      try {
+        await handleSessionCommand(['history', 'fork'], { readCredentialsFn });
+        expect(plainOutput.text()).toContain('in the fork');
+        expect.soft(plainOutput.text()).toMatch(/earlier messages.*could not be read/i);
+      } finally {
+        plainOutput.restore();
+      }
+
+      f.home.state.sessions.set('ordinary', createCurrentSessionProjectionRecordFixture({
+        ...createSessionNotificationContextFixture('ordinary'), encryptionMode: 'plain',
+        metadata: JSON.stringify(place),
+      }));
+      f.home.state.messages.set('ordinary', [{ seq: 1, createdAt: 2, messageRole: 'user',
+        content: { t: 'plain', v: message('ordinary message') } }]);
+      for (const [id, text, incomplete] of [['fork', 'in the fork', true], ['ordinary', 'ordinary message', undefined]] as const) {
+        const output = captureConsoleJsonOutput<{ ok: boolean; error?: { code: string }; data: { messages: { text: string }[]; inheritedHistoryIncomplete?: boolean } }>();
+        try {
+          const { historyReads } = await f.counted(() => handleSessionCommand(['history', id, '--json'], { readCredentialsFn }));
+          expect(historyReads).toBe(0);
+          const result = output.json();
+          expect(result.ok, `history for ${id}: ${result.error?.code ?? ''}`).toBe(true);
+          expect(result.data.messages.map(message => message.text)).toEqual([text]);
+          expect.soft(result.data.inheritedHistoryIncomplete).toBe(incomplete);
+        } finally {
+          output.restore();
+        }
+      }
 
       // The Account then moved to unencrypted, which rewrites its owner details but no Session key. It kept its keys here:
       // older content still opens, for reading only.
@@ -454,7 +486,16 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       expect(await writeAccountE2eeCustodyForServerId(configuration.activeServerId, token, 'historical')).toBe(true);
       f.home.state.mode = 'plain';
       const kept = (await readStoredCredentialsForServerId(configuration.activeServerId))!;
-      expect(await read(kept)).toMatchObject(whole);
+      expect(await read(kept)).toMatchObject({ ...whole, historyReads: 1 });
+
+      f.home.state.mode = 'e2ee';
+      f.home.state.sessions.set('fork', { ...f.home.state.sessions.get('fork')!, ownerMetadata: sealOwner(forked, f.account.contentRoot) });
+      f.home.state.sessions.set('parent', { ...f.home.state.sessions.get('parent')!, ...f.sharedRow('parent', f.current),
+        ownerMetadata: sealOwner(place, f.account.contentRoot) });
+      f.home.state.messages.set('parent', [{ seq: 1, createdAt: 1, messageRole: 'user', content: { t: 'encrypted',
+        c: encodeBase64(encrypt(f.current.dataKey!, 'dataKey', message('in the parent'))) } }]);
+      expect(await read(f.credentials)).toMatchObject({ ...whole, historyReads: 0 });
+      f.home.state.mode = 'plain';
       expect(await f.counted(() => f.resolve('app-started', f.appStarted.dataEncryptionKey!, 'read', kept))).toMatchObject({
         result: { ok: true, ctx: { encryptionKey: f.appStarted.dataKey } }, historyReads: 1 });
       expect(await f.counted(() => f.resolve('current', f.current.dataEncryptionKey!, 'read', kept))).toMatchObject({

@@ -396,7 +396,7 @@ export function createCliReviewCommentActionExecutorFromCredentials(
             return await run(() => account ??= (async () => {
                 const accountId = resolveAccountId();
                 const storage = await readStorage({ usage: 'identity', ...(options?.signal ? { signal: options.signal } : {}) });
-                history = await storage.readPredecessorHistory?.();
+                if (storage.mode === 'e2ee') history = await storage.readPredecessorHistory?.();
                 options?.signal?.throwIfAborted();
                 return { accountId, mode: storage.mode, material: storage.material, writePolicy: storage.admittedWritePolicy,
                     ...(history ? { predecessorHistory: history } : {}) };
