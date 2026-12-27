@@ -739,6 +739,22 @@ test('a run with --queue-first gets the next place, also before one that asks mo
   assert.deepEqual(order, ['first', 'other']);
 });
 
+test('a run with --queue-first that waits keeps one free place, not all of them', { skip, timeout: 60_000 }, async t => {
+  const { base, start, worker } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 2 }] }));
+  const places = join(worker, '.happier-stack/run/places');
+  mkdirSync(places, { recursive: true });
+  // A run with --queue-first asks this worker all the time, and takes one place only.
+  const asks = setInterval(() => writeFileSync(join(places, 'large.first'), ''), 2000);
+  writeFileSync(join(places, 'large.first'), '');
+  t.after(() => clearInterval(asks));
+  const child = start('--worker', '--', 'echo', 'other');
+  t.after(() => child.kill());
+  const ended = new Promise(resolve => child.once('close', resolve));
+  const late = sleep(20_000).then(() => 'still waiting');
+  assert.equal(await Promise.race([ended, late]), 0);
+});
+
 test('small runs go in the order they came, also those with --queue-first', { skip, timeout: 60_000 }, async t => {
   const { base, start, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 1 }] }));
