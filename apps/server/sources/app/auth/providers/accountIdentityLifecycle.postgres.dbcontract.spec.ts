@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
+import { passwordSignInFixture } from '@/testkit/passwordSignInFixture';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { preparePlainAccountPasswordCredentialV1 } from '@/app/auth/password/accountPasswordCredentialPreparation';
 import { buildLinkedIdentityManagementProjectionInTx } from './accountLinkedIdentityManagement';
@@ -119,8 +120,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('I
                 { accountId: account.id, provider: 'github', providerUserId: randomUUID(), profile: {} },
                 { accountId: account.id, provider: 'email', providerUserId: `${randomUUID()}@identity.example.test`, profile: {} },
             ] });
-            const prepared = await preparePlainAccountPasswordCredentialV1('valid alternative login password');
-            if (!prepared.ok) throw new Error('Password fixture preparation failed');
+            const prepared = await preparePlainAccountPasswordCredentialV1(passwordSignInFixture('alternative login'));
             await db.accountPasswordCredential.create({ data: { accountId: account.id, credential: prepared.credential } });
             expect(await inTx(tx => buildLinkedIdentityManagementProjectionInTx(tx, { accountId: account.id, env: process.env })))
                 .toEqual(expect.arrayContaining([expect.objectContaining({ providerId: 'github', canDisconnect: true })]));
