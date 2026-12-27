@@ -228,10 +228,11 @@ export function useMachineComputerVoiceShare(input: Readonly<{
             const { confirmed, checked } = offersUse
                 ? await Modal.confirm(title, body, { ...dialog, toggle: { label: t('computerUse.picker.accessValue'), description: use } })
                 : { confirmed: await Modal.confirm(title, body, dialog), checked: false };
-            if (!confirmed) return;
+            if (!confirmed || lifetime.signal.aborted) return;
             // Without this answer the share still works; the Machine then asks at Voice's first use.
             if (selection && !selection.consentGranted) {
-                const consent = await createComputerControlClient(scope, execute, accountLifetime).consentToTarget(target, availableAccess);
+                const consent = await createComputerControlClient(scope, execute, accountLifetime)
+                    .consentToTarget(target, availableAccess, lifetime.signal);
                 if (lifetime.signal.aborted || (consent.ok && consent.value.sourceId !== sourceId)) return;
             }
             const next = await (checked ? reviewShare('use') : review).share();

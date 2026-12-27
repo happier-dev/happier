@@ -108,17 +108,20 @@ describe('Desktop Voice guidance overlay', () => {
         const target = { kind: 'window', displayId: 'display', pid: 1, windowId: 'window' } as const;
         const feature = await registerVoiceVisualFeature({ attemptId: 'attempt', signal: attempt.signal, readAccountScope: () => scope });
         if (!feature.available) throw new Error('Expected the installed visual feature');
-        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false).mockResolvedValue(true);
         const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const selection = {
             consentGranted: false, sourceId: 'source', selectedTarget: target, provider: 'cua', access: 'see',
             approvalDisplay: { machineDisplayName: 'Machine', requiresTargetSelection: false, access: 'see' },
         } as const;
         const requests: unknown[] = [];
-        const execute = async (actionId: string, input: unknown) => {
-            requests.push({ actionId, input });
-            return { ok: true as const, result: { ...selection, consentGranted: true } };
-        };
+        const unconfirmed = vi.fn(async () => ({ ok: false as const, error: 'approval_required', errorCode: 'approval_required' }));
+        const execute = Object.assign(unconfirmed, {
+            confirmed: async (actionId: string, input: unknown) => {
+                requests.push({ actionId, input });
+                return { ok: true as const, result: { ...selection, consentGranted: true } };
+            },
+        });
         function ComputerShare() {
             const voice = useMachineComputerVoiceShare({
                 feature: feature.available ? feature : null, accountLifetime, selection, execute,
@@ -136,7 +139,13 @@ describe('Desktop Voice guidance overlay', () => {
                 await act(async () => button!.click());
             }
             await press('computer-voice-share');
+            expect(feature.readComputerShare()).toBeNull();
+            expect(unconfirmed).not.toHaveBeenCalled();
+            expect(requests).toEqual([]);
+            await press('computer-voice-share');
             await vi.waitFor(() => expect(feature.readComputerShare()?.sourceId).toBe('source'));
+            expect(unconfirmed).not.toHaveBeenCalled();
+            expect(confirm).toHaveBeenCalledTimes(2);
             const binding = feature.readComputerShare();
             // The confirmed share is the person's consent, so the Machine doesn't ask again at Voice's first look.
             expect(requests).toEqual([{ actionId: 'computer.target.select',

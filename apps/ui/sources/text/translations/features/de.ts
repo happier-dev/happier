@@ -5815,7 +5815,7 @@ const computerUseTranslations = { de: {
             policyInputMachine: "Agenten fragen vor jedem Klick und Tastendruck.",
             policyCapture: ({ agent }) => `${agent} fragt vor jedem Screenshot.`,
             policyCaptureMachine: "Agenten fragen vor jedem Screenshot.",
-            policyNone: ({ agent }) => `${agent} fragt nicht vor Screenshots, Klicks oder Tastendrücken.`,
+            policyNone: ({ agent }) => `Nach deinen Einstellungen fragt ${agent} nicht vor Screenshots, Klicks oder Tastendrücken.`,
             policyNoneMachine: "Agenten fragen nicht vor Screenshots, Klicks oder Tastendrücken.",
             policyChange: 'Ändern',
             suggests: ({ agent }) => `${agent} schlägt vor`,

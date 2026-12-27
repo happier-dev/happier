@@ -5811,7 +5811,7 @@ const computerUseTranslations = { it: {
             policyInputMachine: "Gli agenti chiedono prima di ogni clic e tasto.",
             policyCapture: ({ agent }) => `${agent} chiede prima di ogni screenshot.`,
             policyCaptureMachine: "Gli agenti chiedono prima di ogni screenshot.",
-            policyNone: ({ agent }) => `${agent} non chiede prima di screenshot, clic o tasti.`,
+            policyNone: ({ agent }) => `Secondo le tue impostazioni, ${agent} non chiede prima di screenshot, clic o tasti.`,
             policyNoneMachine: "Gli agenti non chiedono prima di screenshot, clic o tasti.",
             policyChange: 'Cambia',
             suggests: ({ agent }) => `${agent} suggerisce`,

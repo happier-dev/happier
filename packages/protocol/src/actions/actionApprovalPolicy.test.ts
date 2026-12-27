@@ -647,7 +647,7 @@ const DIRECT_FOR_CONNECTED_ASSISTANT = [
   ['screenCapture.addToDraft', true], ['screenCapture.recent.list', true], ['machines.metadata.update', true],
   ['machines.storage.protected.remove', true], ['machines.roles.set', true], ['machines.guard.sessionCeiling.set', true],
   ['ui.voice_global.watch.start', true], ['pet.import', true], ['browser.automation.cancelActive', true],
-  ['computer.target.close', true], ['teams.directory.sources.remove.preview', true],
+  ['computer.target.close', false], ['teams.directory.sources.remove.preview', true],
   ['workflow.run.pause', true], ['workflow.run.cancel', true], ['machines.add.local.cancel', true],
   ['machines.pairing.cancel', true], ['computer.control.interrupt', true],
   ['inbox.notice.reminder.set', true], ['appearance.themes.uninstall', true],
@@ -3125,7 +3125,8 @@ describe('isApprovalRequiredByActionsSettings', () => {
             context,
           }).required,
           `${actionId}:${surface}`,
-        ).toBe(surface !== 'mcp' || !isDirectForConnectedAssistant(actionId));
+        ).toBe(surface === 'agent' ? DIRECT_FOR_CONNECTED_ASSISTANT.find(([id]) => id === actionId)?.[1] ?? true
+          : surface !== 'mcp' || !isDirectForConnectedAssistant(actionId));
         const settings = normalizeActionsSettingsV1({
           v: 1,
           approvalWaivedSurfaces: { [actionId]: [surface] },

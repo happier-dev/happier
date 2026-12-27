@@ -5723,7 +5723,7 @@ const computerUseTranslations = { 'zh-Hant': {
             policyInputMachine: "智慧體在每次點擊和按鍵前都會詢問。",
             policyCapture: ({ agent }) => `${agent} 每次擷取畫面前都會詢問。`,
             policyCaptureMachine: "智慧體在每次截圖前都會詢問。",
-            policyNone: ({ agent }) => `${agent} 擷取畫面、點按和按鍵前不會詢問。`,
+            policyNone: ({ agent }) => `依照你的設定，${agent} 擷取畫面、點按和按鍵前不會詢問。`,
             policyNoneMachine: "智慧體在截圖、點擊或按鍵前不會詢問。",
             policyChange: '變更',
             suggests: ({ agent }) => `${agent} 建議`,

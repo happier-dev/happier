@@ -5837,7 +5837,7 @@ const computerUseTranslations = { ru: {
             policyInputMachine: "Агенты спрашивают перед каждым нажатием и вводом.",
             policyCapture: ({ agent }) => `${agent} спрашивает перед каждым снимком.`,
             policyCaptureMachine: "Агенты спрашивают перед каждым снимком экрана.",
-            policyNone: ({ agent }) => `${agent} не спрашивает перед снимками, нажатиями и вводом.`,
+            policyNone: ({ agent }) => `По вашим настройкам ${agent} не спрашивает перед снимками, нажатиями и вводом.`,
             policyNoneMachine: "Агенты не спрашивают перед снимками, нажатиями и вводом.",
             policyChange: 'Изменить',
             suggests: ({ agent }) => `${agent} предлагает`,

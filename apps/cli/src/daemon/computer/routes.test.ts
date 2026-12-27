@@ -461,19 +461,27 @@ describe('native computer route authority', () => {
     } finally { await routes.dispose(); }
   });
 
-  it('lets policy-admitted automation close its selected target without bypassing Session or Machine admission', async () => {
+  it('lets an Agent close only its own target directly and honors saved Ask', async () => {
     const registry = createMachineLiveStreamCaptureRegistry();
     selectUnsupportedTarget(registry);
     const routes = createComputerRoutes({ machineId: 'machine', executablePath: '/managed/cua-driver', registry });
     try {
       const { executor, requests, effects, decide } = policyExecutor(routes);
       expect(await executor.execute('computer.target.close', { machineId: 'machine' }, agentContext))
-        .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'computer-approval' } });
+        .toMatchObject({ ok: true, result: { status: 'dispatched' } });
+      expect(requests).toEqual([]);
+      expect(registry.list()).toHaveLength(0);
+
+      selectUnsupportedTarget(registry);
+      expect(await executor.execute('computer.target.close', { machineId: 'machine' }, {
+        ...agentContext, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+          actions: { 'computer.target.close': { approvalRequiredSurfaces: ['agent'] } } }),
+      })).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'computer-approval' } });
       expect(requests).toMatchObject([{ actionId: 'computer.target.close' }]);
       expect(registry.list()).toHaveLength(1);
-      expect(effects).toEqual([]);
-      expect(await decide('approve')).toMatchObject({ ok: true, result: { status: 'executed' } });
       expect(effects).toEqual(['computer.target.close']);
+      expect(await decide('approve')).toMatchObject({ ok: true, result: { status: 'executed' } });
+      expect(effects).toEqual(['computer.target.close', 'computer.target.close']);
       expect(registry.list()).toHaveLength(0);
       selectUnsupportedTarget(registry);
       expect(await routes.dispatch('computer.target.close', { machineId: 'other' },
@@ -481,12 +489,12 @@ describe('native computer route authority', () => {
         .toMatchObject({ ok: false, errorCode: 'computer_machine_mismatch' });
       expect(await routes.dispatch('computer.target.close', { machineId: 'machine' },
         { authority: 'account_automation' })).toMatchObject({ ok: false, errorCode: 'computer_session_required' });
-      expect(registry.list()).toHaveLength(1);
-      expect(await executor.execute('computer.target.close', { machineId: 'machine' }, {
-        ...agentContext, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
-          approvalWaivedSurfaces: { 'computer.target.close': ['agent'] } }),
-      })).toMatchObject({ ok: true, result: { status: 'dispatched' } });
-      expect(registry.list()).toHaveLength(0);
+      const [ownSource] = registry.list();
+      if (!ownSource) throw new Error('Expected the owning Session to retain its target');
+      expect(await executor.execute('computer.target.close', { machineId: 'machine', sourceId: ownSource.sourceId },
+        { ...agentContext, defaultSessionId: 'another-session' }))
+        .toMatchObject({ ok: false, errorCode: 'computer_target_not_open' });
+      expect(registry.list().map(entry => entry.sourceId)).toEqual([ownSource.sourceId]);
     } finally { await routes.dispose(); }
   });
   it('refuses an old approved source after selection was revoked or replaced', async () => {

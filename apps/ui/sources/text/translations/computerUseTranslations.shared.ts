@@ -353,7 +353,7 @@ export const computerUseTranslationsEnglish = { en: {
             policyInputMachine: "Agents ask before each click and keystroke.",
             policyCapture: ({ agent }) => `${agent} asks before each screenshot.`,
             policyCaptureMachine: "Agents ask before each screenshot.",
-            policyNone: ({ agent }) => `${agent} doesn’t ask before screenshots, clicks or keystrokes.`,
+            policyNone: ({ agent }) => `With your settings, ${agent} doesn’t ask before screenshots, clicks or keystrokes.`,
             policyNoneMachine: "Agents don’t ask before screenshots, clicks or keystrokes.",
             policyChange: 'Change',
             suggests: ({ agent }) => `${agent} suggests`,

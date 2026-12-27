@@ -5797,7 +5797,7 @@ const computerUseTranslations = { pt: {
             policyInputMachine: "Os agentes perguntam antes de cada clique e tecla.",
             policyCapture: ({ agent }) => `${agent} pergunta antes de cada captura.`,
             policyCaptureMachine: "Os agentes perguntam antes de cada captura de ecrã.",
-            policyNone: ({ agent }) => `${agent} não pergunta antes de capturas, cliques ou teclas.`,
+            policyNone: ({ agent }) => `Pelas suas configurações, ${agent} não pergunta antes de capturas, cliques ou teclas.`,
             policyNoneMachine: "Os agentes não perguntam antes de capturas, cliques ou teclas.",
             policyChange: 'Alterar',
             suggests: ({ agent }) => `${agent} sugere`,

@@ -5762,7 +5762,7 @@ const computerUseTranslations = { ja: {
             policyInputMachine: "エージェントはクリックとキー入力のたびに確認します。",
             policyCapture: ({ agent }) => `${agent} はスクリーンショットのたびに確認します。`,
             policyCaptureMachine: "エージェントはスクリーンショットのたびに確認します。",
-            policyNone: ({ agent }) => `${agent} はスクリーンショット、クリック、キー入力の前に確認しません。`,
+            policyNone: ({ agent }) => `あなたの設定では、${agent} はスクリーンショット、クリック、キー入力の前に確認しません。`,
             policyNoneMachine: "エージェントはスクリーンショット、クリック、キー入力の前に確認しません。",
             policyChange: '変更',
             suggests: ({ agent }) => `${agent} のおすすめ`,

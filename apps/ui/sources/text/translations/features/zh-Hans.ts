@@ -5702,7 +5702,7 @@ const computerUseTranslations = { 'zh-Hans': {
             policyInputMachine: "智能体在每次点击和按键前都会询问。",
             policyCapture: ({ agent }) => `${agent} 每次截图前都会询问。`,
             policyCaptureMachine: "智能体在每次截图前都会询问。",
-            policyNone: ({ agent }) => `${agent} 截图、点按和按键前不会询问。`,
+            policyNone: ({ agent }) => `按照你的设置，${agent} 截图、点按和按键前不会询问。`,
             policyNoneMachine: "智能体在截图、点击或按键前不会询问。",
             policyChange: '更改',
             suggests: ({ agent }) => `${agent} 建议`,

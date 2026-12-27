@@ -105,7 +105,8 @@ export function useComputerTargetPicker(input: ComputerTargetPickerInput) {
         if (onChosen) { onChosen(chosen, shareAccess); onClose(); return; }
         setSharing(true);
         setNotice(null);
-        void client.selectTarget(chosen.target, shareAccess).then(result => {
+        // The form's Share button answers for its displayed selection. A switcher row still uses Action review.
+        void client.selectTarget(chosen.target, shareAccess, choice ? undefined : { confirmed: true }).then(result => {
             if (currentClient.current !== client || !client.isCurrent()) return;
             setSharing(false);
             if (result.ok) { onSelected(result.value); onClose(); return; }

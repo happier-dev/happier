@@ -147,6 +147,8 @@ export function useComputerApprovalChoice(input: Readonly<{
         presentation,
         chooseTarget,
         decisionOptions,
-        needsChoiceBeforeApprove: share && !chosenTarget && !exactTargetInRequest,
+        needsChoiceBeforeApprove: share
+            ? !chosenTarget && !exactTargetInRequest
+            : presentation?.requiresTargetSelection === true,
     };
 }

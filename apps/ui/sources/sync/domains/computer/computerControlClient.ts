@@ -39,7 +39,8 @@ function sourceIdentity(scope: ComputerScope): ComputerSourceIdentityV1 {
 
 type SharedComputerIdentity = Required<Pick<ComputerTargetRequestV1, 'target' | 'provider' | 'sourceId'>>;
 
-export type ComputerActionExecute = (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
+type ComputerActionDispatch = (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
+export type ComputerActionExecute = ComputerActionDispatch & Readonly<{ confirmed?: ComputerActionDispatch }>;
 
 export type ComputerOutcome<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; code: string; actionFailure?: ActionExecuteFailure }>;
 
@@ -63,11 +64,14 @@ export function createComputerControlClient(scope: ComputerScope, execute: Compu
         ...(accountLifetime ? { expectedAccountId: accountLifetime.scope.accountId } : {}),
     };
     const machine = { machineId: scope.machineId };
-    async function run<T>(actionId: ActionId, input: unknown, schema: z.ZodMiniType<T>): Promise<ComputerOutcome<T>> {
+    async function run<T>(actionId: ActionId, input: unknown, schema: z.ZodMiniType<T>,
+        operation?: Readonly<{ confirmed?: true; signal?: AbortSignal }>,
+    ): Promise<ComputerOutcome<T>> {
         if (!isCurrent()) return { ok: false, code: 'action_account_scope_changed' };
         let result: ActionExecuteResult;
         try {
-            result = await execute(actionId, input, context);
+            const dispatch = operation?.confirmed ? execute.confirmed ?? execute : execute;
+            result = await dispatch(actionId, input, operation?.signal ? { ...context, signal: operation.signal } : context);
         } catch (error) {
             result = { ok: false, ...normalizeActionExecutorThrownError(error, actionId) };
         }
@@ -88,12 +92,13 @@ export function createComputerControlClient(scope: ComputerScope, execute: Compu
             { ...machine, ...(operation.kind === 'write' ? { text: operation.text } : {}) }, ComputerClipboardResultV1Schema),
         getTarget: () => run<ComputerSelectedTargetResponseV1>('computer.target.get', machine, ComputerSelectedTargetResponseV1Schema),
         listTargets: () => run<ComputerTargetsListResponseV1>('computer.targets.list', machine, ComputerTargetsListResponseV1Schema),
-        selectTarget: (target: ComputerTargetV1, access?: ComputerAccessV1) => run<ComputerSelectedTargetResponseV1>(
-            'computer.target.select', { ...machine, target, access: resolveComputerAccess(access) }, ComputerSelectedTargetResponseV1Schema),
+        selectTarget: (target: ComputerTargetV1, access?: ComputerAccessV1, operation?: Readonly<{ confirmed: true }>) =>
+            run<ComputerSelectedTargetResponseV1>('computer.target.select', { ...machine, target, access: resolveComputerAccess(access) },
+                ComputerSelectedTargetResponseV1Schema, operation),
         /** The person confirmed the share, so the Machine need not ask for this target again. */
-        consentToTarget: (target: ComputerTargetV1, access?: ComputerAccessV1) => run<ComputerSelectedTargetResponseV1>(
-            'computer.target.select', { ...machine, target, access: resolveComputerAccess(access), agentConsent: true },
-            ComputerSelectedTargetResponseV1Schema),
+        consentToTarget: (target: ComputerTargetV1, access: ComputerAccessV1, signal: AbortSignal) =>
+            run<ComputerSelectedTargetResponseV1>('computer.target.select', { ...machine, target, access, agentConsent: true },
+                ComputerSelectedTargetResponseV1Schema, { confirmed: true, signal }),
         openSettings: (permission: 'capture' | 'input') => run(
             'computer.permissions.openSettings', { ...machine, permission }, ComputerOpenSettingsResponseV1Schema),
         status: () => run<ComputerControlStatusResponseV1>('computer.control.status', machine, ComputerControlStatusResponseV1Schema),

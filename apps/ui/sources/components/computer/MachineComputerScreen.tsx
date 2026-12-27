@@ -6,7 +6,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SESSION_VIEWER_DEFAULT_ASPECT, SESSION_VIEWER_STATE_MIN_BODY } from '@/components/sessions/viewer/sessionViewerGeometry';
-import type { ComputerMachinePersonScope } from '@/sync/domains/computer/computerControlClient';
+import type { ComputerActionExecute, ComputerMachinePersonScope } from '@/sync/domains/computer/computerControlClient';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
@@ -57,6 +57,12 @@ function MachineComputerScreenBody(props: Readonly<{ scope: ComputerMachinePerso
     }, [model.onChooseWindow, props.autoPickForVoice, resolveChooseWindow, selection]);
     const compact = useDeviceType() === 'phone';
     const mounted = useMountedActionExecution(props.accountLifetime.scope, { accountLifetime: props.accountLifetime, retainInvocation: true });
+    const executeVoiceAction = React.useMemo(() => {
+        const execute: ComputerActionExecute = (actionId, input, context) => mounted.execute(actionId, input, context);
+        const confirmed: ComputerActionExecute = (actionId, input, context) =>
+            mounted.execute(actionId, input, { ...context, confirmed: true });
+        return Object.assign(execute, { confirmed });
+    }, [mounted.execute]);
     const readAttempt = React.useCallback(() => getGlobalVoiceVisualAttemptId(props.accountLifetime.scope), [props.accountLifetime]);
     const attemptId = React.useSyncExternalStore(subscribeToVoiceSessionSnapshot, readAttempt, readAttempt);
     const [registration, setRegistration] = React.useState<{
@@ -74,7 +80,7 @@ function MachineComputerScreenBody(props: Readonly<{ scope: ComputerMachinePerso
     const canShare = model.shared && !computerCaptureNeedsPermission(model) && mounted.ready;
     const voice = useMachineComputerVoiceShare({
         ...props, feature: visualReady && canShare ? registration?.feature ?? null : null,
-        selection, targetTitle: model.targetTitle, execute: mounted.execute, streamInput: model.streamInput,
+        selection, targetTitle: model.targetTitle, execute: executeVoiceAction, streamInput: model.streamInput,
     });
     const readPublished = React.useCallback(() => registration?.feature.readComputerRecording() ?? null, [registration]);
     const published = React.useSyncExternalStore(registration?.feature.subscribeComputerControlResult ?? noSubscription, readPublished, readPublished);

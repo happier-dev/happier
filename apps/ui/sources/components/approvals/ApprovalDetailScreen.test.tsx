@@ -4210,6 +4210,32 @@ describe('ApprovalDetailScreen', () => {
     expect(Modal.show).toHaveBeenCalledTimes(1);
   });
 
+  it('opens the picker from Approve for an unselected Computer click without answering the click', async () => {
+    currentArtifact = await createBuiltInApprovalArtifact({
+      actionId: 'computer.input', sourceSessionId: 'session-1',
+      actionArgs: { machineId: 'machine-2', captureId: 'capture_1', operation: { kind: 'click', x: 412, y: 318 } },
+      summary: 'Click Sign in',
+      preview: { computerApprovalDisplay: { machineDisplayName: 'Workstation one', requiresTargetSelection: true } },
+    });
+    const { Modal } = await import('@/modal');
+    vi.mocked(Modal.show).mockClear();
+    const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId="artifact-1" />);
+    await vi.waitFor(async () => {
+      await screen.pressByTestIdAsync('approvals.approve');
+      expect(Modal.show).toHaveBeenCalledTimes(1);
+    });
+    await act(async () => { Modal.hide(vi.mocked(Modal.show).mock.results[0]!.value); });
+    expect(homes.requestsFor('/v1/actions/approval.request.decide')).toEqual([]);
+    expect(screen.findByTestId('approvals.approve')).not.toBeNull();
+    vi.mocked(Modal.show).mockClear();
+    await screen.pressByTestIdAsync('approvals.approve');
+    const picker = vi.mocked(Modal.show<typeof ComputerTargetPickerModal>).mock.calls[0]![0].props;
+    if (!picker) throw new Error('Expected the Computer picker');
+    await act(async () => { picker.onSelected({ consentGranted: true, approvalDisplay: { machineDisplayName: 'Workstation one',
+      requiresTargetSelection: false, target: { kind: 'window', title: 'Sign in to Lumen' } } }); });
+    expect(homes.requestsFor('/v1/actions/approval.request.decide')).toEqual([]);
+  });
+
   it('asks a first Computer click as the act itself, with the card as its only facts (lab computer CSp)', async () => {
     currentArtifact = await createBuiltInApprovalArtifact({
       actionId: 'computer.input',

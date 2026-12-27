@@ -5827,7 +5827,7 @@ const computerUseTranslations = { pl: {
             policyInputMachine: "Agenci pytają przed każdym kliknięciem i naciśnięciem klawisza.",
             policyCapture: ({ agent }) => `${agent} pyta przed każdym zrzutem.`,
             policyCaptureMachine: "Agenci pytają przed każdym zrzutem ekranu.",
-            policyNone: ({ agent }) => `${agent} nie pyta przed zrzutami, kliknięciami ani klawiszami.`,
+            policyNone: ({ agent }) => `Zgodnie z Twoimi ustawieniami ${agent} nie pyta przed zrzutami, kliknięciami ani klawiszami.`,
             policyNoneMachine: "Agenci nie pytają przed zrzutami, kliknięciami ani naciśnięciami klawiszy.",
             policyChange: 'Zmień',
             suggests: ({ agent }) => `${agent} sugeruje`,

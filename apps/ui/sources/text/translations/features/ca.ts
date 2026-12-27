@@ -5803,7 +5803,7 @@ const computerUseTranslations = { ca: {
             policyInputMachine: "Els agents pregunten abans de cada clic i pulsació.",
             policyCapture: ({ agent }) => `${agent} pregunta abans de cada captura.`,
             policyCaptureMachine: "Els agents pregunten abans de cada captura de pantalla.",
-            policyNone: ({ agent }) => `${agent} no pregunta abans de captures, clics ni tecles.`,
+            policyNone: ({ agent }) => `Segons la teva configuració, ${agent} no pregunta abans de captures, clics ni tecles.`,
             policyNoneMachine: "Els agents no pregunten abans de captures, clics ni pulsacions.",
             policyChange: 'Canvia',
             suggests: ({ agent }) => `${agent} suggereix`,

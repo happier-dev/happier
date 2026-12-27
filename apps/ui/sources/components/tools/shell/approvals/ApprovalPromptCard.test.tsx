@@ -1308,7 +1308,10 @@ describe('ApprovalPromptCard', () => {
             expect(screen.findByTestId('approvals.fields-table')).toBeNull();
         });
 
-        it('approves the request with the one Share in the picker, and leaves it open without it', async () => {
+        it.each([
+            { actionId: 'computer.target.select', summary: 'Share a window' },
+            { actionId: 'computer.capture', summary: 'Capture a window' },
+        ] as const)('approves $actionId with the one Share in the picker, and leaves it open without it', async ({ actionId, summary }) => {
             const { Modal } = await import('@/modal');
             const opener = await loadVitestModuleForNodeRequire(new URL('../../../computer/openComputerTargetPickerForSession.ts', import.meta.url),
                 () => import('../../../computer/openComputerTargetPickerForSession'));
@@ -1326,14 +1329,16 @@ describe('ApprovalPromptCard', () => {
             // The decision checks the window with its computer before it is recorded.
             daemonRpc.mockResolvedValue({ protocolVersion: 1, result: { targets: [{ target, title: 'Sign in to Lumen' }],
                 grants: { capture: 'granted', input: 'granted' } } });
-            const actionArgs = { machineId: 'machine-exact', requestedTarget: 'Lumen', access: 'see' };
+            const actionArgs = actionId === 'computer.target.select'
+                ? { machineId: 'machine-exact', requestedTarget: 'Lumen', access: 'see' }
+                : { machineId: 'machine-exact' };
             const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
                 createdBy: { surface: 'agent', sessionId: 'session-1' }, requestedSurface: 'agent',
                 executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
                     caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
                     accountId: 'account-1', serverId: homeId, serverIdentityId: 'srv_stable-home-a', sessionId: 'session-1', machineId: 'machine-exact',
-                    actionId: 'computer.target.select', requestId: 'request-1' },
-                actionId: 'computer.target.select', actionArgs, summary: 'Share a window',
+                    actionId, requestId: 'request-1' },
+                actionId, actionArgs, summary,
                 preview: { computerApprovalDisplay: { machineDisplayName: 'MacBook Pro', requiresTargetSelection: true } } });
             await seedApproval(request);
             const screen = await renderWithSessionTranscriptSource(<SessionViewerSourceAccountScopeProvider
@@ -1344,11 +1349,20 @@ describe('ApprovalPromptCard', () => {
             await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledTimes(1));
             expect(readApproval().status).toBe('open');
             const picker = pickerOf();
-            if (!picker || !('onChosen' in picker) || !picker.onChosen) throw new Error('Expected the window picker of a request');
-            const { onChosen } = picker;
-            await act(async () => { onChosen({ target, title: 'Sign in to Lumen' }, 'see'); });
-            await expectDecision('approve');
-            expect(readApproval()).toMatchObject({ decision: { narrowedInput: { ...actionArgs, target } } });
+            if (!picker) throw new Error('Expected the window picker of a request');
+            if (actionId === 'computer.target.select') {
+                const { onChosen } = picker;
+                if (!onChosen) throw new Error('Expected a choice to narrow the sharing request');
+                await act(async () => { onChosen({ target, title: 'Sign in to Lumen' }, 'see'); });
+                await expectDecision('approve');
+                expect(readApproval()).toMatchObject({ decision: { narrowedInput: { ...actionArgs, target } } });
+            } else {
+                await act(async () => { picker.onSelected({ consentGranted: true, approvalDisplay: {
+                    machineDisplayName: 'MacBook Pro', access: 'see', requiresTargetSelection: false,
+                    target: { kind: 'window', title: 'Sign in to Lumen' },
+                } }); });
+                await expectDecision('approve');
+            }
             expect(Modal.show).toHaveBeenCalledTimes(1);
         });
 

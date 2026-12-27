@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { Modal } from '@/modal';
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -35,11 +36,10 @@ describe('Computer target picker across Session shell replacement', () => {
     beforeEach(async () => { await harness.reset(); boundary.rpc.mockReset(); });
     afterEach(() => standardCleanup());
 
-    it('finishes sharing a display while the Session shell remounts, without retiring or relisting the pending picker', async () => {
+    it('shares a display under saved UI Ask without a second question or relisting during a Session remount', async () => {
         const serverId = await harness.addHome({ name: 'Computer Home', serverUrl: 'https://computer-resize.test', accountId: 'alice' });
         const accountScope = { serverId, accountId: 'alice' };
-        const settings = { actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {},
-            approvalWaivedSurfaces: { 'computer.target.select': ['ui'] } }) };
+        const settings = { actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: { 'computer.target.select': { approvalRequiredSurfaces: ['ui'] } } }) };
         storage.setState({ settingsScope: accountScope, profileScope: accountScope, settings: { ...storage.getState().settings, ...settings } });
         harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 1 } });
         harness.answer(serverId, '/v1/machines/machine', {
@@ -97,6 +97,7 @@ describe('Computer target picker across Session shell replacement', () => {
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('computer-target-picker-ready')).not.toBeNull());
             await screen.pressByTestIdAsync('computer-target-picker-share');
             await waitForHomeGovernance(() => expect(calls).toContain('computer.target.select'));
+            expect(Modal.confirm).not.toHaveBeenCalled();
             await screen.update(tree('phone'));
             await screen.update(tree('wide-return'));
             await act(async () => { selection.resolve(selected); });
