@@ -297,6 +297,35 @@ describe('createConfiguredAcpProbeBackend', () => {
     finally { await produced.backend?.dispose(); }
   });
 
+  it('carries the configured Agent’s startup refusal into the model observation', async () => {
+    await withTempDir('happier-configured-probe-refusal-', async directory => {
+      const reason = 'Configuration value not found: GOOSE_PROVIDER';
+      const script = writeAcpTestAgentScript({ dir: directory, fileName: 'refusing-agent.mjs', source: `
+        import { createInterface } from 'node:readline';
+        for await (const line of createInterface({ input: process.stdin })) {
+          const { id, method } = JSON.parse(line);
+          const reply = method === 'initialize'
+            ? { result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } }
+            : method === 'session/new'
+              ? { error: { code: -32603, message: 'Internal error',
+                data: ${JSON.stringify(reason + ' token=fixture-private-value\nprivate diagnostic output')} } }
+              : null;
+          if (reply) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...reply }) + '\\n');
+        }
+      ` });
+      const { snapshot } = probeSnapshot(process.execPath, [script], 'https://probe.test');
+      snapshot.acpCatalog.record.definitions[0]!.env = {};
+      setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey });
+
+      const result = await probeAgentModelsBestEffort({ agentId: 'customAcp', cwd: directory,
+        backendTarget: { kind: 'configuredAcpBackend', backendId: 'review-bot' },
+        accountSettings: snapshot.settings, env: {} as NodeJS.ProcessEnv, timeoutMs: 10_000 });
+      expect(result).toMatchObject({ source: 'unavailable', refreshError: true, availableModels: [],
+        failureCause: { phase: 'client_start', providerErrorMessage: expect.stringContaining(reason) } });
+      expect(JSON.stringify(result)).not.toMatch(/fixture-private-value|private diagnostic output/);
+    });
+  }, 30_000);
+
   it('launches the actual probe with material admitted through its captured foreign Home', async () => {
     await withTempDir('happier-configured-probe-home-', async directory => {
       const script = writeAcpTestAgentScript({ dir: directory, fileName: 'probe-agent.mjs', source: `

@@ -189,7 +189,6 @@ import {
 } from '@/agent/runtime/session/process/runnerManagedServicesCustody';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { readNativeInternalErrorReason } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
-import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { ensureExternalSessionLink } from '@/api/session/external/linking/ensureExternalSessionLink';
@@ -4336,8 +4335,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             || failure instanceof PluginExecClientError
                             || (failure instanceof Error && 'syscall' in failure && failure.syscall === 'spawn');
                         // The Agent's own redacted answer to opening the Session says what it needs.
-                        const refusal = readNativeInternalErrorReason(failure);
-                        const refusalReason = refusal && redactBugReportSensitiveText(redactTranscriptSecrets(refusal));
+                        const refusalReason = readNativeInternalErrorReason(failure);
                         const failureCause = issue.failureCause && {
                             ...projectedCause, ...issue.failureCause,
                             // Launch owners can supply a bounded process diagnostic as a typed cause.

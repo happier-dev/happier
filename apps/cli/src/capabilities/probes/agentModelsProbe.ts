@@ -12,6 +12,7 @@ import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { AcpProbeBackend } from '@/agent/acp/runtime/acpRuntimeBackendContract';
 import { readSessionModelStateFromConfigOptions } from '@/agent/acp/sessionSettings/sessionSettingsState';
+import { readNativeInternalErrorReason } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import type { CatalogAgentLookupId } from '@/agent/catalog/ids';
 import { resolveAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
@@ -570,6 +571,7 @@ async function probeAgentModels(params: {
     if (!needsNativeRead && cached2?.kind === 'success' && agentModelsProbeCache.isFresh(cached2, nowMs2)) return cached2.value;
 
     const fallback = buildFailureFallback();
+    const lastGood = cached2?.kind === 'success' && cached2.value.source !== 'unavailable' ? cached2.value : null;
     let spawnFailure: SpawnFailure | undefined;
     let failureCause: ProbedAgentModelsResult['failureCause'];
     const observeFailure = (error: unknown) => {
@@ -578,7 +580,6 @@ async function probeAgentModels(params: {
       return null;
     };
     const failedResult = (cold: ProbedAgentModelsResult, ttlMs = PROBE_MODELS_FAILURE_TTL_MS, catalogObserved = false): ProbedAgentModelsResult => {
-      const lastGood = cached2?.kind === 'success' && cached2.value.source !== 'unavailable' ? cached2.value : null;
       // A successful setter can replace this scope's catalog before a later
       // setter fails. Its actual accepted observation outranks the older cache;
       // an ordinary failed refresh still retains the last good observation.
@@ -793,6 +794,18 @@ async function probeAgentModels(params: {
       }
       if (runtimeContext.isRetired()) throw error;
       observeFailure(error);
+      if (configuredAcp && !lastGood?.availableModels.length) {
+        const cause = readSessionRuntimeFailureCause(error, 'client_start');
+        const providerErrorMessage = cause ? undefined : readNativeInternalErrorReason(error);
+        if (providerErrorMessage) {
+          return failedResult({ ...fallback, failureCause: {
+            phase: 'client_start',
+            failureReason: 'unknown',
+            code: 'agent_startup_rpc_rejected',
+            providerErrorMessage,
+          } });
+        }
+      }
       return failedResult(fallback);
     }
   };

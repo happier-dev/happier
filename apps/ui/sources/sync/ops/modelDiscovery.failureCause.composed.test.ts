@@ -52,6 +52,27 @@ describe('New Session inventory failure diagnostics', () => {
         } finally { await mounted.unmount(); }
     });
 
+    it('presents the native startup refusal from an unavailable model observation', async () => {
+        const reason = 'Configuration value not found: MODEL_PROVIDER';
+        const refusal = SessionRuntimeFailureCauseV1Schema.parse({
+            phase: 'client_start', failureReason: 'unknown', code: 'agent_startup_rpc_rejected', providerErrorMessage: reason,
+        });
+        preflight.setCapabilityResponder(async () => ({ ok: true, result: AgentModelsProbeObservationSchema.parse({
+            source: 'unavailable', availableModels: [], supportsFreeform: false, refreshError: true, failureCause: refusal,
+        }) }));
+        const mounted = await renderHook(() => useNewSessionPreflightModelsState({
+            backendTarget: { kind: 'backend', backendId: 'opencode' }, selectedMachineId: 'machine-1',
+            capabilityServerId: preflight.serverId, cwd: '/repo',
+        }));
+        try {
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(mounted.getCurrent().probe).toMatchObject({ failed: true, failureCause: refusal });
+            });
+            expect(mounted.getCurrent().probe.refreshErrorMessage).toBe(reason);
+        } finally { await mounted.unmount(); }
+    });
+
     it('presents the missing native CLI guidance and reason from a model observation', async () => {
         const missingCli = SessionRuntimeFailureCauseV1Schema.parse({
             phase: 'client_start', failureReason: 'unknown', code: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,

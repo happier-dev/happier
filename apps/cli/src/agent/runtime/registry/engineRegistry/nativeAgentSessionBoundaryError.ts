@@ -119,7 +119,7 @@ export function sanitizeNativeAgentSessionBoundaryError(
     const name =
         redactBugReportSensitiveText(error.name).trim()
         || 'Error';
-    const refusalReason = projectNativeStartupFailureMessage(readNativeInternalErrorReason(error));
+    const refusalReason = readNativeInternalErrorReason(error);
     const message = refusalReason ?? projectNativeStartupFailureMessage(readOwnDataProperty(error, 'message'))
         ?? projectPluginFailureText(undefined);
     const stack = projectNativeAgentSessionBoundaryStack(error);

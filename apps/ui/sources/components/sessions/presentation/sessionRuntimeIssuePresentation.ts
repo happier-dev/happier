@@ -396,7 +396,8 @@ export function presentSessionStartupFailureCauseFromRedactedText(
         return generic ? phaseSentence : phaseSentence ? `${phaseSentence}: ${reason}` : reason;
     }
     // The refusal is the issue itself, or the cause under the code of the message it refused.
-    if ((code === 'agent_startup_rpc_rejected' || failureCause?.code === 'agent_startup_rpc_rejected') && failureCause?.phase === 'thread_open') {
+    if ((code === 'agent_startup_rpc_rejected' || failureCause?.code === 'agent_startup_rpc_rejected')
+        && (failureCause?.phase === 'thread_open' || (!issue && failureCause?.phase === 'client_start'))) {
         return failureCause.providerErrorMessage?.trim() || message;
     }
     const preparationCause = issue?.source === 'dependency_failure' ? issue.failureCause?.preparationCause : undefined;
