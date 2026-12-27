@@ -86,6 +86,7 @@ describe('OhMyPi plugin manifest', () => {
   it('declares the prerequisite hook as data without a handler reference', () => {
     expect(PLUGIN_MANIFEST.contributes.hooks).toEqual([
       expect.objectContaining({ id: 'resolve-prerequisites', on: 'agent.resolvePrerequisites', filters: { agentId: 'ohMyPi' } }),
+      expect.objectContaining({ id: 'augment-spawn-env', on: 'agent.spawnEnv.augment', filters: { agentId: 'ohMyPi' } }),
     ]);
     expect(PLUGIN_MANIFEST.contributes.hooks[0]).not.toHaveProperty('handler');
   });

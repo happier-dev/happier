@@ -11,7 +11,7 @@ import { ohMyPiConnectedServiceStateSharingDescriptor } from './agent/connectedS
 import { verifyResumeReachableOhMyPi } from './agent/connectedServices/reachability.js';
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { OH_MY_PI_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/models.js';
-import { resolveOhMyPiDaemonSpawnPrerequisites } from './agent/lifecycle/spawnHooks.js';
+import { augmentOhMyPiDaemonSpawnEnv, resolveOhMyPiDaemonSpawnPrerequisites } from './agent/lifecycle/spawnHooks.js';
 import { createOhMyPiAgentRuntime } from './agent/runtime/engine.js';
 import { ohMyPiNativeImportFormat } from './agent/surfaces/sessions/external/importClaudeSession.js';
 import { ohMyPiExternalSessionsContribution } from './agent/surfaces/sessions/external/contribution.js';
@@ -247,6 +247,13 @@ export const OH_MY_PI_PLUGIN = definePlugin({
         filters: { agentId: 'ohMyPi' },
       },
       handler: resolveOhMyPiDaemonSpawnPrerequisitesHook,
+    },
+    'augment-spawn-env': {
+      declaration: {
+        on: 'agent.spawnEnv.augment',
+        filters: { agentId: AGENT_DEFINITION.id },
+      },
+      handler: augmentOhMyPiDaemonSpawnEnv,
     },
   },
   settings: {

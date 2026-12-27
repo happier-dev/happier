@@ -4,6 +4,7 @@ import type {
   AgentExternalSessionTakeoverResolveLaunchResult,
 } from '@happier-dev/plugin-sdk/sessions/external';
 
+import { AGENT_DEFINITION } from '../../../definition.js';
 import { OH_MY_PI_SESSION_FILE_STORE_DESCRIPTOR_V1 } from '../../../sessionFileStoreDescriptor.js';
 import {
   projectOhMyPiExternalSessionSource,
@@ -51,10 +52,6 @@ async function resolveLaunch(
     };
   }
 
-  // The launch plan carries no cwd authority: the host enforces the request
-  // targetDirectory as the spawned process cwd, and the session file identity
-  // already travels on the source. The agent dir environment carrier is the
-  // one launch fact Oh My Pi contributes.
   const agentDir = resolveOhMyPiAgentDir({
     source,
   });
@@ -64,6 +61,7 @@ async function resolveLaunch(
       environmentVariables: {
         [OH_MY_PI_SESSION_FILE_STORE_DESCRIPTOR_V1.agentDirEnvVar]: agentDir,
       },
+      runtimeDescriptorV1: { v: 1, agentId: AGENT_DEFINITION.id, agent: { agentDir } },
     },
   };
 }

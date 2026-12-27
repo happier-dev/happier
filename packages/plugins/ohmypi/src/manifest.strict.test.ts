@@ -43,6 +43,7 @@ describe('OhMyPi strict plugin manifest', () => {
     ]);
     expect(PLUGIN_MANIFEST.contributes.hooks).toEqual([
       expect.objectContaining({ id: 'resolve-prerequisites', on: 'agent.resolvePrerequisites' }),
+      expect.objectContaining({ id: 'augment-spawn-env', on: 'agent.spawnEnv.augment' }),
     ]);
     expect(PLUGIN_MANIFEST.hostAccess.required).toContainEqual(expect.objectContaining({
       id: 'ohmypi-process',

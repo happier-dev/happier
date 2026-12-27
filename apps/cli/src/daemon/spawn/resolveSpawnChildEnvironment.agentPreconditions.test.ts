@@ -18,6 +18,7 @@ import { readProfilesFromAccountSettings } from '@/settings/profiles/readProfile
 import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '@happier-dev/plugins-codex/manifest';
 import { buildCodexAgentRuntimeDescriptorV1 } from '@happier-dev/plugins-codex/protocol/runtimeDescriptorV1';
 import { PLUGIN_MANIFEST as ANTIGRAVITY_MANIFEST } from '@happier-dev/plugins-antigravity/manifest';
+import { ohMyPiExternalSessionTakeoverContribution } from '@happier-dev/plugins-ohmypi/agent/surfaces/sessions/external/semantics';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
 import { projectBuiltInAgents } from '@/plugins/projection/registry/builtIn/agents';
@@ -59,6 +60,7 @@ import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/prov
 import { buildMemberAgentInstallEnvironment } from '@/capabilities/installJobs/memberInstallEnvironment';
 import { resolveMemberAgentInstallCli } from '@/capabilities/installJobs/memberResolveEffect';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { buildSpawnChildProcessEnv } from './buildSpawnChildProcessEnv';
 import { resolveExplicitSpawnScopedEnvironmentFromProcessEnv } from './spawnExplicitEnvKeysMarker';
 
@@ -146,6 +148,54 @@ async function createPinnedSpawnAgentRegistry(): Promise<ResolvedExecutablePlugi
 }
 
 describe('daemon Agent preconditions', () => {
+  it('uses the takeover folder when Oh My Pi is reopened after changing its default folder', async () => {
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
+      pluginIds: ['happier.agent.ohmypi'],
+      accountSettingsRecordAdapter: {
+        async bindOperation() {
+          return {
+            async readRecord() { return { status: 'absent' }; },
+            async writeRecord() { return { status: 'unavailable' }; },
+          };
+        },
+      },
+    } });
+    onTestFinished(async () => { resetActiveAccountSettingsSnapshotForTests(); await fixture.dispose(); });
+    const root = fixture.happyHomeDir;
+    const original = join(root, 'original');
+    const replacement = join(root, 'replacement');
+    await Promise.all([mkdir(original), mkdir(replacement)]);
+    const executable = writeExecutableShimSync({ dir: root,
+      fileName: process.platform === 'win32' ? 'omp.cmd' : 'omp',
+      contents: process.platform === 'win32' ? '@echo off\r\necho 19.4.11\r\n' : '#!/bin/sh\necho 19.4.11\n',
+    });
+    const providerSessionId = 'original-conversation';
+    const takeover = await ohMyPiExternalSessionTakeoverContribution.resolveLaunch({
+      linkedSessionId: 'original-linked-session', remoteSessionId: providerSessionId,
+      source: { kind: 'ohMyPiAgentDir', agentDir: original }, linkData: {},
+      transcriptStorage: 'persisted', targetDirectory: root, signal: new AbortController().signal,
+      deadlineAtMs: Number.MAX_SAFE_INTEGER, maxSerializedBytes: 65_536,
+    });
+    if (!takeover.ok) throw new Error(takeover.code);
+    async function launch(folder: string, version: number, environmentVariables?: Readonly<Record<string, string>>) {
+      const rawSettings = { ohMyPiAgentDir: folder };
+      setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(rawSettings), rawSettings,
+        settingsVersion: version, loadedAtMs: version, settingsSecretsReadKeys: [] });
+      return await resolveSpawnChildEnvironment({
+        happyHomeDir: root, pluginRuntimeRegistry: fixture.registry, resolvedAgentId: 'ohMyPi',
+        options: { directory: root, resume: providerSessionId, runtimeDescriptorV1: takeover.value.runtimeDescriptorV1,
+          backendTarget: { kind: 'backend', backendId: 'ohMyPi', sourceKind: 'built_in' } },
+        processEnv: { HOME: root, USERPROFILE: root, PATH: root, HAPPIER_OHMYPI_PATH: executable },
+        profileEnvironmentVariables: environmentVariables ?? {}, daemonSpawnHooks: null, nativeAccountSettings: rawSettings,
+        logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
+      });
+    }
+    const expected = { ok: true, extraEnvForChild: { PI_CODING_AGENT_DIR: original } };
+    await expect(launch(original, 1, takeover.value.environmentVariables)).resolves.toMatchObject(expected);
+    await expect.soft(launch(original, 1)).resolves.toMatchObject(expected);
+    await expect(launch(replacement, 2)).resolves.toMatchObject(expected);
+  });
+
   it('refuses a fresh Session on an installed execution-only Agent before executable resolution', async () => {
     const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.review.roborev'] } });
     onTestFinished(async () => await fixture.dispose());

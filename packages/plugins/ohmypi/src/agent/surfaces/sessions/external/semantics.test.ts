@@ -46,6 +46,7 @@ describe('Oh My Pi external-session auxiliary semantics', () => {
       ok: true,
       value: {
         environmentVariables: { PI_CODING_AGENT_DIR: canonicalAgentDir },
+        runtimeDescriptorV1: { v: 1, agentId: 'ohMyPi', agent: { agentDir: canonicalAgentDir } },
       },
     });
   });
@@ -70,6 +71,7 @@ describe('Oh My Pi external-session auxiliary semantics', () => {
       ok: true,
       value: {
         environmentVariables: { PI_CODING_AGENT_DIR: canonicalAgentDir },
+        runtimeDescriptorV1: { v: 1, agentId: 'ohMyPi', agent: { agentDir: canonicalAgentDir } },
       },
     });
   });
