@@ -1091,16 +1091,19 @@ export class ApiMachineClient {
     }
 
     /** Private Session/Project reads never borrow an installed custodian's Account. */
-    async resolveOwnSessionRuntime(ingress: RpcHandlerContext): Promise<MachineTerminalOwnSessionReadRuntime | null> {
+    async resolveOwnSessionRuntime(ingress: RpcHandlerContext, reportHomeReadFailure?: true): Promise<MachineTerminalOwnSessionReadRuntime | null> {
         if (ingress.callerInputAuthorization) {
             try {
                 if (!this.machineRuntimeInstallationId
                     || readInstallationIdentityIfExistsSync()?.installationId !== this.machineRuntimeInstallationId) return null;
                 return await resolveAdmittedRequesterAccountReadRuntime({ ingress, serverId: this.machineRuntimeServerId,
-                    machineId: this.machine.id, installationId: this.machineRuntimeInstallationId,
+                    machineId: this.machine.id, installationId: this.machineRuntimeInstallationId, reportHomeReadFailure,
                     isInstalledCurrent: () => !this.projectionSchedulingClosed
                         && configuration.activeServerId === this.machineRuntimeServerId });
-            } catch { return null; }
+            } catch (error) {
+                if (reportHomeReadFailure && error instanceof PluginError && error.code === 'project_requester_home_unavailable') throw error;
+                return null;
+            }
         }
         if (ingress.machineAdmission?.actorAccountId !== ingress.machineAdmission?.custodianAccountId) return null;
         return this.resolveInstalledMachineAccountRuntime(ingress);
@@ -3035,7 +3038,7 @@ export class ApiMachineClient {
                         invalidateSources: () => this.emitUsageSourcesInvalidated(),
                     },
                 } : {}),
-                accountReadRuntime: (ingress) => this.resolveOwnSessionRuntime(ingress),
+                accountReadRuntime: (ingress) => this.resolveOwnSessionRuntime(ingress, true),
                 readSpawnFailureLimits: this.lifecycleDependencies.readSpawnFailureLimits,
                 ownerRemainder: this.lifecycleDependencies.ownerRemainder,
                 agentIsolation: this.lifecycleDependencies.agentIsolation,

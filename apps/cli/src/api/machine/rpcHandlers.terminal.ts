@@ -372,16 +372,22 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
       && context.authorization.sessionId === params.deps.requiredSessionId;
   };
 
+  const requesterHomeTerminalError = (failure: unknown): DaemonTerminalError | undefined => {
+    if (isPluginError(failure) && failure.code === 'project_requester_home_unavailable' && failure.retryable === true) {
+      return { ok: false, ...normalizeActionExecutorThrownError(failure) };
+    }
+  };
+
   const resolveOwnSessionCustody = async (sessionId: string, cwdInput: string | undefined, context: RpcHandlerContext,
     memberRequester?: RequesterWorkAttributionV1)
     : Promise<Readonly<{ ok: true; cwd: string; custody: TerminalPtyCustody; ownSessionRunsAsMember?: true }> | DaemonTerminalError> => {
     const admission = context.machineAdmission;
     if (!admission || context.signal.aborted) return err('terminal_forbidden');
-    const runtime = await params.deps?.accountReadRuntime?.(context);
-    if (!runtime) return err('terminal_unavailable');
-    if (runtime.accountId !== admission.actorAccountId) return err('terminal_forbidden');
-    if (runtime.machineId !== admission.machineId || params.deps?.serverId !== undefined && runtime.serverId !== params.deps.serverId) return err('terminal_forbidden');
     try {
+      const runtime = await params.deps?.accountReadRuntime?.(context);
+      if (!runtime) return err('terminal_unavailable');
+      if (runtime.accountId !== admission.actorAccountId) return err('terminal_forbidden');
+      if (runtime.machineId !== admission.machineId || params.deps?.serverId !== undefined && runtime.serverId !== params.deps.serverId) return err('terminal_forbidden');
       if (runtime.isCurrent && !await runtime.isCurrent()) return err('terminal_forbidden');
       const request = { sessionId, machineId: admission.machineId, signal: context.signal,
         currentMachineHost: hostname(), currentMachineHomeDir: resolveHomeDirFromEnvironment(env, params.deps?.platform),
@@ -404,9 +410,8 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     } catch (error) {
       if (context.signal.aborted) return err('terminal_forbidden');
       const failure = projectRequesterHomeReadFailure(error);
-      if (isPluginError(failure) && failure.code === 'project_requester_home_unavailable' && failure.retryable === true) {
-        return { ok: false, ...normalizeActionExecutorThrownError(failure) };
-      }
+      const homeError = requesterHomeTerminalError(failure);
+      if (homeError) return homeError;
       if (isPluginError(failure) && failure.code === 'session_not_running') return { ...err('terminal_invalid_request'), error: failure.code };
       return err('terminal_forbidden');
     }
@@ -447,12 +452,12 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
         requesterAccountId: admission.actorAccountId, machineId: admission.machineId,
         installationId: admission.installationId, rootPath: cwd.cwd } };
     }
-    const runtime = await params.deps?.accountReadRuntime?.(context);
-    // The requester Account owner must supply its own ports. Machine Use never
-    // authorizes reading the custodian's private accepted-workspace catalog.
-    if (!runtime || runtime.accountId !== admission.actorAccountId) return err('terminal_unavailable');
-    if (runtime.machineId !== admission.machineId || params.deps?.serverId !== undefined && runtime.serverId !== params.deps.serverId) return err('terminal_forbidden');
     try {
+      const runtime = await params.deps?.accountReadRuntime?.(context);
+      // The requester Account owner must supply its own ports. Machine Use never
+      // authorizes reading the custodian's private accepted-workspace catalog.
+      if (!runtime || runtime.accountId !== admission.actorAccountId) return err('terminal_unavailable');
+      if (runtime.machineId !== admission.machineId || params.deps?.serverId !== undefined && runtime.serverId !== params.deps.serverId) return err('terminal_forbidden');
       if (runtime.isCurrent && !await runtime.isCurrent()) return err('terminal_forbidden');
       if (isManagedWorkspaceRefV2(input.workspace)) {
         const workspace = input.workspace;
@@ -500,7 +505,10 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
         installationId: admission.installationId, workspaceRefId: accepted.ref.id,
         projectKey: projectWorkspaceRefV1(accepted.ref).projectKey, rootPath: acceptedCwd.cwd,
       } };
-    } catch { return err('terminal_forbidden'); }
+    } catch (error) {
+      if (context.signal.aborted) return err('terminal_forbidden');
+      return requesterHomeTerminalError(projectRequesterHomeReadFailure(error)) ?? err('terminal_forbidden');
+    }
   };
 
   const placeRequestedTerminal = async (identity: Exclude<HostRequesterExecutionIdentity, { kind: 'unknown' }>,

@@ -179,7 +179,12 @@ export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaem
         const { waitingMessageId: localId } = input;
         const proof = await signRuntimeCall();
         const waiting = proof && await runWithServerHttpBaseUrl(authority.projection.serverHttpBaseUrl, () => opensWaitingSessionMessage({
-          crypto, token, sessionId, localId, signal, resolveAuthorizationHeaders: () => ({ ...proof, Authorization: `Bearer ${token}` }) }));
+          crypto, token, sessionId, localId, signal, resolveAuthorizationHeaders: () => ({ ...proof, Authorization: `Bearer ${token}` }) })).catch(error => {
+          signal?.throwIfAborted();
+          if (!classifyServerEndpointError(error).retryable) throw error;
+          return { transportUnavailable: true as const };
+        });
+        if (waiting && 'transportUnavailable' in waiting) return { ok: false as const, transportUnavailable: true as const };
         if (crypto.mode === 'e2ee' && !waiting) return { ok: false as const, unopenedMessage: true as const };
         personMessageAt = waiting?.personMessageAt;
       }

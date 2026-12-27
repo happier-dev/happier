@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isOriginalExternalActionCustody, isOriginalSessionInputAccountActionCustody, readRetainedSessionActionCustodyIdV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
@@ -46,7 +47,7 @@ import { createProjectAccountRowCipherV1, createProjectAccountRowReaderV1 } from
 import { acquireRequesterAccountEncryptionCurrentness, onlySwitchedWriteRule, peekObservedAccountEncryptionCurrentness, readRequesterAccountEncryptionCurrentness, readRequesterAccountEncryptionCurrentnessAgain, sameRequesterAccountEncryptionCurrentness, isRequesterAccountEncryptionCurrentnessObserved } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
-import { recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
+import { projectRequesterHomeReadFailure, recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { type AdmittedRequesterSessionBootstrap } from "./requesterSessionCredentials";
 import { configuration } from '@/configuration';
 import { admitCliReportedAccountMode, readOwnSignInForEncryptedRequest } from '@/api/client/accountModeAdmission';
@@ -1038,6 +1039,7 @@ export type AdmittedRequesterAccountReadRuntime = Readonly<{
 
 /** Structural custody binding; the receiving Home still authorizes each read. */
 export function readAdmittedRequesterAccountReadRuntime(input: Readonly<{
+  reportHomeReadFailure?: true;
   ingress: RpcHandlerContext; serverId: string; machineId: string; installationId: string;
   isInstalledCurrent(): boolean | Promise<boolean>;
 }>): AdmittedRequesterAccountReadRuntime | null {
@@ -1080,7 +1082,14 @@ export function readAdmittedRequesterAccountReadRuntime(input: Readonly<{
     try { return !ingress.signal.aborted && await input.isInstalledCurrent()
       && await ingress.verifyMachineAdmissionCurrent!() && await account.isCurrent() && await http.isCurrent()
       && !ingress.signal.aborted && await input.isInstalledCurrent(); }
-    catch (error) { refuseExternalActionPhase('requester_read_runtime_currentness', input.machineId, error); return false; }
+    catch (error) {
+      refuseExternalActionPhase('requester_read_runtime_currentness', input.machineId, error);
+      if (input.reportHomeReadFailure) {
+        const failure = projectRequesterHomeReadFailure(error);
+        if (failure instanceof PluginError && failure.code === 'project_requester_home_unavailable') throw failure;
+      }
+      return false;
+    }
   };
   return { serverId: input.serverId, machineId: input.machineId, accountId: account.accountId,
     accountAuthorization: authorization, serverHttpBaseUrl: http.serverHttpBaseUrl, isCurrent };

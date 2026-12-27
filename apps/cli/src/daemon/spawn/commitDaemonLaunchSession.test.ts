@@ -393,6 +393,10 @@ describe('commitDaemonLaunchSession', () => {
   it.each([
     { mode: 'e2ee', fixture: 'Home detail returns 500', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'Home detail connection resets', machine: 'signed Restricted' },
+    { mode: 'plain', fixture: 'Home grant read returns 503', machine: 'signed Restricted' },
+    { mode: 'plain', fixture: 'Home grant read resets', machine: 'signed Restricted' },
+    { mode: 'plain', fixture: 'Home grant read returns 409', machine: 'signed Restricted' },
+    { mode: 'plain', fixture: 'Home grant read is refused', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'Home detail returns 401', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'Home detail returns 403', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'Home detail returns 404', machine: 'signed Restricted' },
@@ -563,6 +567,7 @@ describe('commitDaemonLaunchSession', () => {
         const homeKey = new Uint8Array(randomBytes(32));
         let serveHomeKey: (() => Promise<void>) | undefined;
         let waitingMessage: unknown;
+        let waitingTransportError: Error | undefined;
         let personMessageAt: number | undefined;
         // A kept start signs its own calls; before that the fixture's two proofs stand for the runner's.
         let reopening = false;
@@ -669,6 +674,10 @@ describe('commitDaemonLaunchSession', () => {
           order.push('grant read');
           // The Home can refuse reads before the person publishes this Session's access key and grants.
           if (!published && fixture === 'connected grant') return { status: 403, data: { error: 'credential_scope_denied' } };
+          if (published && fixture === 'Home grant read returns 503') return { status: 503, data: { error: 'unavailable' } };
+          if (published && fixture === 'Home grant read resets') throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+          if (published && fixture === 'Home grant read returns 409') return { status: 409, data: { error: 'generation_conflict' } };
+          if (published && fixture === 'Home grant read is refused') return { status: 403, data: { error: 'credential_scope_denied' } };
           return { status: 200, data: { ok: true, grants: !published || fixture === 'withdrawn selection' ? []
             : connected ? [grant, connectedGrant] : [grant, ...(startEnvironmentGrant ? [startEnvironmentGrant] : []), ...(startSkillsGrant ? [startSkillsGrant] : []), ...(projectGrant ? [projectGrant] : []), ...(signInGrant ? [signInGrant] : [])] } };
         });
@@ -695,6 +704,7 @@ describe('commitDaemonLaunchSession', () => {
           }
           if (request.pathname === `/v2/sessions/${sessionId}/pending`
             && signedBy(config, 'installed-session-signature')) {
+            if (waitingTransportError) throw waitingTransportError;
             return { status: 200, data: { pending: waitingMessage === undefined ? [] : [{ localId: 'waiting-message', content: waitingMessage, personMessageAt }] } };
           }
           if (moves && request.pathname === `/v1/sessions/${sessionId}/messages` && signedBy(config, 'installed-session-signature')) {
@@ -793,6 +803,18 @@ describe('commitDaemonLaunchSession', () => {
           await vi.waitFor(() => expect(order.filter(step => step !== 'source read')).toEqual([...(moves ? [] : ['birth']), 'receipt', 'grant read']));
           published = true;
           notify?.('publication');
+          if (fixture === 'Home grant read is refused' || fixture === 'Home grant read returns 409') {
+            expect(await launch).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });
+            expect(order).not.toContain('socket proof');
+            expect(unsubscribe).toHaveBeenCalledOnce();
+            return;
+          }
+          if (fixture === 'Home grant read returns 503' || fixture === 'Home grant read resets') {
+            await expect(launch).rejects.toMatchObject({ code: 'server_unreachable', retryable: true });
+            expect(order).not.toContain('socket proof');
+            expect(unsubscribe).toHaveBeenCalledOnce();
+            return;
+          }
           if (unavailableDetail) {
             await expect(launch).rejects.toMatchObject({ code: 'server_unreachable', retryable: true });
             expect(order).toContain('receipt');
@@ -906,6 +928,17 @@ describe('commitDaemonLaunchSession', () => {
                   expect(await reopen(unopened)).toMatchObject({ ok: false, result: { runtimeFailureReason: 'encryption_material_unavailable' } });
                 }
                 expect(failedStarts).toHaveLength(5);
+                for (const error of [
+                  Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+                  Object.assign(new Error('Service unavailable'), { response: { status: 503 } }),
+                ]) {
+                  waitingTransportError = error;
+                  expect(await reopen(seal(ownKey))).toMatchObject({ ok: false, result: {
+                    errorDetail: { code: 'server_unreachable' }, runtimeFailureReason: 'transport_unavailable',
+                  } });
+                  expect(failedStarts).toHaveLength(5);
+                }
+                waitingTransportError = undefined;
                 const reopened = await reopen(seal(ownKey));
                 if (reopened?.ok) expect((await runnerSettings(reopened.session.attachPayload)).work?.sessionRolesV1).toEqual(startRole);
                 expect(reopened).toMatchObject({ ok: true, session: { sessionId, created: false,

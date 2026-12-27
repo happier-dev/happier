@@ -53,6 +53,7 @@ import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/par
 import { parseActionExecuteFailure, readActionErrorCodeV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionInitialTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { readHttpStatus } from '@/api/client/httpStatusError';
+import { REQUESTER_HOME_READ_UNAVAILABLE_MESSAGE } from '../sessionEncryption/requesterCurrentness';
 import { logger } from '@/ui/logger';
 
 
@@ -254,6 +255,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ...(movesSession && !options.resume ? { goesOnFromRecap: { directory: input.directory, recap: requester?.startValues?.recap } } : {}),
     }).catch(unreadRecap);
     if (attach && 'unread' in attach) return { ok: false as const, result: projectSpawnValidationFailure(attach.unread.code, attach.unread.message) };
+    if (attach && 'transportUnavailable' in attach) return { ok: false as const, result: {
+      ...projectSpawnValidationFailure('server_unreachable', REQUESTER_HOME_READ_UNAVAILABLE_MESSAGE), runtimeFailureReason: 'transport_unavailable' as const } };
     if (attach && 'unopenedMessage' in attach) return { ok: false as const, result: {
       ...projectSpawnValidationFailure('encryption_material_unavailable'), runtimeFailureReason: 'encryption_material_unavailable' as const } };
     if (attach && 'resumeRefusal' in attach && attach.resumeRefusal) {

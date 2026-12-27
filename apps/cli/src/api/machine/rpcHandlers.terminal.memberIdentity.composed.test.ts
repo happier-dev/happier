@@ -353,6 +353,7 @@ child.on('close', code => { process.exitCode = code ?? 1; });
       ...(sessionId === 'shared-with-guest' ? { effectiveAccess: { ...own.effectiveAccess, level: 'view' as const,
         sources: [{ kind: 'direct' as const, shareId: 'share' }] } } : {}) };
   };
+  let requesterConnectionLost = false;
   const originalGet = vi.mocked(axios.get).getMockImplementation()!;
   vi.mocked(axios.get).mockImplementation(async (url, options) => {
     if (accountSettings && String(url).endsWith('/v2/account/settings')) {
@@ -366,7 +367,10 @@ child.on('close', code => { process.exitCode = code ?? 1; });
     if (encryptedGuest && options?.headers?.Authorization === `Bearer ${actorToken}`) {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
-      if (path === '/v1/account/encryption/currentness') return { status: 200, data: encryptedCurrentness };
+      if (path === '/v1/account/encryption/currentness') {
+        if (requesterConnectionLost) throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+        return { status: 200, data: encryptedCurrentness };
+      }
       const sessionId = path.match(/^\/v2\/sessions\/([^/]+)$/u)?.[1];
       if (sessionId) return { status: 200, data: { session: sealedSession(sessionId) } };
       const bound = path.match(/^\/v1\/access-keys\/([^/]+)\/([^/]+)$/u);
@@ -472,6 +476,7 @@ child.on('close', code => { process.exitCode = code ?? 1; });
         installationId: f.installation.installationId, role: 'manage', encryptionMode: 'plain' },
       verifyMachineAdmissionCurrent: async () => f.isHomeCurrent() } });
   return { ...f, member, workspace, workspaceBacking, sharedHome, accountId, account, finiteInput, rows,
+    setRequesterConnectionLost: (lost: boolean) => { requesterConnectionLost = lost; },
     invokeTerminal: invoke, invokeInstalledTerminal, invokeOwnerAgentTerminal, invokeFinite, operation, processes, preparation };
 }
 
@@ -723,6 +728,17 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
     expect(f.processes[1]!.writes).toEqual(['use-project\n']);
   });
 
+  it('reports when the requester Home is unavailable for a Project folder terminal', async () => {
+    const f = await fixture({ encryptedGuest: true });
+    await f.channel.disconnect();
+    f.setRequesterConnectionLost(true);
+
+    const opened = await f.invokeTerminal(RPC_METHODS.DAEMON_TERMINAL_ENSURE,
+      { terminalKey: 'project-home-offline', workspace: f.workspace }, f.accountId, false, undefined, 'use');
+    expect(opened).toMatchObject({ ok: false, errorCode: 'project_requester_home_unavailable' });
+    expect(f.processes).toEqual([]);
+  });
+
   it.each([RPC_METHODS.DAEMON_TERMINAL_ENSURE, RPC_METHODS.DAEMON_TERMINAL_RESTART].flatMap(method =>
     ['running', 'stopped', 'keyless'].map(state => ({ method, state }))))(
     'opens the custodian $state Session Shell as the recorded native member through $method', async ({ method, state }) => {
@@ -829,6 +845,12 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
       expect(f.processes).toEqual([]);
 
       await recordSessionStart('guest-session', f.accountId, { directory: cwd });
+      // Drop the admitted requester's live observation so the next open reads its Home.
+      await f.channel.disconnect();
+      f.setRequesterConnectionLost(true);
+      expect(await open('guest-session')).toMatchObject({ ok: false, errorCode: 'project_requester_home_unavailable' });
+      expect(f.processes).toEqual([]);
+      f.setRequesterConnectionLost(false);
       const opened = await open('guest-session');
       expect(opened).toMatchObject({ ok: true, terminalId: expect.any(String) });
       const terminalId = String(Reflect.get(Object(opened), 'terminalId'));
