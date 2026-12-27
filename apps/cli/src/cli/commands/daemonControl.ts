@@ -2,6 +2,7 @@ import { printDaemonHelp, shouldPrintDaemonHelp } from './daemonHelp';
 import type { RestartSessionRunnerResultV1 } from '@happier-dev/protocol';
 import { getReleaseRingPublicLabel, normalizePublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import type { DaemonRunningInspection, RestartAllDaemonSessionRunnersResult } from '@/daemon/controlClient';
+import type { DaemonStopIncompleteError } from '@/daemon/controlClientCore';
 import type { RestartDaemonAndWaitFailure } from '@/daemon/restartDaemonAndWait';
 
 import type { CommandContext } from '@/cli/commandRegistry';
@@ -12,6 +13,17 @@ import { argvBeforeOptionTerminator, hasFlagValue, readFlagValueUnlessFlagToken 
 const forcedDaemonStopMessage = 'Daemon did not respond and was force-stopped';
 const missingIrohMessage = 'This Home is reached only over Iroh, and this computer’s Iroh component isn’t installed. The daemon downloads it when it starts: check your internet connection, then start it again.';
 const pendingMachineControlMessage = 'This computer isn’t connected for Sessions yet. Its Home hasn’t confirmed Session controls are ready.';
+
+function formatDaemonStopIncomplete(error: DaemonStopIncompleteError) {
+  return {
+    error: error.code,
+    reason: error.reason,
+    ...(error.pid === undefined ? {} : { pid: error.pid }),
+    ...(error.survivors?.length ? { survivors: error.survivors } : {}),
+    ...(error.incompleteSessions?.length ? { incompleteSessions: error.incompleteSessions } : {}),
+    message: error.message,
+  };
+}
 
 async function printDaemonJson(payload: unknown): Promise<void> {
   await writeJsonStdout(payload);
@@ -465,15 +477,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     const reportStopError = async (error: unknown): Promise<never> => {
       const { isDaemonStopIncompleteError } = await import('@/daemon/controlClientCore');
       if (!jsonRequested || !isDaemonStopIncompleteError(error)) throw error;
-      await printDaemonJson({
-        ok: false,
-        error: error.code,
-        reason: error.reason,
-        ...(error.pid === undefined ? {} : { pid: error.pid }),
-        ...(error.survivors?.length ? { survivors: error.survivors } : {}),
-        ...(error.incompleteSessions?.length ? { incompleteSessions: error.incompleteSessions } : {}),
-        message: error.message,
-      });
+      await printDaemonJson({ ok: false, ...formatDaemonStopIncomplete(error) });
       process.exit(1);
     };
     if (args.includes('--all')) {
@@ -819,6 +823,8 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
           ? {
             failedPhase: restartFailure.failedPhase,
             daemonStatus: restartFailure.daemonStatusAfterFailure,
+            ...(restartFailure.stopError ? { stopError: formatDaemonStopIncomplete(restartFailure.stopError) } : {}),
+            ...(restartFailure.launchError === undefined ? {} : { launchError: restartFailure.launchError }),
             ...(failureDetail ? { recoveryCommand: failureDetail.recoveryCommand } : {}),
             ...(homeWait ? { homeRoute: restartFailure.homeRoute, homeConnection: homeWait } : {}),
           }
@@ -834,6 +840,8 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
           ? [
             `Failed while ${failureDetail.failedStep}.`,
             failureDetail.daemonState,
+            ...(restartFailure?.stopError ? [restartFailure.stopError.message] : []),
+            ...(restartFailure?.launchError ? [restartFailure.launchError] : []),
             ...(homeWait ? [homeWait] : []),
             failureDetail.nextStep,
           ]

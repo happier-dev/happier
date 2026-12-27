@@ -3,6 +3,7 @@ import { readDaemonStartBlockedByHome } from '@/daemon/homeRouteStatus';
 import {
   checkIfDaemonRunningAndCleanupStaleState,
   inspectDaemonRunningStateAndCleanupStaleState,
+  isDaemonStopIncompleteError,
   restartAllDaemonSessionRunners,
   stopDaemon,
 } from '@/daemon/controlClient';
@@ -10,6 +11,7 @@ import type {
   DaemonRunningInspection,
   DaemonSessionRunnerRestartMode,
   DaemonStopResult,
+  DaemonStopIncompleteError,
   RestartAllDaemonSessionRunnersResult,
 } from '@/daemon/controlClient';
 import { spawnDetachedDaemonStartSync } from '@/daemon/runtime/spawnDetachedDaemonStartSync';
@@ -61,6 +63,8 @@ export type RestartDaemonAndWaitFailure = Readonly<{
   daemonStatusAfterFailure: DaemonRestartObservedDaemonStatus;
   /** Why the replacement waits for its Home, when that is what the restart ended on. */
   homeRoute?: DaemonHomeRouteObservation;
+  stopError?: DaemonStopIncompleteError;
+  launchError?: string;
   stopMethod?: 'force';
   sessionRunnerRestart?: RestartAllDaemonSessionRunnersResult;
 }>;
@@ -90,6 +94,8 @@ async function restartFailed(params: Readonly<{
   stopMethod?: 'force';
   sessionRunnerRestart?: RestartAllDaemonSessionRunnersResult;
   homeRoute?: DaemonHomeRouteObservation;
+  stopError?: DaemonStopIncompleteError;
+  launchError?: string;
 }>): Promise<RestartDaemonAndWaitFailure> {
   return {
     ok: false,
@@ -97,6 +103,8 @@ async function restartFailed(params: Readonly<{
     daemonStatusAfterFailure: params.observedStatus ?? await observeDaemonStatus(),
     ...(params.stopMethod ? { stopMethod: params.stopMethod } : {}),
     ...(params.homeRoute ? { homeRoute: params.homeRoute } : {}),
+    ...(params.stopError ? { stopError: params.stopError } : {}),
+    ...(params.launchError === undefined ? {} : { launchError: params.launchError }),
     ...(params.sessionRunnerRestart ? { sessionRunnerRestart: params.sessionRunnerRestart } : {}),
   };
 }
@@ -111,16 +119,28 @@ export async function restartDaemonAndWait(params: RestartDaemonAndWaitParams = 
       stopSessions: params.stopSessions,
       ...(params.signal ? { signal: params.signal } : {}),
     });
-  } catch {
+  } catch (error) {
     // An incomplete stop may still own the lifecycle lock and process-local custody.
-    return await restartFailed({ failedPhase: 'stop' });
+    return await restartFailed({
+      failedPhase: 'stop',
+      ...(isDaemonStopIncompleteError(error) ? { stopError: error } : {}),
+    });
   }
   const stopMethod = stopResult.status === 'stopped' && stopResult.method === 'force' ? stopResult.method : undefined;
 
   const env = { ...process.env };
   if (params.takeover === false) delete env.HAPPIER_DAEMON_TAKEOVER;
   else env.HAPPIER_DAEMON_TAKEOVER = '1';
-  const child = await spawnDetachedDaemonStartSync({ startupSource: 'self-restart', env });
+  let child: Awaited<ReturnType<typeof spawnDetachedDaemonStartSync>>;
+  try {
+    child = await spawnDetachedDaemonStartSync({ startupSource: 'self-restart', env });
+  } catch (error) {
+    return await restartFailed({
+      failedPhase: 'start',
+      stopMethod,
+      launchError: error instanceof Error ? error.message : String(error),
+    });
+  }
   child.unref();
 
   const timeoutMs = readDaemonStartWaitTimeoutMs();

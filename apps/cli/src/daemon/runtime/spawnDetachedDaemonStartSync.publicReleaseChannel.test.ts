@@ -3,6 +3,16 @@ import type { Mock } from 'vitest';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 
+// The computer that runs the tests may itself be in the slice a daemon refuses to start in.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    readFile: (...args: Parameters<typeof actual.readFile>) =>
+      args[0] === '/proc/self/cgroup' ? Promise.resolve('0::/fixture.scope\n') : actual.readFile(...args),
+  };
+});
+
 const envScope = createEnvKeyScope([
   'HAPPIER_VARIANT',
   'HAPPIER_PUBLIC_RELEASE_CHANNEL',
@@ -43,7 +53,7 @@ describe('spawnDetachedDaemonStartSync', () => {
     // Simulate invoking the CLI via the dev shim name.
     process.argv = ['node', '/Users/alice/.happier/bin/hdev', 'daemon', 'start'];
 
-    const spawnMock: Mock<(typeof import('child_process'))['spawn']> = vi.fn(() => ({ unref() {} }) as any);
+    const spawnMock: Mock<(typeof import('child_process'))['spawn']> = vi.fn(() => ({ pid: 123, unref() {} }) as any);
     vi.doMock('child_process', () => ({
       spawn: spawnMock,
     }));

@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
 import { withDaemonAllocatorEnvironment } from './daemonAllocatorEnvironment';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { closeSync, mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -177,13 +178,16 @@ export async function spawnDetachedDaemonStartSync(
         stderrPath,
       });
     }
-    return spawn(selectedLaunchSpec.filePath, selectedLaunchSpec.args, {
+    const child = spawn(selectedLaunchSpec.filePath, selectedLaunchSpec.args, {
       ...spawnOptions,
       cwd: happyHomeDir,
       env: selectedEnvironment,
       detached: true,
       stdio: ['ignore', 'ignore', stderrFd],
     });
+    // A failed spawn has no PID and reports its cause through the error event.
+    if (child.pid === undefined) await once(child, 'spawn');
+    return child;
   } finally {
     if (process.platform !== 'win32') closeSync(stderrFd);
   }
