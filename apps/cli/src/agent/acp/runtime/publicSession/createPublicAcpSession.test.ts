@@ -226,6 +226,10 @@ function writePublicComposerAgent(dir: string): string {
       if (process.argv[2] === '--fork' && process.argv[4] === '--mode' && process.argv[5] === 'rpc') {
         const source = process.argv[3];
         const retained = JSON.parse(readFileSync(join(process.cwd(), 'native-session.json'), 'utf8'));
+        if (source === '57f2948c-4980-4bfe-9d76-834bf4f141cf') {
+          console.error('Fork outcome unknown');
+          process.exit(1);
+        }
         if (source !== retained.id) {
           console.error("No session found matching '" + source + "'");
           process.exit(1);
@@ -255,8 +259,12 @@ function writePublicComposerAgent(dir: string): string {
           const request = JSON.parse(pending.subarray(boundary + 4, boundary + 4 + length).toString());
           pending = pending.subarray(boundary + 4 + length);
           const retained = JSON.parse(readFileSync(join(process.cwd(), 'native-session.json'), 'utf8'));
-          if (request.method !== 'sessions.fork' || request.params.sessionId !== retained.id || 'toEventId' in request.params) {
-            process.exit(1);
+          if (request.method !== 'sessions.fork' || 'toEventId' in request.params) process.exit(1);
+          if (request.params.sessionId !== retained.id) {
+            const message = 'Cannot fork session ' + request.params.sessionId + ': no persisted or in-memory events found';
+            const wire = JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32603, message } });
+            process.stdout.write('Content-Length: ' + Buffer.byteLength(wire) + '\\r\\n\\r\\n' + wire);
+            return;
           }
           writeFileSync(join(process.cwd(), 'native-fork.json'), JSON.stringify({
             id: 'provider-forked', previousInput: retained.previousInput,
@@ -7157,7 +7165,8 @@ describe('createPublicAcpSession', () => {
       await writeFile(path.join(dir, 'native-session.json'), JSON.stringify({ id: providerSessionId, previousInput }));
       const factory = await createRuntime({ plugin: { id: pluginId, version: manifest.version },
         agent: { id: agent.id }, signal });
-      if (!factory.sessions) throw new Error(`${agentId} Session factory missing`);
+      const sessions = factory.sessions;
+      if (!sessions) throw new Error(`${agentId} Session factory missing`);
       const services = createUnavailablePluginServices();
       const resolved = await fixture.resolve();
       const exec = agentId === 'fx' || agentId === 'copilot' || agentId === 'auggie' ? createStablePluginExecService({
@@ -7191,10 +7200,18 @@ describe('createPublicAcpSession', () => {
             options: {},
           }),
         } as const;
-        if (agentId === 'auggie') {
-          await expect(factory.sessions.open({ ...request, source: { ...request.source,
-            providerSessionId: '2ceb8af9-21f1-46c6-8ca0-482a757654c1',
-          } }, context.context)).rejects.toMatchObject({ code: 'agent_session_fork_unavailable', retryable: false });
+        if (agentId === 'auggie' || agentId === 'copilot' || agentId === 'fx') {
+          const openFrom = (sourceId: string) => sessions.open({
+            ...request, source: { ...request.source, providerSessionId: sourceId },
+          }, context.context);
+          const preEffectRefusal = {
+            code: 'agent_session_fork_unavailable', retryable: false, data: { effectAttempted: false },
+          };
+          await expect(openFrom('2ceb8af9-21f1-46c6-8ca0-482a757654c1')).rejects.toMatchObject(preEffectRefusal);
+          if (agentId === 'auggie') {
+            await expect(openFrom('not-a-complete-native-id')).rejects.toMatchObject(preEffectRefusal);
+            await expect(openFrom('57f2948c-4980-4bfe-9d76-834bf4f141cf')).rejects.not.toHaveProperty('data.effectAttempted');
+          }
           expect(existsSync(path.join(dir, 'native-fork.json'))).toBe(false);
         }
         const session = await factory.sessions.open(request, context.context);

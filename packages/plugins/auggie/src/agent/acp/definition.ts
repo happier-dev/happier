@@ -24,6 +24,7 @@ export const AUGGIE_ACP_RUNTIME_DEFINITION = Object.freeze({
             code: 'agent_session_fork_unavailable',
             message: 'Auggie requires the complete native session ID to fork.',
             retryable: false,
+            effectAttempted: false,
           });
         }
         return ['--fork', source, '--mode', 'rpc'];

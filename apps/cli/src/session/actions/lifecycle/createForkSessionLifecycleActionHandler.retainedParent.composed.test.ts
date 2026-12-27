@@ -1,3 +1,13 @@
+import { projectCurrentAgentSessionView } from '@happier-dev/agents';
+import { AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { AUGGIE_ACP_RUNTIME_DEFINITION } from '../../../../../../packages/plugins/auggie/src/agent/acp/definition';
+import { requestAcpProcessFork } from '@/agent/acp/runtime/publicSession/processFork';
+import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
+import { awaitTrackedRunnerAgentSessionOpen } from '@/daemon/agentRuntime/runnerAgentSessionOpenAttestation';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { buildSessionWorkspaceLocationV1 } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
@@ -42,7 +52,7 @@ beforeAll(async () => {
       registeredRootId: `fork-retained:${pluginId}`, canonicalRoot: rootPath, observedRevision: 1 }),
   });
   const result = await pluginReloadController.adoptPreparedRuntimeRegistry({ registry,
-    changedPluginIds: ['happier.agent.claude'], durableRevision: 1, runningSessionDisposition: 'retainRunningSessions' });
+    changedPluginIds: ['happier.agent.claude', 'happier.agent.auggie'], durableRevision: 1, runningSessionDisposition: 'retainRunningSessions' });
   expect(result.ok).toBe(true);
 });
 afterEach(() => { vi.restoreAllMocks(); env.restore(); reloadConfiguration(); });
@@ -78,7 +88,7 @@ function visualTurns(serverId: string, sessionId: string, itemId: string): reado
  * the fork at child creation (503), so the recorded creation body is the child the fork would have written; with
  * `creation: 'commit'` it commits that child and the daemon attaches it.
  */
-async function pairedMachine(dir: string) {
+async function pairedMachine(dir: string, forkPeer?: { sourceId: string; ambiguous: boolean }) {
   const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId });
   const home = await startReplacedRecoveryHome({ homeId, accountId, account });
   onTestFinished(async () => { await home.close(); });
@@ -100,12 +110,17 @@ async function pairedMachine(dir: string) {
     sessionWorkspaceLocationV1: buildSessionWorkspaceLocationV1({ machineId, agentPath: '/agent/project', machinePath: '/host/project' }) });
   /** Stores a Session the way `writer` created it; `layout0` is the pre-envelope shape, `sharedMetadata` overrides the stored text. */
   const store = async (input: Readonly<{ id: string; writer: typeof original | typeof credentials; title: string; turns: readonly Turn[];
-    layout0?: boolean; sharedMetadata?: string; ownerMetadataFrom?: string }>) => {
+    layout0?: boolean; sharedMetadata?: string; ownerMetadataFrom?: string; nativeSourceId?: string }>) => {
     const key = await createResourceDataKey({ credentials: input.writer, mode: 'e2ee', suite: 'self', purpose: 'session' });
     if (key.mode !== 'e2ee') throw new Error('Expected an encrypted Session producer');
     const ctx = { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' as const };
     const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: input.writer, accountEncryptionMode: 'e2ee',
-      storedContentMode: 'e2ee', ...ctx, writePolicy, metadata: metadata(input.title), agentState: null });
+      storedContentMode: 'e2ee', ...ctx, writePolicy, metadata: input.nativeSourceId
+        ? projectCurrentAgentSessionView(metadata(input.title), {
+          agentId: 'auggie',
+          runtimeDescriptor: { v: 1, agentId: 'auggie', agent: { providerSessionId: input.nativeSourceId } },
+          nativeResumeIdentity: { v: 1, vendorResumeId: input.nativeSourceId },
+        }) : metadata(input.title), agentState: null });
     const ownerMetadata = input.ownerMetadataFrom ? home.state.sessions.get(input.ownerMetadataFrom)!.ownerMetadata : fields.ownerMetadata;
     home.state.sessions.set(input.id, createCurrentSessionProjectionRecordFixture({
       ...createSessionNotificationContextFixture(input.id), seq: input.turns.length, encryptionMode: 'e2ee',
@@ -121,18 +136,56 @@ async function pairedMachine(dir: string) {
     return ctx;
   };
 
+  const nativeChildId = 'refused-native-child';
+  let forkSource: NonNullable<SpawnSessionOptions['nativeForkSource']> | undefined;
   const machineHandlers = {
     // The daemon attaches the committed child the creator names.
-    spawnSession: async (options: Readonly<{ existingSessionId?: string }>) => {
+    spawnSession: async (options: SpawnSessionOptions) => {
+      if (options.nativeForkSource && forkPeer) {
+        forkSource = options.nativeForkSource;
+        return { type: 'success' as const, sessionId: nativeChildId };
+      }
       if (!options.existingSessionId) throw new Error('A replay fork launches only a committed child');
       return { type: 'success' as const, sessionId: options.existingSessionId };
     },
-    stopSession: async () => { throw new Error('A fork never stops its parent'); },
+    stopSession: async (sessionId: string) => {
+      if (forkPeer && sessionId === nativeChildId) return true;
+      throw new Error('A fork never stops its parent');
+    },
     requestShutdown: () => undefined,
   };
   const manager = createRpcHandlerManager({ scopePrefix: machineId, scopeKind: 'machine', localMachineId: machineId,
     encryptionKey: new Uint8Array(32).fill(9), encryptionVariant: 'legacy', encryptionMode: 'plain' });
-  registerMachineSessionRpcHandlers({ rpcHandlerManager: manager, handlers: machineHandlers, deps: { currentMachineId: machineId } });
+  registerMachineSessionRpcHandlers({ rpcHandlerManager: manager, handlers: machineHandlers, deps: {
+    currentMachineId: machineId,
+    ...(forkPeer ? { awaitAgentSessionOpen: async (input: Pick<Parameters<typeof awaitTrackedRunnerAgentSessionOpen>[0], 'sessionId' | 'signal' | 'timeoutMs'>) => {
+      if (!forkSource || input.sessionId !== nativeChildId) throw new Error('Expected the daemon to observe the native child');
+      expect(forkSource.providerSessionId).toBe(forkPeer.sourceId);
+      const source = forkSource;
+      const signal = new AbortController().signal;
+      const script = writeAcpTestAgentScript({ dir, fileName: 'fork-refusal.mjs', source: forkPeer.ambiguous
+        ? "console.error('Fork outcome unknown'); process.exitCode = 1;"
+        : `console.error("No session found matching '" + process.argv[3] + "'"); process.exitCode = 1;` });
+      const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true,
+        resolveExecutable: async () => ({ command: process.execPath, args: [script] }), resolvePath: async () => dir });
+      const failure: unknown = await requestAcpProcessFork({
+        command: AUGGIE_ACP_RUNTIME_DEFINITION.history.forkCommand, sourceProviderSessionId: forkSource.providerSessionId,
+        exec, launch: { executable: { kind: 'systemTool', id: 'auggie' }, cwd: dir }, options: { signal },
+      }).catch((error: unknown) => error);
+      if (!(failure instanceof Error)) throw new Error('Expected the peer to refuse the fork');
+      // Observe the actual peer failure across the daemon runner-attestation boundary.
+      return await awaitTrackedRunnerAgentSessionOpen({ ...input, getTrackedSessions: () => [{
+        startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(4321), pid: 4321, happySessionId: nativeChildId,
+        agentRuntimeDaemonServiceAuthorityFilePath: '/private/current-authority.json',
+        agentRuntimeDaemonServiceSessionOpenAttestation: AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema.parse({
+          request: { kind: 'fork', sessionId: nativeChildId, cwd: source.cwd, source },
+          providerSessionId: null, failure: { phase: 'agent_runtime_open',
+            code: isPluginError(failure) ? failure.code : 'agent_session_error',
+            ...(isPluginError(failure) && failure.data.effectAttempted === false ? { effectAttempted: false } : {}) },
+        }),
+      }], subscribeChanges: () => () => undefined });
+    } } : {}),
+  } });
   registerSessionLifecycleRpcHandlers({
     rpcHandlerManager: { registerHandler: () => undefined },
     actionExecutor: createMachineSessionLifecycleActionExecutor({ handlers: machineHandlers, deps: { currentMachineId: machineId } }),
@@ -158,13 +211,42 @@ async function pairedMachine(dir: string) {
       rawSession: { metadataLayoutVersion: 1, ownerMetadata: child.ownerMetadata } }) : null;
     return { outcome, historyReads: home.state.historyReads - historyReads, child: child ? { opened: childOwnerMetadata } : null };
   };
-  return { home, credentials, original, signedIn, store, fork };
+  return { home, credentials, original, signedIn, store, fork, manager };
 }
 
 const refusedAtCreation = { ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
   errorMessage: 'Unexpected status from /v1/sessions: 503' };
 
 describe('forking a Session written before two recovery-key replacements, through the lifecycle RPC', () => {
+  it.each([['auto', false], ['native', false], ['auto', true]] as const)(
+    'handles a native Auggie fork refusal with strategy %s (ambiguous %s)', async (strategy, ambiguous) => {
+      await withTempDir('acp-process-fork-', async dir => {
+        const sourceId = '2ceb8af9-21f1-46c6-8ca0-482a757654c1';
+        const f = await pairedMachine(dir, { sourceId, ambiguous });
+        await f.store({ id: 'retained', writer: f.original, title: 'Source', nativeSourceId: sourceId,
+          turns: [['user', 'Retained question'], ['agent', 'Retained answer']] });
+        f.home.state.creation = 'commit';
+        const outcome = await f.manager.invokeLocal(RPC_METHODS.SESSION_FORK, {
+          v: 1, parentSessionId: 'retained', forkPoint: { type: 'latest' }, strategy,
+        });
+        if (strategy === 'auto' && !ambiguous) {
+          expect(outcome).toMatchObject({ ok: true, childSessionId: 'created-1' });
+          expect(f.home.state.createdSessions).toHaveLength(1);
+          const created = f.home.state.sessions.get('created-1');
+          expect(created && tryDecryptSessionOwnerMetadata({ credentials: f.credentials, accountEncryptionMode: 'e2ee',
+            rawSession: created })?.history).toMatchObject({
+            replaySeedV1: { sourceSessionId: 'retained', seedText: expect.stringContaining('Retained answer') },
+          });
+        } else {
+          expect(outcome).toMatchObject({ ok: false,
+            errorCode: ambiguous ? 'agent_session_error' : 'agent_session_fork_unavailable',
+            ...(!ambiguous ? { effectAttempted: false } : {}),
+          });
+          expect(f.home.state.createdSessions).toHaveLength(0);
+        }
+      });
+    });
+
   it('opens the retained parent once per fork and writes the child on current custody', async () => {
     await withTempDir('rotated-fork-', async dir => {
       const f = await pairedMachine(dir);

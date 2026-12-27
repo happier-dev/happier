@@ -15,6 +15,7 @@ function sourceUnavailable(): PluginError {
     code: 'agent_session_fork_unavailable',
     message: 'The Agent could not find the retained native source session.',
     retryable: false,
+    effectAttempted: false,
   });
 }
 
