@@ -4,7 +4,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { isManagedOpaquePresetReadV1, ManagedAcquireInputV1Schema, ManagedControlAdmissionInputV1Schema,
     ManagedControllerReportV1Schema, ManagedControllerResizeReportV1Schema,
     ManagedControllerIntentReportV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineV1Schema, type ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { RetentionCapabilitiesV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import signedRelease from './managedMachineOrigination.signedRelease.fixture.json';
@@ -113,6 +113,8 @@ const cases: ReadonlyArray<[string, boolean, 'machines.managed.delete' | 'machin
     ['native opaque Plain preset delegated policy', false, null, false, false, true, false],
     ['native opaque E2EE preset refuses keyless Account', false, null, false, false, true, true],
     ['native authored failure', false, null, false, false, false, false],
+    ['native reconnected delete', false, 'machines.managed.delete', true, false, false, false],
+    ['native reconnected delete Plain preset', false, 'machines.managed.delete', true, false, true, false],
 ] : [
     ['browser', true, null, false, false, false, false],
     ['browser opaque Plain preset', true, null, false, false, true, false],
@@ -145,6 +147,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
     const delegatedPolicy = label.includes('delegated policy');
     const refusedRoles = label.includes('refused roles seed');
     const plainPreset = label.includes('Plain preset');
+    const reconnectedDelete = label.includes('reconnected delete');
     const brokerPreset = label === 'native opaque E2EE preset';
     const presetMode = plainPreset ? 'plain' as const : 'e2ee' as const;
     const e2eeAccount = opaquePreset && !plainPreset || label === 'native E2EE one-off';
@@ -202,6 +205,12 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
         retention: RetentionCapabilitiesV1Schema.parse(declaredProvisioner.retention) };
     const selected = { service: { pluginId: PLUGIN_MANIFEST.id, localId: 'vercel-account' }, accountId: 'explicit-selected' };
     const secret = 'private-selected-vercel-token';
+    const replacement = { ...selected, accountId: 'reconnected' };
+    const replacementSecret = 'private-reconnected-vercel-token';
+    let connections: 'original' | 'other organization' | 'reconnected' = 'original';
+    let replacementCredential: unknown;
+    let replacementConfiguration: unknown;
+    const replacementPaths: string[] = [];
     let credential: unknown;
     let configuration: unknown;
     let managed: ReturnType<typeof ManagedMachineV1Schema.parse> | undefined;
@@ -474,13 +483,17 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                 if (!response) throw new Error('Missing guest Action HTTP boundary');
                 return response;
             }
-            if (path === '/v4/connect/qualified/accounts') return Response.json({ service: selected.service, accounts: [{
-                ref: selected, status: 'connected', authenticationModeId: 'token', configurationReady: true,
+            if (path === '/v4/connect/qualified/accounts') return Response.json({ service: selected.service, accounts: (connections === 'original' ? [{ ref: selected }]
+                : [{ ref: { ...selected, accountId: 'other-organization' }, organizationId: 'org-b' },
+                    ...(connections === 'reconnected' ? [{ ref: replacement, organizationId: 'org-a' }] : [])]).map(({ ref, ...identity }) => ({
+                ref, status: 'connected', authenticationModeId: 'token', configurationReady: true,
                 configurationRevision: 'selected-config', revisionSemantics: 'revisioned',
                 credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', scopes: [],
-            }] });
-            if (path === '/v4/connect/qualified/credential') return Response.json(credential);
-            if (path === '/v4/connect/qualified/configuration') return Response.json(configuration);
+                ...('organizationId' in identity ? { providerIdentity: { accountId: null, email: null, organizationId: identity.organizationId } } : {}),
+            })) });
+            if (path === '/v4/connect/qualified/credential') return connections === 'other organization' ? Response.json({}, { status: 404 })
+                : Response.json(connections === 'reconnected' ? replacementCredential : credential);
+            if (path === '/v4/connect/qualified/configuration') return Response.json(connections === 'reconnected' ? replacementConfiguration : configuration);
             if (path.endsWith('/controller/admit')) {
                 admissions++;
                 const body = await new Response(init?.body).json();
@@ -640,6 +653,11 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
             configurationRevision: 'selected-config', configurationContent: await content.seal('configuration', mode, {
                 values: { teamId: 'team_one', projectId: 'prj_one' }, secretRefs: {},
             }) });
+        replacementCredential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+            ...QualifiedConnectedAccountCredentialSnapshotV4Schema.parse(credential), ref: replacement,
+            content: await content.seal('credential', mode, { v: 1, values: { token: replacementSecret } }) });
+        replacementConfiguration = QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse({
+            ...QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse(configuration), target: { kind: 'account', ref: replacement } });
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Missing Account lifetime');
         replacePluginAccountAvailabilityProjection({ scope: lifetime.scope,
@@ -836,7 +854,8 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
             const address = new URL(String(url));
             if (address.origin === 'https://api.github.com') return releaseResponse(address);
             const path = address.pathname;
-            expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${secret}`);
+            expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${connections === 'reconnected' ? replacementSecret : secret}`);
+            if (connections === 'reconnected') replacementPaths.push(path);
             if (path === '/v9/projects/prj_one') return Response.json({ id: 'prj_one' });
             if (path === '/v2/teams/team_one') return Response.json({ id: 'team_one', billing: { plan: 'pro' } });
             if (path === '/v4/sandboxes') { allocations++; return Response.json(named()); }
@@ -1172,7 +1191,33 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                         cleanup: { disposition: 'pending', reason: 'delete_requested' },
                         submittedNativeEffect: { requestId: 'prior-delete', intentRevision: 2, intent: 'delete' } });
                 }
-                if (alreadyAbsent) managed = ManagedMachineV1Schema.parse({ ...managed, creationState: 'canceled', desired: 'delete',
+                if (reconnectedDelete) {
+                    // Stands in for a provider that writes its organization into the resource, with the removal already asked for.
+                    // A Preset's native facts are in its sealed content, never on the Home's row.
+                    const sealed = plainPreset ? admittedPresetContent!.content as { v: { nativeResult: { resource: NonNullable<ManagedMachineFullV1['resource']> } } } : undefined;
+                    const resource = sealed?.v.nativeResult.resource ?? managed!.resource;
+                    if (!resource || typeof resource.value !== 'object' || resource.value === null) throw new Error('Missing native resource');
+                    const native = { resource: { ...resource, value: { ...resource.value, organizationId: 'org-a' } },
+                        nativeOperationRef: { contributionRef: resource.contributionRef, schemaVersion: resource.schemaVersion,
+                            value: { kind: 'delete', resource: resource.value, phase: 'delete', snapshotIds: [] } } };
+                    if (sealed) admittedPresetContent = { ...admittedPresetContent!, content: { ...sealed, v: { ...sealed.v,
+                        nativeResult: { ...sealed.v.nativeResult, resource: native.resource },
+                        nativeControlResult: { kind: 'delete', result: { kind: 'accepted', nativeOperationRef: native.nativeOperationRef } } } } };
+                    else managed = ManagedMachineV1Schema.parse({ ...managed, ...native });
+                    const seeded = admittedPresetContent;
+                    connections = 'other organization';
+                    const input = { homeId, managedId: 'managed-1', when: 'now' as const, expectedRevision: managed!.intentRevision,
+                        intent: 'delete' as const, reviewedDependencies: true as const };
+                    const failed = await executor.execute('machines.managed.delete', input,
+                        bindPresentUserActionConfirmation('machines.managed.delete', input, {
+                            ...context, actionRequestId: 'delete-without-connection', presentUserConfirmation: undefined,
+                        }));
+                    expect.soft(failed).toMatchObject({ ok: false, errorCode: 'connected_service_credential_reconnect_required' });
+                    expect.soft(managed).toMatchObject({ allocation: 'bound', desired: 'delete' });
+                    // The report of the first attempt replaced the stand-in operation; a real resource needs none.
+                    admittedPresetContent = seeded;
+                    connections = 'reconnected';
+                } else if (alreadyAbsent) managed = ManagedMachineV1Schema.parse({ ...managed, creationState: 'canceled', desired: 'delete',
                     cleanup: { disposition: 'pending', reason: 'creation_canceled' } });
                 const cleanupInput = cleanupAction === 'machines.managed.delete'
                     ? { homeId, managedId: 'managed-1', when: 'now' as const, expectedRevision: managed!.intentRevision,
@@ -1186,6 +1231,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                 expect.soft(managed).toMatchObject({ allocation: 'confirmed-absent', observation: { availability: 'absent' } });
                 expect.soft(managed?.cleanup).toBeUndefined();
                 expect.soft(managed?.submittedNativeEffect).toBeUndefined();
+                if (reconnectedDelete) expect.soft(replacementPaths).toContain('/v2/sandboxes/happier-managed-1');
                 expect.soft({ stops, deletes }).toEqual(alreadyAbsent ? { stops: 0, deletes: 0 } : { stops: stoppedCleanup ? 0 : 1, deletes: 1 });
                 return;
             }

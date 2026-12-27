@@ -244,7 +244,9 @@ export async function hydrateUiManagedOpaquePreset(params: Readonly<{
                 if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
                 const report = body as Readonly<Record<string, unknown>>;
                 if (report.homeId !== latestStructural.homeId || report.managedId !== latestStructural.id
-                    || report.expectedIntentRevision !== latestStructural.intentRevision || typeof report.requestId !== 'string') return null;
+                    // A pressed-again Delete reports the effect of the earlier press under its own revision; Home checks that one.
+                    || path === 'report' && report.expectedIntentRevision !== latestStructural.intentRevision
+                    || typeof report.requestId !== 'string') return null;
                 const observation = report.observation === undefined ? undefined : ProviderObservationV1Schema.safeParse(report.observation);
                 if (observation !== undefined && !observation.success) return null;
                 if (path === 'report-intent') {

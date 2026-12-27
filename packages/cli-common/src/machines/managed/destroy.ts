@@ -1,11 +1,16 @@
+import type { JsonValue } from '@happier-dev/protocol';
 import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedDeleteTailnetWarningV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachineReachabilityObservationV1 } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
 import { MachineProvisionerDestroyResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ProviderObservationV1Schema, type ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { isQualifiedConnectedAccountProfileActiveV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import type { ConnectedAccountPurposeTargetSource } from '../../connectedAccounts/purposeInventory.js';
 import { reconcileManagedAcquisitionIdentity, settleManagedNativeIntent, type ManagedMachineReconciliation, type ManagedReconciliationReportHome,
     type ManagedNativeInvocation, type ManagedNativeInvocationIO } from './reconcile.js';
-import { ManagedMachineControllerError } from './controllerErrors.js';
+import { ManagedMachineControllerError, ManagedMachineNativeEffectGuardRefusal } from './controllerErrors.js';
 import { createManagedNativeObservationWait } from './nativeObservationWait.js';
 
 /** Only the exact guest's already opened publication can name a leftover node. */
@@ -35,6 +40,80 @@ export async function prepareManagedMachineDeleteIntent(input: Readonly<Pick<Man
             undefined, nativeCause ? { kind: 'managedNative', nativeCause } : undefined);
     }
     return current;
+}
+
+/** The connections of the Account that owns the machine. */
+export type ManagedDeleteConnections = Pick<ConnectedAccountPurposeTargetSource, 'listAccounts'>;
+
+/** The calls by which Delete ends a computer and learns that it is gone. */
+const DELETE_ROLES: ReadonlySet<string> = new Set(['destroy', 'cleanup', 'inspect', 'reconcile']);
+
+/** A provider that writes its own organization into the resource also names it on each connection; nothing else proves one account. */
+function readRetainedOrganizationId(machine: ManagedMachineFullV1): string | undefined {
+    const operation = readJsonObject(machine.nativeOperationRef?.value);
+    const organizationId = readJsonObject(machine.resource?.value ?? operation?.resource)?.organizationId;
+    return typeof organizationId === 'string' && organizationId ? organizationId : undefined;
+}
+
+function readJsonObject(value: unknown): Readonly<Record<string, unknown>> | undefined {
+    return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : undefined;
+}
+
+/**
+ * Delete runs with the recorded connection. Only when that one is gone or its key is refused does another connection
+ * to the same provider account continue; without one, the person learns that the connection is missing.
+ */
+export function withManagedDeleteConnections(invoke: ManagedNativeInvocation, readMachine: () => ManagedMachineFullV1,
+    connections: ManagedDeleteConnections | undefined): ManagedNativeInvocation {
+    if (!connections) return invoke;
+    let selected: ManagedNativeInvocationIO['credentials'];
+    return async (role, body, io) => {
+        const machine = readMachine();
+        const recorded = machine.launch.credentials?.length === 1 ? machine.launch.credentials[0] : undefined;
+        if (!DELETE_ROLES.has(role) || !recorded || !('account' in recorded)) return await invoke(role, body, io);
+        if (selected) return await invoke(role, body, { ...io, credentials: selected });
+        let guardRefused = false;
+        let beforeDestroy = io?.beforeDestroy;
+        const guardedIo = io && { ...io,
+            ...(io.beforeNativeEffect ? { beforeNativeEffect: async () => {
+                try { await io.beforeNativeEffect?.(); } catch (error) { guardRefused = true; throw error; }
+            } } : {}),
+            ...(io.beforeDestroy ? { beforeDestroy: async (invokeGuestRole: Parameters<NonNullable<ManagedNativeInvocationIO['beforeDestroy']>>[0]) => {
+                beforeDestroy = undefined;
+                await io.beforeDestroy?.(invokeGuestRole);
+            } } : {}) };
+        let settle: () => JsonValue | null;
+        let keyRefused: boolean;
+        let failure: unknown;
+        try {
+            const result = await invoke(role, body, guardedIo);
+            const answer = readJsonObject(result);
+            keyRefused = answer?.kind === 'unknown' && answer.code === 'credential_unavailable'
+                || answer?.availability === 'unavailable' && answer.reason === 'credential_unavailable';
+            if (!keyRefused) return result;
+            settle = () => result;
+        } catch (error) {
+            if (guardRefused || io?.signal?.aborted) throw error;
+            keyRefused = error instanceof ManagedMachineControllerError && error.code === 'credential_unavailable';
+            failure = error;
+            settle = () => { throw error; };
+        }
+        const accounts = await connections.listAccounts(recorded.account.service, io?.signal ?? new AbortController().signal).catch(() => undefined);
+        const active = accounts?.filter(profile => isQualifiedConnectedAccountProfileActiveV4(profile, Date.now()));
+        const recordedActive = active?.some(profile => sameQualifiedConnectedAccountRef(profile.ref, recorded.account));
+        if (!active || recordedActive && !keyRefused) return settle();
+        const organizationId = readRetainedOrganizationId(machine);
+        const replacement = organizationId === undefined ? undefined : active.find(profile =>
+            profile.providerIdentity?.organizationId === organizationId && !sameQualifiedConnectedAccountRef(profile.ref, recorded.account));
+        if (replacement) {
+            selected = [{ purpose: recorded.purpose, account: replacement.ref }];
+            // An attempt that reached the native role has already signed the guest out.
+            return await invoke(role, body, { ...io, beforeDestroy, credentials: selected });
+        }
+        if (recordedActive) return settle();
+        const Failure = failure instanceof ManagedMachineNativeEffectGuardRefusal ? ManagedMachineNativeEffectGuardRefusal : ManagedMachineControllerError;
+        throw new Failure(CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired);
+    };
 }
 
 /** A retained cleanup handle owns the attachment closure after the first destroy. */

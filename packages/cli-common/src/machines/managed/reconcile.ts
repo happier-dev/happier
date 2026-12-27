@@ -74,6 +74,8 @@ export type ManagedNativeInvocationIO = Readonly<{
     signal?: AbortSignal; timeoutMs?: number | null; onStdoutChunk?: (text: string) => void;
     channel?: ManagedNativeChannelIO;
     beforeNativeEffect?: () => Promise<void>;
+    /** Selected in place of the launch's credentials for this one call; only the Delete owner sets it. */
+    credentials?: ManagedMachineFullV1['launch']['credentials'];
     beforeDestroy?: (invokeGuestRole: (role: 'exec' | 'bootstrap', body: unknown, io?: ManagedNativeInvocationIO) => Promise<JsonValue | null>) => Promise<void>;
 }>;
 export type ManagedNativeInvocation = (role: ManagedNativeRole, body: unknown, io?: ManagedNativeInvocationIO) => Promise<JsonValue | null>;

@@ -3,7 +3,8 @@ import type { JsonValue } from '@happier-dev/protocol';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedMachineControllerError, ManagedMachineNativeRefusal } from './controllerErrors.js';
-import { prepareManagedMachineDeleteIntent, settleManagedMachineDeleteIntent } from './destroy.js';
+import { executeManagedMachineDeleteIntent, prepareManagedMachineDeleteIntent, settleManagedMachineDeleteIntent, withManagedDeleteConnections } from './destroy.js';
+import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 it.each([false, true])('preserves unknown Delete diagnostics without overriding confirmed absence (report rejected=%s)', async rejected => {
     const machine = ManagedMachineFullV1Schema.parse({
@@ -71,4 +72,91 @@ it.each([
         home: { correlation: machine => ({ homeId: machine.homeId, managedId: machine.id, expectedIntentRevision: machine.intentRevision, requestId: 'delete' }),
             row: async () => ManagedMachineFullV1Schema.parse({ ...row, nativeOperationRef: undefined, allocation: 'bound', resource }) } });
     expect(prepared.resource?.value).toEqual({ id: 'found' });
+});
+
+const deleteService = { pluginId: 'acme.compute', localId: 'account' };
+const connection = (accountId: string, organizationId: string | null, status: 'connected' | 'needs_reauth' = 'connected') =>
+    QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service: deleteService, accountId }, status, authenticationModeId: 'token',
+        configurationReady: true, configurationRevision: null, revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+        scopes: [], displayName: accountId, providerIdentity: { accountId: null, email: null, organizationId } });
+
+it.each([
+    { name: 'keeps a usable connection', accounts: [connection('other', 'org-a'), connection('recorded', 'org-a')], recorded: 'works', used: ['recorded'], outcome: 'confirmed' },
+    { name: 'keeps another failure of a usable connection', accounts: [connection('recorded', 'org-a'), connection('same', 'org-a')], recorded: 'provider_unavailable',
+        used: ['recorded'], outcome: 'provider_unavailable' },
+    { name: 'passes over another organization listed first', accounts: [connection('wrong', 'org-b'), connection('same', 'org-a')], recorded: 'binding_unavailable',
+        used: ['recorded', 'same'], outcome: 'confirmed' },
+    { name: 'passes over a connection that needs sign-in', accounts: [connection('ended', 'org-a', 'needs_reauth'), connection('same', 'org-a')],
+        recorded: 'binding_unavailable', used: ['recorded', 'same'], outcome: 'confirmed' },
+    { name: 'replaces a refused key', accounts: [connection('recorded', 'org-a'), connection('same', 'org-a')], recorded: 'refused',
+        used: ['recorded', 'same'], outcome: 'confirmed' },
+    { name: 'continues a retained deletion', accounts: [connection('same', 'org-a')], recorded: 'binding_unavailable', retained: true,
+        used: ['recorded', 'same'], outcome: 'confirmed' },
+    { name: 'uses no connection of another organization', accounts: [connection('wrong', 'org-b')], recorded: 'binding_unavailable',
+        used: ['recorded'], outcome: 'connected_service_credential_reconnect_required' },
+    { name: 'uses no connection without a provider identity', accounts: [connection('unproved', null)], recorded: 'binding_unavailable',
+        used: ['recorded'], outcome: 'connected_service_credential_reconnect_required' },
+    { name: 'gives a provider without that proof no replacement', accounts: [connection('same', 'org-a')], recorded: 'binding_unavailable', resource: { id: 'vm-1' },
+        used: ['recorded'], outcome: 'connected_service_credential_reconnect_required' },
+    { name: 'reports a refused key when nothing replaces it', accounts: [connection('recorded', 'org-a')], recorded: 'refused',
+        used: ['recorded'], outcome: 'credential_unavailable' },
+])('$name when Delete runs', async scenario => {
+    const provider = { pluginId: 'acme.compute', localId: 'vm' };
+    const value = scenario.resource ?? { id: 'vm-1', organizationId: 'org-a' };
+    const purpose = { consumer: provider, purpose: 'management' };
+    const machine = ManagedMachineFullV1Schema.parse({ id: 'retained', homeId: 'home', custodianAccountId: 'owner',
+        launch: { provider, schemaVersion: 1, name: 'guest', choices: {},
+            credentials: [{ purpose, account: { service: deleteService, accountId: 'recorded' }, configurationRevision: 'first' }] },
+        ...(scenario.retained ? { nativeOperationRef: { contributionRef: provider, schemaVersion: 1, value: { kind: 'delete', resource: value } } }
+            : { resource: { contributionRef: provider, schemaVersion: 1, value } }),
+        allocation: scenario.retained ? 'may-exist' : 'bound', creationState: 'active', desired: 'delete', desiredWhen: 'now', intentRevision: 1,
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+    const used: string[] = [];
+    let listed = 0;
+    let loggedOut = 0;
+    const work = executeManagedMachineDeleteIntent({ machine, io: { beforeDestroy: async () => { loggedOut++; } },
+        // Home's connection list and the contributed native Action are external boundaries.
+        invoke: withManagedDeleteConnections(async (role, _body, io): Promise<JsonValue> => {
+            if (role === 'inspect') return { observedAt: 2, availability: 'unavailable', reason: 'provider_unavailable' };
+            const selected = io?.credentials ?? machine.launch.credentials;
+            expect(selected).toHaveLength(1);
+            expect(selected![0].purpose).toEqual(purpose);
+            const accountId = 'account' in selected![0] ? selected![0].account.accountId : 'team';
+            used.push(accountId);
+            // A missing binding is refused before the native role starts.
+            if (accountId !== 'recorded' || scenario.recorded !== 'binding_unavailable') await io?.beforeDestroy?.(async () => null);
+            if (accountId !== 'recorded' || scenario.recorded === 'works') return { kind: 'confirmed' };
+            if (scenario.recorded === 'refused') return { kind: 'unknown', code: 'credential_unavailable' };
+            throw new ManagedMachineControllerError(scenario.recorded === 'binding_unavailable'
+                ? 'plugin_connected_account_binding_unavailable' : scenario.recorded);
+        }, () => machine, { listAccounts: async service => { expect(service).toEqual(deleteService); listed++; return scenario.accounts; } }) });
+    const outcome = await work.then(({ result, observation }) => {
+        expect(observation?.availability === 'absent').toBe(result.kind === 'confirmed');
+        return result.kind === 'confirmed' ? 'confirmed' : 'code' in result ? result.code : result.kind;
+    }, (error: unknown) => error instanceof ManagedMachineControllerError ? error.code : error);
+    expect(outcome).toBe(scenario.outcome);
+    expect(used).toEqual(scenario.used);
+    expect(loggedOut).toBe(scenario.recorded === 'binding_unavailable' && scenario.outcome !== 'confirmed' ? 0 : 1);
+    expect(listed).toBe(scenario.recorded === 'works' ? 0 : 1);
+});
+
+it('keeps the refusal of the effect guard, whatever happened to the connection', async () => {
+    const provider = { pluginId: 'acme.compute', localId: 'vm' };
+    const machine = ManagedMachineFullV1Schema.parse({ id: 'retained', homeId: 'home', custodianAccountId: 'owner',
+        launch: { provider, schemaVersion: 1, name: 'guest', choices: {},
+            credentials: [{ purpose: { consumer: provider, purpose: 'management' }, account: { service: deleteService, accountId: 'recorded' } }] },
+        resource: { contributionRef: provider, schemaVersion: 1, value: { id: 'vm-1', organizationId: 'org-a' } },
+        allocation: 'bound', creationState: 'active', desired: 'delete', desiredWhen: 'now', intentRevision: 1,
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+    const busy = new ManagedMachineControllerError('activity_changed');
+    let effects = 0;
+    await expect(executeManagedMachineDeleteIntent({ machine,
+        io: { beforeNativeEffect: async () => { throw busy; } },
+        invoke: withManagedDeleteConnections(async (_role, _body, io): Promise<JsonValue> => {
+            await io?.beforeNativeEffect?.();
+            effects++;
+            return { kind: 'confirmed' };
+        }, () => machine, { listAccounts: async () => [connection('same', 'org-a')] }),
+    })).rejects.toBe(busy);
+    expect(effects).toBe(0);
 });

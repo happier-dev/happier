@@ -16,12 +16,13 @@ import { createManagedGuestActivityTransport } from './managedActivityTransport'
 import { waitForChangeOrDeadline } from '@/daemon/lifecycle/waitForChangeOrDeadline';
 import { canPrepareManagedRetentionPolicy, hasEndedBoundSessionDeletion, hasSubmittedManagedRetentionEffect } from './managedRetentionPolicy';
 import { assertManagedDeleteNativeResult, canObserveAcceptedManagedDelete, observeAcceptedManagedDelete } from './deleteObservation';
-import { buildSubmittedManagedIntentCorrelation, createManagedNativeObservationWait, executeManagedMachinePowerIntent, executeManagedMachineDeleteIntent, prepareManagedMachineDeleteIntent, reconcileManagedBoundNativeIntent, settleManagedNativeIntent } from '@happier-dev/cli-common/machines/managed';
+import { buildSubmittedManagedIntentCorrelation, createManagedNativeObservationWait, executeManagedMachinePowerIntent, executeManagedMachineDeleteIntent, prepareManagedMachineDeleteIntent, withManagedDeleteConnections, reconcileManagedBoundNativeIntent, settleManagedNativeIntent } from '@happier-dev/cli-common/machines/managed';
 import type { MachineProvisionerRenewResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 import { retireManagedMachineProviderState } from './retireManagedMachineProviderState';
 import { logoutManagedDeleteGuest } from './deleteGuestTailnet';
+import { resolveManagedDeleteConnections } from './accountNative';
 
 /** In-process host receipt settlement, never part of the plugin or wire context. */
 export type ManagedNativeOperationSettlement = Readonly<{
@@ -420,8 +421,14 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
         let effectContext = options.context;
         // Acquisition recovery and Remove use one native correlation reader.
         let nativeOwner: ReturnType<typeof createManagedNativeInvocation> | undefined;
-        const native = () => nativeOwner ??= createManagedNativeInvocation({ ...params,
-            options: { ...options, get context() { return effectContext; } } }, () => machine);
+        const native = () => {
+            if (nativeOwner) return nativeOwner;
+            const created = createManagedNativeInvocation({ ...params,
+                options: { ...options, get context() { return effectContext; } } }, () => machine);
+            return nativeOwner = params.action !== MANAGED_DELETE_ACTION_ID_V1 ? created : { ...created,
+                invoke: withManagedDeleteConnections(created.invoke, () => machine, resolveManagedDeleteConnections(machine,
+                    { credentials: params.input.credentials, serverUrl: params.input.serverUrl, context: options.context })) };
+        };
         // Home's Delete admission can replace the cleanup diagnostic without releasing native ownership.
         const canceledCleanup = params.action === 'machines.managed.delete'
             && machine.creationState === 'canceled' && machine.desired === 'delete' && machine.desiredWhen === 'now'

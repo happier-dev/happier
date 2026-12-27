@@ -357,9 +357,9 @@ export function createManagedNativeInvocation<NativePolicyAdmission extends true
     }
     // Held channels and finite effects share the admitted lifetime, with one provider operation per call.
     let targetInvocations = 0;
-    async function roleCredentialAuthorization(localId: string, input = params.input) {
+    async function roleCredentialAuthorization(localId: string, input = params.input, credentials = readMachine().launch.credentials) {
         const launch = readMachine().launch;
-        return resolveManagedRoleCredentialAuthorizations(input, launch.provider, localId, launch.credentials,
+        return resolveManagedRoleCredentialAuthorizations(input, launch.provider, localId, credentials,
             { descriptor: contribution.definition, launch: launch.choices });
     }
     const inspectionRoles = params.action === MANAGED_INSPECT_ACTION_ID_V1
@@ -403,7 +403,7 @@ export function createManagedNativeInvocation<NativePolicyAdmission extends true
             // Home admitted this finite operation. Local cancellation owns its
             // remaining lifetime; credential acquisition still checks its own custody.
             let rowCurrent = true;
-            const authorizations = await roleCredentialAuthorization(localId, input);
+            const authorizations = await roleCredentialAuthorization(localId, input, io?.credentials);
             const signal = invocationSignal ?? new AbortController().signal;
             const declaration = input.runtimeRegistry.contributes.actionsById?.get(actionId);
             const requestId = params.options.context?.externalActionExecutionAuthorization?.binding.requestId ?? params.options.requestId;

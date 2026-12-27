@@ -29,7 +29,9 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useServerScopedMachine, useMachineListForServer } from '@/sync/domains/state/storage';
-import { useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { useProfile, useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { useConnectedAccountTargetLabel } from '@/components/settings/connectedServices/account/useConnectedAccountTargetLabel';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { useOpenManagedMachineApprovalIds } from '@/hooks/inbox/useOpenManagedMachineStartApprovalId';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -158,6 +160,11 @@ export function ManagedMachineResizeResult({ output }: Readonly<{ output: Manage
         diagnosticCode={diagnosticCode} />;
 }
 
+/** The provider account the machine was made with is gone, or the provider no longer takes its key. */
+function isMissingConnectionCode(code: string | undefined): boolean {
+    return code === 'connected_service_credential_reconnect_required' || code === 'credential_unavailable';
+}
+
 function ManagedMachineFullSections(props: FullSectionProps) {
     const { machine, binding } = props;
     const confirmSignIn = React.useCallback(async (target: InboxMachineSignInTarget) => binding
@@ -212,10 +219,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const [pending, setPending] = React.useState<ManagedSectionActionId | null>(null);
     const pendingRef = React.useRef(false);
     const submittedDeleteApprovalIdRef = React.useRef<string | null>(null);
-    const [failure, setFailure] = React.useState<Readonly<{ diagnostic: string; reason?: string; placement?: 'recovery' | 'check'; mayRunAtProvider?: boolean }> | null>(null);
+    const [failure, setFailure] = React.useState<Readonly<{ diagnostic: string; reason?: string; placement?: 'recovery' | 'check'; mayRunAtProvider?: boolean; missesConnection?: boolean }> | null>(null);
     const error = failure?.diagnostic ?? null;
-    const setError = React.useCallback((diagnostic: string | null, reason?: string, placement?: 'recovery' | 'check', mayRunAtProvider?: boolean) =>
-        setFailure(diagnostic === null ? null : { diagnostic, reason, placement, mayRunAtProvider }), []);
+    const setError = React.useCallback((diagnostic: string | null, reason?: string, placement?: 'recovery' | 'check', mayRunAtProvider?: boolean, missesConnection?: boolean) =>
+        setFailure(diagnostic === null ? null : { diagnostic, reason, placement, mayRunAtProvider, missesConnection }), []);
     const [resizeReview, setResizeReview] = React.useState<Readonly<{
         snapshot: ManagedMachineFullV1;
         observation: ManagedMachineFullV1['observation'];
@@ -437,7 +444,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                     && (actionId === MANAGED_DELETE_ACTION_ID_V1
                         || actionId === 'machines.managed.power.set' && (input as { intent?: unknown }).intent === 'stop')
                     && billing?.location === 'cloud' && !isManagedMachineResourceAbsent(machine)
-                    && machine.observation?.power !== 'stopped' && machine.observation?.power !== 'suspended');
+                    && machine.observation?.power !== 'stopped' && machine.observation?.power !== 'suspended',
+                actionId === MANAGED_DELETE_ACTION_ID_V1 && isMissingConnectionCode(code));
             onFailed?.();
             if (code === 'intent_changed') props.onChanged();
             // The native owner can complete the controller CAS before its
@@ -853,12 +861,30 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         onReset: resetPolicy };
     const keepChannel = useLiveValueChannel(keep);
     const installationOperation = currentManagedCreationOperation(machine, operation);
+    // A Delete that ended for want of its connection names it and offers it, whether this press failed or the recorded operation did.
+    const deleteOperationMissesConnection = operation?.snapshot.actionId === MANAGED_DELETE_ACTION_ID_V1 && operation.snapshot.state === 'failed'
+        && machine.cleanup?.disposition === 'pending' && isMissingConnectionCode(operation.snapshot.error?.errorCode);
+    const missesConnection = failure?.missesConnection || !failure && deleteOperationMissesConnection;
+    const recordedCredential = machine.launch.credentials?.length === 1 ? machine.launch.credentials[0] : undefined;
+    const recordedAccount = recordedCredential && 'account' in recordedCredential ? recordedCredential.account : undefined;
+    const recordedProfile = useProfile(profile => missesConnection && recordedAccount
+        ? profile.connectedAccountsV4?.find(candidate => sameQualifiedConnectedAccountRef(candidate.ref, recordedAccount)) ?? null : null, ['connectedAccountsV4']);
+    const connectionName = useConnectedAccountTargetLabel(recordedProfile) ?? providerName;
+    const connectProviderAccount = (account: typeof recordedAccount) => {
+        fireAndForget(presentConnectSheet({ scope: props.binding?.scope ?? null, service: recordedAccount?.service, intent: 'link',
+            ...(account ? { intent: 'reconnect', account } : {}) }),
+            { tag: 'ManagedMachineSections.reconnect' });
+    };
+    const reconnectAction = missesConnection && canMutate && props.binding?.accountId === machine.custodianAccountId
+        // A connection that was removed can't be signed in to again; a new one of the same provider account takes over.
+        ? { label: t('managedMachines.actions.reconnect'), onPress: () => connectProviderAccount(recordedProfile ? recordedAccount : undefined) } : undefined;
     // A Setup, installation or Check now failure answers beside the control that was pressed; the others close the page.
     const failureCard = error ? <SurfaceStateCard kind="error" size="line" title={error === 'intent_changed'
         ? t('managedRetention.conflict') : error === 'managed_binding_move_incomplete'
             ? t('managedController.moveIncomplete') : failure?.reason ?? t('common.requestFailed')} diagnosticCode={error}
-        reason={failure?.mayRunAtProvider ? t('managedCleanup.consoleHelp') : undefined}
-        testID="managed-machine.control-error" /> : null;
+        reason={failure?.mayRunAtProvider ? t('managedCleanup.consoleHelp') : missesConnection ? connectionName : undefined} action={reconnectAction}
+        testID="managed-machine.control-error" /> : missesConnection ? <SurfaceStateCard kind="error" size="line"
+            title={connectionName ?? t('managedMachines.creation.signInEnded')} action={reconnectAction} testID="managed-machine.missing-connection" /> : null;
     // The Setup row stays while its Action runs. An outstanding approval leaves it disabled.
     const setupActionPending = approval.approvalPending ? undefined : pending === 'machines.setup.apply' ? 'retry' as const
         : pending === 'machines.managed.setup.skip' ? 'skip' as const : undefined;
@@ -1029,14 +1055,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                     ...(machine.preset ? { presetId: machine.preset.id } : {}) }) as never) } : {}),
             ...(offersDeleteNow ? { deleteNow: () => reviewDependencies(), tryAgain: () => reviewDependencies() } : {}),
             ...(canMutate && props.binding?.accountId === machine.custodianAccountId ? {
-                reconnect: () => {
-                    // Native failure currently names no account; only a sole launch credential identifies the repair target.
-                    const credential = machine.launch.credentials?.length === 1 ? machine.launch.credentials[0] : undefined;
-                    const account = credential && 'account' in credential ? credential.account : undefined;
-                    fireAndForget(presentConnectSheet({ scope: props.binding?.scope ?? null, service: account?.service, intent: 'link',
-                        ...(account ? { intent: 'reconnect', account } : {}) }),
-                        { tag: 'ManagedMachineSections.reconnect' });
-                },
+                // Native failure currently names no account; only a sole launch credential identifies the repair target.
+                reconnect: () => connectProviderAccount(recordedAccount),
                 ...(creationContext.providerAvailable === false ? { reinstall: () => router.push({ pathname: SETTINGS_ROUTES.plugins,
                     params: { serverId: props.serverId, ...(machine.controller ? { machineId: machine.controller.machineId } : {}) } }) } : {}),
             } : {}),

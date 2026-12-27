@@ -1272,6 +1272,67 @@ describe('managed Machine detail', () => {
         }
         await screen.unmount();
     });
+    it.each(['signed out', 'removed'] as const)('names the connection a failed Delete misses and offers to connect it or to remove the computer (%s)', async connection => {
+        const target = await upsertAndActivateServer({ serverUrl: 'https://managed-delete-connection.test', scope: 'tab' });
+        await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_delete_connection');
+        await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
+        const provider = { pluginId: 'custom.provisioner', localId: 'native' };
+        const account = { service: { pluginId: 'custom.credentials', localId: 'cloud' }, accountId: 'work-cloud' };
+        const launch = { provider, schemaVersion: 1, name: 'Work computer', choices: {},
+            credentials: [{ purpose: { consumer: provider, purpose: 'compute' }, account }] };
+        const machine: ManagedMachineFullV1 = { id: 'delete-connection', homeId: 'srv_managed_delete_connection', custodianAccountId: 'owner',
+            launch, allocation: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'native-id' } },
+            creationState: 'active', desired: 'delete', desiredWhen: 'now', intentRevision: 4, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            cleanup: { disposition: 'pending', reason: 'delete_requested' },
+            submittedNativeEffect: { requestId: 'earlier-delete', intentRevision: 4, intent: 'delete' },
+            reviewedFacts: { launch, optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'billed' }, prerequisites: [],
+                retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } };
+        const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
+        const { QualifiedConnectedAccountProfileV4Schema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
+        storage.setState({ profileScope: { serverId, accountId: 'owner' }, profile: { ...storage.getState().profile, id: 'owner',
+            connectedAccountsV4: connection === 'removed' ? [] : [QualifiedConnectedAccountProfileV4Schema.parse({ ref: account, status: 'needs_reauth', kind: 'token',
+                authenticationModeId: 'token', revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', configurationReady: true,
+                configurationRevision: null, scopes: [], displayName: 'Work cloud' })] } });
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('connect-sheet');
+        onTestFinished(() => { show.mockRestore(); });
+        setRuntimeFetch(async input => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(machine);
+            return Response.json({ error: 'not_found' }, { status: 404 });
+        });
+        const code = 'connected_service_credential_reconnect_required';
+        const realExecute = createFrontDoorActionExecute(createDefaultActionExecutor());
+        const executeAction: typeof realExecute = Object.assign(async (...args: Parameters<typeof realExecute>) =>
+            args[0] === 'machines.managed.references.get' ? { ok: true as const, result: { homeId: machine.homeId,
+                machineId: null, coverage: 'complete', references: [], unavailable: [] } } : realExecute(...args),
+        { confirmed: async () => ({ ok: false as const, errorCode: code, error: code }), prepare: realExecute.prepare });
+        const screen = await renderScreen(<ManagedMachineDetail managedId={machine.id} serverId={target.id} executeAction={executeAction} />);
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(screen.findByTestId('managed-machine.delete')).not.toBeNull();
+        });
+        const press = async (testID: string) => {
+            const control = screen.tree.findAll(node => node.props?.testID === testID && typeof node.props.onPress === 'function')[0];
+            expect(control, testID).toBeDefined();
+            await act(async () => control!.props.onPress());
+            await flushHookEffects({ cycles: 10 });
+        };
+        await press('managed-machine.delete');
+        await press('managed-machine.delete-confirm');
+        const card = screen.tree.findAll(node => node.props?.testID === 'managed-machine.control-error' && node.props.action)[0];
+        expect(card?.props.title).toBe(t('managedMachines.creation.signInEnded'));
+        if (connection !== 'removed') expect(card?.props.reason).toBe('Work cloud');
+        expect(card?.props.action.label).toBe(t('managedMachines.actions.reconnect'));
+        await act(async () => card!.props.action.onPress());
+        expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ props: expect.objectContaining({
+            request: { scope: { serverId, accountId: 'owner' }, service: account.service,
+                ...(connection === 'removed' ? { intent: 'link' } : { intent: 'reconnect', account }) } }) }));
+        expect(screen.tree.findAll(node => ['managed-machine.progress:remove', 'managed-machine.remove'].includes(node.props?.testID)
+            && typeof node.props.onPress === 'function')).not.toHaveLength(0);
+        await screen.unmount();
+    });
     it.each(['provider', 'credential', 'credential-many'] as const)('offers the canonical %s recovery from current native facts without installation retry', async removed => {
         const target = await upsertAndActivateServer({ serverUrl: `https://managed-missing-${removed}.test`, scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, `srv_managed_missing_${removed}`);

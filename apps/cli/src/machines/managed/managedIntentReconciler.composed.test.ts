@@ -546,6 +546,54 @@ describe('opaque preset Delete on the controller', () => {
         expect(test.effects).toEqual(['destroy']);
     });
 });
+it.each([
+    { name: 'the same organization listed second', others: [['wrong', 'org-b'], ['same', 'org-a']], used: ['same'] },
+    { name: 'only another organization', others: [['wrong', 'org-b']], used: [] },
+])('deletes on the controller after the recorded connection was removed, with $name', async ({ others, used }) => {
+    const service = { pluginId: 'acme.accounts', localId: 'cloud' };
+    const tokens: string[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+        if (path === '/v1/machines/guest') return { status: 404, data: null };
+        expect(path).toBe('/v4/connect/qualified/accounts');
+        return { status: 200, data: { service, accounts: others.map(([accountId, organizationId]) => ({
+            ref: { service, accountId }, status: 'connected', authenticationModeId: 'token', configurationReady: true,
+            configurationRevision: null, revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+            scopes: [], displayName: accountId, providerIdentity: { accountId: null, email: null, organizationId } })) } };
+    });
+    const test = setup(undefined, undefined, 'delete', undefined, undefined, undefined, false, undefined, {
+        credentialOwner: createConnectedAccountPurposeBindingOwner({ credentialOwnerAccountId: 'owner',
+            store: { read: async () => ({ v: 1, bindings: [] }), update: unavailable, subscribe: () => ({ dispose() {} }) },
+            selectTarget: unavailable,
+            resolveTarget: async target => target.kind === 'account' && target.account.accountId !== 'recorded'
+                ? { account: target.account, displayName: target.account.accountId } : null,
+            materializeAccount: async ({ account }) => ({ kind: 'environment', env: { TOKEN: account.accountId } }),
+            projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable }),
+        referenceManifests: [normalizePluginManifestV2({ schemaVersion: 2, id: service.pluginId, version: '1.0.0', displayName: 'Cloud', runtime: { apiVersion: 1 },
+            contributes: { connectedAccountDescriptors: [{ id: service.localId, title: 'Cloud', authentication: { defaultModeId: 'token', modes: [{
+                id: 'token', kind: 'manual', outcomeReconciliation: 'none', fields: [{ id: 'token', title: 'Token', schema: { type: 'string' }, secret: true }],
+            }] } }] } })],
+        onNativeRole: async (role, _input, context) => {
+            if (role !== 'destroy') return;
+            const material = await context.services.connectedAccounts.materialize('upstream', { kind: 'environment', keys: ['TOKEN'] });
+            if (material.kind === 'environment') tokens.push(material.env.TOKEN!);
+        },
+    });
+    const provider = { pluginId: 'acme.compute', localId: 'vm' };
+    test.setMachine({ resource: { contributionRef: provider, schemaVersion: 1, value: { organizationId: 'org-a' } },
+        launch: { ...test.readMachine().launch, credentials: [{ purpose: { consumer: provider, purpose: 'upstream' },
+            account: { service, accountId: 'recorded' } }] } });
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const { homeId, intentRevision } = test.readMachine();
+    const work = createManagedMachineAcquisitionDriver({ ...test.driverInput, token, credentials: { token, encryption: null } })
+        .execute('machines.managed.delete', { homeId, managedId: 'managed', when: 'now', intent: 'delete',
+            expectedRevision: intentRevision, reviewedDependencies: true }, test.options);
+    if (used.length) await expect(work).resolves.toMatchObject({ kind: 'accepted', managedId: 'managed' });
+    else await expect(work).rejects.toMatchObject({ code: 'connected_service_credential_reconnect_required' });
+    expect(tokens).toEqual(used);
+    expect(test.readMachine().allocation).toBe(used.length ? 'confirmed-absent' : 'bound');
+});
 it('retains the opaque Update acquire policy refusal through reconcile and operation projection', async () => {
     const test = setup();
     const machine = { ...test.readMachine(), preset: { id: 'opaque-preset', revision: 1, contentEncryptionMode: 'plain' as const } };

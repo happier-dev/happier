@@ -144,7 +144,7 @@ function createUiManagedAccountNativeInvocation(params: Readonly<{
             authorizations: projectConnectedAccountHostAccessScopes(identity.pluginId, requests).map(scope => ({
                 ...scope, purpose: { consumer: identity, purpose: scope.purpose },
             })),
-            provider: launch.provider, credentials: launch.credentials,
+            provider: launch.provider, credentials: io?.credentials ?? launch.credentials,
             qualification: { descriptor: params.provisioner, launch: launch.choices },
         });
         let active = true;

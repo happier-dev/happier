@@ -191,7 +191,9 @@ export function createDaytonaNativeClient(request: typeof fetch, signal?: AbortS
       return { kind: 'unknown', code: 'daytona_delete_unconfirmed' };
     } catch (error) {
       if (error instanceof NativeError && error.status === 404) return { kind: 'confirmed' };
-      return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: 'daytona_delete_unconfirmed' }));
+      return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown',
+        // A refused key is the person's to repair; anything else only leaves the deletion unconfirmed.
+        code: code(error) === 'credential_unavailable' ? 'credential_unavailable' : 'daytona_delete_unconfirmed' }));
     }
   }
   async function observeDelete(operation: Extract<DaytonaOperation, { kind: 'delete' }>, conflictCode?: string): Promise<Destruction> {

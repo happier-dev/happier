@@ -210,6 +210,17 @@ describe('Daytona HTTP leaf qualification', () => {
       expect(v.calls.filter(call => call.method === 'DELETE')).toHaveLength(1);
     } finally { v.cleanup(); }
   });
+  it('says that the key was refused while a deletion continues', async () => {
+    const v = vendor();
+    try {
+      const client = createDaytonaNativeClient(v.request);
+      const acquired = await client.acquire(launch, 'managed');
+      if (acquired.kind !== 'bound') throw new Error('Missing native resource');
+      const refused = createDaytonaNativeClient(async () => Response.json({}, { status: 401 }));
+      expect(await refused.destroy({ nativeOperation: { kind: 'delete', resource: acquired.resource.value } }))
+        .toEqual({ kind: 'unknown', code: 'credential_unavailable' });
+    } finally { v.cleanup(); }
+  });
   it.each(['destroying', 'gone', 'started'] as const)('checks the exact sandbox after a DELETE conflict (%s)', async state => {
     const v = vendor();
     const request: typeof fetch = async (input, init) => {

@@ -3,7 +3,7 @@ import type { CurrentAccountMachineInventoryItem } from '@/api/machine/resolveCu
 import { projectManagedMachineRolePurposeBindingsV1, readManagedMachineRoleCredentialConfigurationsV1,
     bindManagedMachineRoleCredentials, createManagedOpaquePresetReviewedChildPortV1, ManagedMachineControllerError,
     ManagedMachineNativeEffectGuardRefusal, projectAccountManagedProvisioners, resolveRetainedMachineProvisioner,
-    type ManagedNativeInvocation } from '@happier-dev/cli-common/machines/managed';
+    type ManagedDeleteConnections, type ManagedNativeInvocation } from '@happier-dev/cli-common/machines/managed';
 import { projectConnectedAccountHostAccessScopes, type ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
 import { readHostAdmittedReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
@@ -14,6 +14,10 @@ import { readMachineProvisionerActionRolesV1, type MachineProvisionerContributio
 import { resolvePluginContributionHostAccessRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { readPluginActionFailureHandlerInvocation } from '@happier-dev/protocol/plugins/actions/invocation';
+import { listQualifiedConnectedAccountsV4 } from '@/api/client/qualifiedConnectedAccountApi';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import type { StoredCredentials } from '@/persistence';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 /** Finite Account controls and reads consume the same selected, reviewed role port. */
@@ -114,7 +118,7 @@ function createAccountNativeInvocation(input: Readonly<{
         const authorizations = bindManagedMachineRoleCredentials({
             authorizations: projectConnectedAccountHostAccessScopes(identity.pluginId, requests).map(scope => ({ ...scope,
                 purpose: { consumer: identity, purpose: scope.purpose } })),
-            provider: launch.provider, credentials: launch.credentials,
+            provider: launch.provider, credentials: io?.credentials ?? launch.credentials,
             qualification: { descriptor: provisioner, launch: launch.choices },
         });
         let active = true;
@@ -146,6 +150,16 @@ function createAccountNativeInvocation(input: Readonly<{
             return PluginJsonValueV2Schema.parse(result.result ?? null);
         } finally { active = false; }
     };
+}
+
+/** Delete may look for the owner's other connections only when the owner is the one deleting. */
+export function resolveManagedDeleteConnections(machine: ManagedMachineFullV1, input: Readonly<{
+    credentials: StoredCredentials; serverUrl: string; context?: ActionExecutorContext;
+}>): ManagedDeleteConnections | undefined {
+    const requesterId = input.context?.externalActionExecutionAuthorization?.binding.accountId ?? machine.custodianAccountId;
+    if (requesterId !== machine.custodianAccountId || readAccountIdFromToken(input.credentials.token) !== machine.custodianAccountId) return undefined;
+    return { listAccounts: async (service, signal) => (await runWithServerHttpBaseUrl(input.serverUrl, () => listQualifiedConnectedAccountsV4({
+        token: input.credentials.token, service, signal, requestPurpose: 'connected-accounts:purpose-binding' }))).accounts };
 }
 
 /** The Account-selected declaration is the local effect-time provider owner. */

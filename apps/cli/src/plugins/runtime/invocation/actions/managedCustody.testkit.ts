@@ -39,7 +39,8 @@ const native = defineProtocolObject({}, { policy: 'closed' });
 const nativeOperation = defineProtocolObject({ requestId: defineProtocolString({ minLength: 1 }) }, { policy: 'closed' });
 export const nativeOperationValue = { requestId: 'request-1' } as const;
 // `guest` (optional) names one guest so tests can tell a row's own resource from another's.
-const nativeResource = defineProtocolObject({ guest: defineProtocolString({ minLength: 1 }).optional() }, { policy: 'closed' });
+const nativeResource = defineProtocolObject({ guest: defineProtocolString({ minLength: 1 }).optional(),
+    organizationId: defineProtocolString({ minLength: 1 }).optional() }, { policy: 'closed' });
 const nativeSchemas = defineMachineProvisionerSchemas({ launch: native, resource: nativeResource });
 const roleSchemas = {
     check: { input: nativeSchemas.checkInput, result: MachineProvisionerCheckResultProtocolV1Schema },

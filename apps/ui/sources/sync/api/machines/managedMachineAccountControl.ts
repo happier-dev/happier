@@ -1,5 +1,6 @@
 import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { ManagedMachineControllerError, createManagedNativeObservationWait, prepareManagedMachineDeleteIntent, settleManagedMachineDeleteIntent,
+import { createUiConnectedAccountMetadataSource } from '@/sync/ops/connectedAccounts/connectedAccountFormOptions';
+import { ManagedMachineControllerError, createManagedNativeObservationWait, prepareManagedMachineDeleteIntent, settleManagedMachineDeleteIntent, withManagedDeleteConnections,
     assertManagedPowerIntentConfirmed, executeManagedMachinePowerIntent, projectManagedDeleteTailnetWarning, settleManagedMachineResize, settleManagedNativeIntent } from '@happier-dev/cli-common/machines/managed';
 import { ManagedControlAdmissionInputV1Schema, ManagedAdmissionOutputV1Schema, ManagedControllerSubmitOutputV1Schema,
     ManagedControllerMachineOutputV1Schema, ManagedControllerResizeReportV1Schema, ManagedOpaquePresetResizeInputV1Schema,
@@ -117,9 +118,11 @@ export async function executeUiManagedAccountControl(params: Readonly<{
                 ...(opaque === null ? {} : { normalizer: opaque.normalizer }) });
             const credential = createUiManagedAccountCredential({ account: params.account, home: client.home, signal: params.signal });
             const native = createUiManagedAccountNative({ ...params, requestId }, admitted, () => machine, () => undefined, credential);
+            const deleteInvoke = withManagedDeleteConnections(native.invoke, () => machine,
+                params.account.accountLifetime.scope.accountId === machine.custodianAccountId ? createUiConnectedAccountMetadataSource(params.account) : undefined);
             if (control.action === MANAGED_DELETE_ACTION_ID_V1) {
                 machine = await prepareManagedMachineDeleteIntent({ machine, requestId, provisioner: admitted.provisioner,
-                    home: client.home, invoke: native.invoke, signal: params.signal });
+                    home: client.home, invoke: deleteInvoke, signal: params.signal });
                 if (machine.allocation === 'confirmed-absent') return accepted();
             }
             const submitted = await post('submit-intent', client.home.correlation(machine), ManagedControllerSubmitOutputV1Schema);
@@ -133,7 +136,7 @@ export async function executeUiManagedAccountControl(params: Readonly<{
             if (control.action === MANAGED_DELETE_ACTION_ID_V1) {
                 const warning = submitted.submitted && machine.enrolledMachineId
                     ? await readPublishedDeleteTailnetWarning(params.account, machine.enrolledMachineId, params.signal) : undefined;
-                machine = await settleManagedMachineDeleteIntent({ machine, invoke: native.invoke, io: { signal: params.signal },
+                machine = await settleManagedMachineDeleteIntent({ machine, invoke: deleteInvoke, io: { signal: params.signal },
                     report: async deletion => machine = await client.home.row('report-intent', { ...correlation, ...deletion }, null),
                     onNativeFailureReportError: error => log.log(JSON.stringify(projectActionFailureCauseV1(error, control.action))),
                 });

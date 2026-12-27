@@ -1,5 +1,4 @@
-import { buildSubmittedManagedIntentCorrelation, prepareManagedMachineDeleteIntent, settleManagedMachineDeleteIntent, ManagedMachineControllerError,
-    type ManagedNativeInvocation } from '@happier-dev/cli-common/machines/managed';
+import { buildSubmittedManagedIntentCorrelation, prepareManagedMachineDeleteIntent, settleManagedMachineDeleteIntent, withManagedDeleteConnections, ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed';
 import { ManagedAdmissionOutputV1Schema, ManagedControlAdmissionInputV1Schema, ManagedControllerCurrentnessV1Schema,
     ManagedControllerMachineOutputV1Schema, ManagedControllerSubmitOutputV1Schema,
     type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -9,7 +8,7 @@ import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/mana
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readCurrentAccountPluginExecutionSelection } from '@/plugins/runtime/accountPluginActivationSource';
 import { logger } from '@/ui/logger';
-import { createCliManagedAccountNativeInvocation, resolveCliManagedAccountProvisioner } from './accountNative';
+import { createCliManagedAccountNativeInvocation, resolveCliManagedAccountProvisioner, resolveManagedDeleteConnections } from './accountNative';
 import type { executeCliManagedAccountPower } from './accountPower';
 import { createManagedPresetHydrator, openManagedPresetCarrier } from './presetHydration';
 import { retireManagedMachineProviderState } from './retireManagedMachineProviderState';
@@ -48,14 +47,14 @@ export async function executeCliManagedAccountDelete(input: Omit<Parameters<type
     if (!provisioner) throw new ManagedMachineControllerError('provider_unavailable');
     const correlation = (current = machine) => ManagedControllerCurrentnessV1Schema.parse({ homeId: current.homeId, managedId: current.id,
         expectedIntentRevision: current.intentRevision, requestId });
-    const invoke: ManagedNativeInvocation = async (role, body, io) => {
+    const invoke = withManagedDeleteConnections(async (role, body, io) => {
         selected ??= await readCurrentAccountPluginExecutionSelection({ pluginId: machine.launch.provider.pluginId,
             credentials: input.credentials, serverUrl: input.serverUrl, signal: input.signal });
         if (selected.kind !== 'available') throw new ManagedMachineControllerError(selected.code);
         const native = createCliManagedAccountNativeInvocation({ machine, provisioner, selected,
             context: input.context, signal: input.signal, requestId });
         return native(role, body, io);
-    };
+    }, () => machine, resolveManagedDeleteConnections(machine, input));
     machine = await prepareManagedMachineDeleteIntent({ machine, requestId, provisioner, invoke, signal: input.signal,
         home: { correlation, row: async (path, body, signal) => {
             const request = await hydrator.prepareControllerReport(path, body, signal ?? undefined);
