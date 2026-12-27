@@ -74,19 +74,22 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
         session: metadataPublication,
         isCurrent: () => !signal.aborted,
         signal,
-        supportsInFlightSteer: agent.capabilities.delivery.includes('steer'),
+        supportsInFlightSteer: agent.capabilities.sessions.delivery.includes('steer'),
     });
     let openStarted = false;
     let runtime: Awaited<ReturnType<typeof openHomeCloudNativeSession>> | undefined;
     let binding: ReturnType<typeof publication.bind> | undefined;
     try {
         // The vendor owns this workspace. The Cloud request has no host filesystem path.
+        const { modelRef, ...configuration } = projectHomeCloudOpenConfiguration(
+            metadata, contribution, agent.capabilities.cloudModels === true,
+        );
         const options = {
             sessionId: authority.sessionId,
             cwd: '',
             sessionDirectoryKind: 'managed',
             runtimeDescriptorV1: descriptor,
-            configuration: projectHomeCloudOpenConfiguration(metadata, contribution),
+            configuration,
             ...(metadata.ownerEnvelope.v.system?.homeCloudOriginalStartRequestedDefault === true
                 ? { originalStartRequestedDefault: true as const }
                 : {}),
@@ -135,6 +138,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                     });
                 },
                 permissionCeiling: options.configuration.permissionIntent.value ?? 'default',
+                modelRef,
                 async observeAdmittedTranscript(requester: HomeCloudRequester, effectSignal: AbortSignal) {
                     const observe = openedRuntime.observeCloudTranscript;
                     if (!observe) return { status: 'unsupported', code: 'unsupported_operation' } as const;

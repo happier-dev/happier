@@ -94,7 +94,7 @@ export async function activateHomeCloudAgent(
             identity: { pluginId: manifest.id, pluginVersion: manifest.version, agentId },
             localId: identity.localId,
             sessions,
-            capabilities: declaration.capabilities.sessions,
+            capabilities: { ...declaration.capabilities, sessions: declaration.capabilities.sessions },
             resolveCloudSource: (
                 selection: Parameters<typeof resolveNativeCloudSessionSource>[1],
             ) => resolveNativeCloudSessionSource(sessions, selection),

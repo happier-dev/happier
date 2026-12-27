@@ -31,14 +31,39 @@ function claimFrom(sessionRelationship: 'owner' | 'sharedEditor', permissionMode
 
 describe('a message in a cloud Session that runs in yolo', () => {
     it('runs a guest in the highest mode sharing allows, and the owner in yolo', () => {
-        expect(prepareProtectedHomeCloudPendingTurn(claimFrom('sharedEditor', NON_BYPASSING_SESSION_PERMISSION_MODES), 'yolo'))
+        expect(prepareProtectedHomeCloudPendingTurn(claimFrom('sharedEditor', NON_BYPASSING_SESSION_PERMISSION_MODES), 'yolo', 'automatic'))
             .toMatchObject({ kind: 'admit', causalPermissionAuthority: { admittedPermissionCeiling: 'safe-yolo' } });
-        expect(prepareProtectedHomeCloudPendingTurn(claimFrom('owner', null), 'yolo'))
+        expect(prepareProtectedHomeCloudPendingTurn(claimFrom('owner', null), 'yolo', 'automatic'))
             .toMatchObject({ kind: 'admit', causalPermissionAuthority: { admittedPermissionCeiling: 'yolo' } });
     });
 
     it('still refuses a limited token of the owner', () => {
-        expect(prepareProtectedHomeCloudPendingTurn(claimFrom('owner', NON_BYPASSING_SESSION_PERMISSION_MODES), 'yolo'))
+        expect(prepareProtectedHomeCloudPendingTurn(claimFrom('owner', NON_BYPASSING_SESSION_PERMISSION_MODES), 'yolo', 'automatic'))
             .toEqual({ kind: 'reject', code: 'permission_mode_not_granted' });
+    });
+
+    it('replays an admitted input with its settled authority', () => {
+        const claim = claimFrom('owner', null);
+        const modelRef = {
+            agentTargetKey: 'agent:happier.agent.cursor/cursor', providerConnectionId: null, modelId: 'chosen-model',
+        };
+        const scopedClaim = {
+            ...claim,
+            message: {
+                ...claim.message,
+                inputAdmissionReceipt: SessionInputAdmissionReceiptV1Schema.parse({
+                    ...claim.message.inputAdmissionReceipt, callerInputConstraints: { models: [modelRef], permissionModes: null },
+                }),
+            },
+        };
+        const admitted = prepareProtectedHomeCloudPendingTurn(scopedClaim, 'yolo', modelRef);
+        expect(admitted.kind).toBe('admit');
+        if (admitted.kind !== 'admit') return;
+
+        const replay = prepareProtectedHomeCloudPendingTurn({
+            ...scopedClaim,
+            message: { ...scopedClaim.message, content: admitted.finalContent },
+        }, 'yolo', 'automatic');
+        expect(replay).toEqual(admitted);
     });
 });

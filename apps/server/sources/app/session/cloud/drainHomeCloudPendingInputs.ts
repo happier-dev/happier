@@ -1,4 +1,5 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
+import type { SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 
 import type { HomeSessionPublisherAuthority } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
@@ -26,6 +27,7 @@ export async function drainHomeCloudPendingInputs(params: Readonly<{
     publisher: HomeSessionPublisherAuthority;
     dispatchTurn: DispatchTurn;
     readPermissionCeiling(): AgentPermissionIntentV1;
+    modelRef: SessionModelRef | 'automatic';
     signal: AbortSignal;
     reportPublicationFailure(error: unknown): void;
 }>): Promise<void> {
@@ -53,7 +55,7 @@ export async function drainHomeCloudPendingInputs(params: Readonly<{
             if (!result.ok) throw new PluginError({ code: result.error, effectAttempted: false });
             continue;
         }
-        const turn = prepareProtectedHomeCloudPendingTurn(claim, params.readPermissionCeiling());
+        const turn = prepareProtectedHomeCloudPendingTurn(claim, params.readPermissionCeiling(), params.modelRef);
         const result = await settlePendingInputAdmission({
             ...target, localId, decision: turn.kind === 'admit'
                 ? { kind: 'admit', finalContent: turn.finalContent }

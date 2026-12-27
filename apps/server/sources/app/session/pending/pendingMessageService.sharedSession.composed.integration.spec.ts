@@ -810,7 +810,7 @@ describe("pendingMessageService (shared sessions)", () => {
         const reportPublicationFailure = vi.fn();
         try {
             await expect(drainHomeCloudPendingInputs({
-                publisher, signal: new AbortController().signal, readPermissionCeiling: () => "default",
+                publisher, signal: new AbortController().signal, readPermissionCeiling: () => "default", modelRef: "automatic",
                 dispatchTurn, reportPublicationFailure,
             })).resolves.toBeUndefined();
             expect(dispatchTurn).not.toHaveBeenCalled();
@@ -852,7 +852,7 @@ describe("pendingMessageService (shared sessions)", () => {
         let answerLost = true;
         // The vendor is the boundary: it receives the turn, and its first answer never arrives.
         const drain = () => drainHomeCloudPendingInputs({
-            publisher, signal: new AbortController().signal, readPermissionCeiling: () => "default",
+            publisher, signal: new AbortController().signal, readPermissionCeiling: () => "default", modelRef: "automatic",
             reportPublicationFailure: error => { throw error; },
             dispatchTurn: async ({ turn, localId }) => {
                 submissions.push({ localId, text: turn.text, accountId: turn.requester.accountId, requestId: turn.requester.requestId });

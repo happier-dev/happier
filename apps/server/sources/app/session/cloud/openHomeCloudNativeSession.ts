@@ -83,6 +83,7 @@ export async function openHomeCloudNativeSession(params: Readonly<{
             throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
         }
         const { agentId } = agent.identity;
+        const capabilities = agent.capabilities.sessions;
         const context = composeNativeAgentSessionRuntimeContext({
             identity: agent.identity,
             contributionId: agent.localId,
@@ -114,11 +115,11 @@ export async function openHomeCloudNativeSession(params: Readonly<{
                     context,
                     cwd: request.cwd,
                     connectedAccounts: request.connectedAccounts ?? [],
-                    capabilities: agent.capabilities,
-                    cancellation: resolveNativeAgentSessionCancellation(agentId, agent.capabilities, session),
-                    configuration: resolveNativeAgentSessionConfiguration(agentId, agent.capabilities, session),
-                    compaction: resolveNativeAgentSessionCompaction(agentId, agent.capabilities, session),
-                    goals: resolveNativeAgentSessionGoals(session, agent.capabilities),
+                    capabilities,
+                    cancellation: resolveNativeAgentSessionCancellation(agentId, capabilities, session),
+                    configuration: resolveNativeAgentSessionConfiguration(agentId, capabilities, session),
+                    compaction: resolveNativeAgentSessionCompaction(agentId, capabilities, session),
+                    goals: resolveNativeAgentSessionGoals(session, capabilities),
                 },
             });
             return operations;

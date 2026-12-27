@@ -1,4 +1,6 @@
 import { admitSessionPermissionMode, resolveSenderPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
+import { isModelRefGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import type { SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { coerceSessionUserPromptV1 } from '@happier-dev/protocol/sessions/messages/coerceSessionUserPromptV1';
 import {
@@ -31,6 +33,7 @@ type PreparedTurn = Readonly<{
 export function prepareProtectedHomeCloudPendingTurn(
     claim: ClaimedInput,
     currentSessionPermissionCeiling: AgentPermissionIntentV1,
+    modelRef: SessionModelRef | 'automatic',
 ): PreparedTurn {
     const { message } = claim;
     const requester = claim[homeCloudPendingRequester];
@@ -70,6 +73,9 @@ export function prepareProtectedHomeCloudPendingTurn(
             organizationPolicy: { status: 'absent' },
         });
         if (!permission.ok) return { kind: 'reject', code: 'permission_mode_not_granted' };
+        if (receipt.callerInputConstraints && !isModelRefGrantedV1(receipt.callerInputConstraints, modelRef)) {
+            return { kind: 'reject', code: 'model_not_granted' };
+        }
     }
     const settledMeta = settledAuthority ? meta : projectSettledSessionInputMeta({
         meta, request, authority, inputAdmissionReceipt: receipt,

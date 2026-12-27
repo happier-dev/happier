@@ -17,6 +17,7 @@ import {
     encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER,
 } from '@happier-dev/protocol';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import {
@@ -337,6 +338,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
     });
 
     it.each([
+        ...(['start', 'send'] as const).map(modelGrant => ({
+            name: `checks the cloud model grant for ${modelGrant}`, modelGrant, refusal: undefined,
+            agent: 'devin', service: 'devin-cloud-account', environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai',
+        } as const)),
         { name: 'reopens Devin Cloud on Home', refusal: undefined, agent: 'devin', service: 'devin-cloud-account',
             environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
         { name: 'takes up an already-ended Devin turn after a new Home process starts', homeRestart: 'devin_completed', refusal: undefined,
@@ -374,6 +379,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             agent: 'droid', service: 'factory-cloud', environment: 'environment:env-one', origin: 'https://api.factory.ai' },
     ] as const)('$name', async ({ agent, service, environment, origin, refusal, ...delivery }) => {
         const startAnswer = 'start' in delivery ? delivery.start : undefined;
+        const modelGrant = 'modelGrant' in delivery ? delivery.modelGrant : undefined;
         const sendThrows = 'sendThrows' in delivery && delivery.sendThrows;
         const recovery = 'recovery' in delivery && delivery.recovery;
         const homeRestart = 'homeRestart' in delivery ? delivery.homeRestart : undefined;
@@ -427,6 +433,17 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const headers = { authorization: `Bearer ${token}` };
         const target = { pluginId: `happier.agent.${agent}`, localId: agent };
+        const agentTarget = { kind: 'agent', identity: target } as const;
+        const modelId = 'requested-cloud-model';
+        const modelToken = async () => ({
+            authorization: `Bearer ${(await auth.createApiToken({
+                accountId: owner.id, tokenId: randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(owner.id, 'Cloud Session models'),
+                grant: { ...API_TOKEN_FULL_GRANT_V1, models: [
+                    { agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: null, modelId },
+                ] },
+            })).token}`,
+        });
         const ref = { service: { pluginId: target.pluginId, localId: service }, accountId: `selected-${agent}-account` };
         const canary = `synthetic-${agent}-vendor-boundary`;
         const rotated = `synthetic-${agent}-rotated-after-open`;
@@ -571,10 +588,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
             };
             if (refusal === 'start') devinCredentialBoundary.refusal = 'materialize';
             devinCredentialBoundary.sendThrows = sendThrows;
-            const startSession = () => invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
-                agentTarget: { kind: 'agent', identity: target }, directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' },
+            const startSession = (startHeaders = headers) => invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+                agentTarget, directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' },
                 configuration: {
-                    mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+                    mode: { value: null, updatedAtMs: 0 }, model: { value: modelGrant ? modelId : null, updatedAtMs: modelGrant ? 1 : 0 },
                     permissionIntent: { value: 'yolo', updatedAtMs: 1 }, options: {},
                     providerEnvironment: { selection: { savedEnvironmentId: environment } },
                 },
@@ -584,8 +601,16 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     },
                 } },
                 initialInput: { text: 'first prompt' },
-            }, headers);
-            const started = await startSession();
+            }, startHeaders);
+            const started = await startSession(modelGrant === 'start' ? await modelToken() : headers);
+            if (modelGrant === 'start') {
+                expect(started.json(), started.body).toMatchObject({ execution: {
+                    ok: false, errorCode: 'model_not_granted', effectAttempted: false,
+                } });
+                expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
+                expect(submissions).toEqual([]);
+                return;
+            }
             if (refusal === 'start') {
                 expect(submissions).toEqual([]);
                 assertCredentialRefusal(started);
@@ -671,6 +696,21 @@ describe('External Home-domain reads on an encrypted Account', () => {
             let socket = createObservationSocket();
             const readTurns = async () => (await db.sessionTurn.findMany({ where: { sessionId }, orderBy: { startedAt: 'asc' },
                 select: { status: true } })).map(turn => turn.status);
+            if (modelGrant === 'send') {
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed']), { timeout: 30_000 });
+                expect(submissions).toEqual([{ prompt: 'first prompt', repos: ['owner/repo'] }]);
+                const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'next prompt' }, await modelToken());
+                expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                const localId = sent.json().execution.result.localId as string;
+                await vi.waitFor(async () => {
+                    expect(submissions).toHaveLength(1);
+                    expect(await db.sessionPendingMessage.findUnique({
+                        where: { sessionId_localId: { sessionId, localId } },
+                        select: { status: true, discardedReason: true },
+                    })).toEqual({ status: 'discarded', discardedReason: 'model_not_granted' });
+                }, { timeout: 10_000 });
+                return;
+            }
             const readWaiting = () => db.sessionPendingMessage.findMany({ where: { sessionId }, orderBy: { position: 'asc' },
                 select: { deliveryState: true, deliveryBlockedReason: true } });
             const send = async (message: string) => expect((await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message }, headers)).json())
@@ -1215,6 +1255,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
     });
 
     it.each([
+        { name: 'admits a Home start within the token model grant', branch: 'model_start' },
+        { name: 'admits a Home message for the Session model within the token grant', branch: 'model_send' },
         { name: 'reopens Cursor as a signed agent', branch: 'reopen' },
         { name: 'takes up a running Cursor turn after a new Home publisher starts', branch: 'take_up' },
         { name: 'stores both rows of a failed Cursor take-up and the next answer', branch: 'take_up_failed' },
@@ -1243,6 +1285,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
     ] as const)('$name', async ({ branch }) => {
         const losesFirst = branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
         const takeUpFails = branch === 'take_up_failed';
+        const checksModels = branch === 'model_start' || branch === 'model_send';
+        const selectedModelId = 'composer-2';
         const takesUp = branch === 'take_up' || branch === 'take_up_withdrawn' || takeUpFails;
         const pullRequestUrl = 'https://example.test/repo/pull/42';
         const turnsEncryptionOn = branch === 'encryption_turned_on' ? await createSavedSecretWriteRecipient(57) : null;
@@ -1293,6 +1337,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
             vendorRequests.push(url.pathname);
             const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
             usedOwnerCredential.push(headers.get('authorization') === `Basic ${Buffer.from(`${syntheticVendorCanary}:`).toString('base64')}`);
+            if (checksModels && url.pathname === '/v1/models') {
+                return Response.json({ items: [{ id: selectedModelId }, { id: 'another-hosted-model' }] });
+            }
             if (url.pathname === `/v1/environments/${selectedEnvironment}`) {
                 if (branch === 'refusal') {
                     return Response.json({ error: { code: 'UNAUTHORIZED', message: syntheticVendorCanary } }, { status: 401 });
@@ -1425,11 +1472,13 @@ describe('External Home-domain reads on an encrypted Account', () => {
             const section = branch === 'filed' ? await db.sessionOrganizationFolder.create({ data: {
                 accountId: owner.id, folderKey: 'release', folderHash: hashSessionOrganizationKey('release'),
             } }) : null;
+            const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } } as const;
             const startInput = {
-                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } },
+                agentTarget,
                 directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' },
                 configuration: {
-                    mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+                    mode: { value: null, updatedAtMs: 0 },
+                    model: { value: checksModels ? selectedModelId : null, updatedAtMs: checksModels ? 1 : 0 },
                     permissionIntent: { value: branch === 'default' ? 'default' : 'yolo', updatedAtMs: 1 }, options: {},
                     providerEnvironment: { selection: { savedEnvironmentId: selectedEnvironment } },
                 },
@@ -1555,9 +1604,19 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 ]);
                 return;
             }
+            const modelToken = async (modelId: string | null) => ({
+                authorization: `Bearer ${(await auth.createApiToken({
+                    accountId: owner.id, tokenId: randomUUID(),
+                    label: await preparePlainAccountApiTokenLabel(owner.id, 'Cloud Session models'),
+                    grant: { ...API_TOKEN_FULL_GRANT_V1, models: modelId === null ? null : [
+                        { agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: null, modelId },
+                    ] },
+                })).token}`,
+            });
             const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1,
                 branch === 'saved_default' || branch === 'saved_yolo' ? unnamedInput : startInput,
-                branch === 'default' ? await program(['default']) : startHeaders, targetApp);
+                branch === 'default' ? await program(['default'])
+                    : branch === 'model_start' ? await modelToken(selectedModelId) : startHeaders, targetApp);
             expect(started.statusCode, started.body).toBe(200);
             expect(started.json()).toMatchObject({ execution: {
                 ok: true, result: { type: 'success', executionTarget: { kind: 'home' } },
@@ -1823,6 +1882,49 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     unsubscribe();
                     await cluster?.close();
                 }
+                return;
+            }
+
+            if (branch === 'model_start') {
+                const headers = await modelToken(selectedModelId);
+                for (const value of ['another-hosted-model', null]) {
+                    const refused = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+                        ...startInput, configuration: { ...startInput.configuration, model: { value, updatedAtMs: 1 } },
+                    }, headers, targetApp);
+                    expect(refused.json(), refused.body).toMatchObject({ execution: {
+                        ok: false, errorCode: 'model_not_granted', effectAttempted: false,
+                    } });
+                }
+                expect(await db.session.count({ where: { accountId: owner.id } })).toBe(1);
+                expect(vendorSubmissions).toEqual([{ path: '/v1/agents', input: expect.objectContaining({ model: { id: selectedModelId } }) }]);
+                return;
+            }
+
+            if (branch === 'model_send') {
+                const send = async (message: string, modelId: string | null) => {
+                    const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message }, await modelToken(modelId), targetApp);
+                    expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                    return sent.json().execution.result.localId as string;
+                };
+                await send('follow-up prompt', null);
+                await waitForReply('reply from run-2');
+
+                const localId = await send('another prompt', 'another-hosted-model');
+                await vi.waitFor(async () => {
+                    expect(await db.sessionPendingMessage.findUnique({
+                        where: { sessionId_localId: { sessionId, localId } },
+                        select: { status: true, discardedReason: true },
+                    })).toEqual({ status: 'discarded', discardedReason: 'model_not_granted' });
+                }, { timeout: 30_000 });
+
+                await send('granted prompt', selectedModelId);
+                await waitForReply('reply from run-3');
+                expect(vendorSubmissions).toEqual([
+                    { path: '/v1/agents', input: expect.objectContaining({ prompt: { text: 'first prompt' }, model: { id: selectedModelId } }) },
+                    ...['follow-up prompt', 'granted prompt'].map(text => ({
+                        path: agentPath + '/runs', input: expect.objectContaining({ prompt: { text }, model: { id: selectedModelId } }),
+                    })),
+                ]);
                 return;
             }
 

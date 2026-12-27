@@ -1,5 +1,6 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isModelRefGrantedV1, isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import { readAccountSettingValueForBackendTarget } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resolveSessionSpawnCreationIdentity, type ActionExecutorContext } from '@happier-dev/protocol/actions';
 import {
@@ -58,6 +59,15 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
     let retainPrepared = false;
     try {
         signal.throwIfAborted();
+        const limits = requester.authentication.callerInputConstraints;
+        if (prepared && limits) {
+            const modelId = prepared.agent.capabilities.cloudModels ? input.configuration?.model.value : undefined;
+            if (!isModelRefGrantedV1(limits, modelId == null ? 'automatic' : {
+                agentTargetKey: buildBackendTargetKeyV2(input.agentTarget), providerConnectionId: null, modelId,
+            })) {
+                throw new PluginError({ code: 'model_not_granted', effectAttempted: false });
+            }
+        }
         const birth = await createHomeCloudSessionBirth({
             homeId, input, authentication: requester.authentication,
             descriptor: source.descriptor, providerSessionId: prepared?.providerSessionId,
