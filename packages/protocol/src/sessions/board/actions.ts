@@ -899,41 +899,57 @@ export function isSessionBoardActionInputCorrespondingV1(
   input: unknown,
   admittedInput: unknown,
 ): boolean {
+  return isBoardActionInputCorresponding(actionId, input, admittedInput, false);
+}
+
+function isBoardActionInputCorresponding(
+  actionId: SessionBoardActionIdV1,
+  input: unknown,
+  admittedInput: unknown,
+  executorReceipt: boolean,
+): boolean {
   let expectedInput = input;
   if (actionId === 'session.board.item.upsert') {
     const invoked = SessionBoardItemUpsertInputV1Schema.safeParse(input);
     const admitted = SessionBoardItemUpsertInputV1Schema.safeParse(admittedInput);
-    if (!admitted.success) return false;
-    if (invoked.success && 'item' in invoked.data && !invoked.data.copySource && !admitted.data.copySource) {
+    if (!invoked.success || !admitted.success) return false;
+    const admittedItem = 'item' in admitted.data ? SessionSurfaceItemV1Schema.safeParse(admitted.data.item) : null;
+    let materialized: SessionBoardAuthoredItemUpsertV1 | undefined;
+    if (executorReceipt && invoked.data.copySource && !('item' in invoked.data)) {
+      // The executor already checked this body against the exact admitted copy.
+      // Compare it on the caller's basis, keeping every operand of the source-only request.
+      if (!admittedItem?.success || admittedItem.data.destination !== invoked.data.destination) return false;
+      materialized = { ...invoked.data, item: admittedItem.data };
+    } else if ('item' in invoked.data && !invoked.data.copySource && !admitted.data.copySource) {
       const authored = SessionSurfaceItemV1Schema.safeParse(invoked.data.item);
       const capabilities = authored.success ? readSessionVisualCapabilitiesV1(authored.data) : null;
       if (authored.success && capabilities) {
-        const admittedItem = 'item' in admitted.data ? SessionSurfaceItemV1Schema.safeParse(admitted.data.item) : null;
         const admittedCapabilities = admittedItem?.success ? readSessionVisualCapabilitiesV1(admittedItem.data) : null;
         // C1 may narrow an initial requested network to none before custody.
         // All remaining operands and effective content still compare exactly.
         const effective = invoked.data.expectedItemRevision === null && admittedCapabilities?.network === 'none'
           ? { ...capabilities, network: 'none' as const, networkOrigins: [] } : capabilities;
-        let materialized: SessionBoardAuthoredItemUpsertV1 = {
-          ...invoked.data, item: persistSessionVisualEffectivePolicyV1(authored.data, effective),
-        };
-        if (materialized.expectedItemRevision === null && materialized.item.source.kind === 'widget'
-          && materialized.placement && materialized.placement.width === undefined && 'item' in admitted.data
-          && admitted.data.placement?.width !== undefined) {
-          // Absent width requests the definition's complete default footprint,
-          // not an independent height. Explicit width+height remains exact.
-          const size = resolveSessionBoardWidgetSizeV1(admitted.data.placement.width, admitted.data.item.height);
-          const definition = materialized.item.source.instance.definition;
-          const inlineDefault = definition.kind === 'inline'
-            ? resolveWidgetSizeChoicesV1('sessionBoard', definition.definition.sizeDeclaration).defaultSize : undefined;
-          if (!size || definition.kind === 'inline' && size !== inlineDefault) return false;
-          const rectangle = materializeSessionBoardWidgetCreationFootprintV1(materialized, size);
-          if (!rectangle) return false;
-          materialized = rectangle;
-        }
-        expectedInput = materialized;
+        materialized = { ...invoked.data, item: persistSessionVisualEffectivePolicyV1(authored.data, effective) };
       }
     }
+    if (materialized?.expectedItemRevision === null && materialized.item.source.kind === 'widget'
+      && materialized.placement && materialized.placement.width === undefined && 'item' in admitted.data) {
+      const width = admitted.data.placement?.width;
+      if (width === undefined && materialized.copySource) return false;
+      if (width !== undefined) {
+        // Absent width requests the definition's complete default footprint,
+        // not an independent height. Explicit width+height remains exact.
+        const size = resolveSessionBoardWidgetSizeV1(width, admitted.data.item.height);
+        const definition = materialized.item.source.instance.definition;
+        const inlineDefault = definition.kind === 'inline'
+          ? resolveWidgetSizeChoicesV1('sessionBoard', definition.definition.sizeDeclaration).defaultSize : undefined;
+        if (!size || definition.kind === 'inline' && size !== inlineDefault) return false;
+        const rectangle = materializeSessionBoardWidgetCreationFootprintV1(materialized, size);
+        if (!rectangle) return false;
+        materialized = rectangle;
+      }
+    }
+    expectedInput = materialized ?? input;
   }
   return recordsEqualAfterSchemaParse(SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1[actionId], admittedInput, expectedInput);
 }
@@ -942,7 +958,7 @@ function parseBoardFailure(
   actionId: SessionBoardActionIdV1,
   input: unknown,
   result: Readonly<Record<string, unknown>>,
-  options: Readonly<{ expectedSessionId?: string; expectedServerId?: string; admittedReceipt?: boolean }>,
+  options: Readonly<{ expectedSessionId?: string; expectedServerId?: string; admittedReceipt?: boolean; executorReceipt?: boolean }>,
   storedRead = false,
 ): SessionBoardActionPortResultParseV1 {
   const readSchema = <T extends z.ZodMiniType>(schema: T): T => storedRead ? createStoredReadSchema(schema) : schema;
@@ -1019,7 +1035,7 @@ function parseBoardFailure(
       || options.expectedSessionId === undefined
       || parsed.data.recovery.sessionId !== options.expectedSessionId
     ) return { success: false };
-    if (!options.admittedReceipt && !isSessionBoardActionInputCorrespondingV1(actionId, input, parsed.data.recovery.intent)) {
+    if (!options.admittedReceipt && !isBoardActionInputCorresponding(actionId, input, parsed.data.recovery.intent, options.executorReceipt === true)) {
       return { success: false };
     }
     return { success: true, kind: 'failure', data: { ok: false, errorCode, error: errorCode, details: parsed.data } };
@@ -1171,7 +1187,9 @@ export function parseSessionBoardActionExecuteOutcomeV1(
   if (!result || typeof result !== 'object' || Array.isArray(result)) return { success: false };
   const envelope = result as Readonly<Record<string, unknown>>;
   if (envelope.ok === false) {
-    const parsed = parseSessionBoardActionPortResultV1(actionId, input, envelope, options);
+    const parsedInput = SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1[actionId].safeParse(input);
+    if (!parsedInput.success) return { success: false };
+    const parsed = parseBoardFailure(actionId, parsedInput.data, envelope, { ...options, executorReceipt: true });
     return parsed.success && parsed.kind === 'failure'
       ? { success: true, kind: 'failure', data: parsed.data }
       : { success: false };

@@ -77,6 +77,7 @@ import { SessionSurfaceEntityDragHandle, SessionSurfaceEntityTargetFeedback, use
 import { buildSessionBoardItemActions, type SessionBoardItemMenuInput } from './sessionBoardItemMenu';
 import { SessionVisualCopyPanel } from './SessionVisualCopyPanel';
 import { copySessionVisualToSession } from './sessionVisualSessionCopy';
+import { resolveSessionBoardFailurePresentation } from './sessionBoardFailurePresentation';
 import { presentSessionAddressSelection } from '@/components/sessions/transcript/messageSelection/presentSessionAddressSelection';
 import { storage } from '@/sync/domains/state/storage';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -494,6 +495,11 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
             const destination = storage.getState().sessions[picked.sessionId];
             const name = destination ? getSessionName(destination, copyServerId) : t('session.untitled');
             const key = `${source.sessionId}:${source.itemId}:copyToSession`;
+            if (outcome.status === 'outcome_unknown') {
+                const { message, severity } = resolveSessionBoardFailurePresentation('outcome_unknown');
+                publishPresentationNotice({ key, message, severity, code: 'outcome_unknown' });
+                return;
+            }
             publishPresentationNotice(outcome.status === 'ok'
                 ? { key, severity: 'info', message: t('widgetDefinition.visualCopiedToSession', { session: name }), emphasis: name }
                 : outcome.status === 'pending_approval' ? { key, severity: 'info', message: t('widgetAdd.areaApprovalPending') }

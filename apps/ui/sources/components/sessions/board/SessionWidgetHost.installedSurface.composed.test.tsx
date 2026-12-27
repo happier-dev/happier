@@ -624,7 +624,7 @@ describe('SessionWidgetHost installed surface placements', () => {
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
             if (path === '/v2/sessions/session-2/board' && init?.method === 'PUT') {
                 state.copyWrites.push(String(init.body));
-                throw new Error('Unexpected destination write');
+                throw new TypeError('Connection lost after request was issued');
             }
             if (path === '/v2/sessions/session-1/system-records/record'
                 && new URL(String(input)).searchParams.get('localId') === 'copy-source' && state.copySourceRecord) {
@@ -637,7 +637,9 @@ describe('SessionWidgetHost installed surface placements', () => {
             }
             // Dynamic Widget options discover their consuming descriptor
             // through the real Board port; this Home has an empty Board.
-            if (path === '/v2/sessions/session-1/system-records/record') return Response.json({ record: null });
+            if (path === '/v2/sessions/session-1/system-records/record' || path === '/v2/sessions/session-2/system-records/record') {
+                return Response.json({ record: null });
+            }
             if (path === '/v2/sessions/session-1/system-records') return Response.json({ records: [], nextCursor: null, hasNext: false });
             if (path === '/v2/sessions/query' || path === '/v2/sessions' || path === '/v2/sessions/active') {
                 return Response.json(createSessionListSourceFixture({
@@ -704,7 +706,10 @@ describe('SessionWidgetHost installed surface placements', () => {
         accountConnection = undefined;
     });
 
-    it('warns without copying when the source changes while the destination picker is open', async ({ onTestFinished }) => {
+    it.each([
+        { name: 'warns without copying when the source changes while the destination picker is open', sourceChanged: true },
+        { name: 'warns that the copy is uncertain after an issued write loses its reply', sourceChanged: false },
+    ])('$name', async ({ sourceChanged }) => {
         const revision = 'ssr1.AAAACHN5c3JlY18xAAAAAQ';
         const source = SessionSurfaceItemV1Schema.parse({
             v: 1, title: 'Source visual', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
@@ -726,7 +731,9 @@ describe('SessionWidgetHost installed surface placements', () => {
         }
 
         const select = pickerProps.onResolve;
-        state.copySourceRecord = { item: source, revision: 'ssr1.AAAACHN5c3JlY18xAAAAAg' };
+        if (sourceChanged) {
+            state.copySourceRecord = { item: source, revision: 'ssr1.AAAACHN5c3JlY18xAAAAAg' };
+        }
         const notice = new Promise<ReturnType<typeof readPresentationNotice>>(resolve => {
             const unsubscribe = subscribePresentationNotices(() => {
                 const current = readPresentationNotice();
@@ -740,8 +747,12 @@ describe('SessionWidgetHost installed surface placements', () => {
             select({ kind: 'existingSession', sessionId: 'session-2', serverId: state.serverId });
             await notice;
         });
-        expect(await notice).toMatchObject({ severity: 'warning', message: t('widgetDefinition.visualCopySourceChanged') });
-        expect(state.copyWrites).toEqual([]);
+        expect(await notice).toMatchObject({
+            severity: 'warning',
+            message: sourceChanged ? t('widgetDefinition.visualCopySourceChanged') : t('sessionBoard.mutation.outcomeUnknown'),
+            ...(sourceChanged ? {} : { code: 'outcome_unknown' }),
+        });
+        expect(state.copyWrites).toHaveLength(sourceChanged ? 0 : 1);
     });
 
     it('defers hidden bodies, reopens fresh, and retains visible state through presentation-only record revisions', async () => {
