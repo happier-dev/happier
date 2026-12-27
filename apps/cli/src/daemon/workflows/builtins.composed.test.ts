@@ -23,6 +23,7 @@ import {
 } from '@happier-dev/protocol';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { InternalTaskSnapshotSchema, InternalTaskTransitionInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
@@ -218,6 +219,10 @@ type Fixtures = {
   readApprovalProfile?: ActionExecutorDeps['readApprovalProfile'];
   approvalsGet?: ActionExecutorDeps['approvalsGet'];
   workflowAction?: ActionExecutorDeps['workflowAction'];
+  internalTaskAction?: ActionExecutorDeps['internalTaskAction'];
+  sessionTranscriptGet?: ActionExecutorDeps['sessionTranscriptGet'];
+  originalCommittedRevision?: string;
+  workspaceScm?: Parameters<typeof createCoordinatorWorkspaceResolver>[0]['scm'];
   readPluginWorkflows?: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['readPluginWorkflows'];
   contributedActions?: readonly ActionDefinitionV1[];
   invokeContributedAction?: ActionExecutorDeps['invokeContributedAction'];
@@ -393,6 +398,8 @@ function harness(fixtures: Fixtures = {}) {
   const listContributedActionDefinitions = () => fixtures.contributedActions ?? [];
   const nativeDeps: Partial<ActionExecutorDeps> = {
     reviewRecords: () => reviewRecords,
+    internalTaskAction: fixtures.internalTaskAction,
+    sessionTranscriptGet: fixtures.sessionTranscriptGet,
     ...(fixtures.invokeContributedAction ? {
       listContributedActionDefinitions,
       readContributedActionSchemas: createCommittedContributedActionSchemaReader(listContributedActionDefinitions),
@@ -493,7 +500,9 @@ function harness(fixtures: Fixtures = {}) {
         errorCode: 'ACP_CATALOG_UNAVAILABLE', error: 'ACP_CATALOG_UNAVAILABLE',
         failureCause: { phase: 'acp_catalog.snapshot.source_stale', errorClass: 'Error', errorCode: 'ACP_CATALOG_UNAVAILABLE',
           nativeErrorReason: 'source-stale', httpStatus: null } });
-      return { items: [engine, otherEngine].map((value) => ({ value, label: value })) };
+      return { items: [engine, otherEngine].map((value) => ({ value, label: value,
+        ...(fixtures.sessionTranscriptGet ? { capabilities: { structuredNarration: false, sessionTranscript: true } } : {}),
+      })) };
     },
     agentsBackendsList: async () => ({ items: [engine, otherEngine].map((targetKey) => ({ targetKey, label: targetKey, enabled: true })) }),
     sessionUserActionAnswer: fixtures.sessionUserActionAnswer,
@@ -581,6 +590,7 @@ function harness(fixtures: Fixtures = {}) {
           evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] }], reasons: [] } },
           metadata: { source, sourceKey: id } });
       }
+      if (actionId === 'scm.remote.push' && fixtures.workspaceScm) return { success: true };
       if (actionId !== 'scm.pullRequest.openOrReuse') throw new Error(`Unexpected native SCM Action: ${actionId}`);
       return await openPullRequest(request);
     },
@@ -684,12 +694,14 @@ function harness(fixtures: Fixtures = {}) {
       }),
     } : store,
     executeStep: createWorkflowStepExecutorDispatcher({ session, detachedRun }),
-    resolveWorkspace: createCoordinatorWorkspaceResolver({ store, projectWorkspace: workspace, scm: {
+    resolveWorkspace: createCoordinatorWorkspaceResolver({ store, projectWorkspace: workspace,
+      originalCommittedRevision: fixtures.originalCommittedRevision, scm: {
       inspectLocation: async () => ({ inspection: { rootPath: workspace.checkoutRootPath } }),
       verifyRecordedWorkspace: async (descriptor, creationIntent) => verifyWorkflowWorkspaceCurrentness(descriptor, {
         creationIntent, pathIsDirectory: async () => true,
         inspectLocation: async () => ({ inspection: { rootPath: workspace.checkoutRootPath } }),
       }),
+      ...fixtures.workspaceScm,
     } }),
     sessionContext: fixtures.sessionContext ?? {
       resolveSessionContext: async (recentTurns) => ({
@@ -769,6 +781,60 @@ function harness(fixtures: Fixtures = {}) {
 }
 
 describe('built-ins through accepted materialization and native leaf adapters', () => {
+  it.each([false, true])('settles an incident Task when the builder reports ready=%s', async ready => {
+    const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'fix-an-incident');
+    if (!starter) throw new Error('Expected the incident starter');
+    const transitions: ReturnType<typeof InternalTaskTransitionInputSchema.parse>[] = [];
+    const scope = { serverId: 'home', accountId: 'owner' };
+    const task = (version: number, state: 'unstarted' | 'started' | 'ready_for_review') =>
+      InternalTaskSnapshotSchema.parse({ id: 'incident', title: 'The incident Task',
+        done: false, createdAt: 1, updatedAt: 1, version, state });
+    const h = harness({
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+        'tasks.internal.transition': ['agent'], 'scm.remote.push': ['agent'],
+        'scm.pullRequest.openOrReuse': ['agent'], 'workflow.trigger.add': ['agent'],
+      } }),
+      originalCommittedRevision: 'a'.repeat(40),
+      checks: ['Findings'],
+      workspaceScm: {
+        realizeWorktree: async () => ({ directory: '/worktrees/fix', checkoutRootPath: '/worktrees/fix', branchName: 'feature' }),
+        verifyRecordedWorkspace: async () => 'available',
+      },
+      internalTaskAction: async ({ actionId, input }) => {
+        if (actionId === 'tasks.internal.read') return { status: 'applied', scope, todo: task(17, 'unstarted') };
+        if (actionId !== 'tasks.internal.transition') throw new Error(`Unexpected Task Action: ${actionId}`);
+        const transition = InternalTaskTransitionInputSchema.parse(input);
+        transitions.push(transition);
+        return { status: 'applied', scope, todo: task(17 + transitions.length,
+          transition.state === 'started' ? 'started' : ready ? 'ready_for_review' : 'unstarted') };
+      },
+      sessionTranscriptGet: async ({ sessionId }) => ({
+        ok: true, sessionId, items: [], nextCursor: null, hasMore: false,
+        diagnostics: { rawRowsScanned: 0, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 0 },
+      }),
+      session: id => id === 'fix' ? { ready, branch: 'feature', title: 'Fix the incident', body: 'Details' } : 'Findings',
+      workflowAction: async ({ actionId }) => {
+        if (actionId !== 'workflow.trigger.add') throw new Error(`Unexpected Workflow Action: ${actionId}`);
+        return { set: { automationId: 'origin-automation', revision: 1, enabled: true, health: 'available', triggers: [] } };
+      },
+    });
+
+    const result = await h.run(starter.definition, { taskId: 'incident', ownerAccountId: 'owner',
+      sentryIssueId: 'sentry-issue', environmentId: 'environment', projectSourceId: 'source',
+      sourceSession: { serverId: 'home', sessionId: 'origin' }, watchCiDeadlineMs: Date.now() + 60_000,
+      base: 'main', reviewEngine: engine });
+    expect(h.sessionInputs.map(({ stepId }) => stepId), JSON.stringify({ result, transitions,
+      invocations: h.store.list().map(({ blockId, lifecycle, reason }) => ({ blockId, lifecycle, reason })),
+    })).toContain('fix');
+    expect(transitions.map(({ claim }) => claim)).toEqual([{ kind: 'take' }, ready ? {
+      kind: 'result', finish: { kind: 'leave_in_review', prRef: { url: 'https://example.test/pr/1' },
+        sentryIssueId: 'sentry-issue', deployTo: { environmentId: 'environment', projectSourceId: 'source' } },
+    } : { kind: 'release' }]);
+    expect(result).toMatchObject(ready
+      ? { state: 'succeeded', finalOutput: 'https://example.test/pr/1' }
+      : { state: 'skipped', skippedReason: 'no_work' });
+  });
+
   it('admits a Session-bound Review Workflow on its resolved workspace without starting a reviewer', async () => {
     const h = harness({ prepareWorkspace: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
       // Substitute filesystem and SCM inspection only; retain workspace admission.

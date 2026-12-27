@@ -78,9 +78,13 @@ function taskWork(address: TaskAddress, steps: WorkflowBlock[], sentryIssueId?: 
         then: [{ kind: 'action', id: 'finish-task', name: 'Leave the Task for review', actionId: 'tasks.internal.transition',
           execution: { conversation: claimConversation },
           input: { ...address, expectedVersion, state: literal('ready_for_review'), claim: claimResult(sentryIssueId) } }],
-        otherwise: [{ kind: 'action', id: 'release-task', name: 'Release the Task claim', actionId: 'tasks.internal.transition',
-          execution: { conversation: claimConversation },
-          input: { ...address, expectedVersion, state: literal('unstarted'), claim: literal({ kind: 'release' }) } }],
+        otherwise: [
+          { kind: 'action', id: 'release-task', name: 'Release the Task claim', actionId: 'tasks.internal.transition',
+            execution: { conversation: claimConversation },
+            input: { ...address, expectedVersion, state: literal('unstarted'), claim: literal({ kind: 'release' }) } },
+          { kind: 'finish', id: 'no-task-work', outcome: 'no_work',
+            onlyWhen: { kind: 'compare', operator: 'eq', left: result('release-task', ['status']), right: literal('applied') } },
+        ],
       }], otherwise: [] },
   ] };
 }

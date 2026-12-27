@@ -887,8 +887,8 @@ describe('workflow coordinator', () => {
     expect(executions).toEqual(['first']);
   });
 
-  it.each(['acquire-failure', 'work-failure', 'cancel-after-claim'] as const)(
-    'settles the real labelled Task queue claim after %s', async scenario => {
+  it.each(['acquire-failure', 'work-failure', 'cancel-after-claim', 'builder-declines', 'release-failure'] as const)(
+    'settles the labelled Task queue claim after %s', async scenario => {
       const store = createInMemoryWorkflowCoordinatorStore();
       const runId = `real-task-cleanup-${scenario}`;
       // Account admission supplies the Agent; the shipped starter's blocks,
@@ -910,7 +910,8 @@ describe('workflow coordinator', () => {
           }
           if (current.id !== 'fix') throw new Error(`Unexpected Agent step: ${current.id}`);
           if (scenario === 'cancel-after-claim') throw new WorkflowControlBoundary('paused');
-          return { kind: 'failed', code: 'work_failed' };
+          if (scenario === 'work-failure') return { kind: 'failed', code: 'work_failed' };
+          return { kind: 'completed', result: JSON.stringify({ ready: false, branch: 'fix', title: 'Fix', body: 'Details' }) };
         },
         action: {
           executor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
@@ -924,6 +925,9 @@ describe('workflow coordinator', () => {
               if (actionId !== 'tasks.internal.transition') throw new Error(`Unexpected Task Action: ${actionId}`);
               const parsed = InternalTaskTransitionInputSchema.parse(input);
               transitions.push({ input: parsed, claimant });
+              if (parsed.claim?.kind === 'release' && scenario === 'release-failure') {
+                return { status: 'refused', reason: 'task_claim_lost' };
+              }
               return { status: 'applied', scope,
                 todo: snapshot(transitions.length === 1 ? 18 : 19, transitions.length === 1 ? 'started' : 'unstarted') };
             } }),
@@ -948,8 +952,16 @@ describe('workflow coordinator', () => {
         await expect(coordinator.run({ ...run, cancelCleanup: true })).resolves.toEqual({ state: 'cancelled' });
         await expect(coordinator.run({ ...run, cancelCleanup: true })).resolves.toEqual({ state: 'cancelled' });
       } else {
-        await expect(coordinator.run(run)).resolves.toEqual({ state: 'failed',
-          reason: scenario === 'acquire-failure' ? 'acquire_failed' : 'work_failed' });
+        const outcome = await coordinator.run(run);
+        if (scenario === 'builder-declines') {
+          expect(transitions.at(-1)?.input.claim).toEqual({ kind: 'release' });
+          expect(outcome).toMatchObject({ state: 'skipped', skippedReason: 'no_work' });
+        } else if (scenario === 'release-failure') {
+          expect(outcome).toMatchObject({ state: 'failed', reason: 'task_claim_lost' });
+        } else {
+          expect(outcome).toEqual({ state: 'failed',
+            reason: scenario === 'acquire-failure' ? 'acquire_failed' : 'work_failed' });
+        }
       }
       expect(transitions).toEqual(scenario === 'acquire-failure' ? [] : [
         { input: { taskId: 'task-1', ownerAccountId: 'owner', expectedVersion: 17, state: 'started', claim: { kind: 'take' } },

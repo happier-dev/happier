@@ -329,6 +329,9 @@ describe('built-in workflow catalog', () => {
           expectedVersion: expect.objectContaining({ producer: { blockId: 'take-task', scope: { kind: 'outer', levels: 2 } }, path: ['todo', 'version'] }),
           claim: { kind: 'literal', value: { kind: 'release' } },
           taskId: expect.any(Object), ownerAccountId: expect.any(Object), state: { kind: 'literal', value: 'unstarted' },
+        } }, { kind: 'finish', outcome: 'no_work', onlyWhen: {
+          kind: 'compare', operator: 'eq', left: resultReference('release-task', ['status']),
+          right: { kind: 'literal', value: 'applied' },
         } }],
       }] }]);
       const finish = leaves.find(block => block.id === 'finish-task');
