@@ -64,12 +64,3 @@ export function projectUsageAccountingSessionIds(contributions: readonly Pick<Us
     for (const { sessionId } of contributions) if (sessionId !== null) sessions.add(sessionId);
     return [...sessions];
 }
-
-/** Preserve the first canonical occurrence of each turn and execution across dated partitions. */
-export function mergeUsageAccountingSessionMembership(parts: readonly UsageAccountingSessionMembership[]): UsageAccountingSessionMembership {
-    const { turns, add } = collectUsageAccountingTurns();
-    for (const part of parts) for (const row of part.turns) {
-        for (const execution of row.executions) add(row.sessionId, row.turnId, execution);
-    }
-    return { turns };
-}

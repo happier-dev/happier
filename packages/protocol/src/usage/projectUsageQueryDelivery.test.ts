@@ -4,7 +4,7 @@ import { getUsageQueryKey, normalizeUsageQuery } from '../inputs/usageQuery.js';
 import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '../actions/externalActionLimits.js';
 import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from './usageAnalyticsContracts.js';
 import { projectUsageAnalyticsSummary } from './usageSummary.js';
-import { mergeUsageAccountingSessionMembership, projectUsageAccountingSessionIds, projectUsageAccountingSessionMembership } from './usageAccountingMembership.js';
+import { createUsageAccountingSessionEvidence, projectUsageAccountingSessionIds, projectUsageAccountingSessionMembership } from './usageAccountingMembership.js';
 import { resolveUsagePageAggregation, resolveUsageComparisonQuery, UsageQueryBatchResultSchema, type UsageAccountingSourceSnapshot } from './resolveUsagePageAggregation.js';
 import { projectUsageQueryDelivery, withoutUsageCoach } from './projectUsageQueryDelivery.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
@@ -13,7 +13,7 @@ import { composeUsageRecap } from './composeUsageRecap.js';
 import { UsageRecapPrivateComposeInputSchema } from './usageRecap.js';
 
 describe('agent Usage coverage delivery', () => {
-  it('admits and merges turns with zero serialized membership keys', () => {
+  it('admits turns in first-seen order with zero serialized membership keys', () => {
     const contributions = Array.from({ length: 2_077 }, (_, index) => ({
       id: `row-${index}`, observedAtMs: index, sessionId: `usage-session-${index % 142}`, turnId: `turn-${index}`,
       agentId: null, modelId: null, machineId: null, projectKey: null, workspaceId: null,
@@ -29,17 +29,18 @@ describe('agent Usage coverage delivery', () => {
       if (Array.isArray(value) && typeof value[0] === 'string' && value[0].startsWith('usage-session-')) serialized += 1;
       return stringify(value);
     });
-    let membership;
+    const evidence = createUsageAccountingSessionEvidence();
     try {
-      membership = mergeUsageAccountingSessionMembership([
-        projectUsageAccountingSessionMembership(contributions),
-        projectUsageAccountingSessionMembership([otherExecution]),
-      ]);
+      for (const contribution of contributions) evidence.add(contribution);
+      evidence.add(otherExecution);
+      evidence.add(first);
     } finally {
       observe.mockRestore();
     }
+    const { sessionMembership: membership } = evidence.value();
     expect(membership.turns).toHaveLength(contributions.length);
     expect(membership.turns[0]).toEqual({ sessionId: first.sessionId, turnId: first.turnId, executions: ['happier', 'outside'] });
+    expect(membership.turns.map(turn => turn.turnId)).toEqual(contributions.map(row => row.turnId));
     expect(serialized).toBe(0);
   });
 
