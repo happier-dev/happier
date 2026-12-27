@@ -149,6 +149,43 @@ describe('session browser recording runtime', () => {
         }
     });
 
+    it('discards a running phone recording from the viewer menu', async () => {
+        const { SessionSimulatorPreviewPane } = await import('@/components/sessions/simulator/SessionSimulatorPreviewPane');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const active = recording({
+            browserSessionId: 'session_1', viewId: 'source_1', targetKind: 'simulatorPreview', adapterKind: 'simulatorPreview',
+            renderEngineKind: 'streamedSurface', captureKind: 'streamFrameCapture', fidelity: 'streamFrame', mimeType: 'video/mp4',
+        });
+        daemonMock.listForView.mockResolvedValue({ ok: true, result: [active] });
+        const canceled = { ...active, status: 'canceled' as const, outcomeReason: 'user_canceled' as const, stoppedAtMs: 12_000 };
+        daemonMock.cancel.mockResolvedValue({ ok: true, result: { status: 'canceled', recording: canceled } });
+        const viewModel: React.ComponentProps<typeof SessionSimulatorPreviewPane>['viewModel'] = {
+            kind: 'selected', viewerId: 'viewer_1', selectedSimulatorId: 'sim_1',
+            devices: [{ simulatorId: 'sim_1', label: 'Pixel 9', platformLabel: 'Android', selected: true, state: 'running',
+                canBoot: false, availability: { state: 'available' } }],
+            resource: { v: 1, simulatorId: 'sim_1', platform: 'android', deviceId: 'emulator-5554', displayName: 'Pixel 9',
+                capture: { status: 'available', sourceId: 'source_1', supportedCodecs: ['image.mjpeg'], inputMode: 'exclusive' } },
+            stream: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 },
+            codec: { selected: 'image.mjpeg' }, lease: { state: 'available' }, activeLease: null,
+            controls: { canWatch: true, canControl: false, canRequestKeyframe: false, canSetQuality: false, canSetFps: false,
+                canSetScale: false, supportedInputKinds: [], hardwareButtons: ['home'], deviceOperations: ['hardware', 'power_off'] },
+            sidebands: {}, diagnostics: [], availability: { state: 'available' },
+        };
+        const screen = await renderScreen(<SessionSimulatorPreviewPane sessionId="session_1" serverId="srv_recording"
+            machineId="machine_1" viewModel={viewModel} actions={{}} testID="phone" />);
+        const menu = () => screen.findAll(node => node.type === DropdownMenu)[0]!;
+        const discard = () => menu().props.items.find((item: { id: string }) => item.id === 'discard-recording');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('phone-preview-toolbar-recording-status-recording')).toBeTruthy());
+        expect(discard()).toMatchObject({ destructive: true });
+        await act(async () => { menu().props.onSelect('discard-recording'); });
+        await waitForHomeGovernance(() => expect(daemonMock.cancel).toHaveBeenCalledWith(
+            expect.objectContaining({ recordingId: active.recordingId, reason: 'user_canceled' })));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('phone-preview-toolbar-recording-status-recording')).toBeNull());
+        expect(discard()).toBeUndefined();
+        expect(daemonMock.stop).not.toHaveBeenCalled();
+        expect(modalSpies.alert).not.toHaveBeenCalled();
+    });
+
     it('clears the active Simulator capsule when Session Stop saves its clip', async () => {
         const { useSessionBrowserRecordingRuntime } = await import('./sessionBrowserRecordingRuntime');
         const active = recording({

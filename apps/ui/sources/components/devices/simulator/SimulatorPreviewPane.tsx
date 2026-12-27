@@ -61,7 +61,9 @@ export function SimulatorPreviewPane(props: Readonly<{
     recording?: React.ComponentProps<typeof SimulatorToolbar>['recording'];
     testID: string;
 }>): React.ReactElement {
-    const { viewModel, actions } = props;
+    const { viewModel, actions, recording } = props;
+    const activeRecording = recording?.activeRecording;
+    const onDiscard = recording?.onDiscard;
     const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
     const [paneWidth, setPaneWidth] = React.useState(0);
     const [toolsOpen, setToolsOpen] = React.useState(false);
@@ -166,6 +168,7 @@ export function SimulatorPreviewPane(props: Readonly<{
                                 onStartDevice={(simulatorId) => { void startDevice(simulatorId); }}
                                 onPowerOff={powerOff}
                                 powerOffPending={operations.pending === 'power_off'}
+                                onDiscardRecording={activeRecording && onDiscard ? () => onDiscard(activeRecording) : undefined}
                                 testID={`${props.testID}-bar`}
                             />
                         )}
@@ -217,7 +220,7 @@ export function SimulatorPreviewPane(props: Readonly<{
                                     actions={actions}
                                     operations={operations}
                                     sessionId={props.sessionId}
-                                    recording={props.recording}
+                                    recording={recording}
                                     orientation={stacked ? 'horizontal' : 'vertical'}
                                     testID={`${props.testID}-toolbar`}
                                 />

@@ -69,6 +69,7 @@ export function SessionSimulatorPreviewPane(props: Readonly<{
                     activeRecording: control.activeRecording,
                     onStart: startRequest ? () => { void model.onStartRecording?.(startRequest); } : undefined,
                     onStop: model.onStopRecording,
+                    onDiscard: model.onCancelRecording,
                 } : undefined}
                 testID={`${testID}-preview`}
             />

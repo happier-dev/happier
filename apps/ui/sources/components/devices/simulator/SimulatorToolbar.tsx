@@ -41,6 +41,8 @@ export function SimulatorToolbar(props: Readonly<{
         activeRecording?: BrowserRecordingSessionV1 | null;
         onStart?: () => void;
         onStop?: (recording: BrowserRecordingSessionV1) => void;
+        /** Offered in the viewer's "…" menu, as for the Browser and the Computer. */
+        onDiscard?: (recording: BrowserRecordingSessionV1) => void;
     }>;
     orientation?: 'vertical' | 'horizontal';
     testID: string;

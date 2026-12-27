@@ -182,8 +182,10 @@ export function useSessionBrowserRecordingRuntime(
         ?? readRecordingCapabilitiesFromSnapshot(snapshot.status === 'ready' ? snapshot.features.capabilities.browser : null);
     const nativeViewCaptureHandlerRegistered = useDesktopBrowserRecordingReverseCaptureHandler(params.enabled ? machineId : null);
 
-    const onViewAttached = React.useCallback((view: Pick<BrowserRecordingSessionV1, 'browserSessionId' | 'viewId'>) => {
+    const onViewAttached = React.useCallback(({ browserSessionId, viewId }: Pick<BrowserRecordingSessionV1, 'browserSessionId' | 'viewId'>) => {
         if (!enabled || !machineId) return;
+        // The Action refuses other fields, and a caller's view can carry more than its two ids.
+        const view = { browserSessionId, viewId };
         const controller = new AbortController();
         void (async () => {
             try {
