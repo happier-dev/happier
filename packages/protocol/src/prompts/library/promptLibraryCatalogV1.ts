@@ -17,7 +17,7 @@ import type { PromptLibraryCatalogUnavailableReasonV1 } from './promptLibraryCat
 export type { PromptLibraryCatalogUnavailableReasonV1 } from './promptLibraryCatalogUnavailableReasonV1.js';
 export type PromptLibraryCatalogRowV1 = Readonly<{ record: PromptLibraryRecordV1; revision: number }>;
 export type PromptLibraryCatalogDiagnosticV1 = Readonly<{ key: PromptLibraryCatalogKeyV1; revision: number | 'absent';
-  reason: 'invalid-stored-content' | 'unreachable' | 'cancelled' | 'source-version-conflict' | 'authority-not-confirmed' }>;
+  reason: PromptLibraryCatalogUnavailableReasonV1 }>;
 export type PromptLibrarySourceCleanupV1 = Readonly<{ status: 'complete' }> | Readonly<{
   status: 'cleanup-pending'; reason: 'source-unavailable' | 'source-conflict' | 'history-incomplete' | 'artifacts-unavailable' | 'cancelled';
 }>;

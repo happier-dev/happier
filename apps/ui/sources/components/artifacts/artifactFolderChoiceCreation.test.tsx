@@ -6,11 +6,13 @@ import {
   installWebLockManagerMock,
   type WebLockManagerMockHandle,
 } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { createDeferred, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
-import { resetPromptLibraryCatalogSnapshotsForTests } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
-import { resetPromptLibraryCatalogEngineForTests } from '@/sync/engine/settings/promptLibraryCatalogEngine';
+import { getPromptLibraryCatalogValue, resetPromptLibraryCatalogSnapshotsForTests } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
+import { observePromptLibraryCatalog, resetPromptLibraryCatalogEngineForTests } from '@/sync/engine/settings/promptLibraryCatalogEngine';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createActionInputForm } from '@/components/plugins/actions/actionInputForm';
 import { ActionInputFormModal } from '@/components/plugins/actions/ActionInputFormModal';
@@ -98,6 +100,10 @@ afterEach(async () => {
 /** The Move form exactly as the Docs browser opens it: the catalog Action's own hints, one Document chosen. */
 async function openMoveForm(
   initial: readonly { id: string; name: string; parentId: string | null }[],
+  options?: {
+    handleRequest: (path: string) => Promise<Response> | null;
+    observeRole: (scope: ServerAccountScope) => void;
+  },
 ) {
   const boundary = createPromptLibraryCatalogBoundary({
     records: [{ key: 'folders', value: { v: 1, folders: [...initial] } }],
@@ -105,8 +111,10 @@ async function openMoveForm(
   });
   fixture = await createPlainArtifactHomeFixture(
     `https://folder-choice-${++homeCount}.test`,
-    { handleRequest: boundary.handle },
+    { handleRequest: async (path, init) => options?.handleRequest(path) ?? boundary.handle(path, init) },
   );
+  const scope = captureActiveServerAccountScopeLifetime()?.scope;
+  if (scope) options?.observeRole(scope);
   const spec = getActionSpec('artifact.folder.set');
   const form = createActionInputForm({
     presentation: {
@@ -179,6 +187,30 @@ it('makes a new folder from the folder choice\'s own "New folder…" step and ch
   await vi.waitFor(() =>
     expect(state.screen.getTextContent()).toContain('Mood boards'),
   );
+});
+
+it('creates and chooses a folder while the Role overrides read is unavailable', async () => {
+  const roleReply = createDeferred<Response>();
+  let stopRoleRead = () => {};
+  try {
+    const state = await openMoveForm([{ id: 'drafts', name: 'Drafts', parentId: null }], {
+      handleRequest: path => path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides` ? roleReply.promise : null,
+      observeRole: scope => { stopRoleRead = observePromptLibraryCatalog(scope, 'role-overrides'); },
+    });
+    const scope = captureActiveServerAccountScopeLifetime()?.scope;
+    if (!scope) throw new Error('Expected the form’s Account');
+    await vi.waitFor(() => expect(getPromptLibraryCatalogValue(scope, 'folders').status).toBe('ready'));
+    roleReply.resolve(Response.json({ error: 'unavailable' }, { status: 503 }));
+    await vi.waitFor(() => expect(getPromptLibraryCatalogValue(scope, 'role-overrides')).toMatchObject({
+      status: 'unavailable', reason: 'unreachable',
+    }));
+    prompt.answer = 'Notes';
+    await pressTestInstanceAsync(await state.footer());
+    await vi.waitFor(() => expect(state.folders()).toContainEqual(expect.objectContaining({ name: 'Notes' })));
+    const made = state.folders().find(folder => folder.name === 'Notes');
+    await vi.waitFor(() => expect(state.form.getInput().folderId).toBe(made?.id));
+    expect(getPromptLibraryCatalogValue(scope, 'role-overrides')).toMatchObject({ status: 'unavailable', reason: 'unreachable' });
+  } finally { stopRoleRead(); }
 });
 
 it('chooses the folder that already has the name rather than making a second one', async () => {
