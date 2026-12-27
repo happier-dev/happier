@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { logger } from '@/ui/logger';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
@@ -118,7 +118,7 @@ export type WorkspaceTreeInstallOutcome = Readonly<{ status: 'installed' }> | Re
 
 /** Move `from` onto the entry at `to`: set that entry aside, move in, and put it back when the move fails. */
 export async function replaceWorkspaceEntry(source: WorkspaceSource, from: string, to: string): Promise<WorkspaceTreeInstallOutcome> {
-  const backup = join(dirname(to), `.${basename(to)}.happier-previous-${randomUUID()}`);
+  const backup = join(dirname(to), `.happier-previous-${randomUUID()}`);
   await source.rename(to, backup);
   try {
     await source.rename(from, to);
@@ -148,7 +148,7 @@ export async function installWorkspaceTree(input: Readonly<{
   assertCurrentAuthority?: () => Promise<void>;
 }>): Promise<WorkspaceTreeInstallOutcome> {
   const destination = input.to.source;
-  const staged = join(dirname(input.to.path), `.${basename(input.to.path)}.happier-copy-${randomUUID()}`);
+  const staged = join(dirname(input.to.path), `.happier-copy-${randomUUID()}`);
   const exists = async (path: string) => await destination.lstat(path).then(() => true, (error: unknown) =>
     error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT' ? false : Promise.reject(error));
   const removeStaged = () => destination.rm(staged, { recursive: true, force: true }).catch(() => undefined);

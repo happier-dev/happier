@@ -2,6 +2,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   readlink,
   rm,
   symlink,
@@ -11,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { copyWorkspaceTree } from './copyWorkspaceTree';
+import { copyWorkspaceTree, installWorkspaceTree } from './copyWorkspaceTree';
 import { localWorkspaceSource } from './localWorkspaceSource';
 
 const created: string[] = [];
@@ -75,5 +76,19 @@ describe('copyWorkspaceTree across sources', () => {
       to: { source: target, path: join(workspace, 'copy') },
     });
     await expect(readlink(join(workspace, 'copy'))).resolves.toBe(hostSecrets);
+  });
+
+  it('replaces an entry whose name is almost as long as the system allows', async () => {
+    const workspace = await tempDir();
+    const name = `${'n'.repeat(216)}.txt`;
+    await writeFile(join(workspace, 'new.txt'), 'new');
+    await writeFile(join(workspace, name), 'old');
+    await expect(installWorkspaceTree({
+      from: { source: localWorkspaceSource, path: join(workspace, 'new.txt') },
+      to: { source: localWorkspaceSource, path: join(workspace, name) },
+      overwrite: true,
+    })).resolves.toEqual({ status: 'installed' });
+    await expect(readFile(join(workspace, name), 'utf8')).resolves.toBe('new');
+    expect((await readdir(workspace)).sort()).toEqual(['new.txt', name].sort());
   });
 });
