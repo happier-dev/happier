@@ -20,9 +20,10 @@ async function add(params: Readonly<{ shownPermissions?: typeof shown; needsRevi
         actionId: 'browser.extensions.install', machineId: 'machine-a',
         input: { machineId: 'machine-a', profileId: 'work', source: { kind: 'webStore', extensionId } },
         execute: async (_actionId, input) => {
-            requests.push(input as Record<string, unknown>);
+            const request = input as Record<string, unknown>;
+            requests.push(request);
             if (requests.length === 1) return { ok: true, result: { status: 'needs_review', ...params.needsReview } };
-            if (params.opensBeforeInstall && !input.restartConfirmed) {
+            if (params.opensBeforeInstall && !request.restartConfirmed) {
                 return { ok: true, result: { status: 'needs_restart_confirmation', profileId: 'work' } };
             }
             return { ok: true, result: updated };
