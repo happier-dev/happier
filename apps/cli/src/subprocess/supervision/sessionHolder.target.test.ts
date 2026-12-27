@@ -323,6 +323,58 @@ describe.skipIf(process.platform === 'win32' || !holderExecutable)('Session hold
         }
     });
 
+    it('reports an unconfirmed stop when the holder accepts KILL but the reconnect fails before exit', async () => {
+        const replyFrame = (kind: 'H' | 'r', body: object) => {
+            const payload = Buffer.from(JSON.stringify(body));
+            const header = Buffer.alloc(5);
+            header.write(kind);
+            header.writeUInt32BE(payload.length, 1);
+            return Buffer.concat([header, payload]);
+        };
+        const signals: string[] = [];
+        const refused = createDeferred<void>();
+        const channel = new Duplex({
+            read() {},
+            // The guest accepts both signals. The transport drops after the KILL reply
+            // and before the exit frame can be delivered.
+            write(frame: Buffer, _encoding, callback) {
+                const { id, signal } = JSON.parse(frame.subarray(5).toString()) as { id: string; signal: string };
+                signals.push(signal);
+                this.push(replyFrame('r', { id, ok: true }));
+                callback();
+                if (signal === 'KILL') queueMicrotask(() => this.destroy());
+            },
+        });
+        const target: SessionHolderTarget = {
+            id: 'guest-stop-fixture', holderPath: holderExecutable!, socketDirectory: directory,
+            exec: async () => ({ status: 0, stdout: JSON.stringify({ ready: true, holderPid: 10, agentPid: 11 }), stderr: '' }),
+            openChannel: () => {
+                if (!channel.destroyed) {
+                    queueMicrotask(() => channel.push(replyFrame('H', { protocol: 1, holderPid: 10, agentPid: 11, replayFrom: 1 })));
+                    return channel;
+                }
+                const unreachable = new PassThrough();
+                unreachable.once('close', () => refused.resolve());
+                queueMicrotask(() => unreachable.destroy());
+                return unreachable;
+            },
+        };
+        const child = spawnSessionHolderChild({ executablePath: holderExecutable!, command: process.execPath,
+            args: ['-e', ''], cwd: directory, socketPath: join(directory, 'stop-after-kill.sock'), target });
+        try {
+            await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+            let failure: unknown;
+            void terminateProcessTree(child, { graceMs: 0 }).catch(error => { failure = error; });
+            await refused.promise;
+            expect(signals).toEqual(['TERM', 'KILL']);
+            await expect.poll(() => failure).toMatchObject({ code: 'plugin_exec_termination_incomplete', cause: 'holder_disconnected' });
+            expect(child.hasExitedAgent).toBe(false);
+        } finally {
+            child.detach();
+            channel.destroy();
+        }
+    });
+
     it('a dropped channel mid-turn reattaches with no gap or duplicate; Stop ends the Agent group through the holder', async () => {
         const { target, channels } = localTarget(directory, holderExecutable!);
         const supervised = spawnSupervisedPluginProcess({
@@ -371,6 +423,76 @@ describe.skipIf(process.platform === 'win32' || !holderExecutable)('Session hold
         await expect.poll(() => [isAlive(child.remoteAgentPid!), isAlive(helperPid), isAlive(child.holderPid!)], { timeout: 10_000 })
             .toEqual([false, false, false]);
     }, 60_000);
+
+    it.each([
+        { name: 'replays the placed command tail and closes once after a channel drops following exit', reconnect: true },
+        { name: 'settles with incomplete output when the holder attach fails after exit', reconnect: false },
+    ])('$name', async ({ reconnect }) => {
+        const provider = localTarget(directory, holderExecutable!);
+        const refused = createDeferred<void>();
+        const target = { ...provider.target, openChannel: (argv: readonly string[]) => {
+            if (reconnect || provider.channels.length === 0) return provider.target.openChannel(argv);
+            const channel = new PassThrough();
+            channel.once('close', () => refused.resolve());
+            queueMicrotask(() => channel.destroy());
+            return channel;
+        } };
+        const release = join(directory, `release-output-tail-${reconnect}`);
+        const tailWriter = `
+            const { existsSync, watch } = require('node:fs');
+            const marker = process.argv[1];
+            const watcher = watch(require('node:path').dirname(marker), finish);
+            function finish() {
+                if (!existsSync(marker)) return;
+                watcher.close();
+                process.stdout.write('tail\\n');
+            }
+            finish();
+        `;
+        const command = `
+            process.stdout.write('before exit\\n', () => {
+                const child = require('node:child_process').spawn(process.execPath,
+                    ['-e', ${JSON.stringify(tailWriter)}, process.argv[1]], { stdio: ['ignore', 'inherit', 'inherit'] });
+                child.unref();
+                process.exitCode = 17;
+            });
+        `;
+        const { child: supervisedChild, handle } = spawnSupervisedPluginProcess({ command: process.execPath,
+            args: ['-e', command, release], cwd: directory,
+            sessionHolder: { kind: 'spawn', executablePath: holderExecutable!, socketPath: join(directory, `exit-tail-${reconnect}.sock`), target } });
+        const child = supervisedChild as unknown as SessionHolderChild;
+        const exits: Array<number | null> = [];
+        let closes = 0;
+        child.on('exit', code => { exits.push(code); });
+        child.on('close', () => { closes += 1; });
+        const disconnected = new Promise<void>(resolve => child.once('holderDisconnected', resolve));
+        const wait = handle.wait();
+        let result: Awaited<typeof wait> | undefined;
+        void wait.then(value => { result = value; });
+
+        try {
+            expect(await handle.waitForExit()).toMatchObject({ observed: { kind: 'exit', exitCode: 17 } });
+            provider.channels[0]!.kill('SIGKILL');
+            await disconnected;
+            if (!reconnect) await refused.promise;
+            await writeFile(release, '');
+
+            await expect.poll(() => result).toMatchObject({
+                termination: { observed: { kind: 'exit', exitCode: 17 } },
+                stdoutTruncated: !reconnect,
+                stderrTruncated: !reconnect,
+            });
+            expect(Buffer.from((await wait).stdout).toString()).toBe(reconnect ? 'before exit\ntail\n' : 'before exit\n');
+            expect(exits).toEqual([17]);
+            expect(closes).toBe(1);
+        } finally {
+            if (!reconnect || !result) {
+                await writeFile(release, '');
+                if (child.holderPid !== undefined && isAlive(child.holderPid)) process.kill(child.holderPid, 'SIGKILL');
+                for (const channel of provider.channels) channel.kill('SIGKILL');
+            }
+        }
+    });
 
     it.skipIf(process.platform !== 'linux')('admits a real Agent-tree MCP relay and refuses a same-user peer outside that tree', async () => {
         await assertSessionTargetArtifactsCurrent();

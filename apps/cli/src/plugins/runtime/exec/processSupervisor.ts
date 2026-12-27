@@ -464,12 +464,13 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
     };
     const seal = (): void => {
         if (terminalResult || !observed || !requestedBy) return;
+        const outputMayBeIncomplete = child instanceof SessionHolderChild && child.holderConnectionFailed;
         terminalResult = Object.freeze({
             termination: Object.freeze({ observed, requestedBy }),
             stdout: new Uint8Array(Buffer.concat(stdoutChunks, stdoutBytes)),
             stderr: new Uint8Array(Buffer.concat(stderrChunks, stderrBytes)),
-            stdoutTruncated,
-            stderrTruncated,
+            stdoutTruncated: stdoutTruncated || outputMayBeIncomplete,
+            stderrTruncated: stderrTruncated || outputMayBeIncomplete,
         });
         resolveWait(terminalResult);
     };

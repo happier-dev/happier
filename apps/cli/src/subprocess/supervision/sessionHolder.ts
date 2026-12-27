@@ -866,7 +866,9 @@ export class SessionHolderChild extends HolderProcess {
             return;
         }
         if (this.exitSeen) return;
-        const { promise: stopped, resolve: observeStop } = Promise.withResolvers<void>();
+        const { promise: stopped, resolve: resolveStop } = Promise.withResolvers<{ error: unknown } | undefined>();
+        const observeStop = () => resolveStop(undefined);
+        const failStop = (failure: { error: string }) => resolveStop(failure);
         this.once('exit', observeStop);
         // A refused startup closes the child without an exit event.
         this.once('close', observeStop);
@@ -876,17 +878,19 @@ export class SessionHolderChild extends HolderProcess {
             if (this.exitSeen) return;
             const graceElapsed = new Promise<'grace'>(resolve => { timer = setTimeout(() => resolve('grace'), options.graceMs); });
             if (await Promise.race([stopped, graceElapsed]) === 'grace') {
+                this.once('holderReattachFailed', failStop);
                 const reply = await this.request({ op: 'signal', signal: 'KILL' });
-                if (reply.ok !== true && !this.exitSeen) {
+                const failure = reply.ok === true || this.exitSeen ? await stopped : reply;
+                if (failure) {
                     throw new PluginError({ code: 'plugin_exec_termination_incomplete',
-                        message: 'Plugin process termination could not be verified', retryable: true }, { cause: reply.error });
+                        message: 'Plugin process termination could not be verified', retryable: true }, { cause: failure.error });
                 }
-                await stopped;
             }
         } finally {
             clearTimeout(timer);
             this.off('exit', observeStop);
             this.off('close', observeStop);
+            this.off('holderReattachFailed', failStop);
         }
     }
 
@@ -973,18 +977,20 @@ export class SessionHolderChild extends HolderProcess {
 
     /**
      * A dropped target channel leaves the Agent's state unknown: attach again. The
-     * holder replays every frame no attachment acknowledged; frames this child
-     * already delivered are skipped. Input written meanwhile waits for the new channel.
+     * holder replays every frame no attachment acknowledged, including output
+     * after the Agent exits. Frames already delivered are skipped. Input written
+     * meanwhile waits for the new channel.
      */
     reattach(): Promise<void> {
-        if (this.socket || this.exitSeen || this.closed) return Promise.resolve();
+        if (this.socket || this.closed || this.streamsEnded || (this.exitSeen && !this.target)) return Promise.resolve();
         this.reattaching = true;
-        return new Promise((resolve, reject) => connectHolder(this, () => resolve(), (error) => {
+        return new Promise<void>((resolve, reject) => connectHolder(this, () => resolve(), reject)).catch((error: unknown) => {
             this.reattaching = false;
             // Input queued for this attach fails like any write to an unattached holder; the next write tries again.
             for (const [, , callback] of this.pendingFrames.splice(0)) callback(Object.assign(new Error('Session holder is not attached'), { code: 'EPIPE' }));
-            reject(error);
-        }));
+            this.emit('holderReattachFailed', this.workspaceChannelFailure(error));
+            throw error;
+        });
     }
 
     /**
@@ -1077,7 +1083,7 @@ export class SessionHolderChild extends HolderProcess {
             this.pendingReplies.clear();
             if (this.closed) return;
             if (this.socketPath.endsWith('.ops')) this.endWorkspaceConnection();
-            if (this.exitSeen) {
+            if (this.exitSeen && (!this.target || this.streamsEnded)) {
                 if (!this.streamsEnded) this.emit('holderDisconnected');
                 return;
             }
@@ -1099,7 +1105,14 @@ export class SessionHolderChild extends HolderProcess {
                 // One reattach per live channel that dropped; a channel that never
                 // reached the holder is reported, not retried.
                 if (this.attachmentLive) {
-                    this.reattach().catch(error => logger.debug('[SessionHolder] Target reattach failed; Agent state unknown', { error: String(error) }));
+                    this.reattach().catch(error => {
+                        if (this.exitSeen && !this.streamsEnded && !this.closed) {
+                            this.holderConnectionFailed = true;
+                            this.observeStreamsClosed();
+                            return;
+                        }
+                        logger.debug('[SessionHolder] Target reattach failed; Agent state unknown', { error: String(error) });
+                    });
                 }
                 return;
             }
