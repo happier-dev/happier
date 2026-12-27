@@ -2114,6 +2114,7 @@ describe('hosted Design editor mounted observation', () => {
         const presentFailure = vi.fn(async () => 'Please try posting again.');
         const openSideChat = vi.fn(async () => { throw refused; });
         let pushReviewChange: ((messageSeqs?: readonly number[]) => void) | undefined;
+        const reviewReads = new Map<number, Promise<unknown>>();
         const mutateDiscussionReaction = vi.fn(async () => ({ ok: true as const, reactions: [] }));
         const executeAction = vi.fn(async (id: string, input: unknown) => {
             if (id === 'discussion.list') return emptyDiscussions;
@@ -2122,10 +2123,14 @@ describe('hosted Design editor mounted observation', () => {
                 publicShares: (input as { artifactId: string }).artifactId === 'preview-1' ? [share] : [],
                 unsplashPhotoDelivery: 'embedded',
             };
-            if (id === 'artifact.public_link.comments.list') return { discussionId: reviewDiscussionId, nextBeforeSeq: null,
-                comments: (input as { messageSeq?: number }).messageSeq === 1
-                    ? [{ ...guest, reactions: guest.reactions.slice(0, 1) }]
-                    : comments };
+            if (id === 'artifact.public_link.comments.list') {
+                const { messageSeq } = input as { messageSeq?: number };
+                if (messageSeq !== undefined && reviewReads.has(messageSeq)) {
+                    return { discussionId: reviewDiscussionId, nextBeforeSeq: null, comments: await reviewReads.get(messageSeq) };
+                }
+                return { discussionId: reviewDiscussionId, nextBeforeSeq: null,
+                    comments: messageSeq === 1 ? [{ ...guest, reactions: guest.reactions.slice(0, 1) }] : comments };
+            }
             if (id === 'account.profile.get') return { id: 'self', name: 'Mika Tanaka' };
             if (id === 'artifact.public_link.comments.reply') {
                 if (replyOutcome === 'refused') throw refused;
@@ -2188,6 +2193,34 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => listChanged?.());
         expect(host.querySelector('.dce-cms')?.textContent).toContain('Jules Roche');
         expect(pushReviewChange).toBeDefined();
+        const firstUpdate = Promise.withResolvers<unknown[]>();
+        const secondUpdate = Promise.withResolvers<unknown[]>();
+        reviewReads.set(1, firstUpdate.promise);
+        reviewReads.set(2, secondUpdate.promise);
+        await act(async () => {
+            pushReviewChange?.([1]);
+            pushReviewChange?.([2]);
+        });
+        await act(async () => secondUpdate.resolve([otherGuest]));
+        await act(async () => firstUpdate.resolve([guest]));
+        expect([...host.querySelectorAll('.dce-cms .dce-cm b')].map(name => name.textContent)).toEqual(['Another guest', 'Jules Roche']);
+        reviewReads.clear();
+
+        const staleEdit = Promise.withResolvers<unknown[]>();
+        const latestGuest = { ...guest, content: { ...guest.content,
+            publicReview: { ...guest.content.publicReview, name: 'Jules Updated' } } };
+        reviewReads.set(1, staleEdit.promise);
+        await act(async () => pushReviewChange?.([1]));
+        reviewReads.set(1, Promise.resolve([latestGuest]));
+        await act(async () => pushReviewChange?.([1]));
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Jules Updated');
+        await act(async () => staleEdit.resolve([guest]));
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Jules Updated');
+        reviewReads.clear();
+
+        comments = [guest];
+        await act(async () => pushReviewChange?.());
+        expect(host.querySelector('.dce-cms')?.textContent).not.toContain('Another guest');
         comments = [guest, otherGuest];
         await act(async () => pushReviewChange?.());
         expect(host.querySelector('.dce-cms')?.textContent).toContain('Guest (unverified)');

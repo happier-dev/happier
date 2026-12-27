@@ -959,13 +959,28 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           await input.executeAction('artifact.public_link.comments.list', { ...link, messageSeq }, { signal }))));
         const changes = pages.flatMap(page => page.discussionId === discussionId ? page.comments : []);
         if (!changes.length) return;
-        const byId = new Map((retained?.comments ?? []).map(comment => [comment.id, comment]));
-        for (const comment of changes) byId.set(comment.id, comment);
-        comments = [...byId.values()];
+        comments = changes;
       }
       if (!root || signal.aborted) return;
       const currentIndex = linkReview.findIndex(review => pluginJsonValuesEqual(review.link, link));
-      if (discussionId === undefined && currentIndex >= 0 && linkReview[currentIndex] !== retained) return;
+      const current = linkReview[currentIndex];
+      if (discussionId === undefined && current && current !== retained) return;
+      if (discussionId !== undefined && current?.discussionId !== discussionId) return;
+      if (sequences === undefined && current !== retained) {
+        // A whole page can remove rows. Read it again if an update settled while it was in flight.
+        return refreshLinkReviewComments(link, discussionId, sequences, signal);
+      }
+      if (sequences !== undefined && current) {
+        const byId = new Map(current.comments.map(comment => [comment.id, comment]));
+        if (current !== retained) {
+          const previousRows = new Map(retained?.comments.map(comment => [comment.id, comment]));
+          if (comments.some(comment => byId.get(comment.id) !== previousRows.get(comment.id))) {
+            return refreshLinkReviewComments(link, discussionId, sequences, signal);
+          }
+        }
+        for (const comment of comments) byId.set(comment.id, comment);
+        comments = [...byId.values()];
+      }
       const next = { link, discussionId: observedDiscussionId, comments };
       linkReview = currentIndex < 0 ? [...linkReview, next]
         : linkReview.map((review, index) => index === currentIndex ? next : review);
