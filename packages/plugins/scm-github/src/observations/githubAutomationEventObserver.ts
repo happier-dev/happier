@@ -1476,6 +1476,8 @@ async function runObservedSource(input: Readonly<{
     }
     const matchingObservations = projected.filter((observation) => observation.eventRef.localId === eventLocalId);
     const openPreviewCache = new Map<string, boolean>();
+    // A close doesn't need the open pull request list. What does need it stays unread, and the checkpoint with it.
+    const failedOpenReads: unknown[] = [];
     if (template && candidate.readOpenPreviewPullRequest) {
       const previewChecks = new Map<string, readonly [number, string]>();
       for (const observation of matchingObservations) {
@@ -1492,10 +1494,15 @@ async function runObservedSource(input: Readonly<{
         const MAX_PREVIEW_CONCURRENCY = 8;
         let nextIndex = 0;
         await Promise.all(Array.from({ length: Math.min(MAX_PREVIEW_CONCURRENCY, entries.length) }, async () => {
-          while (nextIndex < entries.length) {
+          while (nextIndex < entries.length && failedOpenReads.length === 0) {
             input.context.signal.throwIfAborted();
             const [key, [number, id]] = entries[nextIndex++]!;
-            openPreviewCache.set(key, Boolean(await candidate.readOpenPreviewPullRequest!(number, id)));
+            try {
+              openPreviewCache.set(key, Boolean(await candidate.readOpenPreviewPullRequest!(number, id)));
+            } catch (error) {
+              input.context.signal.throwIfAborted();
+              failedOpenReads.push(error);
+            }
           }
         }));
       }
@@ -1518,7 +1525,7 @@ async function runObservedSource(input: Readonly<{
     observations.push(...preview.observations);
     const retained = existing;
     const disposition = await processCheckpointedPluginEventAttemptV1({
-      context: input.context, definitions: [input.source.definition], observations, complete: true, isCurrent: input.isDefinitionCurrent,
+      context: input.context, definitions: [input.source.definition], observations, complete: failedOpenReads.length === 0, isCurrent: input.isDefinitionCurrent,
       save: async () => { await collection.put(createCheckpointRow({
         source: input.source,
         cursor: withGithubRepositoryEventsPreviewSyncIds(classified.checkpoint, preview.activeOccurrenceIds),
@@ -1526,6 +1533,7 @@ async function runObservedSource(input: Readonly<{
         baseline: retained.row.value.payload.baseline,
       }), { expectedRevision: retained.row.revision, signal: input.context.signal }); },
     });
+    if (failedOpenReads.length > 0) throw failedOpenReads[0];
     if (disposition.kind !== 'checkpointSafe') return sourceCycleResult(input.sourceKey, addDelay(observedAtMs, input.retryDelayMs));
     if (failedPreviewRead) throw failedPreviewRead.reason;
     await reportSourceStatus({

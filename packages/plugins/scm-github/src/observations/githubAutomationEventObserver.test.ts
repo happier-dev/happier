@@ -2034,17 +2034,18 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     }) };
     const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => now });
     const context = observerBackgroundContext({ actions, collection: checkpoints.collection, http });
+    const admitted = () => admissions.map(({ payload }) => (payload as { pullRequest: { number: number; action: string } }).pullRequest)
+      .map(({ number, action }) => [number, action]);
     await observer.runCycle(sourceAttemptContext(observer, context));
-    expect(admissions).toHaveLength(0);
+    // The close needs no open pull request list; what does need it waits for the next poll.
+    expect(admitted()).toEqual([[33, 'closed']]);
     pullReadUnavailable = false;
     now += 60_000;
     await observer.runCycle(sourceAttemptContext(observer, context));
-    const prs = admissions.map(({ payload }) => (payload as { pullRequest: { number: number; action: string } }).pullRequest);
-    expect(prs).toHaveLength(2);
-    expect(prs).toEqual(expect.arrayContaining([
-      expect.objectContaining({ number: 34, action: 'reopened' }),
-      expect.objectContaining({ number: 33, action: 'closed' }),
-    ]));
+    expect(admitted()).toContainEqual([34, 'reopened']);
+    expect(admitted()).not.toContainEqual([33, 'opened']);
+    // Reading the same close again repeats its occurrence, which admission already knows.
+    expect(new Set(admissions.map(value => value.occurrenceId)).size).toBe(2);
   });
 
   it.each(['own', 'fork'] as const)('admits the captured %s repository Events API PR through the checkpointed observer', async kind => {
