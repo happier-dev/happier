@@ -28,7 +28,7 @@ import { commitActiveSavedSecretCatalog, getActiveAccountSettingsSnapshot, getAc
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createSavedSecretMaterializerFromSnapshotV1, savedSecretOperationAdmissionReason, type SavedSecretOperationAdmissionFailureReason, type SavedSecretCatalogResourceInputV1, type SavedSecretCatalogState } from "./savedSecretCatalog";
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
+import type { SavedSecretSourceReaderV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
 import { MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import type { SavedSecretExternalAcquisitionV1, SavedSecretMaterializerV1 } from './savedSecretCatalog';
 
@@ -300,7 +300,7 @@ export type SavedSecretCatalogRefreshInputV1 = Readonly<{
   predecessor?: 'read' | 'exclude';
   includeReferenceCensus?: boolean;
   operationContext?: SavedSecretOperationContextV1;
-  secretSources?: TargetSecretSourcesV1;
+  secretSources?: SavedSecretSourceReaderV1;
   /** Existing host-private ingress proof when the caller already owns Account custody. */
   machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
   /** Native source bootstrap credentials must themselves be inline. */
@@ -445,7 +445,7 @@ type SavedSecretMaterializerAcquisitionV1 = Readonly<{
   snapshot: ActiveAccountSettingsSnapshot;
   references: readonly SavedSecretOperationReferenceV1[];
   operationContext?: SavedSecretOperationContextV1;
-  secretSources?: TargetSecretSourcesV1;
+  secretSources?: SavedSecretSourceReaderV1;
   machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
   sourceKind?: 'inline';
   signal?: AbortSignal;
@@ -475,7 +475,6 @@ async function acquireSavedSecretMaterializer(input: SavedSecretMaterializerAcqu
   if (input.sourceKind === 'inline') return materializer;
   const acquisitions = new Map<string, SavedSecretExternalAcquisitionV1>();
   const externalReferences: { ref: string; source: SavedSecretExternalSourceV1 }[] = [];
-  const sources = input.secretSources ?? context?.secretSources;
   const machineAdmission = context?.machineAdmission ?? input.machineAdmission;
   const foreign = isAnotherPersonsMachine(machineAdmission);
   for (const ref of new Set(input.references.map(reference => reference.ref))) {
@@ -488,6 +487,9 @@ async function acquireSavedSecretMaterializer(input: SavedSecretMaterializerAcqu
     assertSavedSecretNativeSourceAccessForOperation(machineAdmission, ref);
     externalReferences.push({ ref, source: resolved.content.source });
   }
+  // The daemon reads vaults with the plugins it already runs; a caller names a source only for another runtime.
+  const sources = input.secretSources ?? context?.secretSources ?? (externalReferences.length > 0
+    ? (await import('@/plugins/runtime/reload/authoritativeSecretSources')).readAuthoritativeSecretSources() : undefined);
   // Native bootstrap may refresh this same catalog and retire its old DEKs.
   // Keep all selected authenticated content in this operation's existing
   // opened-content projection before the first asynchronous native read.
@@ -578,7 +580,7 @@ type ExactSavedSecretSelection = Readonly<{
 }>;
 type ExactSavedSecretMaterial = Readonly<{ value: string; revision: number }>;
 type ExactSavedSecretMaterialOperation = Omit<ExactSavedSecretOperationV1, 'isCurrent'> & Readonly<{
-  secretSources?: TargetSecretSourcesV1;
+  secretSources?: SavedSecretSourceReaderV1;
   isCurrent(): boolean;
 }>;
 

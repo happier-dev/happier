@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { PluginMcpPort } from '@/mcp/runtime/pluginMcpPort';
+import type { SavedSecretSourceReaderV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
 import { logger } from '@/ui/logger';
 import { parseMcpPluginItemIdV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { RunnerPluginMcpResultSchema, type RunnerPluginMcpOperation } from './runnerPluginMcpProtocol';
@@ -81,7 +82,16 @@ export function createRunnerPluginMcpPort(input: Readonly<{
       }
     },
   };
-  return { port, async dispose() {
+  const secretSources: SavedSecretSourceReaderV1 = {
+    async acquire({ contribution, account, reference }, options) {
+      const signal = options?.signal ? AbortSignal.any([input.signal, options.signal]) : input.signal;
+      const result = await dispatch({ kind: 'mcp.secret.acquire',
+        source: { kind: 'external', contribution, account, reference } }, signal);
+      if (result.kind !== 'mcp.secret.acquired') throw new Error('mcp_secret_unavailable');
+      return result.acquisition;
+    },
+  };
+  return { port, secretSources, async dispose() {
     const results = await Promise.allSettled([...preparations.values()].map(dispose => dispose()));
     const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
     if (failures.length) throw new AggregateError(failures, 'Plugin MCP preparation retirement failed');

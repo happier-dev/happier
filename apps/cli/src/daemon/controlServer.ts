@@ -3585,6 +3585,7 @@ export function createDaemonControlApp({
       || request.body.operation.kind === 'mcp.plugin.prepare'
       || request.body.operation.kind === 'mcp.plugin.materialize'
       || request.body.operation.kind === 'mcp.plugin.discover'
+      || request.body.operation.kind === 'mcp.secret.acquire'
       || request.body.operation.kind === 'session.input.admit'
       || request.body.operation.kind === 'managed_server.supervision.authorize';
     // A message whose preparation arrives during a replacement waits like its turn. Nothing of it has started.

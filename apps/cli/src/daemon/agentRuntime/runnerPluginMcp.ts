@@ -9,6 +9,7 @@ import { detectProviderMcpServers } from '@/mcp/providerDetection/detectProvider
 import { RunnerPluginMcpResultSchema, type RunnerPluginMcpOperation, type RunnerPluginMcpResult } from '@/agent/runtime/session/process/runnerPluginMcpProtocol';
 import { listUncheckedPluginNames } from '@/plugins/projection/registry/builtIn/locators';
 import { isCurrentTrackedSession, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
+import { logger } from '@/ui/logger';
 
 type Disposable = Readonly<{ dispose(): void | Promise<void> }>;
 type Context = Readonly<{
@@ -69,6 +70,21 @@ export function createDaemonRunnerPluginMcp(input: Readonly<{
         return { kind: 'mcp.plugin.closed' };
       }
       const tracked = await active(context);
+      if (operation.kind === 'mcp.secret.acquire') {
+        // Another person's Session never signs in to the vault as this computer's owner.
+        if (!await input.readAllowNativeAccountState(context)) return { kind: 'mcp.secret.acquired',
+          acquisition: { ok: false, code: 'source_unavailable', repair: 'configure' } };
+        const lease = context.runtimeRegistryLease ?? await input.acquireRegistry();
+        try {
+          const acquisition = await lease.registry.secretSources?.acquire(operation.source, {
+            signal: context.signal ? AbortSignal.any([context.signal, input.signal]) : input.signal })
+            ?? { ok: false as const, code: 'source_unavailable' as const, repair: 'configure' as const };
+          return { kind: 'mcp.secret.acquired', acquisition };
+        } finally {
+          // A runtime that fails to retire never replaces what the vault answered.
+          if (!context.runtimeRegistryLease) await lease.release().catch(() => logger.warn('[MCP] Failed to release the secret source registry lease'));
+        }
+      }
       if (operation.kind === 'mcp.plugin.prepare') {
         if (preparations.has(operation.preparationId)) throw unavailable();
         const ownsLease = !context.runtimeRegistryLease;

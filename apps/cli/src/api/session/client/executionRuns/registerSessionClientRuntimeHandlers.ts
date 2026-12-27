@@ -783,6 +783,7 @@ export function registerSessionClientRuntimeHandlers(
                         }),
                     } : {}),
                     getPluginMcpRuntimeRegistry: () => parentSessionForTools.getPluginMcpRuntimeRegistry?.() ?? null,
+                    getSecretSources: () => parentSessionForTools.getSecretSources?.() ?? null,
                     getMcpRequestAuthPort: () => parentSessionForTools.getMcpRequestAuthPort?.(),
                     readDaemonPluginToolCatalog: parentSessionForTools.readDaemonPluginToolCatalog,
                     getServerBinding: () => ({

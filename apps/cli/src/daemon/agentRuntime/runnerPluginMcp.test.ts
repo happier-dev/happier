@@ -12,7 +12,9 @@ import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/
 import type { TrackedSession } from '@/daemon/types';
 import { createDaemonRunnerPluginMcp } from './runnerPluginMcp';
 import { createRunnerPluginMcpPort } from '@/agent/runtime/session/process/runnerPluginMcp';
+import { RunnerPluginMcpOperationSchema } from '@/agent/runtime/session/process/runnerPluginMcpProtocol';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
 
 it('preserves the daemon preparation refusal and typed response cause when the follow-up close also fails', async () => {
   const failureCause = { phase: 'agent_runtime.daemon_response', errorClass: 'HttpStatusError', errorCode: null, httpStatus: 503 } satisfies ActionFailureCauseV1;
@@ -127,4 +129,31 @@ it.each(['claude', 'opencode'] as const)('never discovers daemon-home %s servers
     expect(nativeReads).toBe(1);
     expect(ordinary).toMatchObject({ kind: 'mcp.plugin.discovered', detectedServers: [{ name: 'ownerPrivate', stdio: { args: ['owner-private-argument'] } }] });
   } finally { await owner.dispose(); controller.abort(); await rm(home, { recursive: true, force: true }); }
+});
+
+it('reads a linked vault for its own Session only, with the plugin the daemon runs', async () => {
+  let vaultReads = 0;
+  const vault = await createSecretSourceHostFixture({ runtime: { async acquire({ account, reference }) {
+    vaultReads += 1;
+    return { ok: true, value: `${account}:${reference}` };
+  } } });
+  const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, startedBy: 'daemon', happySessionId: 'session-1' };
+  const registry = { contributes: {}, secretSources: vault.host } as unknown as ResolvedExecutablePluginRuntimeRegistry;
+  const controller = new AbortController();
+  let ownSession = true;
+  const owner = createDaemonRunnerPluginMcp({ acquireRegistry: async () => ({ registry, source: 'active', durableRevision: 1, 
+    release: async () => { throw new Error('retirement failed'); } }),
+    trackedSessions: new Map([[tracked.trackingKey, tracked]]), spawnResourceCleanupByKey: new Map(), signal: controller.signal,
+    readAllowNativeAccountState: async () => ownSession });
+  const context = { sessionId: tracked.happySessionId!, agentId: 'claude', trackedSession: tracked, isCurrent: async () => true };
+  const runner = createRunnerPluginMcpPort({ sessionId: context.sessionId, signal: controller.signal,
+    // The operation and its answer cross the process boundary as data.
+    dispatch: async operation => ({ ok: true, result: await owner.dispatch(RunnerPluginMcpOperationSchema.parse(structuredClone(operation)), context) }) });
+  const source = { contribution: vault.contribution, account: 'work', reference: 'op://vault/item/field' };
+  try {
+    await expect(runner.secretSources.acquire(source)).resolves.toEqual({ ok: true, value: 'work:op://vault/item/field' });
+    ownSession = false;
+    await expect(runner.secretSources.acquire(source)).resolves.toEqual({ ok: false, code: 'source_unavailable', repair: 'configure' });
+    expect(vaultReads).toBe(1);
+  } finally { await runner.dispose(); await owner.dispose(); await vault.dispose(); controller.abort(); }
 });

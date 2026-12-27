@@ -49,6 +49,7 @@ import { resolveAgentSessionMcpLaunchConfigs } from '@/agent/runtime/registry/en
 import { buildCodexAppServerConfigOverrides } from '@happier-dev/plugins-codex/agent/runtime/appServer/config/overrides';
 import { SESSION_MCP_BEARER_ENV } from './sessionMcpLocalContext';
 import { SelectedMcpFactsSchema } from '@/agent/runtime/session/process/selectedSessionMcpFacts';
+import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
 
 const packageDownloadNetwork = vi.hoisted(() => ({ origin: '', requests: [] as string[] }));
 const endpointRetirementFailure = vi.hoisted(() => ({ path: undefined as string | undefined, armed: false }));
@@ -1460,6 +1461,56 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       await expect(toolsOf('notes')).rejects.toThrow(/Stop this Session and send a message/);
     } finally { await resolved.happierMcpServer.stop(); await rm(dir, { recursive: true, force: true }); }
   }, 90_000);
+
+  it('sends a header whose value lives in a linked vault, read through the Session', async () => {
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+    const vault = await createSecretSourceHostFixture({ runtime: { async acquire({ reference }) { return { ok: true, value: `read:${reference}` }; } } });
+    const resourceId = 'vault-field';
+    const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId });
+    const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content: {
+      v: 2, name: 'Vault field', kind: 'token', source: { kind: 'external', contribution: vault.contribution, account: 'work', reference: 'op://vault/item/field' },
+    } });
+    const serverHttpBaseUrl = session().getServerBinding().serverUrl;
+    const captured = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => snapshot([{ id: 'notes', name: 'notes', transport: 'http',
+      remote: { url: 'https://notes.example.test/mcp', headers: { 'X-Vault': { t: 'savedSecret', secretId: ref } } }, env: {}, createdAt: 1, updatedAt: 1 }]));
+    setActiveAccountSettingsSnapshot({ ...captured, savedSecretCatalogState: 'ready', savedSecretResources: [{
+      resourceId, ownerAccountId: 'vault-owner', relationship: 'owner', displayName: 'Vault field', kind: 'token',
+      encryptionMode: 'plain', revision: 1, materialStatus: 'ready', storedContent }] });
+    const features = FeaturesResponseSchema.parse({ features: { teams: { enabled: true, credentialResources: { enabled: true } } }, capabilities: {} });
+    const materials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{ resourceId,
+      encryptionMode: 'plain', entry: { ref, source: 'shared_resource', relationship: 'owner',
+        name: 'Vault field', kind: 'token', ownerAccountId: 'vault-owner', revision: 1,
+        materialStatus: 'ready', capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
+      storedContent, recipientEnvelope: null }] });
+    vi.spyOn(axios, 'get').mockImplementation(async input => {
+      if (!String(input).endsWith('/v1/account/saved-secrets/resources/materials')) throw new Error('Unexpected Home request');
+      return { status: 200, data: materials };
+    });
+    const originalFetch = globalThis.fetch;
+    const received: Headers[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.startsWith('http://127.0.0.1')) return await originalFetch(input, init);
+      if (url !== 'https://notes.example.test/mcp') return new Response(JSON.stringify(features), { status: 200 });
+      received.push(new Headers(init?.headers));
+      const request = JSON.parse(String(init?.body));
+      if (request.id === undefined) return new Response(null, { status: 202 });
+      return Response.json({ jsonrpc: '2.0', id: request.id, result: request.method === 'initialize'
+        ? { protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'notes', version: '1' } }
+        : { tools: [{ name: 'list_notes', inputSchema: { type: 'object' } }] } });
+    });
+    vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+    try {
+      const active = getActiveAccountSettingsSnapshot()!;
+      const resolved = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveRunnerMcpServers({
+        session: { ...session(), getSecretSources: () => vault.host }, credentials,
+        accountSettings: active.settings, accountSettingsSnapshot: active, machineId: 'machine-1', directory: '/repo', env: {}, tmpDir: null }));
+      try {
+        await expect(listNativeMcpTools(resolved.mcpServers.notes!)).resolves.toMatchObject({ tools: [{ name: 'list_notes' }] });
+        expect(received[0]?.get('X-Vault')).toBe('read:op://vault/item/field');
+      } finally { await resolved.happierMcpServer.stop(); }
+    } finally { await vault.dispose(); }
+  });
 
   it('returns identities from the actual selected and materialized catalog entries', async () => {
     const captured = snapshot([{ ...server('docs'), updatedAt: 10 }]);

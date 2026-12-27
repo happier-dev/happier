@@ -7,6 +7,9 @@ import { createRequesterSessionCredentialCustody, readRequesterSessionCredential
 import { SAVED_SECRET_VAULT_READ_PHASE_V1 } from '@happier-dev/protocol/plugins/contributions/secretSources';
 import { accountSettingsParse, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from './savedSecretOperationContext';
 import { acquireSavedSecretMaterializerForOperation } from './savedSecretCatalogRead';
@@ -170,6 +173,32 @@ describe('external Saved Secret operation acquisition', () => {
       await fixture.dispose();
       refreshedKey.fill(0);
       refreshedInlineKey.fill(0);
+    }
+  });
+
+  it('reads a vault with the plugins this daemon runs when the caller names no source', async () => {
+    const token = 'vault-daemon-account';
+    const ref = 'happier:shared-secret:v1:selected';
+    const fixture = await createSecretSourceHostFixture({ runtime: { async acquire() { return { ok: true, value: 'read-by-the-daemon' }; } } });
+    const snapshot: ActiveAccountSettingsSnapshot = {
+      source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
+      scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
+      savedSecretResources: [{ resourceId: 'selected', ownerAccountId: 'owner', relationship: 'owner',
+        displayName: 'Vault field', kind: 'password', encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
+        storedContent: { t: 'plain', v: { v: 2, name: 'Vault field', kind: 'password',
+          source: { kind: 'external', contribution: fixture.contribution, account: 'account', reference: 'op://vault/item/field' } } } }],
+    };
+    const input = { snapshot, references: [{ ref }], isCurrent: () => true };
+    try {
+      expect((await acquireSavedSecretMaterializerForOperation(input)).resolve(ref)).toEqual({ status: 'temporarily_unavailable' });
+      const runtime = await resolveExecutablePluginRuntimeRegistry({ contributes: createResolvedContributionRegistry({}), pluginIds: [] });
+      const adopted = await pluginReloadController.adoptPreparedRuntimeRegistry({ registry: { ...runtime, secretSources: fixture.host },
+        changedPluginIds: [], isDevelopmentCandidateCurrent: () => true, runningSessionDisposition: 'retainRunningSessions' });
+      expect(adopted.ok).toBe(true);
+      expect((await acquireSavedSecretMaterializerForOperation(input)).resolve(ref)).toMatchObject({ status: 'ready', value: 'read-by-the-daemon' });
+    } finally {
+      await pluginReloadController.shutdown();
+      await fixture.dispose();
     }
   });
 

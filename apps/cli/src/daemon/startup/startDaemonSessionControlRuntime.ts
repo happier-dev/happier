@@ -15356,7 +15356,7 @@ export async function startDaemonSessionControlRuntime(
             }
           }
           if (request.operation.kind === 'mcp.plugin.prepare' || request.operation.kind === 'mcp.plugin.materialize'
-            || request.operation.kind === 'mcp.plugin.discover'
+            || request.operation.kind === 'mcp.plugin.discover' || request.operation.kind === 'mcp.secret.acquire'
             || request.operation.kind === 'mcp.plugin.close') {
             try {
               if (request.operation.kind !== 'mcp.plugin.close' && !runSnapshot) {

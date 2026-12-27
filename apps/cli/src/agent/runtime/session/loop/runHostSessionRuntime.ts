@@ -3318,6 +3318,7 @@ async function runHostedSessionRuntime(
       getCurrentResolvedRoles: sessionRoleContext.readResolvedRoles,
       getPluginMcpRuntimeRegistry: () => config.pluginMcpRuntimeRegistry ?? config.pluginRuntimeRegistryLease?.registry ?? null,
       getPluginMcpPort: () => daemonTurnContributionsBridge?.pluginMcp ?? null,
+      getSecretSources: () => daemonTurnContributionsBridge?.secretSources ?? null,
       readRoleSources,
       getCurrentWorkspaceWrites: sessionRoleContext.readWorkspaceWrites,
       prepareWorkspaceWritesPolicy,

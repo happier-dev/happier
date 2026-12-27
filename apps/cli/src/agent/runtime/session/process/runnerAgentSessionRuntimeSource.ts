@@ -283,6 +283,13 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
                     return await port.prepare(input);
                 },
             },
+            secretSources: {
+                async acquire(...input: Parameters<import('@/plugins/runtime/lifecycle/contributions/targetSecretSources').SavedSecretSourceReaderV1['acquire']>) {
+                    const sources = requireClaimed().daemonTurnContributionsBridge?.secretSources;
+                    if (!sources) throw new Error('mcp_secret_unavailable');
+                    return await sources.acquire(...input);
+                },
+            },
             mcpRequestAuth: {
                 async open(input: Parameters<McpRequestAuthPort['open']>[0]) {
                     const port = requireClaimed().daemonTurnContributionsBridge?.mcpRequestAuth;
@@ -1306,6 +1313,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                     }
                 },
                 pluginMcp: pluginMcp.port,
+                secretSources: pluginMcp.secretSources,
                 mcpRequestAuth,
                 async readTeamCredentialFailureEvidence(params) {
                     if (params.sessionId === expectedAuthority.sessionId && managedGatewayEvidence) {

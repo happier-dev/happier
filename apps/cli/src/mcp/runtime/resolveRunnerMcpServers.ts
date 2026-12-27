@@ -86,6 +86,7 @@ import type { RunnerAdmittedFacts } from '@/agent/runtime/session/process/agentR
 import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import type { SavedSecretSourceReaderV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
 import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/currentSessionUiTypes';
 
 /**
@@ -153,6 +154,7 @@ function createRunScopedMcpSessionView(
       ? { readRoleSources: (...args: Parameters<NonNullable<HappyMcpSessionClient['readRoleSources']>>) => session.readRoleSources!(...args) } : {}),
     getMcpRequestAuthPort: () => session.getMcpRequestAuthPort?.(),
     getPluginMcpPort: () => session.getPluginMcpPort?.() ?? null,
+    getSecretSources: () => session.getSecretSources?.() ?? null,
     ...(session.getEphemeralStreamConnectionEpoch
       ? { getEphemeralStreamConnectionEpoch: () => session.getEphemeralStreamConnectionEpoch!() } : {}),
     ...(session.isDaemonPluginCatalogSignalReady
@@ -376,7 +378,7 @@ async function materializeManagedMcpConfigs(input: Readonly<{
   snapshot?: ActiveAccountSettingsSnapshot;
   selection: ManagedMcpSelection;
   operationContext?: SavedSecretOperationContextV1;
-  secretSources?: ResolvedExecutablePluginRuntimeRegistry['secretSources'];
+  secretSources?: SavedSecretSourceReaderV1;
   signal?: AbortSignal;
   savedSecretMaterializer?: ManagedMcpSavedSecretMaterializer;
   materialize(savedSecretMaterializer: ManagedMcpSavedSecretMaterializer): Promise<ManagedMcpMaterialization>;
@@ -1482,7 +1484,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
       ...(invocationSnapshot ? { snapshot: invocationSnapshot } : {}),
       selection: resolvedSelection,
       ...(operationContext ? { operationContext } : {}),
-      secretSources: pluginRegistry?.secretSources,
+      secretSources: params.session.getSecretSources?.() ?? pluginRegistry?.secretSources,
       signal: sourceSignal,
       ...(savedSecretMaterializer ? { savedSecretMaterializer } : {}),
       materialize: async materializer => await materializeMcpServerConfigRecord({

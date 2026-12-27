@@ -316,6 +316,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { startDaemonExternalSessionIdentityBackfill } from './startup/externalSessionIdentityBackfill';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { acquireAuthoritativePluginRuntimeRegistryLease, PluginDaemonRuntimeUnavailableError } from '@/plugins/runtime/reload/runtimeLease';
+import { authoritativeSecretSources } from '@/plugins/runtime/reload/authoritativeSecretSources';
 import { readAdmittedAgentCatalogSnapshotForRequest } from '@/agent/catalog/snapshot';
 import { resolveLegacyPluginGenerationRoot } from '@/plugins/store/pathLayout';
 import type { DaemonPluginChangeOwner } from '@/plugins/daemon/changeService';
@@ -804,67 +805,6 @@ export async function startDaemon(
     // connection, not a request claim or a persisted Account projection. An
     // opaque/malformed connection credential leaves public PAT ingress off.
     const externalActionAccountId = readAccountIdFromToken(credentials.token);
-    const daemonSecretSources: import('@/plugins/runtime/lifecycle/contributions/targetSecretSources').TargetSecretSourcesV1 = {
-      list: () => pluginReloadController.getState().activeRegistry?.secretSources?.list() ?? [],
-      async acquire(source, options) {
-        try {
-          const lease = await acquireAuthoritativePluginRuntimeRegistryLease({
-            happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController,
-          });
-          try {
-            return await lease.registry.secretSources?.acquire(source, options)
-              ?? { ok: false, code: 'source_unavailable', repair: 'configure' };
-          } finally { await lease.release(); }
-        } catch {
-          return options?.signal?.aborted ? { ok: false, code: 'cancelled' }
-            : { ok: false, code: 'source_unavailable', repair: 'configure' };
-        }
-      },
-      async listFields(contribution, input, options) {
-        try {
-          const lease = await acquireAuthoritativePluginRuntimeRegistryLease({
-            happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController,
-          });
-          try {
-            return await lease.registry.secretSources?.listFields(contribution, input, options)
-              ?? { ok: false, code: 'source_unavailable', repair: 'configure' };
-          } finally { await lease.release(); }
-        } catch {
-          return options?.signal?.aborted ? { ok: false, code: 'cancelled' }
-            : { ok: false, code: 'source_unavailable', repair: 'configure' };
-        }
-      },
-      async store(contribution, input, options) {
-        try {
-          const lease = await acquireAuthoritativePluginRuntimeRegistryLease({
-            happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController,
-          });
-          try {
-            return await lease.registry.secretSources?.store(contribution, input, options)
-              ?? { ok: false, code: 'source_unavailable', repair: 'configure' };
-          } finally { await lease.release(); }
-        } catch {
-          return options?.signal?.aborted ? { ok: false, code: 'cancelled' }
-            : { ok: false, code: 'source_unavailable', repair: 'configure' };
-        }
-      },
-      async verify(contribution, input, options) {
-        try {
-          const lease = await acquireAuthoritativePluginRuntimeRegistryLease({
-            happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController,
-          });
-          try {
-            return await lease.registry.secretSources?.verify(contribution, input, options)
-              ?? { ok: false, code: 'source_unavailable', repair: 'configure' };
-          } finally {
-            await lease.release().catch(() => logger.warn('[DAEMON] Failed to release the verification registry lease'));
-          }
-        } catch {
-          return options?.signal?.aborted ? { ok: false, code: 'cancelled' }
-            : { ok: false, code: 'source_unavailable', repair: 'configure' };
-        }
-      },
-    };
     let pluginChangeService: DaemonPluginChangeOwner | null = null;
     const admissionDrain = createDaemonAdmissionDrain({
       isPluginHandoffQuiescing: () => pluginChangeService?.isQuiescing() === true,
@@ -874,10 +814,10 @@ export async function startDaemon(
       ? async (scope?: Readonly<{ credentials: StoredCredentials; accountId: string; serverId: string; machineOwnRuntime?: true }>) => {
           const { createProductionDaemonWorkflowRuntime } = await import('./workflows/daemonRuntime');
           if (scope) {
-            return createProductionDaemonWorkflowRuntime({ ...scope, secretSources: daemonSecretSources, admissionDrain });
+            return createProductionDaemonWorkflowRuntime({ ...scope, secretSources: authoritativeSecretSources, admissionDrain });
           }
           return workflowRuntime ??= createProductionDaemonWorkflowRuntime({
-            secretSources: daemonSecretSources,
+            secretSources: authoritativeSecretSources,
             credentials,
             accountId: externalActionAccountId,
             serverId: configuration.activeServerId,
@@ -1829,7 +1769,7 @@ export async function startDaemon(
             ?? null,
         secrets: createActiveAccountSettingsConnectedAccountSecrets({
           expectedScopeKey: resolveAccountSettingsScopeKey(credentials),
-          secretSources: daemonSecretSources,
+          secretSources: authoritativeSecretSources,
         }),
         onAccountSettled: async (settled) => {
           const coordinator = readConnectedServiceQuotasCoordinator();
@@ -2088,12 +2028,12 @@ export async function startDaemon(
         ? apiMachineForSessions.observeActionExecution(request)
         : Promise.resolve({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }),
     });
-    confidentialSecretFill = api.createConfidentialSecretFillExecutor({ secretSources: daemonSecretSources,
+    confidentialSecretFill = api.createConfidentialSecretFillExecutor({ secretSources: authoritativeSecretSources,
       machineId: () => machineId, readHostIdentity: resolveCurrentMachineExecutionOriginContext });
-    confidentialActionInputs = api.createConfidentialActionInputsExecutor({ secretSources: daemonSecretSources,
+    confidentialActionInputs = api.createConfidentialActionInputsExecutor({ secretSources: authoritativeSecretSources,
       machineId: () => machineId, readHostIdentity: resolveCurrentMachineExecutionOriginContext });
     const readPluginRegistrySourceHome = captureServerHttpBaseUrl();
-    const pluginRegistrySourceHost = createCliRegistryHostV1({ credentials, secretSources: daemonSecretSources });
+    const pluginRegistrySourceHost = createCliRegistryHostV1({ credentials, secretSources: authoritativeSecretSources });
     const isolationWorkspaceScope = `${requesterRuntimeServerId}:${resolveAccountSettingsScopeKey(credentials)}`;
     const readIsolationRoots = () => {
       const workspaces = getActiveProjectAccountRowsSnapshot();
@@ -2505,7 +2445,7 @@ export async function startDaemon(
       return retained && retained.machineId === machineId ? await retained.settled : null;
     };
     await accountCatalogReadiness;
-    const registryUpdateCheck = createCliRegistryUpdateCheck({ credentials, secretSources: daemonSecretSources, signal: homeTransportCancellation.signal });
+    const registryUpdateCheck = createCliRegistryUpdateCheck({ credentials, secretSources: authoritativeSecretSources, signal: homeTransportCancellation.signal });
     const installRequiredPlugins = createRequiredPluginInstaller({
       happyHomeDir: configuration.happyHomeDir, changeService: pluginRuntimeOwner.changeService,
     });
@@ -3502,7 +3442,7 @@ export async function startDaemon(
     let idleTerminals: ReturnType<typeof createIdleTerminalPolicy> | undefined;
     const guardNotifications = createGuardNotifications({ credentials, requesterAccountId: externalActionAccountId,
       readTarget: machineResourceTarget, signal: homeTransportCancellation.signal,
-      secretSources: daemonSecretSources, expoPushSender: api.push(),
+      secretSources: authoritativeSecretSources, expoPushSender: api.push(),
       notifySessionWarning: async (sessionId, warning, signal) => {
         const tracked = [...trackedSessionsByKey.values()].find(item => item.happySessionId === sessionId);
         return !!tracked && await sendGuardSessionNotice(tracked, warning, signal);
@@ -4223,7 +4163,7 @@ export async function startDaemon(
           payload: { ...observation, serverId, machineId: target.machineId } },
           () => homeTransportCancellation.signal.aborted);
       },
-      secretSources: daemonSecretSources,
+      secretSources: authoritativeSecretSources,
       publicProfileRefresh: nativeAccountRefresh,
       artifactQueryHints: { signal: nativeAccountRefresh.signal,
         resolveServerFeaturesSnapshot: () => serverFeaturesSnapshotStore.getSnapshot() },
@@ -4439,7 +4379,7 @@ export async function startDaemon(
           }
           fileState.machineControlReady = machineControlReady;
         },
-        secretSources: daemonSecretSources,
+        secretSources: authoritativeSecretSources,
         api,
         controlPort,
         credentials,
@@ -4911,7 +4851,7 @@ export async function startDaemon(
               registeredMachineId, admission, isCurrent, resolveCurrentMachineExecutionOriginContext,
               nativeIo: createProjectNativeIo({ ownerRemainder, agentIsolation }), agentIsolation, successHomeDir: configuration.happyHomeDir,
               prepareBetween: (request, signal, context, admittedRoute) => runtime.handoffAdapter.prepareBetween(request, signal, context, admittedRoute),
-              plugins: { secretSources: daemonSecretSources, async resolveProjectNativeAdapter(reference, role) {
+              plugins: { secretSources: authoritativeSecretSources, async resolveProjectNativeAdapter(reference, role) {
                 if (!await isCurrent()) return { kind: 'refused', code: 'native_adapter_retired' };
                 const lease = await acquireAuthoritativePluginRuntimeRegistryLease({
                   happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController,
