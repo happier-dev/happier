@@ -1,5 +1,5 @@
 import type { HappierStorageSummaryV1, MachineStorageCategoryListResultV1, MachineStoragePileResultV1, StorageItemRefV1, MachineStorageScanGetResultV1, DiskScanStateV1,
-    MachineStorageItemsListResultV1, PileApplyResultV1, PileReviewV1, TrashEmptyResultV1, TrashRestoreResultV1 } from '@happier-dev/protocol/storage/storageV1';
+    MachineStorageItemsListResultV1, PileApplyResultV1, PileReviewV1, StorageItemV1, TrashEmptyResultV1, TrashRestoreResultV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { MachineResourcesPolicyMutationResultV1 } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import type { MachineStorageClients, MachineStorageKey, MachineStorageCategoryInput, MachineStorageRefreshInput, MachineStoragePileSetInput, MachineStorageResult, MachineStorageFailure } from './machineRpc';
 import type { MachineStorageScanInput, MachineStorageScanStartInput, MachineStorageScanCancelInput, MachineStorageScanSkipInput,
@@ -400,6 +400,12 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
         return response;
     }
     const rpc = () => import('./machineRpc');
+    /** Review and row checks both use the daemon's fresh classification of served references. */
+    async function checkPile(input: MachineStorageCheckInput): Promise<MachineStorageResult<PileReviewV1>> {
+        const response = await (clients.checkClient ?? (async value => (await rpc()).checkMachineStorageItemsViaAction(value)))({ ...input, refs: input.refs.map(toStorageItemRef) });
+        reportPolicyFailure(input, response);
+        return response;
+    }
     const moveToTrash = (input: MachineStorageTrashMoveInput) => effect(input,
         clients.trashMoveClient ?? (async value => (await rpc()).moveMachineStorageToTrashViaAction(value)));
     async function setPile(input: MachineStoragePileSetInput): Promise<MachineStorageResult<MachineStoragePileResultV1>> {
@@ -584,12 +590,21 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
             itemLists.invalidate(input);
             summaries.invalidate(input);
         },
-        /** The review sheet's fresh check of the pile on the machine (`machines.storage.items.check`). */
-        async checkPile(input: MachineStorageCheckInput): Promise<MachineStorageResult<PileReviewV1>> {
-            // Served references only: the machine re-reads identity itself (the pile's own refs carry more).
-            const response = await (clients.checkClient ?? (async value => (await rpc()).checkMachineStorageItemsViaAction(value)))({ ...input, refs: input.refs.map(toStorageItemRef) });
-            reportPolicyFailure(input, response);
-            return response;
+        checkPile,
+        async checkListItem(input: MachineStorageItemsInput, item: StorageItemV1): Promise<void> {
+            const response = await checkPile({ machineId: input.machineId, serverId: input.serverId,
+                expectedAccountId: input.expectedAccountId, refs: [toStorageItemRef(item)] });
+            if (!response.ok) return;
+            const checked = response.value.items.find(entry => entry.ref.itemId === item.itemId);
+            const staying = response.value.staying.find(entry => entry.item.itemId === item.itemId);
+            const reason = staying?.reason ?? checked?.reason;
+            if (!reason) return;
+            itemLists.publishUpdate(input, state => {
+                if (!state.page?.items.includes(item)) return state;
+                const row = retainDeep(item, { ...item, verdict: checked?.verdict ?? item.verdict, reason });
+                if (row === item) return state;
+                return { ...state, page: { ...state.page, items: state.page.items.map(entry => entry === item ? row : entry) } };
+            });
         },
         /** Move to Trash or Delete now, exactly the reviewed items the person kept ticked; the result is the machine's receipt. */
         async applyPile(input: MachineStorageApplyInput): Promise<MachineStorageResult<PileApplyResultV1>> {

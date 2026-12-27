@@ -16,7 +16,6 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useMachineStorageCleanup } from '@/sync/domains/machines/storage/useMachineStorageCleanup';
 import { useMachineStorageItems } from '@/sync/domains/machines/storage/useMachineStorageItems';
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { t } from '@/text';
@@ -34,7 +33,6 @@ import { StorageItemRow } from './StorageItemRow';
 import { StoragePileDock } from './StoragePileDock';
 import { renderStorageListState, StorageReadNotice } from './StorageReadNotice';
 import { describeStorageVerdict, storageEvidenceLabel } from './storageReasonPresentation';
-import { toStorageItemRef } from '@/sync/domains/machines/storage/pileRef';
 import { storageVerdictStartsTicked } from '@/sync/domains/machines/storage/storageVerdictSelection';
 import { StorageVolumeRow } from './StorageVolumes';
 import { selectStorageHeadlineVolume } from './storageViewModel';
@@ -75,7 +73,6 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
   const target = { machineId: props.machineId, serverId: props.serverId };
   const summary = useMachineStorageSummary(target);
   const list = useMachineStorageItems({ ...target, list: 'worktrees' });
-  const cleanup = useMachineStorageCleanup(target);
   const collect = useStorageCollect({ ...target, readOnly: summary.offline });
   const { homeDir } = useMachineTabFacts(props.serverId, props.machineId);
   const [filter, setFilter] = React.useState<Filter>('all');
@@ -130,14 +127,6 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
   const headline = summary.summary
     ? selectStorageHeadlineVolume(summary.summary)
     : null;
-  const checkNow = React.useCallback(
-    (item: StorageItemV1) => {
-      void cleanup
-        .check([toStorageItemRef(item)])
-        .then(() => list.retry());
-    },
-    [cleanup, list],
-  );
   const number = (value: number) =>
     formatWithCachedNumberFormatter(value);
 
@@ -222,7 +211,7 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
             onExpand={() =>
               setExpanded((current) => new Set([...current, group.repo]))
             }
-            onCheckNow={checkNow}
+            onCheckNow={list.checkItem}
             homeDir={homeDir}
           />
         ))
@@ -296,6 +285,7 @@ const WorktreeGroup = React.memo(function WorktreeGroup(
       }
     >
       {shown.map((row, index) => {
+        const chip = describeStorageVerdict(row);
         const used = row.lastUsedAt ?? row.lastChangedAt;
         const evidence = [
           ...row.evidence.map(storageEvidenceLabel),
@@ -312,12 +302,12 @@ const WorktreeGroup = React.memo(function WorktreeGroup(
             key={row.itemId}
             testID={`machine-storage-worktree-${row.itemId}`}
             title={row.title}
-            evidence={evidence}
+            evidence={row.verdict === 'check' && row.reason.code !== 'facts_unavailable' ? chip.detail ?? evidence : evidence}
             bytes={row.size.allocatedBytes}
             atLeast={row.size.atLeast}
             largest={props.largest}
             freesBytes={row.size.freesBytes}
-            chip={describeStorageVerdict(row)}
+            chip={chip}
             compact={props.compact}
             collect={collect.rowProps(row, shown)}
             trailing={

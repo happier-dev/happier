@@ -1834,6 +1834,29 @@ describe('MachineStorageTab', () => {
         await act(async () => { await vi.waitFor(() => expect(page.screen.findByTestId('machine-storage-pile-review')).not.toBeNull()); });
     });
 
+    it('shows the fresh Worktree verdict and refusal when the sizing list is unchanged', async () => {
+        const row: StorageItemV1 = { itemId: 'stale-worktree', kind: 'worktree', categoryId: 'worktrees',
+            title: 'worktree', path: '/repo/.dev/worktree/worktree', evidence: ['scm_registered_worktree'],
+            size: size(GB), verdict: 'check', reason: { code: 'facts_unavailable' }, collectable: false };
+        let isMissing = true;
+        const { screen } = await mount({ id: 'storage', page: 'worktrees' }, {}, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_WORKTREES_LIST) return { revision: 1, items: [row] };
+            if (rpc.method !== RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK) return undefined;
+            const ref = { itemId: row.itemId, path: row.path };
+            return { items: isMissing ? [] : [{ ref: resolved(ref), expect: 'current', verdict: 'safe',
+                reason: { code: 'merged_clean' }, size: row.size, absorbs: [] }],
+                staying: isMissing ? [{ item: ref, reason: { code: 'missing' } }] : [],
+                countedOnceBytes: 0, totalFreesBytes: 0, trashVolumes: [] };
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('machine-storage-worktree-stale-worktree-check')).not.toBeNull());
+        await screen.pressByTestIdAsync('machine-storage-worktree-stale-worktree-check');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineStorage.reasons.missing')));
+        isMissing = false;
+        await screen.pressByTestIdAsync('machine-storage-worktree-stale-worktree-check');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Can delete · merged, clean'));
+        expect(screen.findByTestId('machine-storage-worktree-stale-worktree-check')).toBeNull();
+    });
+
     it('collects worktrees into the pile, leaves Keep unchecked in Review, and moves exactly what stays ticked to Trash', async () => {
         const worktree = (itemId: string, title: string, verdict: StorageItemV1['verdict'], code: StorageItemV1['reason']['code'], extra: Partial<StorageItemV1> = {}): StorageItemV1 => ({
             itemId, kind: 'worktree', categoryId: 'worktrees', title, evidence: ['scm_registered_worktree'], path: `/Users/leeroy/dev/happier/.dev/worktree/${title}`,
