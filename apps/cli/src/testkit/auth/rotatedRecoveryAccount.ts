@@ -3,7 +3,7 @@ import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/proto
 import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import fastify from 'fastify';
+import fastify, { type FastifyInstance } from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { AccountSelfProfileV1Schema } from '@happier-dev/protocol/account/profile';
 import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -20,6 +20,7 @@ import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machin
 import { MachineContentKeyTransitionInputV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { SessionExternalIdentityClaimRequestV1Schema, SessionLookupByTagsRequestV2Schema,
   SessionLookupByTagsResponseV2Schema, V2SessionMessageResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { PrepareSessionGrantRecipientRequestV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { PatchSessionDataKeyEnvelopesV1Schema, type PatchSessionDataKeyEnvelopesV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import {
@@ -109,7 +110,7 @@ type ReplacedAccount = Awaited<ReturnType<typeof createTwiceReplacedRecoveryAcco
  * stored as the real writers send them. `phase` selects what the Home served before or after the replacements.
  * Proofs are not verified; the Account's records are the inputs under test.
  */
-export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string; accountId: string; account: ReplacedAccount }>) {
+export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string; accountId: string; account: ReplacedAccount; configure?: (app: FastifyInstance) => void }>) {
   const { homeId, accountId, account } = input;
   const state = {
     phase: 'replaced' as 'original' | 'replaced',
@@ -125,6 +126,7 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     historyStatus: 200,
     historyReads: 0,
     exactSessionReads: [] as string[],
+    sessionListReads: 0,
     disconnectHistory: false,
     /** The Home takes the history request and never answers it. */
     unansweredHistory: false,
@@ -334,6 +336,7 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
   // CLI's list and batch readers parse.
   const storedSessions = () => [...state.sessions.values()].map(session => session as SessionRecordFixture);
   const listPage = (selected: (session: SessionRecordFixture) => boolean) => async (request: { query: unknown }) => {
+    state.sessionListReads += 1;
     const query = request.query as { cursor?: string; limit?: string };
     const rows = storedSessions().filter(selected)
       .sort((left, right) => right.updatedAt - left.updatedAt || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0));
@@ -427,6 +430,10 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
   });
   app.get('/v2/session-organization', async () => SessionOrganizationSnapshotResponseSchema.parse({ snapshot: {
     schemaVersion: 1, version: 0, pins: [], folders: [], folderAssignments: [], tags: [], tagAssignments: [], orderEntries: [], labels: [] } }));
+  app.post('/v2/sessions/access-grants/list', async request => {
+    const { recipientAccountId } = PrepareSessionGrantRecipientRequestV1Schema.parse(request.body);
+    return { kind: 'unavailable', recipientAccountId, reason: 'encryption_setup_required' };
+  });
   app.patch('/v2/sessions/:sessionId/data-key/envelopes', async (request, reply) => {
     if (state.unansweredReseal === 'copy') { reply.hijack(); return; }
     const { sessionId } = request.params as { sessionId: string };
@@ -434,6 +441,10 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     state.sessionKeyRefreshes.push({ sessionId, ...patch });
     const stored = state.sessions.get(sessionId);
     const own = patch.entries.find(entry => entry.recipientAccountId === accountId);
+    if (stored && patch.expectedOwnerDataEncryptionKey !== undefined
+      && patch.expectedOwnerDataEncryptionKey !== stored.dataEncryptionKey) {
+      return reply.code(409).send({ error: 'recipient_changed' });
+    }
     if (stored && own) state.sessions.set(sessionId, { ...stored, dataEncryptionKey: own.encryptedDataKey });
     return { appliedCount: 1 };
   });
@@ -550,6 +561,7 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     state.unexpected.push(`${request.method} ${request.url.split('?')[0]}`);
     return reply.code(404).send({ error: 'not_found' });
   });
+  input.configure?.(app);
   origin = await app.listen({ port: 0, host: '127.0.0.1' });
   return { app, origin, state, close: () => app.close() };
 }

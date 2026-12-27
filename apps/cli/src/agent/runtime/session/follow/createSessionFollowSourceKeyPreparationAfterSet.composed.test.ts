@@ -32,6 +32,9 @@ import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follo
 import { SessionFollowSourceOccurrenceWitnessesV1Schema, SessionFollowRelationWitnessesV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
+import {
+  nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1,
+} from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { sealSessionStoredContent } from '@/session/transport/encryption/sessionEncryptionContext';
 
 const io = vi.hoisted(() => vi.fn());
@@ -41,7 +44,8 @@ vi.mock('socket.io-client', () => ({ io }));
 afterEach(() => vi.restoreAllMocks());
 
 it.each([
-  ['direct', 'prepares the direct admitted input through real Session/Runner resolution and installs only the standalone source key'],
+  ['direct', 'prepares a layout-0 source through real Session/Runner resolution'],
+  ['unrelated-key', 'leaves Follow waiting when the source row has a different Session key'],
   ['source-dispatch', 'prepares the source-dispatch admitted input through real Session/Runner resolution and installs only the standalone source key'],
   ['source-cost', 'measures 20 private rules and 200 encountered Sessions through semantic Pending admission'],
   ['preacceptance-route', 'reobserves a pre-existing private rule before ordinary Pending acceptance and keeps the original id on redispatch'],
@@ -91,6 +95,17 @@ it.each([
     metadata: encodeBase64(encrypt(key, 'dataKey', { machineId: id === destinationSessionId ? machineId : 'source-machine',
       path: '/workspace/project', host: 'host' })),
   });
+  const sourceRow = mode === 'unrelated-key' ? {
+    ...row(sourceSessionId, destinationKey),
+    metadataLayoutVersion: 1,
+    metadata: encodeBase64(encrypt(destinationKey, 'dataKey', {})),
+    ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+      material: credentials.encryption,
+      ownerMetadata: { v: 1, ...nameSessionInOwnerMetadataV1(sourceSessionId, sourceKey) },
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      randomBytes,
+    }),
+  } : { ...row(sourceSessionId, sourceKey), metadataLayoutVersion: 0 };
   const signing = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(37));
   const payload = { v: 1 as const, purpose: 'happier.ephemeral-runner.machine-content-key' as const,
     homeServerIdentityId: 'home-one', creatorAccountId: 'account-1', machineId,
@@ -134,7 +149,7 @@ it.each([
           payload: buildAcpAgentMessageEnvelope({ provider: 'codex', body: { type: 'turn_failed', id: 'source-turn' } }) }) }],
       hasMore: false, nextAfterSeq: null,
     } };
-    if (path === `/v2/sessions/${sourceSessionId}`) return { status: 200, data: { session: row(sourceSessionId, sourceKey) } };
+    if (path === `/v2/sessions/${sourceSessionId}`) return { status: 200, data: { session: sourceRow } };
     const costSourceId = path.slice('/v2/sessions/'.length);
     if (path.startsWith('/v2/sessions/') && costSources.has(costSourceId)) return { status: 200,
       data: { session: row(costSourceId, sourceKey) } };
@@ -211,10 +226,16 @@ it.each([
   let receiverDispatcher: ReturnType<typeof createSessionFollowOccurrenceDispatcher> | null = null;
   let primedRulesCache: ReturnType<typeof createAccountSessionFollowRuleCache> | null = null;
   try {
-    if (mode === 'direct') {
+    if (mode === 'direct' || mode === 'unrelated-key') {
       const prepare = createSessionFollowSourceKeyPreparationAfterSet({ credentials,
         serverHttpBaseUrl: 'https://home.example', serverIdentityId: 'home-one' });
-      await expect(prepare({ sourceSessionId, destinationSessionId, localInputId, context: {} })).resolves.toEqual({ kind: 'prepared' });
+      const result = await prepare({ sourceSessionId, destinationSessionId, localInputId, context: {} });
+      if (mode === 'unrelated-key') {
+        expect(result).toMatchObject({ kind: 'waiting', reason: 'source_key_unavailable' });
+        expect(request).toBeUndefined();
+        return;
+      }
+      expect(result).toEqual({ kind: 'prepared' });
       expect(reads.mock.calls.filter(([url]) => new URL(String(url)).pathname.startsWith('/v2/sessions/'))
         .map(([, config]) => config?.headers?.['X-Happier-Request-Purpose']))
         .toEqual(['session-detail:follow-source-hydration', 'session-detail:follow-source-hydration']);

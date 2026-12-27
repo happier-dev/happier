@@ -125,21 +125,50 @@ type ProvenSessionDataKey = Readonly<{ dataKey: Uint8Array; sharedMetadata: Sess
 export async function openSessionDataEncryptionKeyForReseal(params: Readonly<{
   credential: StoredCredentials;
   session: ServedSessionKeyRow;
-}>): Promise<ProvenSessionDataKey | null> {
-  const { credential, session } = params;
-  let opened = await openServedSessionDataEncryptionKey(params);
-  if (!opened && typeof session.id === 'string' && typeof session.dataEncryptionKey === 'string') {
-    // The owner may still hold this key under a recovery key they have replaced; sealing it on needs their current copy.
-    const { isOwnServedSession, refreshOwnSessionDataKey } = await import('../session/refreshOwnSessionDataKey');
-    const dataEncryptionKey = !readProtectedSessionDataKeyScope(credential) && isOwnServedSession(session)
-      ? await refreshOwnSessionDataKey({ credentials: credential, sessionId: session.id, session }) : null;
-    if (dataEncryptionKey) opened = await openServedSessionDataEncryptionKey({ credential, session: { ...session, dataEncryptionKey } });
-  }
-  const proven = proveServedSessionDataKey(session, opened?.key ?? null);
-  if (!proven || typeof session.id !== 'string' || !session.ownerMetadata) return proven;
-  const { tryDecryptSessionOwnerMetadata } = await import('@/session/transport/encryption/sessionEncryptionContext');
-  const ownerMetadata = tryDecryptSessionOwnerMetadata({ credentials: credential, rawSession: session, accountEncryptionMode: 'e2ee' });
-  return sessionKeyAgreesWithOwnerMetadataV1(ownerMetadata, session.id, proven.dataKey) ? proven : null;
+  signal?: AbortSignal;
+  history?: ResourceDataKeyHistory;
+}>): Promise<(ProvenSessionDataKey & Readonly<{ renewedDataEncryptionKey?: string }>) | null> {
+  const { credential, session, signal } = params;
+  const open = async (history: ResourceDataKeyHistory) => {
+    let opened = await openServedSessionDataEncryptionKey({ credential, session });
+    let renewedDataEncryptionKey: string | null = null;
+    if (!opened && typeof session.id === 'string' && typeof session.dataEncryptionKey === 'string') {
+      // The owner needs a current copy before sealing the key onward.
+      const { isOwnServedSession, refreshOwnSessionDataKey } = await import('../session/refreshOwnSessionDataKey');
+      if (!readProtectedSessionDataKeyScope(credential) && isOwnServedSession(session)) {
+        renewedDataEncryptionKey = await refreshOwnSessionDataKey({
+          credentials: credential, sessionId: session.id, session, history, signal,
+        });
+        if (renewedDataEncryptionKey) {
+          opened = await openServedSessionDataEncryptionKey({ credential, session: { ...session, dataEncryptionKey: renewedDataEncryptionKey } });
+        }
+      }
+    }
+    const proven = proveServedSessionDataKey(session, opened?.key ?? null);
+    if (!proven) return null;
+    if (!await sessionDataKeyAgreesWithServedOwnerMetadata({ credential, session, dataKey: proven.dataKey, history })) return null;
+    return renewedDataEncryptionKey ? { ...proven, renewedDataEncryptionKey } : proven;
+  };
+  if (params.history) return await open(params.history);
+  const { withCliReadRecoveryHistory } = await import('./accountKvJsonTransport');
+  return await withCliReadRecoveryHistory({ credentials: credential, signal }, open);
+}
+
+/** Check the Account's Session key binding when the served row carries one. */
+export async function sessionDataKeyAgreesWithServedOwnerMetadata(params: Readonly<{
+  credential: StoredCredentials;
+  session: ServedSessionKeyRow;
+  dataKey: Uint8Array;
+  history?: ResourceDataKeyHistory;
+}>): Promise<boolean> {
+  const { credential, session, dataKey, history } = params;
+  if (typeof session.id !== 'string' || !session.ownerMetadata) return true;
+  const { readSessionOwnerMetadataWithHistory, tryDecryptSessionOwnerMetadata } = await import('@/session/transport/encryption/sessionEncryptionContext');
+  const view = { credentials: credential, rawSession: session, accountEncryptionMode: 'e2ee' as const };
+  const ownerMetadata = history
+    ? await readSessionOwnerMetadataWithHistory({ ...view, history })
+    : tryDecryptSessionOwnerMetadata(view);
+  return sessionKeyAgreesWithOwnerMetadataV1(ownerMetadata, session.id, dataKey);
 }
 
 function proveServedSessionDataKey(session: ServedSessionKeyRow, dataKey: Uint8Array | null): ProvenSessionDataKey | null {

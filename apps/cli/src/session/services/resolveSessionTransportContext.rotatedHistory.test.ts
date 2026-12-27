@@ -1,17 +1,21 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { buildLinkedExternalSessionQualifiedIdentityV1 } from '@happier-dev/protocol';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { buildPendingSessionWakeBindingV1, withPendingSessionWakeProofV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
-import { encodeBase64, encrypt, getRandomBytes } from '@/api/encryption';
+import { decodeBase64, decrypt, encodeBase64, encrypt, getRandomBytes } from '@/api/encryption';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -30,9 +34,12 @@ const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'paired',
  * A terminal paired again after two recovery-key replacements reads Sessions written before them: one the App
  * started (SELF under the original root) and one a Machine started (OTHER to the original X-Wing recipient).
  */
-async function pairedTerminal(dir: string, firstKeyByte?: number) {
+async function pairedTerminal(
+  dir: string, firstKeyByte?: number,
+  configureHome?: NonNullable<Parameters<typeof startReplacedRecoveryHome>[0]['configure']>,
+) {
   const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId, ...(firstKeyByte ? { firstKeyByte } : {}) });
-  const home = await startReplacedRecoveryHome({ homeId, accountId, account });
+  const home = await startReplacedRecoveryHome({ homeId, accountId, account, configure: configureHome });
   onTestFinished(async () => { await home.close(); });
   env.patch({ HAPPIER_HOME_DIR: dir, ...Object.fromEntries(CLI_HOME_SELECTION_ENV_KEYS.map(key => [key, undefined])),
     HAPPIER_SERVER_URL: home.origin });
@@ -94,7 +101,154 @@ async function pairedTerminal(dir: string, firstKeyByte?: number) {
   return { account, credentials, home, appStarted, machineStarted, current, resolve, counted, openForReseal, sharedRow, storeRetainedMessage };
 }
 
+function storeRetainedOwnerRow(
+  f: Awaited<ReturnType<typeof pairedTerminal>>,
+  row: ReturnType<Awaited<ReturnType<typeof pairedTerminal>>['sharedRow']>,
+  owner: Parameters<typeof SessionOwnerMetadataV1Schema.parse>[0],
+  fields: Readonly<{ tag?: string; archivedAt?: number }> = {},
+) {
+  const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+    ownerMetadata: SessionOwnerMetadataV1Schema.parse(owner),
+    randomBytes: getRandomBytes,
+    material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(f.account.original) },
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+  });
+  const retained = { ...createCurrentSessionProjectionRecordFixture({
+    ...createSessionNotificationContextFixture(row.id), ...row, ownerMetadata, encryptionMode: 'e2ee', share: null,
+  }), ...fields };
+  f.home.state.sessions.set(row.id, retained);
+  return retained;
+}
+
 describe('a re-paired terminal reading Sessions written before two recovery-key replacements', () => {
+  it('recognizes the indexed link written before recovery-key replacement', async () => {
+    await withTempDir('retained-indexed-link-', async dir => {
+      const f = await pairedTerminal(dir);
+      const { resolveExternalSessionIndexedTagLookup } = await import('@/api/session/external/linking/ensureExternalSessionLink');
+      const { resolveExternalSessionTagLookupCandidates } = await import('@/api/session/external/linking/externalSessionTagLookupCandidates');
+      const { resolveExternalSessionsSourceKey, resolveExternalSessionsSourceKeysForPersistedTagLookup } =
+        await import('@happier-dev/protocol');
+      const source = { kind: 'codexHome', home: 'user' } as const;
+      const link = { v: 1, agentId: 'codex', machineId: 'machine', remoteSessionId: 'native-linked', source, linkedAtMs: 10 } as const;
+      const tagCandidates = resolveExternalSessionTagLookupCandidates({
+        ...link, releasedPersistedSource: source, sourceKey: resolveExternalSessionsSourceKey(source),
+        releasedSourceKeys: resolveExternalSessionsSourceKeysForPersistedTagLookup(source),
+      });
+      const { tag } = tagCandidates[0];
+      storeRetainedOwnerRow(f, f.sharedRow('linked', f.machineStarted), {
+        v: 1, workspace: { machineId: link.machineId }, nativeSession: { externalSessionV1: link },
+      }, { tag });
+      expect(await f.counted(() => resolveExternalSessionIndexedTagLookup({
+        ...link, credentials: f.credentials, accountEncryptionMode: 'e2ee', tagCandidates,
+        resolveSourceKey: resolveExternalSessionsSourceKey,
+      }))).toMatchObject({
+        result: { state: 'available', existing: { sessionId: 'linked', persistedTag: tag, kind: 'external_link' } },
+        historyReads: 1,
+      });
+      expect(f.home.state.sessionKeyRefreshes).toEqual([]);
+    });
+  });
+
+  it('resumes observation on unarchive for a link written before recovery-key replacement', async () => {
+    await withTempDir('retained-passive-link-', async dir => {
+      const f = await pairedTerminal(dir);
+      const { createAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/admittedRuntime');
+      const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
+      const { createActionSettingsProvider } = await import('@/settings/actionsSettingsProvider');
+      const { createResolvedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
+      const { resolveBuiltInContributions } = await import('@/plugins/projection/registry/resolveBuiltInContributions');
+      const { resolveBackendEngineAdapterResolution } = await import('@/agent/runtime/registry/engineRegistry');
+      const { startExternalSessionPassiveObservation } = await import('@/api/session/external/leases/startExternalSessionPassiveObservation');
+      const pluginId = 'happier.agent.copilot';
+      const agentId = 'copilot';
+      const machineId = 'machine';
+      const remoteSessionId = 'native';
+      const requestedSource = { kind: 'copilotHome', homeDir: join(dir, '.copilot') } as const;
+      const transcriptDir = join(requestedSource.homeDir, 'session-state', remoteSessionId);
+      await mkdir(transcriptDir, { recursive: true });
+      await writeFile(join(transcriptDir, 'events.jsonl'), await readFile(new URL(
+        '../../../../../packages/plugins/copilot/src/agent/externalSessions/__fixtures__/copilot-v1-events.jsonl', import.meta.url,
+      )));
+      const runtime = await createAdmittedPluginRuntimeFixture({
+        controller: pluginReloadController, happyHomeDir: dir,
+        runtimeOptions: {
+          contributes: createResolvedContributionRegistry(resolveBuiltInContributions({ pluginIds: [pluginId] })),
+          pluginIds: [pluginId],
+          scopedActionRuntime: { credentials: null, actionsSettingsProvider: createActionSettingsProvider() },
+        },
+      });
+      onTestFinished(async () => { await runtime.dispose(); });
+      const resolution = await resolveBackendEngineAdapterResolution(agentId, { runtimeRegistry: runtime.registry });
+      const providerOps = resolution?.executionSurfaces.externalSession;
+      if (!providerOps?.resolveLinkIdentity || !providerOps.listCandidates) throw new Error('Expected the Copilot reader');
+      const listed = await providerOps.listCandidates({ source: requestedSource, includeTitles: false, limit: 10 });
+      const candidate = listed.candidates.find(item => item.remoteSessionId === remoteSessionId);
+      if (!candidate) throw new Error('Expected the recorded Copilot conversation');
+      const { source, externalSessionMetadata } = await providerOps.resolveLinkIdentity({
+        source: requestedSource, remoteSessionId, metadata: { linkData: candidate.linkData },
+      });
+      const id = 'archived-link';
+      const row = storeRetainedOwnerRow(f, f.sharedRow(id, f.appStarted), {
+        v: 1,
+        nativeSession: { externalSessionV1: {
+          v: 1, agentId, machineId, remoteSessionId, source, linkedAtMs: 1000,
+          qualifiedIdentity: buildLinkedExternalSessionQualifiedIdentityV1({ agent: { pluginId, localId: agentId }, sourceKind: source.kind }),
+          linkData: externalSessionMetadata?.linkData ?? candidate.linkData,
+          followPolicyV1: { v: 1, policy: 'background_follow', updatedAtMs: 1500 },
+        } },
+      }, { archivedAt: 2000 });
+      const reconcileLink = vi.fn(async () => {});
+      const lifecycle = startExternalSessionPassiveObservation({
+        machineId, startPaused: true, isRestoreEnabled: () => true, listCurrentLinks: async () => [],
+        projection: { reconcileLink, removeLink: async () => {}, releaseLink: async () => {} },
+      });
+      try {
+        await lifecycle.resume();
+        await expect(lifecycle.reconcileSession(id)).resolves.toMatchObject({ status: 'settled' });
+        expect(reconcileLink).not.toHaveBeenCalled();
+        f.home.state.sessions.set(id, { ...row, archivedAt: null });
+        await expect(lifecycle.reconcileSession(id)).resolves.toMatchObject({ status: 'settled' });
+        expect(reconcileLink).toHaveBeenCalledWith(expect.objectContaining({ link: expect.objectContaining({ sessionId: id }) }));
+      } finally {
+        await lifecycle.dispose();
+      }
+    });
+  });
+
+  it.each([
+    ['appStarted', ENCRYPTED_DATA_KEY_SELF_TAG], ['machineStarted', ENCRYPTED_DATA_KEY_OTHER_TAG],
+  ] as const)('records the first direct share after recovery-key replacement (%s)', async (initiator, expectedEnvelopeTag) => {
+    await withTempDir('retained-direct-share-', async dir => {
+      const f = await pairedTerminal(dir);
+      const { materializeSessionAccessGrantEnvelope } = await import('@/api/sessionAccessGrantEnvelopeHost');
+      const key = f[initiator];
+      const id = 'first-share';
+      const recipient = 'first-recipient';
+      storeRetainedOwnerRow(f, f.sharedRow(id, key), { v: 1, ...nameSessionInOwnerMetadataV1(id, key.dataKey!) });
+      const input = { sessionId: id, subject: { kind: 'account', accountId: recipient }, accessLevel: 'view', canApprovePermissions: false };
+      await expect(materializeSessionAccessGrantEnvelope({
+        token, credentials: f.credentials, serverHttpBaseUrl: f.home.origin, input,
+      })).resolves.toMatchObject({ retainedEnvelopeFallback: false });
+      const written = f.home.state.sessions.get(id)!;
+      expect(decrypt(key.dataKey!, 'dataKey', decodeBase64(written.metadata!))).toMatchObject({
+        teamShareStatementV1: { accountIds: [recipient] },
+      });
+      expect(f.home.state.sessionKeyRefreshes).toHaveLength(1);
+      expect(readEncryptedDataKeyEnvelopeV1Base64Tag(written.dataEncryptionKey!)).toBe(expectedEnvelopeTag);
+    });
+  });
+
+  it('checks the retained owner key digest before sharing with a current key envelope', async () => {
+    await withTempDir('retained-owner-key-name-', async dir => {
+      const f = await pairedTerminal(dir);
+      const id = 'retained-owner-digest';
+      storeRetainedOwnerRow(f, f.sharedRow(id, f.current), { v: 1, ...nameSessionInOwnerMetadataV1(id, f.appStarted.dataKey!) });
+      const rejected = await f.openForReseal(f.home.state.sessions.get(id)!) === null;
+      expect(rejected).toBe(true);
+      expect(f.home.state.sessionKeyRefreshes).toEqual([]);
+    });
+  });
+
   it('restores a kept native child for the owner with a refreshed sign-in', async () => {
     await withTempDir('retained-subagent-', async dir => {
       const f = await pairedTerminal(dir);
@@ -223,6 +377,98 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
         expect(await f.counted(() => runWithServerHttpBaseUrl(other.origin, () => read(f.credentials))))
           .toMatchObject({ result: { crypto: null }, historyReads: 0 });
       });
+    });
+  });
+
+  it('checkpoints a legacy page from before recovery-key replacement after a version conflict', async () => {
+    await withTempDir('retained-legacy-page-', async dir => {
+      const { LEGACY_SESSION_STATE_KV_KEY } = await import('@happier-dev/protocol/account/accountJsonKv');
+      const { SESSION_LEGACY_STATE_PATH_V1, SessionLegacyStateBackfillV1Schema } =
+        await import('@happier-dev/protocol/sessions/metadata/sessionLegacyStateV1');
+      const sessionId = 'retained-follow';
+      const machineId = 'machine-1';
+      const source = { kind: 'codexHome', home: 'user' } as const;
+      const kv = new Map<string, { key: string; version: number; value: string }>();
+      const pages: { cursor: string | null; historyReads: number }[] = [];
+      const revisions: number[] = [];
+      let signInHistoryReads = 0;
+      const f = await pairedTerminal(dir, undefined, app => {
+        app.get(SESSION_LEGACY_STATE_PATH_V1, request => {
+          const cursor = (request.query as { cursor?: string }).cursor ?? null;
+          pages.push({ cursor, historyReads: f.home.state.historyReads - signInHistoryReads });
+          return cursor === null
+            ? { sessionIds: [sessionId], nextCursor: sessionId }
+            : { sessionIds: [], nextCursor: null };
+        });
+        app.post(`${SESSION_LEGACY_STATE_PATH_V1}/:sessionId`, (request, reply) => {
+          const { observedMetadataVersion } = SessionLegacyStateBackfillV1Schema.parse(request.body);
+          revisions.push(observedMetadataVersion);
+          if (revisions.length === 1) {
+            const row = f.home.state.sessions.get(sessionId)!;
+            row.metadataVersion = observedMetadataVersion + 1;
+            return reply.code(409).send();
+          }
+          return reply.code(204).send();
+        });
+        app.get('/v1/kv/' + LEGACY_SESSION_STATE_KV_KEY, (_request, reply) =>
+          kv.get(LEGACY_SESSION_STATE_KV_KEY) ?? reply.code(404).send());
+        app.get('/v1/kv', request => ({
+          items: [...kv.values()].filter(row => row.key.startsWith((request.query as { prefix: string }).prefix)),
+        }));
+        app.post('/v1/kv', request => {
+          const { mutations } = request.body as { mutations: { key: string; value: string; version: number }[] };
+          return { success: true, results: mutations.map(({ key, value, version }) => {
+            const next = { key, value, version: version + 1 };
+            kv.set(key, next);
+            return { key, version: next.version };
+          }) };
+        });
+      });
+      const { resolveExternalSessionsSourceKey, resolveExternalSessionsSourceKeysForPersistedTagLookup } =
+        await import('@happier-dev/protocol');
+      const { runExternalSessionIdentityBackfill } = await import('@/api/session/external/linking/externalSessionIdentityBackfill');
+      const { createExternalSessionFollowInventory } = await import('@/api/session/external/backgroundFollow/externalSessionFollowInventory');
+      const owner = createSessionOwnerMetadataV1({ metadata: {
+        machineId, lastNotifiedManagerSessionId: 'old-manager',
+        externalSessionV1: { v: 1, agentId: 'codex', machineId, remoteSessionId: 'native-follow', source,
+          followPolicyV1: { v: 1, policy: 'background_follow', updatedAtMs: 10 } },
+      } });
+      if (!owner.ok) throw new Error('Expected owner metadata');
+      const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: owner.ownerMetadata, randomBytes: getRandomBytes,
+        material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(f.account.original) },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) });
+      f.home.state.sessions.set(sessionId, createCurrentSessionProjectionRecordFixture({
+        ...createSessionNotificationContextFixture(sessionId), ...f.sharedRow(sessionId, f.appStarted),
+        ownerMetadata, encryptionMode: 'e2ee', metadataVersion: 4, share: null,
+      }));
+      const deps = {
+        resolveSourceKeyOwner: async () => ({
+          sourceKey: resolveExternalSessionsSourceKey(source),
+          resolveSourceKey: resolveExternalSessionsSourceKey,
+          resolvePersistedSourceKeys: resolveExternalSessionsSourceKeysForPersistedTagLookup,
+        }),
+        resolveHostedIdentityTag: async () => null,
+      };
+      const run = (name: string) => {
+        const followInventory = createExternalSessionFollowInventory(`${dir}/${name}.json`);
+        return {
+          result: runExternalSessionIdentityBackfill({ credentials: f.credentials, machineId, followInventory }, deps),
+          followInventory,
+        };
+      };
+      signInHistoryReads = f.home.state.historyReads;
+      const first = run('initial');
+      await expect(first.result).resolves.toMatchObject({ status: 'completed', rows: 1, claimed: 1 });
+      expect(first.followInventory.capture().sessionIds).toEqual([sessionId]);
+      expect(revisions).toEqual([4, 5]);
+      expect(pages).toEqual([{ cursor: null, historyReads: 0 }, { cursor: sessionId, historyReads: 1 }]);
+      expect(kv.get(LEGACY_SESSION_STATE_KV_KEY)?.version).toBe(1);
+
+      const restarted = run('restarted');
+      await expect(restarted.result).resolves.toMatchObject({ status: 'completed', rows: 0 });
+      expect(restarted.followInventory.capture().sessionIds).toEqual([sessionId]);
+      expect(pages.map(page => page.cursor)).toEqual([null, sessionId]);
+      expect(revisions).toEqual([4, 5]);
     });
   });
 
@@ -377,6 +623,56 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       expect(await repairSavedSecretResourceEnvelopesForOperation({ credentials, expectedScopeKey, resourceId, expectedRevision: 4,
         assertCurrent: async () => {}, operationContext: readContext(serverBaseUrl) })).toEqual({});
       expect(delivered).toEqual([recipientId]);
+    });
+  });
+
+  it('reopens the indexed native conversation from before recovery-key replacement without listing Sessions', async () => {
+    await withTempDir('retained-native-reopen-', async dir => {
+      const f = await pairedTerminal(dir);
+      const { ensureExternalSessionLink } = await import('@/api/session/external/linking/ensureExternalSessionLink');
+      const { resolveExternalSessionTagLookupCandidates } = await import('@/api/session/external/linking/externalSessionTagLookupCandidates');
+      const { resolveExternalSessionsSourceKey, resolveExternalSessionsSourceKeysForPersistedTagLookup } =
+        await import('@happier-dev/protocol');
+      const source = { kind: 'codexHome', home: 'user' } as const;
+      const link = { v: 1, agentId: 'codex', machineId: 'machine-1', remoteSessionId: 'native-linked', source, linkedAtMs: 10 } as const;
+      const params = { ...link, credentials: f.credentials };
+      const sourceKey = resolveExternalSessionsSourceKey(source);
+      const { tag } = resolveExternalSessionTagLookupCandidates({
+        ...link, sourceKey, releasedPersistedSource: source, releasedSourceKeys: resolveExternalSessionsSourceKeysForPersistedTagLookup(source),
+      })[0];
+      const put = (id: string, tags: { tag: string; externalIdentityTag?: string }) => {
+        const owner = createSessionOwnerMetadataV1({ metadata: { machineId: link.machineId, externalSessionV1: link } });
+        if (!owner.ok) throw new Error('Expected owner metadata');
+        const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: owner.ownerMetadata, randomBytes: getRandomBytes,
+          material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(f.account.original) },
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) });
+        f.home.state.sessions.set(id, { ...createCurrentSessionProjectionRecordFixture({
+          ...createSessionNotificationContextFixture(id), ...f.sharedRow(id, f.machineStarted),
+          ownerMetadata, encryptionMode: 'e2ee', share: null,
+        }), ...tags });
+      };
+      put('linked-session', { tag: 'original-instance-tag', externalIdentityTag: tag });
+      const deps = {
+        resolveExternalSessionProviderOps: async () => null,
+        resolveCurrentAgent: async () => ({
+          identity: { pluginId: 'happier.agent.codex', localId: 'codex' }, sourceKinds: ['codexHome'],
+        } as const),
+        resolveSourceKeyOwner: async () => ({
+          sourceKey,
+          resolveSourceKey: resolveExternalSessionsSourceKey,
+          resolvePersistedSourceKeys: resolveExternalSessionsSourceKeysForPersistedTagLookup,
+        }),
+      };
+      expect(await f.counted(() => ensureExternalSessionLink(params, deps)))
+        .toMatchObject({ result: { sessionId: 'linked-session', created: false, tag }, historyReads: 1 });
+      const { historyReads } = f.home.state;
+
+      put('conflicting-session', { tag });
+      await expect(ensureExternalSessionLink(params, deps)).rejects.toMatchObject({ code: 'conflict' });
+      expect(f.home.state.historyReads).toBe(historyReads);
+      expect(f.home.state.sessionListReads).toBe(0);
+      expect(f.home.state.createdSessions).toEqual([]);
+      expect(f.home.state.sessionKeyRefreshes).toEqual([]);
     });
   });
 
@@ -575,6 +871,51 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       const { legacyContentKey: _original, ...encryption } = credentials.encryption;
       expect(await review(f.appStarted, { ...credentials, encryption })).toMatchObject({ set: { health: 'available' }, historyReads: 1 });
       expect(f.home.state.sessionKeyRefreshes).toEqual([]);
+    });
+  });
+
+  it('settles a lost Run in a Session from before recovery-key replacement', async () => {
+    await withTempDir('retained-run-requests-', async dir => {
+      const f = await pairedTerminal(dir);
+      const { buildRunScopedExecutionPermissionRequestId } = await import('@happier-dev/protocol/execution/runs/runPrimitives');
+      const { decodeBase64, decrypt } = await import('@/api/encryption');
+      const { gcExecutionRunMarkers, reconcileRetainedExecutionRunRecord, retainExecutionRunState } = await import('@/daemon/executionRunRegistry');
+      const sessionId = 'c111111111111111111111111';
+      const runId = 'lost-run';
+      const sibling = 'live-run';
+      const requestId = (runId: string, providerRequestId: string) => buildRunScopedExecutionPermissionRequestId({
+        runId, controllerOccurrenceId: 'original-controller', providerRequestId,
+      });
+      const approval = requestId(runId, 'approval');
+      const question = requestId(runId, 'question');
+      const liveApproval = requestId(sibling, 'approval');
+      f.storeRetainedMessage(sessionId, { content: { type: 'text', text: 'Start the Run' } });
+      const row = f.home.state.sessions.get(sessionId)!;
+      row.agentState = encodeBase64(encrypt(f.appStarted.dataKey!, 'dataKey', { requests: {
+        [approval]: { tool: 'Bash', arguments: { command: 'pwd' }, createdAt: 1 },
+        [question]: { tool: 'AskUserQuestion', arguments: { questions: [] }, createdAt: 1 },
+        [liveApproval]: { tool: 'Bash', arguments: { command: 'pwd' }, createdAt: 1 },
+      } }));
+      row.agentStateVersion = 0;
+      const run = {
+        runId, callId: 'call', sidechainId: 'side', sessionId, depth: 0,
+        intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Delegate',
+        permissionMode: 'default', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+        status: 'running', startedAtMs: 1,
+      } as const;
+      await retainExecutionRunState(run);
+      await retainExecutionRunState({ ...run, runId: sibling });
+      await reconcileRetainedExecutionRunRecord(runId, { nowMs: 2, isPidAlive: () => false });
+      await gcExecutionRunMarkers({
+        nowMs: 3, terminalTtlMs: 100, isPidAlive: () => true, isPidSafeHappyProcess: () => true,
+        sessionRequestCredentials: f.credentials,
+      });
+      const stored = f.home.state.sessions.get(sessionId)!;
+      const settled = decrypt(f.appStarted.dataKey!, 'dataKey', decodeBase64(String(stored.agentState)));
+      expect(settled).toMatchObject({
+        completedRequests: { [approval]: { status: 'canceled' }, [question]: { status: 'canceled' } },
+      });
+      expect(settled.requests).toEqual({ [liveApproval]: { tool: 'Bash', arguments: { command: 'pwd' }, createdAt: 1 } });
     });
   });
 

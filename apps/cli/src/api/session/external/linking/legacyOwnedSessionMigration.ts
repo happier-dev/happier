@@ -9,10 +9,10 @@ import {
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
-import { createCliAccountKvJsonCollectionTransport } from '@/api/client/accountKvJsonTransport';
+import { createCliAccountKvJsonCollectionTransport, withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import type { StoredCredentials } from '@/persistence';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionForRead, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { backfillOwnedSessionLegacyState, fetchOwnedSessionLegacyStateIds } from '@/session/transport/http/sessionLegacyStateHttp';
 import { fetchSessionRecordsBatch, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { projectUsageLimitWait } from '@/session/usageLimitRecoveryControls/projectUsageLimitWait';
@@ -23,6 +23,10 @@ const candidatePage = z.array(candidate);
 type Candidate = z.infer<typeof candidate>;
 
 type OwnerContext = Readonly<{ credentials: StoredCredentials; signal?: AbortSignal }>;
+type ReadContext = OwnerContext & Readonly<{
+    mode: AccountEncryptionCurrentnessResponse['mode'];
+    history: NonNullable<Parameters<typeof openSessionForRead>[0]['history']>;
+}>;
 
 function store(input: OwnerContext) {
     return createCliAccountKvJsonCollectionTransport({
@@ -37,22 +41,25 @@ type LegacyOwnedSessionRow = Readonly<{
 }>;
 
 async function readLegacyRow(
-    raw: RawSessionRecord, input: OwnerContext, mode: AccountEncryptionCurrentnessResponse['mode'],
+    raw: RawSessionRecord, input: ReadContext,
 ): Promise<LegacyOwnedSessionRow | null> {
     await setImmediate(undefined, { signal: input.signal });
     input.signal?.throwIfAborted();
     if (readSessionAccessProjectionRoleV1(raw) !== 'owner') return null;
-    const metadata = tryDecryptSessionOwnerMetadataView({ credentials: input.credentials, rawSession: raw, accountEncryptionMode: mode });
+    const { credentials, history } = input;
+    const session = { credentials, rawSession: raw, accountEncryptionMode: input.mode };
+    const metadata = tryDecryptSessionOwnerMetadataView(session)
+        ?? (await openSessionForRead({ ...session, history })).ownerMetadata;
     if (!metadata) throw new Error('Legacy Session owner metadata is unavailable');
     return { raw, metadata };
 }
 
 async function applyMissingLegacyState(
-    initial: RawSessionRecord, input: OwnerContext, mode: AccountEncryptionCurrentnessResponse['mode'],
+    initial: RawSessionRecord, input: ReadContext,
 ): Promise<LegacyOwnedSessionRow | null> {
     let raw: RawSessionRecord | null = initial;
     while (raw) {
-        const row = await readLegacyRow(raw, input, mode);
+        const row = await readLegacyRow(raw, input);
         if (!row) return null;
         const managerChanged = (row.metadata.lastNotifiedManagerSessionId ?? null) !== (raw.manager?.sessionId ?? null);
         const wait = projectUsageLimitWait(row.metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]);
@@ -83,7 +90,7 @@ export async function discoverLegacyOwnedSessions(
 ): Promise<Readonly<{ discoveredRows: number; candidates: readonly Candidate[] }> | null> {
     const kv = store(input);
     let discoveredRows = 0;
-    let mode: AccountEncryptionCurrentnessResponse['mode'] | undefined;
+    let currentness: AccountEncryptionCurrentnessResponse | undefined;
     let version = await kv.read(stateKey);
     // A fresh pass already has the candidate IDs it commits. A resumed pass
     // needs the protected pages for work committed by a previous process.
@@ -103,15 +110,17 @@ export async function discoverLegacyOwnedSessions(
         if (!page) return null;
         if (progress.after !== null && page.nextCursor === progress.after) throw new Error('Legacy Session cursor did not advance');
         const rows = await fetchSessionRecordsBatch({ token: credentials.token, sessionIds: page.sessionIds, signal });
-        mode ??= (await fetchAccountEncryptionCurrentness({ credentials, token: credentials.token, signal })).mode;
+        const admittedCurrentness = currentness ??= await fetchAccountEncryptionCurrentness({ credentials, token: credentials.token, signal });
         const candidates: Candidate[] = [];
-        for (const [sessionId, raw] of rows) {
-            if (!raw) continue;
-            const row = await applyMissingLegacyState(raw, input, mode);
-            if (!row) continue;
-            const result = classify(row);
-            if (result) candidates.push({ sessionId, ...result });
-        }
+        await withCliReadRecoveryHistory({ credentials, admittedCurrentness, signal }, async history => {
+            for (const [sessionId, raw] of rows) {
+                if (!raw) continue;
+                const row = await applyMissingLegacyState(raw, { credentials, signal, mode: admittedCurrentness.mode, history });
+                if (!row) continue;
+                const result = classify(row);
+                if (result) candidates.push({ sessionId, ...result });
+            }
+        });
         signal?.throwIfAborted();
         const next = { v: 1, after: page.nextCursor, complete: page.nextCursor === null };
         const writes = [

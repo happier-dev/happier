@@ -33,7 +33,7 @@ const openSessionDataEncryptionKey = vi.hoisted(() => vi.fn());
 vi.mock('@/api/client/openSessionDataEncryptionKey', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/client/openSessionDataEncryptionKey')>();
   openSessionDataEncryptionKey.mockImplementation(actual.openSessionDataEncryptionKey);
-  return { openSessionDataEncryptionKey };
+  return { ...actual, openSessionDataEncryptionKey };
 });
 
 import { createSessionFollowSourceKeyPreparationAfterSet } from './createSessionFollowSourceKeyPreparationAfterSet';

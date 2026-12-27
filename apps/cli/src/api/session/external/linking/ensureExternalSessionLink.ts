@@ -15,6 +15,7 @@ import {
   type SessionLookupByTagsHttpResult,
 } from '@/session/transport/http/sessionsHttp';
 import {
+  openSessionForRead,
   tryDecryptSessionMetadata,
   tryDecryptSessionOwnerMetadata,
 } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -198,6 +199,8 @@ export async function resolveExternalSessionIndexedTagLookup(params: Readonly<{
   ];
   resolveSourceKey(source: ExternalSessionsSource): string | null;
   proof?: ExternalSessionIndexedTagLookupProof;
+  admittedCurrentness?: AccountEncryptionCurrentnessResponse;
+  history?: ResourceDataKeyHistory;
   signal?: AbortSignal;
   deadlineAtMs?: number;
 }>): Promise<IndexedExternalSessionLookupResult> {
@@ -232,23 +235,39 @@ export async function resolveExternalSessionIndexedTagLookup(params: Readonly<{
   // matched by creation tag and records nothing yet as far as it can tell.
   const rowIdentity = lookup.externalIdentities?.[0]
     ?? { sessionId: row.id, externalIdentityTag: null, tagMatched: true };
-  const sharedOrLegacyMetadata = tryDecryptSessionMetadata({
+  let sharedOrLegacyMetadata = tryDecryptSessionMetadata({
     credentials: params.credentials,
     rawSession: row,
   });
   const metadataLayoutVersion = readSessionMetadataLayoutVersion(
     row.metadataLayoutVersion,
   );
-  const sharedMetadata = metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
+  let sharedMetadata = metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
     ? StoredSessionSharedMetadataV1Schema.safeParse(sharedOrLegacyMetadata)
     : null;
-  const ownerMetadata = metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
+  let ownerMetadata = metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
     ? tryDecryptSessionOwnerMetadata({
       credentials: params.credentials,
       rawSession: row,
       accountEncryptionMode: params.accountEncryptionMode,
     })
     : null;
+  if (params.accountEncryptionMode === 'e2ee' && (sharedOrLegacyMetadata === null
+    || (metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1 && !ownerMetadata))) {
+    const open = (history: ResourceDataKeyHistory) => openSessionForRead({
+      credentials: params.credentials, rawSession: row, accountEncryptionMode: params.accountEncryptionMode, history,
+    });
+    const opened = params.history ? await open(params.history) : await withCliReadRecoveryHistory({
+      credentials: params.credentials,
+      ...(params.admittedCurrentness ? { admittedCurrentness: params.admittedCurrentness } : {}),
+      ...(params.signal ? { signal: params.signal } : {}),
+    }, open);
+    sharedOrLegacyMetadata = opened.metadata;
+    if (metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
+      sharedMetadata = StoredSessionSharedMetadataV1Schema.safeParse(sharedOrLegacyMetadata);
+      ownerMetadata = opened.rawOwnerMetadata;
+    }
+  }
   if (
     metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
     && (!sharedMetadata?.success || !ownerMetadata)
@@ -627,89 +646,91 @@ async function ensureExternalSessionLinkMeasured(
     agentId: params.agentId,
     remoteSessionId,
   });
-  const indexedLookup = await resolveExternalSessionIndexedTagLookup({
+  const existingSession = await withCliReadRecoveryHistory({
     credentials: params.credentials,
-    accountEncryptionMode: accountEncryptionCurrentness.mode,
-    machineId: params.machineId,
-    agentId: params.agentId,
-    remoteSessionId,
-    source,
-    tagCandidates: lookupTags,
-    resolveSourceKey: sourceKeyOwner.resolveSourceKey,
-    ...(params.indexedTagLookupProof
-      ? { proof: params.indexedTagLookupProof }
-      : {}),
+    admittedCurrentness: accountEncryptionCurrentness,
     ...(params.signal ? { signal: params.signal } : {}),
-    ...(params.deadlineAtMs !== undefined
-      ? { deadlineAtMs: params.deadlineAtMs }
-      : {}),
-  });
-  span.mark('indexedTagLookup');
-  if (indexedLookup.state === 'conflict') {
-    throw new ExternalSessionProviderFailureError({
-      code: 'conflict',
-      message: 'external_session_tag_lookup_conflict',
-      operation: 'externalSession.lookupByTags',
-    });
-  }
-  if (indexedLookup.state === 'unavailable') {
-    throw new ExternalSessionProviderFailureError({
-      code: 'agent_unavailable',
-      message: 'external_session_tag_lookup_unavailable',
-      operation: 'externalSession.lookupByTags',
-    });
-  }
-  const indexedExistingSession =
-    indexedLookup.state === 'available' ? indexedLookup.existing : null;
-  const indexedLookupProvedNoServerTagMatch =
-    indexedLookup.state === 'available'
-    && indexedExistingSession === null;
-  // Once this Machine's released rows are indexed, every identity it can link
-  // is recorded on the server, so an indexed absence is authoritative.
-  const identityIndexComplete = indexedLookupProvedNoServerTagMatch
-    && indexedLookup.proof.externalIdentities !== undefined
-    && await isExternalSessionIdentityBackfillComplete({
+  }, async history => {
+    const indexedLookup = await resolveExternalSessionIndexedTagLookup({
       credentials: params.credentials,
+      history,
+      accountEncryptionMode: accountEncryptionCurrentness.mode,
       machineId: params.machineId,
+      agentId: params.agentId,
+      remoteSessionId,
+      source,
+      tagCandidates: lookupTags,
+      resolveSourceKey: sourceKeyOwner.resolveSourceKey,
+      ...(params.indexedTagLookupProof
+        ? { proof: params.indexedTagLookupProof }
+        : {}),
       ...(params.signal ? { signal: params.signal } : {}),
-    }).catch((error: unknown) => {
-      if (params.signal?.aborted) throw error;
-      logger.debug('[externalSessions.link.ensure] identity backfill state unavailable; using the Account scan', {
-        error: error instanceof Error ? error.message : String(error),
+      ...(params.deadlineAtMs !== undefined
+        ? { deadlineAtMs: params.deadlineAtMs }
+        : {}),
+    });
+    span.mark('indexedTagLookup');
+    if (indexedLookup.state === 'conflict') {
+      throw new ExternalSessionProviderFailureError({
+        code: 'conflict',
+        message: 'external_session_tag_lookup_conflict',
+        operation: 'externalSession.lookupByTags',
       });
-      return false;
-    });
-  span.mark('identityIndexState');
-  const indexedAbsenceNeedsCodexGroupRecovery =
-    indexedLookupProvedNoServerTagMatch
-    && !identityIndexComplete
-    && lookupTags.some(
-      (lookup) => lookup.kind === 'connected-service-group-predecessor',
-    );
-  const indexedAbsenceNeedsLegacyMetadataRecovery =
-    indexedLookupProvedNoServerTagMatch
-    && !identityIndexComplete
-    && params.requireIndexedTagLookup !== true
-    && !indexedAbsenceNeedsCodexGroupRecovery;
-  if (
-    indexedAbsenceNeedsCodexGroupRecovery
-    && params.requireIndexedTagLookup === true
-  ) {
-    throw new ExternalSessionProviderFailureError({
-      code: 'conflict',
-      message: 'external_session_codex_member_history_unavailable',
-      operation: 'externalSession.lookupByTags',
-    });
-  }
+    }
+    if (indexedLookup.state === 'unavailable') {
+      throw new ExternalSessionProviderFailureError({
+        code: 'agent_unavailable',
+        message: 'external_session_tag_lookup_unavailable',
+        operation: 'externalSession.lookupByTags',
+      });
+    }
+    const indexedExistingSession =
+      indexedLookup.state === 'available' ? indexedLookup.existing : null;
+    const indexedLookupProvedNoServerTagMatch =
+      indexedLookup.state === 'available'
+      && indexedExistingSession === null;
+    // Once this Machine's released rows are indexed, every identity it can link
+    // is recorded on the server, so an indexed absence is authoritative.
+    const identityIndexComplete = indexedLookupProvedNoServerTagMatch
+      && indexedLookup.proof.externalIdentities !== undefined
+      && await isExternalSessionIdentityBackfillComplete({
+        credentials: params.credentials,
+        machineId: params.machineId,
+        ...(params.signal ? { signal: params.signal } : {}),
+      }).catch((error: unknown) => {
+        if (params.signal?.aborted) throw error;
+        logger.debug('[externalSessions.link.ensure] identity backfill state unavailable; using the Account scan', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return false;
+      });
+    span.mark('identityIndexState');
+    const indexedAbsenceNeedsCodexGroupRecovery =
+      indexedLookupProvedNoServerTagMatch
+      && !identityIndexComplete
+      && lookupTags.some(
+        (lookup) => lookup.kind === 'connected-service-group-predecessor',
+      );
+    const indexedAbsenceNeedsLegacyMetadataRecovery =
+      indexedLookupProvedNoServerTagMatch
+      && !identityIndexComplete
+      && params.requireIndexedTagLookup !== true
+      && !indexedAbsenceNeedsCodexGroupRecovery;
+    if (
+      indexedAbsenceNeedsCodexGroupRecovery
+      && params.requireIndexedTagLookup === true
+    ) {
+      throw new ExternalSessionProviderFailureError({
+        code: 'conflict',
+        message: 'external_session_codex_member_history_unavailable',
+        operation: 'externalSession.lookupByTags',
+      });
+    }
 
-  // Before this Machine's backfill finishes, an indexed absence cannot represent
-  // historical metadata-only identities. Recover those retained rows, but never
-  // substitute a scan for a missing operation.
-  const shouldScanLegacyMetadata = indexedAbsenceNeedsLegacyMetadataRecovery;
-  // One lazy recovery-history lease per link operation, from the currentness it admitted: the Account scan opens
-  // rows written before a recovery-key replacement, reading the history at most once and only when a row needs it.
-  const existingSession = await withCliReadRecoveryHistory({ credentials: params.credentials,
-    admittedCurrentness: accountEncryptionCurrentness, ...(params.signal ? { signal: params.signal } : {}) }, async history => {
+    // Before this Machine's backfill finishes, an indexed absence cannot represent
+    // historical metadata-only identities. Recover those retained rows, but never
+    // substitute a scan for a missing operation.
+    const shouldScanLegacyMetadata = indexedAbsenceNeedsLegacyMetadataRecovery;
     const findExistingSessionIdByTag = createExistingSessionTagLookup({
       credentials: params.credentials,
       accountEncryptionMode: accountEncryptionCurrentness.mode,

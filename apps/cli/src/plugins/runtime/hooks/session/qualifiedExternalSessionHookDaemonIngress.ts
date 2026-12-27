@@ -180,6 +180,7 @@ export async function resolveDurableCurrentLink(
     const lookup = await resolveExternalSessionIndexedTagLookup({
         credentials,
         accountEncryptionMode: accountEncryptionCurrentness.mode,
+        admittedCurrentness: accountEncryptionCurrentness,
         machineId: request.machineId,
         agentId: request.agentId as ExternalSessionsAgentId,
         remoteSessionId: request.identity.remoteSessionId,

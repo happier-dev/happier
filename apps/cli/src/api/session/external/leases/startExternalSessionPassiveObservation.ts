@@ -308,6 +308,8 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
                 loaded = await loadLinkedExternalSessionFromRaw({
                     credentials,
                     rawSession: persistedLoad.session.rawSession,
+                    persistedSession: persistedLoad.session,
+                    signal: input.signal,
                     accountEncryptionMode: persistedLoad.session.accountEncryptionMode,
                     machineId: input.machineId,
                 });

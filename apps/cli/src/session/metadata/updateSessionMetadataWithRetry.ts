@@ -1294,6 +1294,7 @@ export async function updateSessionMetadataWithRetry(params: Readonly<{
   }>) => Readonly<Record<string, string>> | null;
   credentials: StoredCredentials;
   accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
+  history?: ResourceDataKeyHistory;
   sessionId: string;
   rawSession: LayoutAwareRawSession;
   /** Accepted non-content Project relationship, written only by the owner tuple. */
@@ -1332,10 +1333,16 @@ export async function updateSessionMetadataWithRetry(params: Readonly<{
     rawSession: params.rawSession,
     mode,
   });
+  const predecessorHistory = params.history && hasRetiredSessionOwnerMetadata({
+    credentials: params.credentials,
+    rawSession: params.rawSession,
+    accountEncryptionMode: accountEncryptionCurrentness.mode,
+  }) ? await params.history.read() ?? undefined : undefined;
   let initialSnapshot = readOpenedSessionMetadataTupleWriterSnapshot({
     credentials: params.credentials,
     accountEncryptionCurrentness,
     rawSession: params.rawSession,
+    predecessorHistory,
   }, cryptoContext);
   if (params.teamCredentialBindings && initialSnapshot.mode === 'legacy_owner') {
     throw createMetadataUpdateError(
@@ -1372,6 +1379,7 @@ export async function updateSessionMetadataWithRetry(params: Readonly<{
     sessionId: params.sessionId,
     ...cryptoContext,
     initialSnapshot,
+    predecessorHistory,
     ...(params.projectKey !== undefined ? { projectKey: params.projectKey } : {}),
     ...(params.workspaceId !== undefined ? { workspaceId: params.workspaceId } : {}),
     botPausedAt: params.botPausedAt,

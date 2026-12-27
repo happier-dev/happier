@@ -10,6 +10,8 @@ import { readSessionMetadataMutationFailureCodeV1, updateSessionShareStatementV1
 import type { SessionAccessErrorCodeV1, SetSessionAccessGrantRequestV1 } from '@happier-dev/protocol';
 
 import { getRandomBytes } from '@/api/encryption';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { openSessionDataEncryptionKeyForReseal } from '@/api/client/openSessionDataEncryptionKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
@@ -91,19 +93,29 @@ export async function readSessionAccessGrants(params: Readonly<{
  * the recipient's wake finds it. Withdrawals run after the grant is gone, so the caller
  * reports a statement failure alongside the acknowledged access change.
  */
-export async function updateSessionShareStatement(params: Readonly<{
+type UpdateSessionShareStatementInput = Readonly<{
   token: string;
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   sessionId: string;
   change: SessionShareStatementChangeV1 | 'retainTeams';
-  /** The caller's own current read of this Session. */
-  session?: RawSessionRecord;
   signal?: AbortSignal;
-}>): Promise<void> {
+}>;
+
+export async function updateSessionShareStatement(params: UpdateSessionShareStatementInput): Promise<void> {
+  await withCliReadRecoveryHistory({
+    credentials: params.credentials, serverBaseUrl: params.serverHttpBaseUrl, signal: params.signal,
+  }, history => updateSessionShareStatementForRow(params, history));
+}
+
+async function updateSessionShareStatementForRow(
+  params: UpdateSessionShareStatementInput,
+  history: ResourceDataKeyHistory,
+  provenSession?: RawSessionRecord,
+): Promise<void> {
   try {
-    const session = params.session ?? await fetchSessionById({
+    let session = provenSession ?? await fetchSessionById({
       reason: 'session-control',
       token: params.token,
       serverUrl: params.serverHttpBaseUrl,
@@ -112,7 +124,11 @@ export async function updateSessionShareStatement(params: Readonly<{
       ...(params.signal ? { signal: params.signal } : {}),
     });
     if (!session || session.encryptionMode === 'plain') return;
-    if (!await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session })) return;
+    if (!provenSession) {
+      const opened = await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session, signal: params.signal, history });
+      if (!opened) return;
+      if (opened.renewedDataEncryptionKey) session = { ...session, dataEncryptionKey: opened.renewedDataEncryptionKey };
+    }
     let change = params.change;
     if (change === 'retainTeams') {
       const access = await readSessionAccessGrants(params);
@@ -120,12 +136,14 @@ export async function updateSessionShareStatement(params: Readonly<{
       change = { kind: 'retainTeams', access };
     }
     const update = change;
+    const currentSession = session;
     const { updateSessionMetadataWithRetry } = await import('@/session/metadata/updateSessionMetadataWithRetry');
     await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => updateSessionMetadataWithRetry({
       token: params.token,
       credentials: params.credentials,
       sessionId: params.sessionId,
-      rawSession: session,
+      rawSession: currentSession,
+      history,
       updater: metadata => updateSessionShareStatementV1(metadata, update),
       ...(params.signal ? { currentness: { signal: params.signal } } : {}),
     }));
@@ -261,21 +279,34 @@ export async function materializeSessionAccessGrantEnvelope(params: Readonly<{
     return { input: logical, retainedEnvelopeFallback: true };
   }
 
-  // The Home names this key; only one that opens this Session's metadata is sealed onward.
-  const opened = await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session: rawSession });
-  const sessionDataKey = opened?.dataKey;
-  if (!sessionDataKey) {
+  const credentials = params.credentials;
+  const opened = await withCliReadRecoveryHistory({
+    credentials, serverBaseUrl: params.serverHttpBaseUrl, signal: params.signal,
+  }, async history => {
+    // The Home names this key; only one that opens this Session's metadata is sealed onward.
+    const opened = await openSessionDataEncryptionKeyForReseal({
+      credential: credentials, session: rawSession, signal: params.signal, history,
+    });
+    if (!opened) {
+      return null;
+    }
+    await assertCurrent();
+    const currentSession = opened.renewedDataEncryptionKey
+      ? { ...rawSession, dataEncryptionKey: opened.renewedDataEncryptionKey }
+      : rawSession;
+    await updateSessionShareStatementForRow({
+      token: params.token, credentials, serverHttpBaseUrl: params.serverHttpBaseUrl,
+      sessionId: logical.sessionId, change: { kind: 'add', subject: logical.subject },
+      ...(params.signal ? { signal: params.signal } : {}),
+    }, history, currentSession);
+    await assertCurrent();
+    return opened;
+  });
+  if (!opened) {
     return rawSession.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
       ? { input: logical, retainedEnvelopeFallback: true }
       : { input: logical, retainedEnvelopeFallback: true, repairActionId: 'session.access.layout.update' };
   }
-  await assertCurrent();
-  await updateSessionShareStatement({
-    token: params.token, credentials: params.credentials, serverHttpBaseUrl: params.serverHttpBaseUrl,
-    sessionId: logical.sessionId, change: { kind: 'add', subject: logical.subject }, session: rawSession,
-    ...(params.signal ? { signal: params.signal } : {}),
-  });
-  await assertCurrent();
 
   const requestConfig = {
     headers: authorizationHeaders(params.token),
@@ -296,7 +327,7 @@ export async function materializeSessionAccessGrantEnvelope(params: Readonly<{
   try {
     const accountEnvelopeInput = await sealPreparedSessionGrantRecipientV1({
       prepared: response.data, accountId: recipientAccountId, homeId: params.serverIdentityId,
-      dataKey: sessionDataKey, randomBytes: getRandomBytes,
+      dataKey: opened.dataKey, randomBytes: getRandomBytes,
     });
     await assertCurrent();
     return { input: accountEnvelopeInput ? { ...logical, accountEnvelopeInput } : logical, retainedEnvelopeFallback: false };

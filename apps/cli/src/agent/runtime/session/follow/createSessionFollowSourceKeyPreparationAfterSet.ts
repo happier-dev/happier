@@ -7,7 +7,7 @@ import type { ExternalActionMachineRequestSigningKey } from '@/api/externalActio
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { StoredCredentials } from '@/persistence';
-import { openSessionDataEncryptionKey } from '@/api/client/openSessionDataEncryptionKey';
+import { openSessionDataEncryptionKey, sessionDataKeyAgreesWithServedOwnerMetadata } from '@/api/client/openSessionDataEncryptionKey';
 import { resolveSessionOwningMachineId } from '@/session/services/resolveSessionOwningMachine';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { isAuthenticationStatus, readHttpStatus } from '@/api/client/httpStatusError';
@@ -179,6 +179,11 @@ export function createSessionFollowSourceKeyPreparationAfterSet(input: Readonly<
               }
             : undefined;
 
+          exceptionCause = 'source_key_exception';
+          const sourceKeyAgrees = sourceDataEncryptionKey && await sessionDataKeyAgreesWithServedOwnerMetadata({
+            credential: input.credentials, session: source.rawSession, dataKey: sourceDataEncryptionKey,
+          });
+
           exceptionCause = 'preparation_exception';
           return await prepareSessionFollowSourceKey({
             credentials: requesterCredentials ?? input.credentials,
@@ -187,7 +192,7 @@ export function createSessionFollowSourceKeyPreparationAfterSet(input: Readonly<
             sourceSessionId,
             destinationSessionId,
             ...(localInputId !== undefined ? { localInputId } : {}),
-            sourceDataEncryptionKey,
+            sourceDataEncryptionKey: sourceKeyAgrees ? sourceDataEncryptionKey : null,
             serverUrl: serverHttpBaseUrl,
             ...(signal ? { signal } : {}),
             ...(externalAction ? { externalAction } : {}),
