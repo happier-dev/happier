@@ -33,7 +33,7 @@ import { buildSentryIssueUrl } from './sentryRoutes.js';
 
 /** Exact single-issue updates; bulk/discard/delete are not representable. */
 export type SentryIssueUpdateV1 =
-  | Readonly<{ status: 'resolved' }>
+  | Readonly<{ status: 'resolved' | 'unresolved' }>
   | Readonly<{ status: 'ignored'; substatus: 'archived_forever' }>
   | Readonly<{ assignedTo: `user:${string}` | `team:${string}` | null }>;
 

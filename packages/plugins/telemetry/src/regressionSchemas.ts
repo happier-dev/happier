@@ -1,5 +1,5 @@
 import { HealthCheckResultV1ProtocolSchema } from '@happier-dev/plugin-sdk';
-import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject,
+import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject,
     defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { keyFlowMeasureSchema } from './healthSchemas.js';
 
@@ -92,7 +92,7 @@ export const settleIncidentsInputSchema = defineProtocolObject({ environmentId: 
 }, { policy: 'closed' });
 export const settleIncidentsResultSchema = defineProtocolObject({
     incidents: defineProtocolArray(defineProtocolObject({ taskId: text, sentryIssueId: text,
-        prRef: defineProtocolObject({ url: text }, { policy: 'closed' }),
+        prRef: defineProtocolObject({ url: text }, { policy: 'closed' }), sentry: defineProtocolJsonValue().optional(),
     }, { policy: 'closed' })),
     unsettled: defineProtocolArray(defineProtocolObject({
         taskId: text, reason: defineProtocolLiteral('task_deployment_mismatch'),

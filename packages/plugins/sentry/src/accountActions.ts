@@ -4,7 +4,7 @@ import { SENTRY_ACCOUNT_NETWORK_HOST_ACCESS_ID, SENTRY_ACTION_IDS, SENTRY_CLOUD_
 import { SentryIssueEventsInputV1Schema, SentryIssueEventsResultV1Schema, SentryReadEventInputV1Schema, SentryReadEventResultV1Schema, SentryReadIssueInputV1Schema, SentryReadIssueResultV1Schema, SentryTagValuesInputV1Schema, SentryTagValuesResultV1Schema } from './detail/detailContracts.js';
 import { listSentryIssueEvents, listSentryTagValues, readSentryEvent, readSentryIssue } from './source/detailOperations.js';
 import { getSentrySourceEntry, listSentryInstances, scanSentrySource } from './source/operations.js';
-import { SentryIssueAssignInputV1Schema, SentryIssueWriteInputV1Schema } from './source/writeContracts.js';
+import { SentryIssueAssignInputV1Schema, SentryIssueStatusInputV1Schema, SentryIssueStatusResultV1Schema, SentryIssueWriteInputV1Schema } from './source/writeContracts.js';
 import { archiveSentryIssue, assignSentryIssue, resolveSentryIssue } from './source/writeOperations.js';
 import { listSentryScopeUnits } from './source/scopeUnits.js';
 const ACCOUNT_EXECUTION = { target: 'account', account: { artifactId: 'sentry-account-runtime', exportName: 'activate' } } as const;
@@ -22,14 +22,24 @@ export const SENTRY_ACCOUNT_ACTIONS = {
     [SENTRY_ACTION_IDS.resolve]: {
         execution: ACCOUNT_EXECUTION,
         title: { key: 'plugins.sentry.text.resolveSentryIssue', fallback: 'Resolve Sentry issue' },
-        description: 'Resolves one exact Sentry issue and confirms its live state.',
+        description: { key: 'plugins.sentry.text.resolvesOrReopensOneSentryIssue', fallback: 'Resolves or reopens one Sentry issue and confirms its live state.' },
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: ['detailsPanel'],
         dangerLevel: 'writesRemote',
         confirmationWhen: { presentUserUi: false },
-        confirmation: { title: { key: 'plugins.sentry.text.resolveThisSentryIssueQuestion', fallback: 'Resolve this Sentry issue?' }, body: { key: 'plugins.sentry.text.changesThisIssueToResolvedInSentry', fallback: 'Changes this issue to Resolved in Sentry. Requires event:write.' }, confirmLabel: { key: 'bundledPlugins.shared.resolve', fallback: 'Resolve' } },
-        inputSchema: SentryIssueWriteInputV1Schema.jsonSchema,
-        resultSchema: TriageTaskWriteResultV1Schema.jsonSchema,
+        confirmation: {
+            title: { key: 'plugins.sentry.text.resolveThisSentryIssueQuestion', fallback: 'Resolve this Sentry issue?' },
+            body: { key: 'plugins.sentry.text.changesThisIssueToResolvedInSentry', fallback: 'Changes this issue to Resolved in Sentry. Requires event:write.' },
+            confirmLabel: { key: 'bundledPlugins.shared.resolve', fallback: 'Resolve' },
+            variant: {
+                when: { op: 'eq', path: 'status', value: 'unresolved' },
+                title: { key: 'plugins.sentry.text.reopenThisSentryIssueQuestion', fallback: 'Reopen this Sentry issue?' },
+                body: { key: 'plugins.sentry.text.changesThisIssueToUnresolvedInSentry', fallback: 'Changes this issue to Unresolved in Sentry. Requires event:write.' },
+                confirmLabel: { key: 'plugins.sentry.text.reopen', fallback: 'Reopen' },
+            },
+        },
+        inputSchema: SentryIssueStatusInputV1Schema.jsonSchema,
+        resultSchema: SentryIssueStatusResultV1Schema.jsonSchema,
         hostAccess: READ_HOST_ACCESS,
         connectedAccountPurposeBindings: INSTANCE_ACCOUNT_BINDINGS,
         run: resolveSentryIssue,

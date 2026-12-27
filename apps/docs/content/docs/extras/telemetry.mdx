@@ -114,9 +114,16 @@ Check the selected service, reported version and retained window before
 relying on a comparison.
 
 For a Task opened by the [incident starter](/extras/automations), the Workflow
-uses the receipt it compared to find the linked merged pull request. A clean
-comparison completes the matching Task. A regression reopens it. The Task
-retains the pull request, Sentry issue ID, and deployment receipt.
+uses the receipt it compared to check whether the deployed commit contains the
+linked pull request's merge. A clean comparison completes the matching Task.
+A regression reopens it. When the Workflow can't verify that the deployment
+includes the merge, the Task stays Ready for review and the Run reports it as
+unsettled. The Task retains the pull request, Sentry issue ID, and deployment receipt.
+
+Sentry is optional. After updating a Task, the Workflow uses your Sentry Action
+approval setting to resolve or reopen the linked issue. If the Sentry plugin is
+unavailable or has no connection, the Run reports that and the Task update still
+succeeds.
 
 In unreleased 0.3 development builds, Spend comparisons can be inconclusive
 when a window includes multiple service versions. Runtime totals also need

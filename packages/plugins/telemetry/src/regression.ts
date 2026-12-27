@@ -1,5 +1,5 @@
 import { computeCanonicalDomainSeparatedDigest, PluginError, type PluginInvocationContext, type ProtocolActionSchemaInput } from '@happier-dev/plugin-sdk';
-import { withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { deploymentSettledReceiptStateV1, projectNativeJsonValueForTransport, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { TELEMETRY_KEY_FLOW_HEALTH_KIND_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1, TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1, databaseActionMetadata, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
@@ -12,7 +12,7 @@ import { keyFlowConfigSchema } from './healthSchemas.js';
 import { regressionCompareInputSchema, regressionCompareResultSchema, regressionScheduleInputSchema,
     regressionScheduleResultSchema, publishComparisonInputSchema, publishComparisonResultSchema, settleIncidentsInputSchema, settleIncidentsResultSchema } from './regressionSchemas.js';
 import { compareProductRegression, compareWindows, inconclusiveRegression, productAnalyticsBreakdownLimit, resolveDeploymentRegression } from './regressionComparison.js';
-import { PUBLISH_COMPARISON_LOCAL_ID, SETTLE_INCIDENTS_LOCAL_ID } from './regressionActionIds.js';
+import { PUBLISH_COMPARISON_LOCAL_ID, SENTRY_ISSUE_STATUS_ACTION, SETTLE_INCIDENTS_LOCAL_ID } from './regressionActionIds.js';
 import { deploymentRegressionHistory } from './deploymentRegressionHistory.js';
 
 function metadata(id: typeof TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 | typeof TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1) {
@@ -109,7 +109,23 @@ export const telemetryRegressionActions = {
                 }
                 throw new PluginError({ code: 'reason' in result ? result.reason : 'task_storage_unavailable' });
             });
-            return { incidents, ...(unsettled.length ? { unsettled } : {}) };
+            const updatedIncidents: Array<ProtocolSchemaOutput<typeof settleIncidentsResultSchema>['incidents'][number]> = [];
+            for (const incident of incidents) {
+                let sentry;
+                try {
+                    sentry = await context.services.actions.execute(SENTRY_ISSUE_STATUS_ACTION, {
+                        v: 1, issueId: incident.sentryIssueId, status: comparison === 'clean' ? 'resolved' : 'unresolved',
+                    }, options);
+                } catch (error) {
+                    if (context.signal.aborted || !isPluginError(error)) throw error;
+                    sentry = error.code === 'plugin_disabled' || error.code === 'plugin_action_unavailable'
+                        || error.code === 'contributed_action_unavailable'
+                        ? { kind: 'not_connected', summary: 'Sentry is not connected because the Sentry Action is unavailable.' }
+                        : { kind: 'failed', failure: { code: error.code } };
+                }
+                updatedIncidents.push({ ...incident, sentry: projectNativeJsonValueForTransport(sentry) });
+            }
+            return { incidents: updatedIncidents, ...(unsettled.length ? { unsettled } : {}) };
         },
     },
     [databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1)]: {

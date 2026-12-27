@@ -9,7 +9,14 @@ import { captureMigrations } from './store/capture.js';
 import { createCaptureSqliteFixture } from './testing/sqlite.js';
 import type { NormalizedMetricPoint } from './otlp/types.js';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
-import { validateWorkflowDefinition, walkWorkflowBlocks, workflowInputToFieldHint } from '@happier-dev/protocol/workflows';
+import {
+    materializeWorkflowAcceptedSnapshotV1, materializeWorkflowDefinitionAuthorityV1,
+    validateWorkflowDefinition, walkWorkflowBlocks, workflowInputToFieldHint,
+    type MaterializeWorkflowAcceptedSnapshotV1Input,
+} from '@happier-dev/protocol/workflows';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { parseQualifiedPluginActionId } from '@happier-dev/plugin-sdk/actions';
 import type { TelemetryKeyFlowMeasureV1 } from '@happier-dev/database-protocol';
 import { PUBLISH_COMPARISON_LOCAL_ID, SETTLE_INCIDENTS_LOCAL_ID } from './regressionActionIds.js';
 import { resolveDeploymentRegression } from './regressionComparison.js';
@@ -23,6 +30,40 @@ describe('retained regression Actions', () => {
     it('can pass the retained comparison to incident settlement in both branches', () => {
         expect(validateWorkflowDefinition(TELEMETRY_REGRESSION_WORKFLOW_V1.definition))
             .toMatchObject({ valid: true, issues: [] });
+    });
+
+    it.each(['definition', 'run'] as const)('prepares the deployment comparison %s without Sentry', async phase => {
+        const session = { serverId: 'home', sessionId: 'diagnosis' };
+        const input: MaterializeWorkflowAcceptedSnapshotV1Input = {
+            definition: TELEMETRY_REGRESSION_WORKFLOW_V1.definition,
+            admission: { kind: 'user' },
+            context: {
+                source: { kind: 'inline' },
+                inputs: { environment: { serverId: 'home', environmentId: 'env' },
+                    folder: { machineId: 'machine', rootPath: '/project' }, diagnosis: { kind: 'session', session } },
+                machineId: 'machine', executionTarget: { kind: 'session' },
+                workspaceTarget: { project: { machineId: 'machine', directory: '/project', checkoutRootPath: '/project' } },
+                origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
+            },
+            effects: {
+                resolveTargetAvailability: async () => true,
+                resolveSessionTarget: async () => ({ address: session, machineId: 'machine' }),
+                // Only Telemetry is installed in the requester's Action catalog.
+                readActionContract: async id => {
+                    if (id === 'workflow.trigger.add') {
+                        return freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(id)));
+                    }
+                    const ref = parseQualifiedPluginActionId(id);
+                    if (ref?.pluginId !== DATABASE_CAPTURE_PLUGIN.manifest.id) return null;
+                    const action = DATABASE_CAPTURE_PLUGIN.manifest.contributes.actions.find(({ id }) => id === ref.localId);
+                    return action ? freezeWorkflowActionContractV1({ ...action, outputSchema: action.resultSchema ?? {} }) : null;
+                },
+            },
+        };
+        const prepared = phase === 'definition'
+            ? await materializeWorkflowDefinitionAuthorityV1(input)
+            : await materializeWorkflowAcceptedSnapshotV1(input);
+        expect(prepared.ok, prepared.ok ? undefined : JSON.stringify(prepared.error)).toBe(true);
     });
 
     it('lets a person pick who investigates instead of writing it as JSON', () => {
@@ -73,19 +114,32 @@ describe('retained regression Actions', () => {
         expect(signups).toMatchObject({ label: 'signup', outcome: 'regression', changePercent: -85 });
     });
 
-    it.each(['matched', 'other deployment', 'version conflict'] as const)('reports incident settlement for %s', async outcome => {
+    it.each([
+        'plugin_disabled', 'plugin_action_unavailable', 'contributed_action_unavailable', 'other deployment', 'version conflict',
+    ] as const)('reports incident settlement for %s', async outcome => {
         const prRef = { url: 'https://github.com/journey/app/pull/53' };
         const incident = { id: 'incident', ownerAccountId: 'owner', version: 7, handoff: {
-            taskId: 'incident', sentryIssueId: 'sentry-53', prRef, deployTo: { environmentId: 'env', projectSourceId: 'source' },
+            taskId: 'incident', sentryIssueId: '53', prRef, deployTo: { environmentId: 'env', projectSourceId: 'source' },
         } };
-        const execute = vi.fn(async (id: string, input: unknown) => {
+        const canSettle = outcome !== 'other deployment' && outcome !== 'version conflict';
+        let settled = false;
+        const execute = vi.fn(async (id: string | { pluginId: string; localId: string }, input: unknown) => {
+            if (typeof id !== 'string') {
+                expect(id).toEqual({ pluginId: 'happier.sentry', localId: 'sentry/resolve-issue' });
+                expect(settled).toBe(true);
+                expect(input).toEqual({ v: 1, issueId: '53', status: 'unresolved' });
+                throw new PluginError({ code: outcome });
+            }
             if (id === 'tasks.internal.list') return { status: 'ok', todos: [
                 { id: 'unlinked', ownerAccountId: 'owner', version: 4 }, incident,
             ] };
             if (id === 'tasks.internal.transition') {
                 expect(input).toEqual({ taskId: 'incident', ownerAccountId: 'owner', expectedVersion: 7,
                     state: 'unstarted', claim: { kind: 'deployment', deploymentId: 'live', comparison: 'regression' } });
-                if (outcome === 'matched') return { status: 'applied', todo: incident };
+                if (canSettle) {
+                    settled = true;
+                    return { status: 'applied', todo: incident };
+                }
                 return { status: 'refused', reason: outcome === 'version conflict' ? 'task_version_conflict' : 'task_deployment_mismatch' };
             }
             throw new Error(`Unexpected host Action ${id}`);
@@ -99,8 +153,9 @@ describe('retained regression Actions', () => {
             if (outcome === 'version conflict') {
                 await expect(result).rejects.toMatchObject({ code: 'task_version_conflict' });
             } else {
-                await expect(result).resolves.toEqual({ incidents: outcome === 'matched'
-                    ? [{ taskId: 'incident', sentryIssueId: 'sentry-53', prRef }] : [],
+                await expect(result).resolves.toEqual({ incidents: canSettle
+                    ? [{ taskId: 'incident', sentryIssueId: '53', prRef,
+                        sentry: { kind: 'not_connected', summary: expect.any(String) } }] : [],
                     ...(outcome === 'other deployment' ? { unsettled: [{ taskId: 'incident', reason: 'task_deployment_mismatch' }] } : {}) });
             }
         } finally { await host.dispose(); }
@@ -110,13 +165,20 @@ describe('retained regression Actions', () => {
         const incidents = Array.from({ length: 5 }, (_, index) => {
             const id = `incident-${index}`;
             return { id, ownerAccountId: 'owner', version: 7, handoff: {
-                taskId: id, sentryIssueId: `sentry-${index}`, prRef: { url: 'https://github.com/journey/app/pull/53' },
+                taskId: id, sentryIssueId: String(100 + index), prRef: { url: 'https://github.com/journey/app/pull/53' },
                 deployTo: { environmentId: 'env', projectSourceId: 'source' },
             } };
         });
         let active = 0;
         let concurrent = 0;
-        const execute = vi.fn(async (id: string, input: unknown) => {
+        const approval = { kind: 'approval_request_created', actionId: 'action.invoke', artifactId: 'approval' };
+        const execute = vi.fn(async (id: string | { pluginId: string; localId: string }, input: unknown) => {
+            if (typeof id !== 'string') {
+                expect(id).toEqual({ pluginId: 'happier.sentry', localId: 'sentry/resolve-issue' });
+                expect(input).toMatchObject({ v: 1, status: 'resolved' });
+                return (input as { issueId: string }).issueId === '100' ? approval
+                    : { kind: 'not_connected', summary: 'No connected Sentry organization was available.' };
+            }
             if (id === 'tasks.internal.list') return { status: 'ok', todos: incidents };
             if (id !== 'tasks.internal.transition') throw new Error(`Unexpected host Action ${id}`);
             active++;
@@ -135,6 +197,7 @@ describe('retained regression Actions', () => {
             });
             expect(result).toEqual({ incidents: incidents.map(({ id, handoff }) => ({
                 taskId: id, sentryIssueId: handoff.sentryIssueId, prRef: handoff.prRef,
+                sentry: id === 'incident-0' ? approval : { kind: 'not_connected', summary: expect.any(String) },
             })) });
             expect(concurrent).toBe(incidents.length);
         } finally { await host.dispose(); }

@@ -26,7 +26,7 @@ const publishComparison = (comparison: 'clean' | 'regression', comparisonScope: 
         comparison: literal(comparison) },
 });
 const settleIncidents = (comparison: 'clean' | 'regression', comparisonScope: number) => ({
-    kind: 'action' as const, id: `settle-incidents-${comparison}`, name: 'Settle linked incidents',
+    kind: 'action' as const, id: `settle-incidents-${comparison}`, name: 'Settle linked incident Tasks',
     actionId: SETTLE_INCIDENTS_ACTION_ID,
     onlyWhen: { kind: 'exists' as const, value: result(['projectSourceId'], comparisonScope) },
     input: { environmentId: environment.environmentId, projectSourceId: result(['projectSourceId'], comparisonScope),

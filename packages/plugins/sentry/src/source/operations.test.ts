@@ -290,6 +290,34 @@ describe('Sentry Triage source operations', () => {
     expect(declaration).toMatchObject({ dangerLevel: 'writesRemote', confirmation: expect.any(Object), surfaces: expect.arrayContaining(['agent', 'mcp', 'cli', 'ui']) });
   });
 
+  it.each(['resolved', 'unresolved'] as const)('sets a linked incident issue to %s through the registered write', async (status) => {
+    const body = { status };
+    const harness = host({ origins: ['https://us.sentry.io'], responses: [organizationsCloudPage, issueDetail, { status: 200, headers: {}, body },
+      { ...issueDetail, body: { ...issueDetail.body, status } }] });
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST,
+      module: { activate: SENTRY_PLUGIN.activate, activateAccount }, services: harness.context.services });
+    try {
+      expect(await kit.invokeAction(SENTRY_ACTION_IDS.resolve, { v: 1, issueId: issueDetail.body.id, status }))
+        .toMatchObject({ kind: 'applied', observation: { localRef: { entryId: issueDetail.body.id } } });
+      expect(harness.request.mock.calls.map(([request]) => request)).toMatchObject([
+        { method: 'GET' }, { method: 'GET' },
+        { method: 'PUT', body: new TextEncoder().encode(JSON.stringify(body)) }, { method: 'GET' },
+      ]);
+    } finally { await kit.dispose(); }
+  });
+
+  it('reports that no Sentry connection was available without writing an incident issue', async () => {
+    const harness = host();
+    harness.listAccounts.mockResolvedValueOnce({ status: 'complete', accounts: [] });
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST,
+      module: { activate: SENTRY_PLUGIN.activate, activateAccount }, services: harness.context.services });
+    try {
+      await expect(kit.invokeAction(SENTRY_ACTION_IDS.resolve, { v: 1, issueId: issueDetail.body.id, status: 'resolved' }))
+        .resolves.toMatchObject({ kind: 'not_connected', summary: expect.stringMatching(/No connected Sentry/) });
+      expect(harness.request).not.toHaveBeenCalled();
+    } finally { await kit.dispose(); }
+  });
+
   it('takes a person’s own press as the yes for every Sentry change, and still asks everybody else', () => {
     const asks = (id: string, surface: string, authority?: 'present_user') => {
       const action = PLUGIN_MANIFEST.contributes.actions?.find(value => value.id === id);
