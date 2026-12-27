@@ -1096,6 +1096,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     // The first admitted user anchors the V2 execution, even after a steer updates the latest id.
     const firstProviderUserMessageId = state.currentTurnProviderUserMessageIds.values().next().value ?? providerUserMessageId;
     let inExecution = false;
+    let v1CompactionPending = false;
+    let v1ContinuationParentId: string | null = null;
+    let terminalAttemptStart = 0;
     for (const message of messages) {
       const projection = classifyOpenCodeMessageForProjection(message);
       const info = projection.info;
@@ -1107,15 +1110,38 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         if (!inExecution) continue;
         idle = readOpenCodeV2IdleMessage(info);
         if (idle) break;
+      } else if (projection.kind === 'user_transcript') {
+        if (projection.messageId === providerUserMessageId) {
+          inExecution = true;
+        } else if (inExecution) {
+          const parts = asRecord(message)?.parts;
+          // V1 inserts a compaction request and a synthetic user message in the same execution.
+          if (Array.isArray(parts) && parts.some(part => asRecord(part)?.type === 'compaction' && asRecord(part)?.auto === true)) {
+            v1CompactionPending = true;
+          } else if (v1CompactionPending && Array.isArray(parts) && parts.length > 0
+            && parts.every(part => asRecord(part)?.type === 'text' && asRecord(part)?.synthetic === true)) {
+            v1ContinuationParentId = projection.messageId;
+            v1CompactionPending = false;
+            // The interrupted attempt can have a completion timestamp without an answer.
+            terminalAttemptStart = currentTurnAssistantMessages.length;
+          } else {
+            inExecution = false;
+            v1CompactionPending = false;
+            v1ContinuationParentId = null;
+          }
+        }
       }
       if (projection.kind !== 'assistant_transcript') continue;
       const parentId = readNonBlankOpaqueIdentifier(info.parentID);
-      if (isV2 || parentId === providerUserMessageId) currentTurnAssistantMessages.push(message);
+      if (isV2 || parentId === providerUserMessageId || (v1ContinuationParentId !== null && parentId === v1ContinuationParentId)) {
+        currentTurnAssistantMessages.push(message);
+      }
     }
     const executionFailed = idle?.outcome === 'failed';
     const executionSucceeded = idle?.outcome === 'succeeded';
     const terminalAssistant = executionFailed ? null : selectTerminalAssistantFromHistory(
-      currentTurnAssistantMessages, 'inventory', executionSucceeded,
+      terminalAttemptStart === 0 ? currentTurnAssistantMessages : currentTurnAssistantMessages.slice(terminalAttemptStart),
+      'inventory', executionSucceeded,
     );
     // V1 refuses some messages, such as one for an unknown model, before it stores any answer.
     if (!isV2 && currentTurnSessionError && currentTurnAssistantMessages.length === 0
