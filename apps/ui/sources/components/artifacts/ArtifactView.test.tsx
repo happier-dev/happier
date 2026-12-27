@@ -1549,7 +1549,7 @@ describe('Artifact composed view reads', () => {
         }
     });
 
-    it('opens a shared Document whose inventory row is locked after recovery key replacement', async () => {
+    it('recovers the shared Document title and opens its body after recovery key replacement', async () => {
         const { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } = await import('@happier-dev/protocol/auth/accountRecoveryRotation');
         const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
@@ -1593,7 +1593,8 @@ describe('Artifact composed view reads', () => {
         const home = served.homes.recipient!;
         const encryption = await resolveScopedAccountEncryption({ serverId: home.id, serverUrl: home.serverUrl, credentials });
         const [inventory] = await decryptArtifactListItems({ artifacts: [artifact], encryption, artifactDataKeys: new Map(), workClass: 'bulk' });
-        expect(inventory).toMatchObject({ isDecrypted: false, availability: { reason: 'decryption_failed' } });
+        expect(inventory).toMatchObject({ isDecrypted: true, title: 'Shared garden' });
+        expect(inventory!.body).toBeUndefined();
         getStorage().getState().addArtifact(inventory!);
 
         const screen = await renderScreen(<OpenView id={artifact.id} />);
