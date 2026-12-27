@@ -10,7 +10,7 @@ process.env.PORT = String(args.port);
 if (args.killPort) {
     try {
         execSync(
-            `sh -c 'pids="$(lsof -ti tcp:${args.port} 2>/dev/null || true)"; if [ -n "$pids" ]; then kill -9 $pids; fi'`,
+            `sh -c 'pids="$(lsof -ti tcp:${args.port} -sTCP:LISTEN 2>/dev/null || true)"; if [ -n "$pids" ]; then kill -9 $pids; fi'`,
             { stdio: 'inherit' }
         );
     } catch {
