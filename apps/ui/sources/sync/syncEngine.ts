@@ -7055,14 +7055,16 @@ class Sync {
         const { serverId, sessionId } = address;
         const session = this.readSessionAtAddress(address);
         if (!session) return false;
-        const tracked = isSessionPersonallyTrackedForViewer(session);
-        const followsByRule = !tracked && session.viewer !== undefined && opts?.personalFollowRulesByServerId !== undefined
+        // A reader who marked a Session has their own read position. Opening moves it and starts no Follow.
+        const hasReadPosition = (candidate: typeof session) => isSessionPersonallyTrackedForViewer(candidate)
+            || candidate.viewer?.readState.state === 'tracking';
+        const tracked = hasReadPosition(session);
+        const startTracking = !tracked && session.viewer !== undefined && opts?.personalFollowRulesByServerId !== undefined
             && readActivitySessionRuleMatches({
                 ...readActivityFollowRuleStoreFacts(storage.getState()),
                 personalFollowRulesByServerId: opts.personalFollowRulesByServerId,
             }, address, session, Date.now()).length > 0;
-        if (!tracked && !followsByRule) return false;
-        const startTracking = followsByRule && session.viewer?.readState.state === 'not_started';
+        if (!tracked && !startTracking) return false;
         const usedActiveSession = this.isAppliedTransportServer(serverId);
         const activeCredentials = this.credentials;
 
@@ -7090,7 +7092,7 @@ class Sync {
                     : await emitSessionReadCursorUpdateWithServerScope(address, nextAuthoritativeSeq, ...(startTracking ? [true] as const : []));
                 if (usedActiveSession && this.credentials !== activeCredentials) return false;
                 const current = this.readSessionAtAddress(address);
-                if (!current || (!followsByRule && !isSessionPersonallyTrackedForViewer(current))) return false;
+                if (!current || (!startTracking && !hasReadPosition(current))) return false;
                 acknowledged = result.result === 'success';
                 const viewer = SessionViewerProjectionV1Schema.safeParse(result.viewer);
                 if (viewer.success) {
