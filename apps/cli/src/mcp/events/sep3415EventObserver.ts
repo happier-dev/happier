@@ -882,7 +882,15 @@ export function createSep3415EventObserverManager(
     const abortController = new AbortController();
     const { signal } = abortController;
 
-    let lastCursor: string | null = await options.checkpointStore.loadCursor(spec.subscriptionId);
+    let lastCursor: string | null = null;
+    let positionLoaded = false;
+    // Part of each attempt: a failed read backs off and is tried again, never taken for an empty position.
+    async function loadPosition(): Promise<void> {
+      if (positionLoaded) return;
+      lastCursor = await options.checkpointStore.loadCursor(spec.subscriptionId);
+      positionLoaded = true;
+      signal.throwIfAborted();
+    }
     let historyGapAt: number | null = null;
     let pendingGapStatus: Promise<void> | undefined;
     let acknowledgement: Promise<void> | undefined;
@@ -1127,6 +1135,7 @@ export function createSep3415EventObserverManager(
 
           let refusal: ReturnType<typeof readPeerRefusal>;
           try {
+            await loadPosition();
             const handle = await openEventStream(
               {
                 name: spec.eventName,
@@ -1210,7 +1219,7 @@ export function createSep3415EventObserverManager(
 
             refusal = readPeerRefusal(await streamEnded);
           } catch (error) {
-            refusal = readPeerRefusal(error);
+            refusal = positionLoaded ? readPeerRefusal(error) : undefined;
             signalInitialReady();
           } finally {
             clearHeartbeatTimer();
@@ -1228,7 +1237,7 @@ export function createSep3415EventObserverManager(
           }
 
           if (signal.aborted) break;
-          void reportObservationFailure(refusal, retryingAdmission ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE);
+          void reportObservationFailure(refusal, retryingAdmission || !positionLoaded ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE);
           await abortableDelay(backoffMs, signal);
           backoffMs = Math.min(maxBackoffMs, backoffMs * 2);
         }
@@ -1245,6 +1254,7 @@ export function createSep3415EventObserverManager(
           while (!signal.aborted) {
             let pollCompleted = false;
             try {
+              await loadPosition();
               const result = await transport.pollEvents(
                 {
                   name: spec.eventName,
@@ -1306,8 +1316,8 @@ export function createSep3415EventObserverManager(
             } catch (error) {
               if (signal.aborted) break;
               const gapReport = reportObservationFailure(
-                pollCompleted ? undefined : readPeerRefusal(error),
-                pollCompleted ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE,
+                pollCompleted || !positionLoaded ? undefined : readPeerRefusal(error),
+                pollCompleted || !positionLoaded ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE,
               );
               if (gapReport) await gapReport;
               await abortableDelay(backoffMs, signal);

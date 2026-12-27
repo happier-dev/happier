@@ -1351,59 +1351,57 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
-  it('P2-02: never orphans sibling streams when one checkpoint read fails during reconcileSubscriptions', async () => {
+  it.each(['stream', 'poll'] as const)('reads the saved position again after a failed read, without touching the other source (%s)', async (mode) => {
+    const openedFrom: Array<readonly [string, string | null | undefined]> = [];
     const closedStreams: string[] = [];
     const transport: Sep3415ClientTransport = {
       async listEvents() {
         return { events: [] };
       },
-      async pollEvents() {
+      async pollEvents(params) {
+        openedFrom.push([params.name, params.cursor]);
         return { events: [], cursor: null, hasMore: false };
       },
       async openEventStream(params) {
-        let closed = false;
-        return {
-          close() {
-            if (!closed) {
-              closed = true;
-              closedStreams.push(params.name);
-            }
-          },
-        };
+        openedFrom.push([params.name, params.cursor]);
+        return { close: () => { closedStreams.push(params.name); } };
       },
     };
-
-    const checkpointStore: Sep3415CheckpointStore = {
-      async loadCursor(subscriptionId) {
-        if (subscriptionId === 'sub-bad-checkpoint') {
-          throw new Error('checkpoint_store_read_failed');
-        }
-        return null;
-      },
-      async saveCursor() {},
-    };
-
+    let storeAnswers = false;
+    const statuses: Sep3415ObserverStatusEvent[] = [];
     const manager = createSep3415EventObserverManager({
       resolveTransport: () => transport,
-      checkpointStore,
+      checkpointStore: {
+        async loadCursor(subscriptionId) {
+          if (subscriptionId !== 'sub-good' && !storeAnswers) throw new Error('checkpoint_store_read_failed');
+          return `saved-${subscriptionId}`;
+        },
+        async saveCursor() {},
+      },
       admitOccurrence: async () => {},
+      onStatus: (status) => { statuses.push(status); },
     });
+    const good = { subscriptionId: 'sub-good', serverId: 'srv', eventName: 'ev.good', mode, pollIntervalMs: 60_000 };
+    const late = { subscriptionId: 'sub-late', serverId: 'srv', eventName: 'ev.late', mode, initialBackoffMs: 5, maxBackoffMs: 5, pollIntervalMs: 60_000 };
+    const off = { ...late, subscriptionId: 'sub-off', eventName: 'ev.off' };
 
-    await expect(
-      manager.reconcileSubscriptions([
-        { subscriptionId: 'sub-good', serverId: 'srv', eventName: 'ev.good', mode: 'stream' },
-        { subscriptionId: 'sub-bad-checkpoint', serverId: 'srv', eventName: 'ev.bad', mode: 'stream' },
-      ]),
-    ).rejects.toThrow('checkpoint_store_read_failed');
+    try {
+      await manager.reconcileSubscriptions([good, late, off]);
+      await vi.waitFor(() => expect(statuses).toContainEqual(expect.objectContaining({
+        subscriptionId: 'sub-late', state: 'backingOff', code: 'admissionUnavailable',
+      })));
+      expect(openedFrom).toEqual([['ev.good', 'saved-sub-good']]);
 
-    // Sibling started in the same batch must remain tracked and close cleanly on dispose().
-    expect(manager.getActiveSubscriptionCount()).toBe(1);
-    expect(manager.getOpenConnectionCount()).toBe(1);
-
-    await manager.dispose();
+      await manager.reconcileSubscriptions([good, late]);
+      storeAnswers = true;
+      await vi.waitFor(() => expect(openedFrom).toContainEqual(['ev.late', 'saved-sub-late']));
+      expect(openedFrom.map(([name]) => name)).toEqual(['ev.good', 'ev.late']);
+    } finally {
+      await manager.dispose();
+    }
     expect(manager.getActiveSubscriptionCount()).toBe(0);
     expect(manager.getOpenConnectionCount()).toBe(0);
-    expect(closedStreams).toEqual(['ev.good']);
+    if (mode === 'stream') expect(closedStreams.sort()).toEqual(['ev.good', 'ev.late']);
   });
 
   it('P2-03: refreshes events/list exactly once per server when list_changed fires with multiple active subscriptions', async () => {
