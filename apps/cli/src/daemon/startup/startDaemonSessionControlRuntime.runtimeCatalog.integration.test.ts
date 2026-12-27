@@ -21394,13 +21394,14 @@ describe('startDaemonSessionControlRuntime', () => {
         await expect(reconcileCurrentProjection()).rejects.toThrow(
             'connected_service_generation_reconciliation_not_acknowledgeable',
         );
-        expect(replayApplyCommittedGeneration).toHaveBeenCalledWith(expect.objectContaining({
+        expect(replayApplyCommittedGeneration).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
             sessionId: 'sess-quota-switch',
             activeProfileId: 'backup',
             generation: 8,
             credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
             allowRestart: executionAuthority === 'runtime_recovery',
-        }));
+            executionAuthority,
+        }), expect.any(Function));
 
         if (executionAuthority === 'runtime_recovery') {
             await runtime.stopControlServer();
@@ -21460,7 +21461,8 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(replayApplyCommittedGeneration).toHaveBeenCalledWith(expect.objectContaining({
                 credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
                 allowRestart: false,
-            }));
+                executionAuthority: 'passive_projection',
+            }), expect.any(Function));
         });
         expect(heldReport.settled()).toBe(false);
         releaseWebhookGenerationReconciliation();
@@ -21473,7 +21475,8 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(replayApplyCommittedGeneration).toHaveBeenCalledWith(expect.objectContaining({
             credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
             allowRestart: false,
-        }));
+            executionAuthority: 'passive_projection',
+        }), expect.any(Function));
         expect(createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock).toHaveBeenCalledTimes(
             generationCoordinatorCallsBeforeReplay + 1,
         );
@@ -21507,7 +21510,8 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(replayApplyCommittedGeneration).toHaveBeenCalledWith(expect.objectContaining({
             credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
             allowRestart: false,
-        }));
+            executionAuthority: 'passive_projection',
+        }), expect.any(Function));
         expect(createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock).toHaveBeenCalledTimes(
             generationCoordinatorCallsBeforeReplay + 1,
         );
@@ -21520,7 +21524,8 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(replayApplyCommittedGeneration).toHaveBeenCalledWith(expect.objectContaining({
             credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
             allowRestart: false,
-        }));
+            executionAuthority: 'passive_projection',
+        }), expect.any(Function));
         expect(createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock).toHaveBeenCalledTimes(
             generationCoordinatorCallsBeforeReplay + 1,
         );
@@ -23514,6 +23519,7 @@ describe('startDaemonSessionControlRuntime', () => {
             sessionId: 'sess-begin-custody',
             activeTurnId: null,
             expectedActiveTurnId: 'session-turn:exact-1',
+            allowMissingMarker: true,
         });
         expect(tracked.activeTurnId).toBeUndefined();
         await vi.waitFor(() => {
@@ -27143,7 +27149,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }
         const waitingBefore = metadata.sessionUsageLimitRecoveryV1 as Record<string, unknown>;
         expect(waitingBefore).toMatchObject({ status: 'waiting' });
-        return { sessionId, chosen, resetsAtMs, runtime, startDaemon, controlServerInput, recovery, waitingBefore, sentMessages, quotaCredentialReads,
+        return { sessionId, tracked, chosen, resetsAtMs, runtime, startDaemon, controlServerInput, recovery, waitingBefore, sentMessages, quotaCredentialReads,
             readMetadata: () => metadata,
             readSavedWait: () => readSavedRecoveryIntents(join(serverDirectory, 'connected-services', 'temporary-throttle-recovery.json'))[sessionId] as { status: string } | undefined,
             showLatestTurn: (turn: Record<string, unknown>) => { latestTurn = { ...latestTurn, ...turn }; },
@@ -27170,13 +27176,41 @@ describe('startDaemonSessionControlRuntime', () => {
         { limit: 'an unknown scope', quotaScope: 'unknown' as const, fails: 'restart' as const },
         { limit: 'an account', quotaScope: 'account' as const, fails: 'live change' as const },
     ])('goes on once when another account is chosen while the Session waits for the reset of $limit (failing: $fails)', async ({ quotaScope, fails }) => {
-        const { sessionId, chosen, resetsAtMs, runtime, controlServerInput, recovery, waitingBefore, readMetadata } = await startSessionWaitingForReset(quotaScope);
+        const { sessionId, tracked, chosen, resetsAtMs, runtime, controlServerInput, recovery, waitingBefore, readMetadata, sentMessages } = await startSessionWaitingForReset(quotaScope);
         // No live program is registered, so a live change has nothing to apply to.
         resolveConnectedServiceSwitchContinuityMock.mockResolvedValueOnce({ mode: fails === 'live change' ? 'hot_apply' : 'restart_same_home' });
         if (fails === 'restart') requestConnectedServiceSessionRestartSignalMock.mockRejectedValueOnce(new Error('restart unavailable'));
+        const signaled = Promise.withResolvers<number>();
+        const spawn = vi.mocked(executeSpawnSessionRequest);
+        let runnerLive = true;
+        if (!fails) {
+            await installTrackedRunnerProcfsBoundary(tracked, () => runnerLive);
+            const kill = process.kill.bind(process);
+            const probe = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+                if (pid !== tracked.pid || signal !== 0) return kill(pid, signal);
+                if (runnerLive) return true;
+                throw Object.assign(new Error('Fixture runner exited'), { code: 'ESRCH' });
+            });
+            onTestFinished(() => { probe.mockRestore(); });
+            requestConnectedServiceSessionRestartSignalMock.mockImplementationOnce(async ({ pid }) => {
+                signaled.resolve(pid);
+                return { status: 'requested' };
+            });
+            spawn.mockClear().mockImplementationOnce(async () => {
+                expect(sentMessages).toHaveLength(0);
+                return { type: 'success', sessionId };
+            });
+        }
 
-        const switched = await controlServerInput.handleSessionConnectedServiceAuthSwitch!({
+        const switching = controlServerInput.handleSessionConnectedServiceAuthSwitch!({
             sessionId, agentId: 'gemini', bindings: chosen('gemini-backup') }, new AbortController().signal);
+        if (!fails) {
+            expect(await Promise.race([signaled.promise, switching])).toBe(tracked.pid);
+            expect(sentMessages).toHaveLength(0);
+            runnerLive = false;
+            await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+        }
+        const switched = await switching;
         const reachReset = async () => {
             const clock = vi.spyOn(Date, 'now').mockReturnValue(resetsAtMs + 60_000);
             onTestFinished(() => { clock.mockRestore(); });
@@ -27190,11 +27224,16 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(sendSessionMessageMock).not.toHaveBeenCalled();
             await reachReset();
             expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+            expect(sentMessages).toHaveLength(1);
             return;
         }
         expect(switched, JSON.stringify(switched)).toMatchObject({ ok: true, action: 'restart_requested' });
+        expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            options: expect.objectContaining({ existingSessionId: sessionId, connectedServices: chosen('gemini-backup') }),
+        }));
         expect(readMetadata().sessionUsageLimitRecoveryV1).toMatchObject({ status: 'cancelled' });
         expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+        expect(sentMessages).toHaveLength(1);
 
         // Neither a new daemon nor the old account's reset finds the wait again.
         if (!(recovery instanceof RuntimeAuthRecoveryScheduler)) throw new Error('Expected the daemon\'s own recovery scheduler');
@@ -27202,6 +27241,7 @@ describe('startDaemonSessionControlRuntime', () => {
             .not.toContain('waiting');
         await reachReset();
         expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+        expect(sentMessages).toHaveLength(1);
     });
 
     it.each([
