@@ -398,44 +398,6 @@ export const V2_ACTIVE_SESSION_LIST_ORDER_BY = [
  */
 export const V2_ACTIVE_SESSION_LIST_ROW_LIMIT = 500;
 
-export function createV2SessionListPage(params: Readonly<{
-    rows: ReadonlyArray<V2SessionListRowCompat>;
-    supporterEnabled?: boolean;
-    userId: string;
-    ownerAccountMode?: SessionMetadataOwnerAccountMode;
-    ownerAccountModes?: ReadonlyMap<string, SessionMetadataOwnerAccountMode>;
-    discussionFacts?: ReadonlyMap<string, SessionPersonalDiscussionFacts>;
-    latestFailureSequences?: ReadonlyMap<string, number>;
-    ruleReadStates?: ReadonlyMap<string, SessionRuleReadStates>;
-    otherNamedCollaboratorFacts?: ReadonlyMap<string, boolean>;
-    qualifiedTeamIds?: ReadonlySet<string>;
-    accessMode?: "effective_access_v1" | "legacy_owner_or_direct";
-    now?: number;
-    limit: number;
-}>) {
-    const { userId } = params;
-    const page = createV2SessionListRowPage(params);
-
-    return {
-        ...mapV2SessionListRows({
-            rows: page.rows,
-            supporterEnabled: params.supporterEnabled,
-            userId,
-            ownerAccountMode: params.ownerAccountMode,
-            ownerAccountModes: params.ownerAccountModes,
-            discussionFacts: params.discussionFacts,
-            latestFailureSequences: params.latestFailureSequences,
-            ruleReadStates: params.ruleReadStates,
-            otherNamedCollaboratorFacts: params.otherNamedCollaboratorFacts,
-            qualifiedTeamIds: params.qualifiedTeamIds,
-            accessMode: params.accessMode,
-            now: params.now,
-        }),
-        nextCursor: page.nextCursor,
-        hasNext: page.hasNext,
-    };
-}
-
 export function createV2SessionListRowPage(params: Readonly<{
     rows: ReadonlyArray<V2SessionListRowCompat>;
     limit: number;

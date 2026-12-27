@@ -1,6 +1,5 @@
 import type { Prisma } from "@prisma/client";
 import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
-import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
 import { createSessionTranscriptPublicationLiveFactsWhere } from "@/app/session/sessionTranscriptPublicationPolicy";
 
 const ACTIVE_SESSION_WINDOW_MS = 1000 * 60 * 15;
@@ -43,17 +42,6 @@ export function createSessionListScopeQueryBranches(scope: Prisma.SessionWhereIn
     return [conjoinSessionListWhereInputs(rest, owned), conjoinSessionListWhereInputs(rest, {
         accountId: { not: owned.accountId }, OR: OR.filter(arm => arm !== owned),
     })];
-}
-
-/** Legacy GET visibility stays owner/direct; broad audience and personal scopes are separate contracts. */
-export function createLegacySessionListWhere(params: Readonly<{
-    userId: string;
-    where?: Prisma.SessionWhereInput;
-}>): Prisma.SessionWhereInput {
-    return conjoinSessionListWhereInputs(
-        buildSessionAccessWhere({ accountId: params.userId, capability: "readTranscript", mode: "legacy_owner_or_direct" }),
-        params.where,
-    );
 }
 
 export function createSessionListStorageWhere(storage: "active" | "archived"): Prisma.SessionWhereInput {
