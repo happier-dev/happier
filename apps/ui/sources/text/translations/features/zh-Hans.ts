@@ -13278,6 +13278,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 logs: {
                     title: "保留日志、工具追踪和遥测",
                     subtitle: "较旧的日志、工具追踪和已采集的遥测数据会按计划自动清理。",
+                    shortenNote: "缩短保留期限后，下次清理时会移除超过新期限且符合清理条件的项目。",
                     label: "日志和遥测保留时长",
                     forever: "永久",
                     customTitle: "日志和遥测保留时长",

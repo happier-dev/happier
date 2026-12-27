@@ -109,6 +109,7 @@ export function buildStorageReview(
   const trash = new Map(
     review.trashVolumes.map((entry) => [entry.volumeId, entry.trashAvailable]),
   );
+  const stayingIds = new Set(review.staying.map((entry) => entry.item.itemId));
   const going = review.items
     .filter((check) => check.verdict !== 'forbidden')
     .map((check): StorageReviewRow => {
@@ -132,7 +133,8 @@ export function buildStorageReview(
     .sort((a, b) => b.freesBytes - a.freesBytes);
   return {
     going,
-    staying: [...review.staying, ...review.items.filter((check) => check.verdict === 'forbidden')
+    staying: [...review.staying, ...review.items.filter((check) =>
+      check.verdict === 'forbidden' && !stayingIds.has(check.ref.itemId))
       .map((check) => ({ item: { ...check.ref, title: check.title ?? check.ref.title }, reason: check.reason }))].map((entry) => ({
       itemId: entry.item.itemId,
       path: entry.item.path,

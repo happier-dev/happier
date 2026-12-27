@@ -13383,6 +13383,7 @@ const machineDetailPageTranslations = { ca: translated({
                 logs: {
                     title: "Conserva els registres, les traces d’eines i la telemetria",
                     subtitle: "Els registres, les traces d’eines i la telemetria capturada més antics s’esborren automàticament segons la programació.",
+                    shortenNote: "Si escurces el període de conservació, la propera neteja eliminarà els elements que superin el nou termini i es puguin esborrar.",
                     label: "Conserva els registres i la telemetria durant",
                     forever: "Per sempre",
                     customTitle: "Conserva els registres i la telemetria durant",

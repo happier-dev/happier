@@ -1656,6 +1656,7 @@ export const english = {
             logs: {
                 title: 'Keep logs, tool traces and telemetry',
                 subtitle: 'Older logs, tool traces and captured telemetry are pruned automatically on schedule.',
+                shortenNote: "If you shorten retention, the next cleanup removes eligible items older than the new period.",
                 label: 'Keep logs and telemetry for',
                 forever: 'Forever',
                 customTitle: 'Keep logs and telemetry for',

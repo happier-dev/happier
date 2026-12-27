@@ -13298,6 +13298,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 logs: {
                     title: "保留記錄、工具追蹤和遙測",
                     subtitle: "較舊的記錄、工具追蹤和已擷取的遙測資料會按排程自動清理。",
+                    shortenNote: "縮短保留期限後，下次清理時會移除超過新期限且符合清理條件的項目。",
                     label: "記錄和遙測保留時長",
                     forever: "永久",
                     customTitle: "記錄和遙測保留時長",

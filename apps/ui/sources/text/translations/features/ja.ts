@@ -13338,6 +13338,7 @@ const machineDetailPageTranslations = { ja: translated({
                 logs: {
                     title: "ログ・ツールトレース・テレメトリを保持",
                     subtitle: "古いログ、ツールトレース、収集済みテレメトリはスケジュールに従って自動的に削除されます。",
+                    shortenNote: "保持期間を短くすると、次回のクリーンアップで、新しい保持期間を過ぎた削除対象の項目が削除されます。",
                     label: "ログとテレメトリの保持期間",
                     forever: "無期限",
                     customTitle: "ログとテレメトリの保持期間",

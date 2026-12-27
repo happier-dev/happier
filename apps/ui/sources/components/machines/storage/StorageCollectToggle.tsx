@@ -9,7 +9,6 @@ import {
   resolveHappierPointerPlatform,
 } from '@happier-dev/plugin-ui/presentation';
 import { Platform } from 'react-native';
-import type { StorageReasonV1 } from '@happier-dev/protocol/storage/storageV1';
 
 import { useMotionPreferences } from '@/components/instrument/motion/useMotionPreferences';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
@@ -19,7 +18,6 @@ import { useMachineStoragePile } from '@/sync/domains/machines/storage/useMachin
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { describeStorageLosses } from './storageReasonPresentation';
 import {
   describeStorageCollect,
   describeStorageGroupCollect,
@@ -119,42 +117,6 @@ export const StorageCollectToggle = React.memo(function StorageCollectToggle(
 
 function noop() {}
 
-/** Ask before a Keep item goes in the pile, naming what is lost (R42.1). */
-export async function confirmStorageKeep(
-  input: Readonly<{
-    title: string;
-    reason: StorageReasonV1;
-    loses?: readonly StorageReasonV1[];
-    file?: true;
-  }>,
-): Promise<boolean> {
-  const lost = describeStorageLosses(
-    input.loses?.length ? input.loses : [input.reason],
-    { file: input.file === true },
-  );
-  return Modal.confirm(
-    t('machineStorage.keep.title', { name: input.title }),
-    lost,
-    {
-      confirmText:
-        input.reason.code === 'in_use'
-          ? t('machineStorage.keep.confirmInUse')
-          : t('machineStorage.keep.confirm'),
-      cancelText: t('machineStorage.keep.cancel'),
-      destructive: true,
-    },
-  );
-}
-
-export type StorageCollectRowInput = StorageCollectable &
-  Readonly<{
-    title: string;
-    reason: StorageReasonV1;
-    loses?: readonly StorageReasonV1[];
-    /** The item is one file (a whole-disk row), so what it loses names the file. */
-    file?: true;
-  }>;
-
 export function showStoragePileWriteFailure(result: MachineStorageResult<unknown>): void {
   if (result.ok) return;
   const { reason } = describeStorageFailure(result, { closedCopyOnly: true });
@@ -190,7 +152,7 @@ export function useStorageCollect(
     send(resolveStorageCollectRange({ rows, pile: items, anchorKey: anchor.current, targetKey }));
   }, [items, send]);
   const toggle = React.useCallback(
-    (row: StorageCollectRowInput, context?: Readonly<{ rows: readonly StorageCollectable[]; event?: unknown }>) => {
+    (row: StorageCollectable, context?: Readonly<{ rows: readonly StorageCollectable[]; event?: unknown }>) => {
       const modifiers = readHappierPointerModifiers(context?.event);
       const action = resolveHappierListMultiSelectionPointerAction({ isSelectionMode: true,
         platform: resolveHappierPointerPlatform(Platform.OS), ...modifiers });
@@ -201,23 +163,12 @@ export function useStorageCollect(
       }
       anchor.current = row.itemId;
       cursor.current = row.itemId;
-      const state = describeStorageCollect(row, items);
-      const delta = resolveStorageCollectToggle(row, items);
-      if (state !== 'confirm') {
-        send(delta);
-        return;
-      }
-      fireAndForget(
-        confirmStorageKeep(row).then((ok) => {
-          if (ok) send(delta);
-        }),
-        { tag: 'StorageCollect.keep' },
-      );
+      send(resolveStorageCollectToggle(row, items));
     },
     [items, send, sendRange],
   );
   const keyDown = React.useCallback(
-    (row: StorageCollectRowInput, rows: readonly StorageCollectRowInput[], key: string, event: unknown): boolean => {
+    (row: StorageCollectable, rows: readonly StorageCollectable[], key: string, event: unknown): boolean => {
       const modifiers = readHappierPointerModifiers(event);
       const from = rows.findIndex((entry) => entry.itemId === (cursor.current ?? row.itemId));
       const intent = resolveHappierListMultiSelectionKeyboardIntent({ key, ...modifiers, platform: resolveHappierPointerPlatform(Platform.OS),
@@ -238,7 +189,7 @@ export function useStorageCollect(
   );
   /** A row's box: its state, its press (Shift extends the range) and its keys. */
   const rowProps = React.useCallback(
-    (row: StorageCollectRowInput, rows: readonly StorageCollectRowInput[]) => ({
+    (row: StorageCollectable, rows: readonly StorageCollectable[]) => ({
       state: input.readOnly ? ('none' as const) : describeStorageCollect(row, items),
       onToggle: (event?: unknown) => toggle(row, { rows, event }),
       onKeyDown: (key: string, event: unknown) => keyDown(row, rows, key, event),

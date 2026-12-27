@@ -13278,6 +13278,7 @@ const machineDetailPageTranslations = { es: translated({
                 logs: {
                     title: "Conservar registros, trazas de herramientas y telemetría",
                     subtitle: "Los registros, trazas de herramientas y telemetría capturada más antiguos se eliminan automáticamente según lo programado.",
+                    shortenNote: "Si acortas el período de retención, la próxima limpieza eliminará los elementos que se puedan borrar y superen el nuevo plazo.",
                     label: "Conservar registros y telemetría durante",
                     forever: "Para siempre",
                     customTitle: "Conservar registros y telemetría durante",

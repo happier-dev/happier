@@ -59,7 +59,7 @@ const ref = (itemId: string, path: string): PileItemRefV1 => ({
 });
 
 describe('collecting a row into the pile (the pile is the one authority, ruling 4)', () => {
-  it('reads a row as collected, inside a collected folder, available, asking for a Keep confirmation, or without a box', () => {
+  it('reads a row as collected, inside a collected folder, available, or without a box', () => {
     const pile = [
       ref('wt-1', '/repo/.dev/worktree/a'),
       ref('dir', '/Users/l/Library'),
@@ -92,7 +92,7 @@ describe('collecting a row into the pile (the pile is the one authority, ruling 
       ),
     ).toBe('available');
     expect(describeStorageCollect(item('main', '/repo', 'keep'), pile)).toBe(
-      'confirm',
+      'available',
     );
     expect(
       describeStorageCollect(item('home', '/Users/l', 'forbidden'), pile),
@@ -115,7 +115,7 @@ describe('collecting a row into the pile (the pile is the one authority, ruling 
   it('gives a box to exactly the rows the owner marks collectable, whatever their verdict', () => {
     // The owner decides `collectable` once (CLI catalog); the row's box never re-decides it from the verdict.
     expect(describeStorageCollect(item('checked-later', '/x/c', 'check', { collectable: true }), [])).toBe('available');
-    expect(describeStorageCollect(item('in-use', '/x/u', 'keep', { reason: { code: 'in_use' }, collectable: true, loses: [{ code: 'in_use' }] }), [])).toBe('confirm');
+    expect(describeStorageCollect(item('in-use', '/x/u', 'keep', { reason: { code: 'in_use' }, collectable: true, loses: [{ code: 'in_use' }] }), [])).toBe('available');
     expect(describeStorageCollect(item('not-offered', '/x/n', 'check', { collectable: false }), [])).toBe('none');
   });
 
@@ -310,7 +310,7 @@ describe('reading a row against a large pile', () => {
     if (pile.some((entry) => entry.itemId === row.itemId || trim(entry.path) === trim(row.path))) return 'collected';
     if (pile.some((entry) => storagePathContains(entry.path, row.path))) return 'inside';
     if (!row.collectable || row.verdict === 'check') return 'none';
-    return row.verdict === 'keep' ? 'confirm' : 'available';
+    return 'available';
   };
 
   it('answers exactly as scanning the pile would, across separators, roots, trailing separators and renamed ids', () => {

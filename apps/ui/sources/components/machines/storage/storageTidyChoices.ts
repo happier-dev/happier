@@ -8,6 +8,7 @@ import { parsePolicyDuration } from '@/components/machines/policy/policyDuration
  * one, a time of day. `null` is the policy's "Forever" / "Never".
  */
 
+export const MIN_STORAGE_DURATION_DAYS = 1;
 export const LOG_RETENTION_PRESET_DAYS = [7, 14, 30, 90] as const;
 export const TRASH_EMPTY_PRESET_DAYS = [1, 7, 30] as const;
 export const SUGGEST_UNUSED_PRESET_DAYS = [14, 30, 90] as const;
@@ -16,7 +17,7 @@ export const FOREVER_ID = 'forever';
 
 /** An explicit duration in whole days from one up. */
 export function parseCustomStorageDays(raw: string): number | null {
-    return parsePolicyDuration(raw, { unit: 'd', minimum: 1 });
+    return parsePolicyDuration(raw, { unit: 'd', minimum: MIN_STORAGE_DURATION_DAYS });
 }
 
 /** "3:00", "03:00", "21:30" → the policy's 24-hour HH:mm. */

@@ -13416,6 +13416,7 @@ const machineDetailPageTranslations = { fr: translated({
                 logs: {
                     title: "Conserver les journaux, traces d’outils et télémétrie",
                     subtitle: "Les journaux, traces d’outils et données de télémétrie les plus anciens sont purgés automatiquement selon le calendrier.",
+                    shortenNote: "Si vous réduisez la durée de conservation, le prochain nettoyage supprimera les éléments supprimables qui dépassent la nouvelle durée.",
                     label: "Conserver les journaux et la télémétrie pendant",
                     forever: "Toujours",
                     customTitle: "Conserver les journaux et la télémétrie pendant",

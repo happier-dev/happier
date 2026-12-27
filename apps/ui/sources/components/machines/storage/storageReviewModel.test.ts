@@ -81,6 +81,17 @@ function review(): PileReviewV1 {
 }
 
 describe('the review sheet model (plan 40 STO-12, lab rs R)', () => {
+  it('lists a Forbidden item once and applies only its removable neighbor', () => {
+    const value = review();
+    const forbidden = check('root', '/Users/l', 0, 'forbidden', { reason: { code: 'home_folder' } });
+    const removable = value.items[0]!;
+    const model = buildStorageReview({ ...value, items: [forbidden, removable],
+      staying: [{ item: { ...forbidden.ref, title: 'Home folder' }, reason: forbidden.reason }] }, volumes);
+    expect(model.staying).toEqual([{ itemId: 'root', path: '/Users/l', title: 'Home folder', reason: forbidden.reason }]);
+    expect(selectStorageReviewApply(model, new Set(['root', removable.ref.itemId]), 'trash').items.map(item => item.ref.itemId))
+      .toEqual([removable.ref.itemId]);
+  });
+
   it('uses canonical daemon titles for going and staying rows and opens titleless older reviews', () => {
     const value = review();
     const titled = { ...value.items[0]!, title: 'pnpm store', ref: { ...value.items[0]!.ref, title: 'pnpm store' } };

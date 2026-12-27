@@ -13377,6 +13377,7 @@ const machineDetailPageTranslations = { pt: translated({
                 logs: {
                     title: "Manter registos, vestígios de ferramentas e telemetria",
                     subtitle: "Os registos, vestígios de ferramentas e telemetria capturada mais antigos são limpos automaticamente de acordo com o agendamento.",
+                    shortenNote: "Se encurtares o período de retenção, a próxima limpeza removerá os itens que possam ser apagados e ultrapassem o novo prazo.",
                     label: "Manter registos e telemetria durante",
                     forever: "Para sempre",
                     customTitle: "Manter registos e telemetria durante",

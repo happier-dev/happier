@@ -10,7 +10,6 @@ import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
 const CUSTOM_ID = 'custom';
 
-/** A choice that cannot be taken yet says why in `subtitle`; choosing it is the owner's to refuse. */
 export type PolicyValueChoice = Readonly<{ id: string; title: string; subtitle?: string }>;
 
 /**
@@ -32,6 +31,7 @@ export const PolicyValueSelect = React.memo(function PolicyValueSelect(
     onSelect: (id: string) => void;
     /** Present for continuous values: asks for a custom one (and saves it) when "Custom…" is chosen. */
     onCustom?: () => void;
+    customSubtitle?: string;
     disabled?: boolean;
     /** The last save did not land: the field reads as invalid until the control returns to truth. */
     invalid?: boolean;
@@ -66,12 +66,13 @@ export const PolicyValueSelect = React.memo(function PolicyValueSelect(
             {
               id: CUSTOM_ID,
               title: t('machineVitals.alerts.custom'),
+              ...(props.customSubtitle ? { subtitle: props.customSubtitle } : {}),
               testID: `${props.testID}:${CUSTOM_ID}`,
             },
           ]
         : []),
     ],
-    [language, props.choices, props.onCustom, props.testID],
+    [language, props.choices, props.onCustom, props.customSubtitle, props.testID],
   );
   const { onSelect, onCustom } = props;
   return (

@@ -1165,11 +1165,17 @@ describe('MachineStorageTab', () => {
         });
     });
 
-    it('boxes every row the owner offers and names what an in-use row loses before it joins the pile', async () => {
+    it('collects an in-use row without asking for permission to remove it', async () => {
         const inUse = { ...item('pw', 'Playwright 1.56', 0.6 * GB, 'keep', 'in_use'), loses: [{ code: 'in_use' as const }] };
-        const { screen } = await mount({ id: 'storage', page: 'category', categoryId: 'caches' }, {}, ({ method }) => {
+        const writes: unknown[] = [];
+        const { screen } = await mount({ id: 'storage', page: 'category', categoryId: 'caches' }, {}, ({ method, payload }) => {
             if (method === RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST) return { ...CACHES, items: [inUse, ...CACHES.items.slice(1)] };
-            if (method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 1, items: [] };
+            if (method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 1, items: [], summary: SUMMARY.pile };
+            if (method === RPC_METHODS.DAEMON_STORAGE_PILE_SET) {
+                writes.push(payload?.add);
+                return { revision: 2, items: [resolved({ itemId: inUse.itemId, path: inUse.path })],
+                    summary: { ...SUMMARY.pile, count: 1 } };
+            }
             return undefined;
         });
         await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-item-pnpm')).not.toBeNull(); });
@@ -1178,9 +1184,8 @@ describe('MachineStorageTab', () => {
         expect(screen.findAllHostsByTestId('machine-storage-item-sys-collect')).toHaveLength(0);
         modal.current!.spies.confirm.mockClear();
         await act(async () => { screen.pressByTestId('machine-storage-item-pw-collect'); });
-        await act(async () => { await vi.waitFor(() => expect(modal.current!.spies.confirm).toHaveBeenCalled()); });
-        expect(modal.current!.spies.confirm.mock.calls.at(-1)?.[1]).toContain(t('machineStorage.loses.in_use', { count: 0 }));
-        expect(modal.current!.spies.confirm.mock.calls.at(-1)?.[2]).toMatchObject({ confirmText: t('machineStorage.keep.confirmInUse') });
+        expect(modal.current!.spies.confirm).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(writes).toEqual([[{ itemId: inUse.itemId, path: inUse.path }]]));
     });
 
     it.each(['collect', 'clear'] as const)('shows the owner permission refusal when trying to %s the Storage pile', async operation => {
@@ -1259,6 +1264,27 @@ describe('MachineStorageTab', () => {
         await vi.waitFor(async () => { await act(async () => {}); expect(screen.getTextContent()).toContain(t('machineStorage.lowDisk.none', { volume: 'Macintosh HD' })); });
         expect(screen.findByTestId('machine-storage-lowdisk-sentence')).toBeNull();
         expect(screen.getTextContent()).not.toContain(t('machineStorage.lowDisk.description', { count: 0, machine: 'leeroy-mbp' }));
+    });
+
+    it.each([
+        [30, ['7', '14', 'custom']],
+        [null, ['7', '14', '30', '90', 'custom']],
+        [1, []],
+    ] as const)('explains cleanup only beside choices that can shorten log retention from %s days', async (days, expected) => {
+        const { screen } = await mount({ id: 'storage' }, { metadata: { ...machine().metadata!, resourcesPolicyV1:
+            MachineResourcesPolicyV1Schema.parse({ v: 1, storage: { logRetentionDays: days } }) } });
+        const menuId = 'machine-storage-tidy-logs-select';
+        const menu = await vi.waitFor(() => {
+            const node = screen.findAll(candidate => candidate.props.testID === menuId && Array.isArray(candidate.props.items)).at(0);
+            expect(node).toBeDefined();
+            return node!;
+        });
+        const choices = menu.props.items as Array<{ id: string; subtitle?: string }>;
+        expect(choices.filter(choice => choice.subtitle).map(choice => choice.id)).toEqual(expected);
+        for (const choice of choices.filter(choice => choice.subtitle)) {
+            expect(choice.subtitle).toContain('next cleanup');
+        }
+        expect(transport.rpc.mock.calls.some(([rpc]) => rpc.method === RPC_METHODS.MACHINES_RESOURCES_POLICY_SET)).toBe(false);
     });
 
     it('keeps a calm disk free of the low-disk callout', async () => {
@@ -1783,7 +1809,7 @@ describe('MachineStorageTab', () => {
         await act(async () => { await vi.waitFor(() => expect(page.screen.findByTestId('machine-storage-pile-review')).not.toBeNull()); });
     });
 
-    it('collects worktrees into the pile, asks before a Keep one, reviews, narrows, and moves exactly what stays ticked to Trash', async () => {
+    it('collects worktrees into the pile, leaves Keep unchecked in Review, and moves exactly what stays ticked to Trash', async () => {
         const worktree = (itemId: string, title: string, verdict: StorageItemV1['verdict'], code: StorageItemV1['reason']['code'], extra: Partial<StorageItemV1> = {}): StorageItemV1 => ({
             itemId, kind: 'worktree', categoryId: 'worktrees', title, evidence: ['scm_registered_worktree'], path: `/Users/leeroy/dev/happier/.dev/worktree/${title}`,
             size: size(2 * GB), verdict, reason: { code }, collectable: verdict !== 'check', ...extra });
@@ -1815,8 +1841,11 @@ describe('MachineStorageTab', () => {
                     return pileResult();
                 }
                 case RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK: return {
-                    items: (input.refs as Array<Record<string, unknown>>).map(ref => ({ ref: resolved(ref), expect: `expect-${String(ref.itemId)}`, verdict: 'safe',
-                        reason: { code: 'merged_clean' }, size: size(2 * GB), absorbs: [] })),
+                    items: (input.refs as Array<Record<string, unknown>>).map(ref => {
+                        const worktree = ITEMS.find(candidate => candidate.itemId === ref.itemId)!;
+                        return { ref: resolved(ref), expect: `expect-${String(ref.itemId)}`, verdict: worktree.verdict,
+                            reason: worktree.reason, loses: worktree.loses, size: size(2 * GB), absorbs: [] };
+                    }),
                     staying: [], countedOnceBytes: 0, totalFreesBytes: 4 * GB, trashVolumes: [{ volumeId: 'mac', trashAvailable: true }] };
                 case RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE: return { batchId: 'batch-1', mode: 'trash', inTrashBytes: 2 * GB, freedBytes: 0,
                     outcomes: (input.items as Array<{ ref: { itemId: string } }>).map(entry => ({ itemId: entry.ref.itemId, status: 'moved' })) };
@@ -1837,19 +1866,17 @@ describe('MachineStorageTab', () => {
         await act(async () => { await vi.waitFor(() => expect(pileSets()).toHaveLength(1)); });
         expect(pileSets()[0]!.payload!.add).toEqual([{ itemId: 'wt-a', path: ITEMS[0]!.path }]);
 
-        // A Keep worktree asks first, naming what is lost; declining sends nothing.
-        await act(async () => { screen.pressByTestId('machine-storage-worktree-wt-keep-collect'); });
-        await act(async () => { await vi.waitFor(() => expect(modal.current!.spies.confirm).toHaveBeenCalled()); });
-        expect(modal.current!.spies.confirm.mock.calls.at(-1)?.[1]).toContain('3 files with changes are lost.');
-        expect(pileSets()).toHaveLength(1);
-
         // The Project header collects all that can go: only wt-b remains, never the Keep or unchecked one.
         await act(async () => { screen.pressByTestId('machine-storage-worktrees-group-happier-collect'); });
         await act(async () => { await vi.waitFor(() => expect(pileSets()).toHaveLength(2)); });
         expect((pileSets()[1]!.payload!.add as Array<{ itemId: string }>).map(entry => entry.itemId)).toEqual(['wt-b']);
 
+        await act(async () => { screen.pressByTestId('machine-storage-worktree-wt-keep-collect'); });
+        await act(async () => { await vi.waitFor(() => expect(pileSets()).toHaveLength(3)); });
+        expect(pileSets()[2]!.payload!.add).toEqual([{ itemId: 'wt-keep', path: ITEMS[2]!.path }]);
+
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-pile-review')).not.toBeNull()); });
-        expect(screen.getTextContent()).toContain('2 items');
+        expect(screen.getTextContent()).toContain('3 items');
         await act(async () => { screen.pressByTestId('machine-storage-pile-review'); });
         const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
         expect(shown.component).toBeTypeOf('function');
@@ -1857,13 +1884,14 @@ describe('MachineStorageTab', () => {
         const Sheet = shown.component;
         const sheet = await renderScreen(<Sheet {...shown.props} onClose={close} />);
         await act(async () => { await vi.waitFor(() => expect(sheet.findByTestId('machine-storage-review-row-wt-b')).not.toBeNull()); });
-        for (const [itemId, title] of [['wt-a', 'issues-282'], ['wt-b', 'dev-post-snapshot']] as const) {
+        for (const [itemId, title] of [['wt-a', 'issues-282'], ['wt-b', 'dev-post-snapshot'], ['wt-keep', 'materialized']] as const) {
             const row = sheet.findHostByTestId(`machine-storage-review-row-${itemId}`);
             expect(row?.findAll(node => typeof node.type === 'string' && node.children.length === 1 && node.children[0] === title).length).toBeGreaterThan(0);
         }
         // Checked again by served reference only, even though the pile's own refs carry the machine's identity.
         expect(calls.find(call => call.method === RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)?.payload?.refs).toEqual([
-            { itemId: 'wt-a', path: ITEMS[0]!.path }, { itemId: 'wt-b', path: ITEMS[1]!.path }]);
+            { itemId: 'wt-a', path: ITEMS[0]!.path }, { itemId: 'wt-b', path: ITEMS[1]!.path }, { itemId: 'wt-keep', path: ITEMS[2]!.path }]);
+        expect(sheet.getTextContent()).toContain('3 files with changes are lost.');
         expect(sheet.getTextContent()).toContain('Move 2 items to Trash');
 
         // Approve 1 of 2: untick wt-b, then the Trash move carries exactly wt-a with its review token.
@@ -2386,7 +2414,7 @@ describe('MachineStorageTab', () => {
         }
     });
 
-    it('asks before a whole-disk Keep folder goes in the pile, naming what is lost, then collects it by served reference', async () => {
+    it('collects a whole-disk Keep folder by served reference without a removal confirmation', async () => {
         const scan = { scanId: 'scan-1', target: { volumeId: 'mac' }, status: 'complete', progress: { sizedBytes: 582 * GB, usedBytes: 582 * GB, items: 10 },
             startedAt: 1, finishedAt: 2, unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
             fullDiskAccess: { state: 'granted', binary: { name: 'happier-support', path: '/x' } } };
@@ -2408,10 +2436,8 @@ describe('MachineStorageTab', () => {
         await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain('projects')); });
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-disk-/Users/leeroy/projects-collect')).not.toBeNull()); });
         modal.current!.spies.confirm.mockClear();
-        modal.current!.spies.confirm.mockResolvedValueOnce(true);
         await act(async () => { screen.pressByTestId('machine-storage-disk-/Users/leeroy/projects-collect'); });
-        await act(async () => { await vi.waitFor(() => expect(modal.current!.spies.confirm).toHaveBeenCalled()); });
-        expect(modal.current!.spies.confirm.mock.calls.at(-1)?.[1]).toContain('3 files with changes are lost.');
+        expect(modal.current!.spies.confirm).not.toHaveBeenCalled();
         await act(async () => { await vi.waitFor(() => expect(sets).toHaveLength(1)); });
         expect(sets[0]!.payload!.add).toEqual([{ itemId: '/Users/leeroy/projects', path: '/Users/leeroy/projects' }]);
     });

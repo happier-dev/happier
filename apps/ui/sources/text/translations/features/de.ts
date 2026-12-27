@@ -13392,6 +13392,7 @@ const machineDetailPageTranslations = { de: translated({
                 logs: {
                     title: "Logs, Tool-Traces und Telemetrie aufbewahren",
                     subtitle: "Ältere Logs, Tool-Traces und erfasste Telemetrie werden automatisch nach Zeitplan bereinigt.",
+                    shortenNote: "Wenn du die Aufbewahrungsdauer verkürzt, entfernt die nächste Bereinigung alle löschbaren Einträge, die älter als die neue Frist sind.",
                     label: "Logs und Telemetrie aufbewahren für",
                     forever: "Für immer",
                     customTitle: "Logs und Telemetrie aufbewahren für",

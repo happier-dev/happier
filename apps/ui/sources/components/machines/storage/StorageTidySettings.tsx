@@ -25,6 +25,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import {
     FOREVER_ID,
     LOG_RETENTION_PRESET_DAYS,
+    MIN_STORAGE_DURATION_DAYS,
     SCAN_TIME_PRESETS,
     SUGGEST_UNUSED_PRESET_DAYS,
     TRASH_EMPTY_PRESET_DAYS,
@@ -131,6 +132,7 @@ export const StorageTidySettings = React.memo(function StorageTidySettings(props
             <DaysRow testID="machine-storage-tidy-logs" title={t('machineStorage.tidy.logs.title')} subtitle={t('machineStorage.tidy.logs.subtitle')}
                 label={t('machineStorage.tidy.logs.label')} customTitle={t('machineStorage.tidy.logs.customTitle')}
                 presets={LOG_RETENTION_PRESET_DAYS} days={storage.logRetentionDays} foreverLabel={t('machineStorage.tidy.logs.forever')}
+                shortenNote={t('machineStorage.tidy.logs.shortenNote')}
                 format={formatStorageDays} editable={editable} failed={failed === 'logs'}
                 onChange={days => saveStorage('logs', { logRetentionDays: days })} />
             <DaysRow testID="machine-storage-tidy-trash" title={t('machineStorage.tidy.trash.title')} subtitle={t('machineStorage.tidy.trash.subtitle')}
@@ -201,6 +203,7 @@ function DaysRow(props: Readonly<{
     days: number | null;
     /** The `null` choice's name, when the field has one. */
     foreverLabel: string | null;
+    shortenNote?: string;
     format: (days: number) => string;
     editable: boolean;
     failed: boolean;
@@ -208,11 +211,15 @@ function DaysRow(props: Readonly<{
     showDivider?: boolean;
 }>) {
     const { theme } = useUnistyles();
-    const { onChange, customTitle, days } = props;
+    const { onChange, customTitle, days, shortenNote } = props;
     const choices = React.useMemo(() => [
-        ...props.presets.map(value => ({ id: String(value), title: props.format(value) })),
+        ...props.presets.map(value => ({
+            id: String(value),
+            title: props.format(value),
+            subtitle: days === null || value < days ? shortenNote : undefined,
+        })),
         ...(props.foreverLabel ? [{ id: FOREVER_ID, title: props.foreverLabel }] : []),
-    ], [props]);
+    ], [props, days, shortenNote]);
     const current = days === null ? FOREVER_ID : String(days);
     const custom = React.useCallback(() => {
         fireAndForget((async () => {
@@ -239,6 +246,7 @@ function DaysRow(props: Readonly<{
                     value={days === null ? (props.foreverLabel ?? '') : props.format(days)} choices={choices}
                     selectedId={choices.some(choice => choice.id === current) ? current : null}
                     onSelect={id => onChange(id === FOREVER_ID ? null : Number(id))} onCustom={custom}
+                    customSubtitle={days === null || days > MIN_STORAGE_DURATION_DAYS ? shortenNote : undefined}
                     disabled={!props.editable} invalid={props.failed} />
             } />
     );

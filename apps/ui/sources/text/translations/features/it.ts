@@ -13391,6 +13391,7 @@ const machineDetailPageTranslations = { it: translated({
                 logs: {
                     title: "Conserva log, tracce degli strumenti e telemetria",
                     subtitle: "I log, le tracce degli strumenti e la telemetria acquisita più vecchi vengono eliminati automaticamente in base alla pianificazione.",
+                    shortenNote: "Se riduci il periodo di conservazione, la prossima pulizia eliminerà gli elementi rimovibili che superano il nuovo limite di età.",
                     label: "Conserva log e telemetria per",
                     forever: "Per sempre",
                     customTitle: "Conserva log e telemetria per",

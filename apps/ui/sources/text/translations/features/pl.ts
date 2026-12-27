@@ -13418,6 +13418,7 @@ const machineDetailPageTranslations = { pl: translated({
                 logs: {
                     title: "Przechowuj logi, ślady narzędzi i telemetrię",
                     subtitle: "Starsze logi, ślady narzędzi i zebrana telemetria są automatycznie usuwane zgodnie z harmonogramem.",
+                    shortenNote: "Jeśli skrócisz okres przechowywania, przy następnym czyszczeniu zostaną usunięte elementy, które przekraczają nowy okres i kwalifikują się do usunięcia.",
                     label: "Przechowuj logi i telemetrię przez",
                     forever: "Zawsze",
                     customTitle: "Przechowuj logi i telemetrię przez",

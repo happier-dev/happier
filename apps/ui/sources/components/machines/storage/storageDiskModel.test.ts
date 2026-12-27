@@ -71,7 +71,7 @@ describe('one whole-disk view model for List, Map and Rings (plan 40 §4.11)', (
     }
   });
 
-  it('confirms Keep rather than blocking it, while Forbidden remains uncollectable', () => {
+  it('allows collecting Keep while Forbidden remains uncollectable', () => {
     const keep = node(`${ROOT}/Downloads`, ROOT, 10, {
       verdict: 'keep', collectable: true, flags: { happier: false, protection: 'keep', atLeast: false, inUse: false },
     });
@@ -79,10 +79,10 @@ describe('one whole-disk view model for List, Map and Rings (plan 40 §4.11)', (
       verdict: 'forbidden', collectable: false, flags: { happier: false, protection: 'forbidden', atLeast: false, inUse: false },
     });
     const rows = buildStorageDiskLevel({ nodes: [node(ROOT, '/Users', 20), keep, forbidden], rootId: ROOT, pile: [], sort: { by: 'size', direction: 'desc' } }).rows;
-    expect(rows.find(row => row.key === keep.nodeId)?.collect).toBe('confirm');
+    expect(rows.find(row => row.key === keep.nodeId)?.collect).toBe('available');
     expect(rows.find(row => row.key === forbidden.nodeId)?.collect).toBe('none');
   });
-  it('collects a Keep folder with its canonical reason and what is lost, so its confirmation names the loss (R42.1)', () => {
+  it('projects a Keep folder with its canonical reason and what is lost', () => {
     const projects = node('/Users/l/projects', '/Users/l', 40, {
       verdict: 'keep', collectable: true, flags: { happier: false, protection: 'keep', atLeast: false, inUse: false },
       reason: { code: 'contains', detail: { what: 'main_checkout', project: 'happier' } },

@@ -21,14 +21,12 @@ import { storageReasonLabel } from './storageReasonPresentation';
 
 /**
  * How a row's box reads: in the pile; covered because a folder holding it is in the pile; free to tick;
- * a Keep item whose box first asks the person to confirm what is lost (R42.1); or no box at all
- * (Forbidden, or not collectable by the owner's verdict).
+ * or no box at all (Forbidden, or not collectable by the owner's verdict).
  */
 export type StorageCollectState =
   | 'collected'
   | 'inside'
   | 'available'
-  | 'confirm'
   | 'none';
 export type StorageCollectable = Pick<
   StorageItemV1,
@@ -152,7 +150,7 @@ export function describeStorageCollect(
   if (pileHoldsFolderOf(item.path, pile)) return 'inside';
   // The owner decides once whether a row can be collected; the box never re-decides it from the verdict.
   if (!item.collectable) return 'none';
-  return item.verdict === 'keep' ? 'confirm' : 'available';
+  return 'available';
 }
 
 
@@ -162,7 +160,7 @@ export function resolveStorageCollectToggle(
 ): StoragePileDelta | null {
   const state = describeStorageCollect(item, pile);
   if (state === 'collected') return { remove: [pileEntryFor(item, pile)!.itemId] };
-  return state === 'available' || state === 'confirm'
+  return state === 'available'
     ? { add: [toStorageItemRef(item)] }
     : null;
 }
