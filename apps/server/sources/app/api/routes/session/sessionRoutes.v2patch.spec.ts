@@ -178,7 +178,7 @@ describe("sessionRoutes v2 patch with the real metadata owner", () => {
         const reply = f.route.createReply();
         const send = reply.send.getMockImplementation()!;
         let laterWrite: Promise<unknown> | undefined;
-        reply.send.mockImplementation(body => {
+        reply.send.mockImplementation((body: unknown) => {
             laterWrite = Promise.resolve(db.session.update({
                 where: { id: f.session.id },
                 data: { metadata: "later-write", metadataVersion: 6 },
