@@ -109,7 +109,7 @@ describe('renderDoctorRepairReport — clean state', () => {
     expect(out).not.toContain('Local relay');
   });
 
-  it('includes the local-relay line when a matching relay is installed', () => {
+  it.each([true, false])('reports matching active relay health in both report layouts (%s)', (healthy) => {
     const relay: LocalRelayEntry = {
       releaseChannel: 'dev',
       ringId: 'publicdev',
@@ -117,14 +117,23 @@ describe('renderDoctorRepairReport — clean state', () => {
       version: '0.12.3',
       serviceActive: true,
       serviceEnabled: true,
-      healthy: true,
+      healthy,
       relayUrl: 'http://localhost:41872',
       port: 41872,
       installRoot: '/home/me/.happier/relay-host-dev',
     };
     const out = renderDoctorRepairReport(makeReport({ localRelays: [relay] })).join('\n');
-    expect(out).toContain('Local relay');
-    expect(out).toContain('http://localhost:41872');
+    const findings: RepairFinding[] = [{
+      kind: 'local_relay_version_stale',
+      severity: 'info',
+      autoApplyWithoutPrompt: true,
+      entry: relay,
+      latestVersion: '0.12.4',
+    }];
+    const detailed = renderDoctorRepairReport(makeReport({ localRelays: [relay], findings })).join('\n');
+    expect(detailed).toMatch(healthy ? /\bhealthy\b/ : /\bunhealthy\b/);
+    expect(out).toContain(healthy ? 'running on http://localhost:41872' : 'unhealthy on http://localhost:41872');
+    expect(out.includes('Your Happier installation looks good')).toBe(healthy);
   });
 
   it('shows configured (not running) when startup is present but stopped', () => {
