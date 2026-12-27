@@ -1163,9 +1163,9 @@ describe('plugin UI projection normalization', () => {
         const sessionInfoBinding = inlineBinding({
             pluginId: 'acme.preview',
             surfaceId: 'overview',
-            rendererId: 'session-info-overview',
+            rendererId: 'overview',
             fallbackRendererIds: [],
-            availableRendererIds: ['session-info-overview'],
+            availableRendererIds: ['overview'],
             role: 'sessionInfoSection',
             target: { kind: 'session' },
         });
@@ -1181,7 +1181,7 @@ describe('plugin UI projection normalization', () => {
             actions: [{ pluginId: 'acme.preview', localId: 'open-preview' }],
             renderer: {
                 kind: 'declarative',
-                contributionId: 'session-info-overview',
+                contributionId: 'overview',
                 documentSource: { kind: 'resource', resourceId: 'session-overview' },
             },
             runtime: { resource: { available: true } },
@@ -1195,7 +1195,7 @@ describe('plugin UI projection normalization', () => {
                 target: sessionInfoBinding.target,
                 renderer: {
                     kind: 'declarative',
-                    contributionId: 'session-info-overview',
+                    contributionId: 'overview',
                     documentSource: { kind: 'resource', resourceId: 'session-overview' },
                 },
                 display: {},
@@ -1211,7 +1211,7 @@ describe('plugin UI projection normalization', () => {
                 order: 25,
                 resource: { pluginId: 'acme.preview', localId: 'session-overview' },
                 actions: [{ pluginId: 'acme.preview', localId: 'open-preview' }],
-                renderer: expect.objectContaining({ contributionId: 'session-info-overview' }),
+                renderer: expect.objectContaining({ contributionId: 'overview' }),
                 placement: expect.objectContaining({
                     binding: expect.objectContaining({
                         kind: 'inline',

@@ -2,10 +2,7 @@ import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 
 import { asProtocolZod } from '../../actions/internalProtocolZodAdapter.js';
-import {
-  PluginContributionLocalIdSchema,
-  type PluginContributionLocalId,
-} from '../../contributionIdentity.js';
+import { PluginContributionLocalIdSchema } from '../../contributionIdentity.js';
 import { PluginAvailabilityDescriptorV2Schema } from '../publicTypes.js';
 
 /** A Resource-backed declarative document mounted inline in Session info. */
@@ -20,10 +17,3 @@ export const PluginSessionInfoSectionContributionV1Schema = lazyZodSchema(() => 
 export type PluginSessionInfoSectionContributionV1 = z.infer<
   typeof PluginSessionInfoSectionContributionV1Schema
 >;
-
-/** Canonical synthetic declarative-renderer identity for one Session-info section. */
-export function createPluginSessionInfoSectionRendererIdV1(
-  sectionId: PluginContributionLocalId,
-): PluginContributionLocalId {
-  return PluginContributionLocalIdSchema.parse(`session-info-${sectionId}`);
-}

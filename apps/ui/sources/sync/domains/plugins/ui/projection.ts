@@ -33,7 +33,6 @@ import { readPluginUiAccountExecutableOrigin } from './projectionOrigins';
 import { publishPluginUiProjectionModel } from './projectionPublication';
 import type { PluginUiDeclaredExecution } from '../availability/bundledPluginUiArtifactInventory';
 import {
-    createPluginSessionInfoSectionRendererIdV1,
     isPluginUiSurfaceBindingPotentiallySupportedOnPlatformV1,
     PluginUiResolvedSemanticCommandV1Schema,
     PluginUiDestinationBindingV1Schema,
@@ -977,7 +976,6 @@ function isSessionInfoSection(entry: UnknownRecord): entry is PluginUiSessionInf
     if (!placement || !isSurfacePlacement(placement)) return false;
     const binding = placement.binding;
     const renderer = asRecord(entry.renderer);
-    const expectedRendererId = createPluginSessionInfoSectionRendererIdV1(descriptorId);
     if (
         placement.pluginId !== pluginId
         || placement.descriptorId !== descriptorId
@@ -988,8 +986,8 @@ function isSessionInfoSection(entry: UnknownRecord): entry is PluginUiSessionInf
         || binding.surface.pluginId !== pluginId
         || binding.surface.localId !== descriptorId
         || binding.renderer.pluginId !== pluginId
-        || binding.renderer.localId !== expectedRendererId
-        || readString(renderer?.contributionId) !== expectedRendererId
+        || binding.renderer.localId !== descriptorId
+        || readString(renderer?.contributionId) !== descriptorId
     ) return false;
     const resource = PluginContributionIdentityV1Schema.safeParse(entry.resource);
     if (!resource.success || resource.data.pluginId !== pluginId || !Array.isArray(entry.actions)) return false;

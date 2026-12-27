@@ -22,7 +22,6 @@ import { normalizePluginSessionHeaderActionDescriptorV1 } from '@happier-dev/pro
 import { PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/hostApiDefinition';
 import { deriveGeneratedHostedWebAssetPolicyV1 } from '@happier-dev/protocol/plugins/ui/hostedWebAssetPolicy';
 import type { PluginUiArtifactsManifestEntryV2, PluginUiChannelV1, PluginUiPlatformV1 } from '@happier-dev/protocol/plugins/ui';
-import { createPluginSessionInfoSectionRendererIdV1 } from '@happier-dev/protocol/plugins/contributions/ui/sessionInfoSections';
 
 import { definePluginProjectionFamilyV2 } from '@/plugins/projection/families';
 import type {
@@ -258,7 +257,7 @@ function projectSessionInfoSections(
             || contribution.identity.pluginId !== pluginId
             || contribution.identity.localId !== contribution.definition.id) continue;
         const definition = contribution.definition;
-        const rendererId = createPluginSessionInfoSectionRendererIdV1(definition.id);
+        const rendererId = definition.id;
         const model = declarativeHostRuntime?.modelsByRendererKey?.[`${pluginId}\0${rendererId}`];
         if (!model?.visible) continue;
         const binding = normalizePluginUiInlineSurfaceBindingV1({

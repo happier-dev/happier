@@ -187,7 +187,7 @@ async function serveSessionInfoPluginSections(sections: readonly Readonly<{
             path: 'session-overview.json', digest, contentType: PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1,
         } },
         familiesById: { pluginUi: { family: 'pluginUi', entriesById: Object.fromEntries(sections.map(section => {
-            const rendererId = `session-info-${section.id}`;
+            const rendererId = section.id;
             const binding = PluginUiInlineSurfaceBindingV1Schema.parse(normalizePluginUiInlineSurfaceBindingV1({
                 pluginId, surfaceId: section.id, rendererId, fallbackRendererIds: [],
                 availableRendererIds: [rendererId], role: 'sessionInfoSection', target: { kind: 'session' },

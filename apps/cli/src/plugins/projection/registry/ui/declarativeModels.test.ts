@@ -418,14 +418,29 @@ describe('declarative projection models', () => {
         });
 
         expect(unavailable).toEqual([]);
-        expect(models['happier.channels\0session-info-external-conversations']).toMatchObject({
+        expect(models['happier.channels\0external-conversations']).toMatchObject({
             identity: {
                 pluginId: 'happier.channels',
-                localId: 'session-info-external-conversations',
+                localId: 'external-conversations',
                 occurrenceId: '43',
             },
             declarativeInventory: { actions: [] },
         });
+    });
+
+    it('gives a Session info section with the longest admitted id its model', () => {
+        const id = 's'.repeat(128);
+        const unavailable: unknown[] = [];
+        const models = resolveDeclarativeProjectionModels({
+            registry: {
+                sessionInfoSections: [{ pluginId: 'acme.forms', definition: { id, resourceId: 'overview', actions: [] } }],
+            } as unknown as ResolvedContributionRegistry,
+            readPluginOccurrenceId: () => '43',
+            onRendererModelUnavailable: ({ error }) => unavailable.push(error),
+        });
+
+        expect(unavailable).toEqual([]);
+        expect(models[`acme.forms\0${id}`]).toMatchObject({ identity: { localId: id } });
     });
 
     it('keeps a model inert when current action policy evaluation fails', () => {
