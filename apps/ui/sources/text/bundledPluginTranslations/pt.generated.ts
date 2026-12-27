@@ -9519,6 +9519,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.edit.future": "Escolha um horário futuro.",
   "plugins.social.edit.mediaReview": "Um agente deste projeto pode preparar o anexo para aprovação.",
   "plugins.social.edit.nextSlot": "Próximo horário disponível",
+  "plugins.social.edit.notChanged": "Sem alterações",
   "plugins.social.edit.parts": "Editar publicação",
   "plugins.social.edit.path": "Caminho do anexo {file} no espaço de trabalho",
   "plugins.social.edit.remove": "Remover",
