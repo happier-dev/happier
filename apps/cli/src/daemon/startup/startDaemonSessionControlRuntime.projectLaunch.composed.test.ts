@@ -1532,7 +1532,6 @@ it("doesn't ask a Run about the setup steps its person already answered in the S
 }, 120_000);
 
 it('reports the same Project setup readiness through Account, agent and MCP ingress', async () => {
-  const loopbackFetch = globalThis.fetch;
   const diagnostic = vi.spyOn(logger, 'debug');
   const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null };
@@ -1617,12 +1616,14 @@ it('reports the same Project setup readiness through Account, agent and MCP ingr
       if (!response.ok || response.result.kind !== 'action.execution') throw new Error('Missing daemon Action outcome');
       return response.result.outcome;
     } });
-  // The Home fixture replaces fetch; keep its external responses while letting
-  // the real capability-bound loopback transport reach the TCP test listener.
+  // Keep the Home responder for fixture traffic and use the daemon dispatcher's
+  // Undici implementation for real loopback requests.
+  const { fetch: loopbackFetch } = await vi.importActual<typeof import('undici')>('undici');
   const homeFetch = globalThis.fetch;
   vi.stubGlobal('fetch', (url: Parameters<typeof fetch>[0], init?: RequestInit) =>
     new URL(String(url)).pathname === AGENT_RUNTIME_DAEMON_SERVICES_PATH
-      ? loopbackFetch(url, init) : homeFetch(url, init));
+      ? loopbackFetch(String(url), init as Parameters<typeof loopbackFetch>[1])
+      : homeFetch(url, init));
   const mcpClient: Parameters<typeof createHappierMcpServer>[0] = { sessionId: h.sessionId,
     getServerBinding: () => ({ serverId: 'session-home', serverUrl: 'https://session-home.test' }),
     rpcHandlerManager: new RpcHandlerManager({ scopePrefix: h.sessionId, encryptionMode: 'plain' }), updateMetadata() {},
