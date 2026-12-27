@@ -60,13 +60,16 @@ export function projectMachineNetworkExposureFacts(input: MachineNetworkExposure
       interfaceName: endpoint.interfaceName, sourceCidrs: endpoint.sourceCidrs });
   }
   for (const item of input.domains ?? []) {
-    const link = environments.get(item.domain.environmentId)?.runtimeTargetLink;
+    const environment = environments.get(item.domain.environmentId);
+    const link = environment?.runtimeTargetLink;
     if (!link || link.id !== item.domain.targetLinkId) continue;
     const member = link.members.find(candidate => candidate.machineId === input.machineId);
-    if (!member) continue;
+    const ingress = environment?.environment.ingress;
+    const isDedicatedEdge = ingress?.kind === 'edgeCaddy' && ingress.edgeMachineId === input.machineId;
+    if (!member && !isDedicatedEdge) continue;
     const captures: NonNullable<DomainObservation> = item.domain.networkExposure ?? [];
     for (const capture of captures) {
-      if (capture.machineId !== input.machineId || capture.installationId !== member.installationId) continue;
+      if (capture.machineId !== input.machineId || (member && capture.installationId !== member.installationId)) continue;
       const target = item.content.target;
       if (target.kind === 'provider') continue;
       const observation = capture.observation;

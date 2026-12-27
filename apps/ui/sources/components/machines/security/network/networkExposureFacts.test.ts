@@ -54,6 +54,26 @@ describe('Network joins admitted service, membership and installed Domain facts'
       .toEqual(expect.arrayContaining([{ audience: 'internet', port: 9443, hostAddress: null, protocol: 'tcp', domainId: 'shop' }]));
   });
 
+  it('shows a captured public Domain port on a dedicated edge without workload membership', () => {
+    const edgeEnvironment = {
+      ...environment,
+      ingress: { kind: 'edgeCaddy', edgeMachineId: input.machineId } as const,
+    };
+    const workloadLink = {
+      ...runtimeTargetLink,
+      machines: ['workload'],
+      members: [{ machineId: 'workload', installationId: 'workload-installation', state: 'active' as const }],
+    };
+    const edgeInput = { ...input, services: [],
+      environments: [{ ...environments[0]!, environment: edgeEnvironment, runtimeTargetLink: workloadLink }] };
+    const exposure = projectMachineNetworkExposureFacts(edgeInput);
+    expect(exposure).toMatchObject({
+      domains: [{ domainId: 'shop', state: 'ready' }],
+      ports: [{ audience: 'internet', port: 9443, domainId: 'shop' }],
+    });
+    expect(projectMachineNetworkExposureFacts({ ...edgeInput, machineId: 'somewhere-else' }).ports).toEqual([]);
+  });
+
   it('says when another Environment or a further page was not read', () => {
     expect(projectMachineNetworkExposureFacts(input).incomplete).toBeUndefined();
     expect(projectMachineNetworkExposureFacts({ ...input, hasUnreadPages: true }).incomplete).toBe(true);
