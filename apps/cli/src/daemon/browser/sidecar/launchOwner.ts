@@ -231,6 +231,7 @@ export function createBrowserSidecarLaunchOwnerControlAdapterFactory(
         return {
             ok: true,
             isProcessAlive: () => processController.getPid ? processController.getPid() !== null : processController.getStatus().state === 'running',
+            waitForProcessExit: () => processController.waitForExit(),
             adapter: { ...adapterResult.adapter, async dispatchCommand(command, scope) {
                 return runCommand(async () => {
                     const result = await adapterResult.adapter.dispatchCommand(command, scope);

@@ -127,15 +127,24 @@ describe('managed browser human interactions', () => {
     const commands: Array<{ method: string; sessionId?: string; params?: Record<string, unknown> }> = [];
     let downloadPath = '';
     let uploaded = Buffer.alloc(0);
+    let opens = 0;
+    const intercepting = new Set<string>();
     const transport = {
-      openPage: async () => ({ targetId: 'target', sessionId: 'page' }),
+      openPage: async () => ++opens === 1
+        ? { targetId: 'target', sessionId: 'page' }
+        : { targetId: 'replacement-target', sessionId: 'replacement-page' },
       async dispatchPageCommand(command: (typeof commands)[number]) {
         commands.push(command);
         if (command.method === 'DOM.setFileInputFiles') {
           const files = command.params?.files;
           if (Array.isArray(files) && typeof files[0] === 'string') uploaded = await readFile(files[0]);
         }
-        if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame', url: 'https://example.test/' } } };
+        if (command.method === 'Page.setInterceptFileChooserDialog' && command.sessionId && command.params?.enabled) {
+          intercepting.add(command.sessionId);
+        }
+        if (command.method === 'Page.getFrameTree') return { frameTree: { frame: {
+          id: command.sessionId === 'replacement-page' ? 'replacement-frame' : 'frame', url: 'https://example.test/',
+        } } };
         if (command.method === 'Runtime.evaluate') return { result: { value: 'selected text' } };
         return {};
       },
@@ -224,6 +233,21 @@ describe('managed browser human interactions', () => {
       expect(await owner.execute({ ...view, actionKind: 'download', payload: { downloadId: '../private', offset: 0, byteLength: 4 } }))
         .toMatchObject({ ok: false });
       expect(BrowserInteractionStateV1Schema.safeParse(owner.getState(view)).success).toBe(true);
+      emit('Page.fileChooserOpened', { backendNodeId: 46, mode: 'selectSingle' });
+      emit('Page.javascriptDialogOpening', { type: 'alert', message: 'Previous page' });
+      expect(await result.adapter.dispatchCommand({ ...view, kind: 'openView', commandId: 'replace', platform: 'web',
+        target: { kind: 'externalUrl', targetId: 'replacement', url: 'https://example.test/replacement' } }))
+        .toMatchObject({ status: 'dispatched' });
+      expect.soft(owner.getState(view)).toMatchObject({ dialog: null, fileChooser: null });
+      emit('Browser.downloadWillBegin', { frameId: 'replacement-frame', guid: 'replacement-download', suggestedFilename: 'next.bin' });
+      expect.soft(owner.getState(view)?.downloads.map(item => item.downloadId)).toEqual(['download', 'replacement-download']);
+      if (intercepting.has('replacement-page')) {
+        emit('Page.fileChooserOpened', { backendNodeId: 47, mode: 'selectSingle' }, 'replacement-page');
+      }
+      const replacementChooser = owner.getState(view)?.fileChooser?.chooserId;
+      expect(await owner.execute({ ...view, actionKind: 'upload', payload: { chooserId: replacementChooser,
+        files: [{ name: 'replacement.bin', dataBase64: 'AQID' }] } })).toMatchObject({ ok: true });
+      expect(uploaded).toEqual(Buffer.from([1, 2, 3]));
       await result.adapter.dispatchCommand({ ...view, kind: 'closeView', commandId: 'close' });
       expect(listeners.size).toBe(0);
       expect(owner.getState(view)).toBeNull();

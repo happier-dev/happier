@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { readFile, readdir, readlink } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, readlink, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readMachineResourcesPolicyV1SnapshotFromMetadata } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
@@ -26,15 +28,17 @@ afterEach(() => vi.clearAllMocks());
 
 async function host(initialOverride: number | null = null,
     openPage = async () => ({ targetId: 'target', sessionId: 'cdp' }),
-    dispatchPageCommand = async () => ({})) {
+    dispatchPageCommand = async () => ({}), storageRootDirectory = '/unused/admission') {
     let override = initialOverride;
     let failTransportDisposal = false;
     let rejectBrowserClose = false;
     let deferredExit: (() => void) | undefined;
     const children: EventEmitter[] = [];
-    const profiles = createBrowserProfileStore({ storageRootDirectory: '/unused/admission',
-        partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: '/unused/admission' }),
-        removeDirectory: async () => {},
+    const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const fsBoundaries = { readFile, readdir, readlink };
+    const profiles = createBrowserProfileStore({ storageRootDirectory,
+        partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory }),
+        ...(storageRootDirectory === '/unused/admission' ? { removeDirectory: async () => {} } : {}),
     });
     const factory = createProductBrowserSidecarControlAdapterFactory({
         profileStore: profiles,
@@ -48,6 +52,15 @@ async function host(initialOverride: number | null = null,
         createLaunchOwnerFactory: input => createBrowserSidecarLaunchOwnerControlAdapterFactory({ ...input,
             spawnProcess: () => {
                 installLocalServiceCensusFixture([{ pid: 42, ppid: process.pid, command: ['chromium'] }]);
+                // Keep the process census virtual without intercepting the profile store's files.
+                for (const method of ['readFile', 'readdir', 'readlink'] as const) {
+                    const mock = vi.mocked(fsBoundaries[method]);
+                    const procfs = mock.getMockImplementation()!;
+                    mock.mockImplementation((...args: Parameters<typeof procfs>) => {
+                        const path = String(args[0]);
+                        return Reflect.apply(path === '/proc' || path.startsWith('/proc/') ? procfs : fs[method], undefined, args);
+                    });
+                }
                 const child = new EventEmitter();
                 const stderr = new PassThrough();
                 children.push(child);
@@ -81,6 +94,82 @@ async function host(initialOverride: number | null = null,
 }
 
 describe('browser engine admission', () => {
+    it('keeps both pages open when another Session holds the selected profile', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-browser-profile-admission-'));
+        let nextPage = 0;
+        const h = await host(null, async () => {
+            const id = String(++nextPage);
+            return { targetId: id, sessionId: id };
+        }, undefined, root);
+        const select = (profileId: string) => h.runtime.adapter.replaceProfile!({
+            kind: 'openView', commandId: 'select', browserSessionId: 'editing', viewId: 'draft',
+            platform: 'web', focus: true, profileId,
+            target: { kind: 'externalUrl', targetId: 'target', url: 'https://example.test' },
+        });
+        const pages = () => h.runtime.adapter.listViews?.('editing')?.map(view => view.viewId);
+        try {
+            for (const profileId of ['busy', 'free']) {
+                await h.profiles.registerPersistentProfile({ profileId, displayName: profileId, storageMode: 'user',
+                    owner: { kind: 'user', id: 'owner' } });
+            }
+            expect(await h.open('other', 'page', 'busy')).toMatchObject({ status: 'dispatched' });
+            expect(await h.open('editing', 'draft')).toMatchObject({ status: 'dispatched' });
+            expect(await h.open('editing', 'notes')).toMatchObject({ status: 'dispatched' });
+            expect(pages()).toEqual(['draft', 'notes']);
+            const draft = h.runtime.contextCapture?.resolvePageHandle({ browserSessionId: 'editing', viewId: 'draft' });
+            const notes = h.runtime.contextCapture?.resolvePageHandle({ browserSessionId: 'editing', viewId: 'notes' });
+            expect(draft).toBeTruthy();
+            expect(notes).toBeTruthy();
+
+            expect(await select('busy')).toMatchObject({ status: 'failed', error: { code: 'profile_policy_denied' } });
+            expect(pages()).toEqual(['draft', 'notes']);
+            expect(h.runtime.contextCapture?.resolvePageHandle({ browserSessionId: 'editing', viewId: 'draft' })).toEqual(draft);
+            expect(h.runtime.contextCapture?.resolvePageHandle({ browserSessionId: 'editing', viewId: 'notes' })).toEqual(notes);
+
+            const selected = await select('free');
+            expect(selected.status, selected.status === 'failed' ? selected.error.message : undefined).toBe('dispatched');
+            expect(pages()).toEqual(['draft']);
+        } finally {
+            await h.runtime.dispose?.();
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('keeps the active page when its previous saved profile is deleted', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-browser-profile-admission-'));
+        let nextPage = 0;
+        const h = await host(null, async () => {
+            const id = String(++nextPage);
+            return { targetId: id, sessionId: id };
+        }, undefined, root);
+        const view = { browserSessionId: 'session', viewId: 'draft' };
+        try {
+            for (const profileId of ['first', 'second']) {
+                await h.profiles.registerPersistentProfile({ profileId, displayName: profileId, storageMode: 'user',
+                    owner: { kind: 'user', id: 'owner' } });
+            }
+            expect(await h.open(view.browserSessionId, view.viewId, 'first')).toMatchObject({ status: 'dispatched' });
+            expect(await h.runtime.adapter.replaceProfile!({
+                ...view, kind: 'openView', commandId: 'select', profileId: 'second', platform: 'web', focus: true,
+                target: { kind: 'externalUrl', targetId: 'target', url: 'https://example.test' },
+            })).toMatchObject({ status: 'dispatched' });
+            const capture = h.runtime.contextCapture!;
+            const activePage = capture.resolvePageHandle(view);
+            expect(activePage).toBeTruthy();
+
+            expect(await h.profiles.purgeForExplicitRequest({ profileIds: ['first'] })).toMatchObject({ purgedProfileIds: ['first'] });
+            expect(capture.resolvePageHandle(view)).toEqual(activePage);
+            expect(await h.runtime.adapter.dispatchCommand({ ...view, kind: 'focusView', commandId: 'focus' }))
+                .toMatchObject({ status: 'dispatched' });
+
+            expect(await h.profiles.purgeForExplicitRequest({ profileIds: ['second'] })).toMatchObject({ purgedProfileIds: ['second'] });
+            expect(capture.resolvePageHandle(view)).toBeNull();
+        } finally {
+            await h.runtime.dispose?.();
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('admits a fifth concurrent engine with no configured limit', async () => {
         const h = await host();
         try {

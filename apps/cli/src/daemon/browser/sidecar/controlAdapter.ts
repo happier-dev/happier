@@ -144,6 +144,7 @@ export type BrowserSidecarControlAdapterFactoryResult =
         readResourceTargets?: () => readonly BrowserSidecarResourceTarget[];
         /** Actual child liveness, independent of whether native start identity was readable. */
         isProcessAlive?: () => boolean;
+        waitForProcessExit?: () => Promise<void>;
     }>
     | Readonly<{
         ok: false;
@@ -795,6 +796,18 @@ export function createBrowserSidecarCdpControlAdapter(
             };
         },
         subscribeBrowserEvents(listener) { eventListeners.add(listener); return () => { eventListeners.delete(listener); }; },
+        async releaseView(identity) {
+            if (identity.browserSessionId !== input.browserSessionId) return;
+            const key = browserViewKey(identity);
+            terminalViews.delete(key);
+            const view = boundViews.get(key);
+            if (!view) return;
+            view.detachLifetime?.();
+            boundViews.delete(key);
+            emitLifecycle({ type: 'unbound', browserSessionId: view.browserSessionId, viewId: view.viewId, transferred: true });
+            releaseCdpListener();
+            await closeUnboundPage(view.targetId);
+        },
         listTerminalViews(browserSessionId) {
             return browserSessionId === input.browserSessionId ? [...terminalViews.values()] : [];
         },

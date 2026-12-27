@@ -475,9 +475,15 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     });
     if (unsubCdp) compositeSurfaceUnsubs.add(unsubCdp);
     const unsubLifecycle = surface.subscribeViewLifecycle?.((event) => {
+      const other = getActiveContextCaptureSurfaces().find(candidate =>
+        candidate !== surface && candidate.resolvePageHandle(event) !== null);
+      // The old publisher stays live while a destination is opening. A failed
+      // destination can drop its tentative binding without retiring that source.
+      if (other && !event.transferred && (event.type === 'bound' || !event.sourceDestroyed)) return;
       for (const listener of [...compositeViewLifecycleListeners]) {
         try {
           listener(event);
+          if (other) listener({ type: 'bound', browserSessionId: event.browserSessionId, viewId: event.viewId });
         } catch {
           // Non-fatal listener isolation.
         }

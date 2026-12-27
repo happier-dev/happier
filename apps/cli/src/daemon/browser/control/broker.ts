@@ -1,5 +1,6 @@
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import type { BrowserCommandV1 } from '@happier-dev/protocol';
+import { logger } from '@/ui/logger';
 
 import {
   browserCommandDispatchFailure,
@@ -107,9 +108,23 @@ export function createBrowserDaemonControlBroker(): BrowserDaemonControlBroker {
             : 'No Browser daemon adapter can open this target. Open workspace-owned targets with browser.workspace.open; a mounted Browser pane is not required.',
         });
       }
-      // One view has one page, so the browser it leaves gives up its identity first.
-      for (const other of adapters) if (other !== adapter) other.releaseView?.(command);
-      return normalizeAdapterResult(adapter, command, await adapter.dispatchCommand(command, scope));
+      const previous = [...adapters].filter(other => other !== adapter && other.releaseView
+        && (other.ownsView(command)
+          || other.listTerminalViews?.(command.browserSessionId, scope).some(view => view.viewId === command.viewId)));
+      for (const other of previous) {
+        const denied = other.getCommandAccessFailure?.({
+          kind: 'closeView', commandId: command.commandId, browserSessionId: command.browserSessionId, viewId: command.viewId,
+        }, scope);
+        if (denied) return denied;
+      }
+      const result = normalizeAdapterResult(adapter, command, await adapter.dispatchCommand(command, scope));
+      if (result.status === 'dispatched') {
+        for (const other of previous) {
+          try { await other.releaseView?.(command); }
+          catch { logger.warn('[browser] The previous Browser binding could not be retired.'); }
+        }
+      }
+      return result;
     }
 
     const adapter = Array.from(adapters).find((candidate) => candidate.ownsView({

@@ -8,6 +8,7 @@ import { createSidecarCdpDiagnosticsRuntime } from './diagnostics/runtime';
 import { createBrowserDiagnosticsDaemonStore } from '../diagnostics/store';
 import { createBrowserDiagnosticsRoutes } from '../diagnostics/routes';
 import { createBrowserDaemonControlBroker } from '../control/broker';
+import { createBrowserDaemonControlRoutes } from '../control/routes';
 import { createBrowserAutomationOwnerRegistry } from '../automation/owners';
 import { createBrowserAutomationDaemonService } from '../automation/service';
 import { createBrowserAutomationCdpAdapter } from '../automation/adapters/cdp';
@@ -219,8 +220,12 @@ describe('browser sidecar product source owner', () => {
         }
     });
 
-    it('offers the page again as soon as its engine dies, at the address it showed', async () => {
-        const engines: Array<Readonly<{ die: () => void; emit: BrowserSidecarCdpEventSubscriber }>> = [];
+    it('reopens the page at its last address after the engine exits', async () => {
+        const view = { browserSessionId: 'session', viewId: 'view' };
+        const owners = createBrowserAutomationOwnerRegistry();
+        const engines: Array<Readonly<{
+            die: () => void; disconnect: () => void; emit: BrowserSidecarCdpEventSubscriber;
+        }>> = [];
         const profileStore = createBrowserProfileStore({
             storageRootDirectory: profileRoot,
             partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: profileRoot }),
@@ -241,7 +246,9 @@ describe('browser sidecar product source owner', () => {
                         const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
                         const closed = Promise.withResolvers<BrowserSidecarCdpTransportError>();
                         engines.push({ emit: event => { for (const listener of [...listeners]) listener(event); },
-                            die: () => { child.emit('exit', null, 'SIGKILL'); closed.resolve(new BrowserSidecarCdpTransportError('cdp_transport_closed', 'closed')); } });
+                            die: () => { child.emit('exit', null, 'SIGKILL'); },
+                            disconnect: () => closed.resolve(new BrowserSidecarCdpTransportError('cdp_transport_closed', 'closed')),
+                        });
                         return { transport: {
                             closed: closed.promise,
                             openPage: async () => ({ targetId: 'target', sessionId: 'cdp' }),
@@ -252,29 +259,43 @@ describe('browser sidecar product source owner', () => {
                     },
                 });
             },
-        })({ machineId: 'machine' });
+        })({ machineId: 'machine', resolveInputControl: owners.getInputControl });
         if (!runtime.ok) throw new Error(runtime.errorCode);
         const broker = createBrowserDaemonControlBroker();
         broker.registerAdapter(runtime.adapter);
+        const automation = createBrowserAutomationDaemonService({ owners,
+            adapter: createBrowserAutomationCdpAdapter({ transport: createControlAdapterAutomationTransport({
+                adapter: runtime.adapter, contextCapture: runtime.contextCapture,
+            }) }),
+            subscribeViewLifecycle: runtime.adapter.subscribeViewLifecycle,
+        });
+        const control = createBrowserDaemonControlRoutes({ broker, automation: () => automation });
         try {
-            expect(await broker.dispatchCommand({ kind: 'openView', commandId: 'open', browserSessionId: 'session', viewId: 'view',
+            expect(await control.dispatchCommand({ ...view, kind: 'openView', commandId: 'open',
                 platform: 'web', focus: true, target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://example.test' },
             })).toMatchObject({ status: 'dispatched' });
             engines[0]!.emit({ method: 'Page.frameNavigated', sessionId: 'cdp',
                 params: { frame: { id: 'main', loaderId: 'document-2', url: 'https://example.test/followed' } } });
+            await automation.getInputControl(view).beginConfidentialityHold();
             const watched = broker.watchViews({ browserSessionId: 'session', knownViewIds: ['view'] });
-            engines[0]!.die();
+            engines[0]!.disconnect();
             await watched;
             const left = broker.listViews('session');
             expect(left).toMatchObject([{ viewId: 'view', events: [{ kind: 'viewClosed' }], closedAfterRestart: {
                 kind: 'openView', viewId: 'view', target: { kind: 'externalUrl', url: 'https://example.test/followed' } } }]);
-            // What the App sends back starts a new engine for the same view.
-            expect(await broker.dispatchCommand({ ...left[0]!.closedAfterRestart!, commandId: 'reopen' })).toMatchObject({ status: 'dispatched' });
+            const reopen = left[0]!.closedAfterRestart!;
+            expect(await control.dispatchCommand({ ...reopen, commandId: 'before-exit' })).toMatchObject({
+                status: 'failed', error: { code: 'permission_denied' },
+            });
+            engines[0]!.die();
+            await expect.poll(() => automation.getInputControl(view).isObservationHeld()).toBe(false);
+            expect(await control.dispatchCommand({ ...reopen, commandId: 'reopen' })).toMatchObject({ status: 'dispatched' });
             expect(engines).toHaveLength(2);
             expect(broker.listViews('session')).toMatchObject([{ viewId: 'view', events: expect.arrayContaining([
                 expect.objectContaining({ kind: 'viewOpened' })]) }]);
         } finally {
-            for (const engine of engines) engine.die();
+            for (const engine of engines) { engine.disconnect(); engine.die(); }
+            automation.dispose();
             await runtime.dispose?.();
         }
     });

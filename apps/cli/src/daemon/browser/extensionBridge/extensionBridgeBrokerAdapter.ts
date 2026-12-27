@@ -236,9 +236,10 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     }
   }
 
-  function unbindView(bound: BoundExtensionView): void {
+  function unbindView(bound: BoundExtensionView, transferred?: true): void {
     viewsByKey.delete(browserViewKey(bound));
-    emitLifecycle({ browserSessionId: bound.browserSessionId, viewId: bound.viewId, type: 'unbound', sourceDestroyed: true });
+    emitLifecycle({ browserSessionId: bound.browserSessionId, viewId: bound.viewId, type: 'unbound', sourceDestroyed: true,
+      ...(transferred ? { transferred } : {}) });
   }
 
   function endView(view: Pick<BrowserDaemonViewV1, 'browserSessionId' | 'viewId' | 'target' | 'platform'>, reasonCode: ExtensionViewEndReason): void {
@@ -483,7 +484,11 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     endedViews.delete(key);
     const bound = viewsByKey.get(key);
     if (!bound) return;
-    unbindView(bound);
+    if (bound.viewId === `ext-view-${bound.handle.targetId}`) {
+      unbindView(bound, true);
+      return;
+    }
+    unbindView(bound, true);
     bindView({ ...bound, viewId: `ext-view-${bound.handle.targetId}` });
   }
 
