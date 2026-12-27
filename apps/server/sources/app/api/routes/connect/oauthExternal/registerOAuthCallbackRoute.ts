@@ -425,11 +425,9 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                 return finishGitHubApp({
                     error: resolved.status === "forbidden" || resolved.status === "not_found"
                         ? "github_app_forbidden"
-                        : resolved.status === "github_network_policy_changed"
-                            ? resolved.status
-                            : resolved.status === "github_enterprise_origin_not_approved"
-                                ? resolved.status
-                                : "auth_provider_configuration_changed",
+                        : resolved.status === "registration_revision_conflict" || resolved.status === "github_app_not_configured"
+                            ? "auth_provider_configuration_changed"
+                            : resolved.status,
                 }, selectedReturnUrl);
             }
             try {

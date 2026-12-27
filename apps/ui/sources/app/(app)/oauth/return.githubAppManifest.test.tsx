@@ -65,5 +65,5 @@ it('keeps the failure message when GitHub returned no created App', async () => 
     boundary.params.error = 'github_app_forbidden';
     screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
     await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith('/settings'));
-    expect(Modal.alertAsync).toHaveBeenCalledWith(t('common.error'), t('identityAdministration.error'));
+    expect(Modal.alertAsync).toHaveBeenCalledWith(t('common.error'), t('identityAdministration.errorForbidden'));
 });

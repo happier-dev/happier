@@ -109,6 +109,8 @@ type ResolvedManagedDirectory = Readonly<{
     installation: NonNullable<SourceRow["githubAppInstallation"]>;
     registration: NonNullable<SourceRow["githubAppInstallation"]>["registration"];
     organizationLogin: string;
+    /** The organization name this source was last saved with. */
+    boundOrganizationLogin: string;
     privateKey: string;
     network: ReturnType<typeof resolveManagedIdentityNetworkPolicy>;
 }>;
@@ -280,6 +282,7 @@ async function resolveManagedDirectory(
             installation,
             registration,
             organizationLogin: installation.githubOrganizationLogin,
+            boundOrganizationLogin: binding.githubOrganizationLogin,
             privateKey: readiness.privateKey,
             network: resolveManagedIdentityNetworkPolicy({
                 env: process.env,
@@ -324,15 +327,20 @@ async function refreshOrganizationLogin(
             || installation.registration.githubAppId !== resolved.registration.githubAppId
             || installation.registration.securityRevision !== resolved.registration.securityRevision
         ) return false;
-        if (installation.githubOrganizationLogin === organizationLogin) return true;
-        await tx.gitHubAppInstallation.update({
-            where: { id: installation.id },
-            data: { githubOrganizationLogin: organizationLogin },
-        });
+        if (installation.githubOrganizationLogin !== organizationLogin) {
+            await tx.gitHubAppInstallation.update({
+                where: { id: installation.id },
+                data: { githubOrganizationLogin: organizationLogin },
+            });
+        }
+        // Verifying the App again renames the installation only, so the source is compared on its own.
+        const bound = parseTeamDirectoryBindingConfigV1(current.bindingConfig);
+        if (bound.kind !== "github_organization") return false;
+        if (bound.githubOrganizationLogin === organizationLogin) return true;
         await tx.teamDirectorySource.update({
             where: { id: current.id },
             data: {
-                displayName: organizationLogin,
+                ...(current.displayName === bound.githubOrganizationLogin ? { displayName: organizationLogin } : {}),
                 bindingConfig: { v: 1, kind: "github_organization", githubOrganizationLogin: organizationLogin },
             },
         });
@@ -403,7 +411,8 @@ export async function beginManagedGitHubDirectoryRead(
                 : "installation_unavailable",
         };
     }
-    if (evidence.value.githubOrganizationLogin !== resolved.value.organizationLogin) {
+    if (evidence.value.githubOrganizationLogin !== resolved.value.organizationLogin
+        || evidence.value.githubOrganizationLogin !== resolved.value.boundOrganizationLogin) {
         if (!await refreshOrganizationLogin(resolved.value, evidence.value.githubOrganizationLogin)) {
             return { ok: false, code: "installation_stale" };
         }

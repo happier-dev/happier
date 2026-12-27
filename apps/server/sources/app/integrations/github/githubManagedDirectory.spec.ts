@@ -48,6 +48,7 @@ function sourceRow(overrides: Record<string, unknown> = {}) {
         teamId: "team-1",
         kind: "github_organization",
         state: "initializing",
+        displayName: "Acme",
         bindingConfig: { v: 1, kind: "github_organization", githubOrganizationLogin: "Acme" },
         githubAppInstallation: {
             id: "installation-1",
@@ -333,6 +334,39 @@ describe("managed GitHub directory operation", () => {
 
         await expect(beginManagedGitHubDirectoryRead({ directorySourceId: "source-1" }))
             .resolves.toMatchObject({ ok: true, organizationLogin: "Acme-Renamed" });
+    });
+
+    it.each([
+        ["its generated name follows", "Acme", { displayName: "Acme-Renamed" }],
+        ["a name somebody chose stays", "Engineering people", {}],
+    ])("catches up with a rename the App verification saw first: %s", async (_case, displayName, renamed) => {
+        const row = sourceRow({ displayName });
+        mocks.findUnique.mockResolvedValue({
+            ...row,
+            githubAppInstallation: { ...row.githubAppInstallation, githubOrganizationLogin: "Acme-Renamed", revision: 4 },
+        });
+        mocks.appRequest.mockResolvedValue({
+            data: {
+                id: 42,
+                app_id: 21,
+                account: { id: 84, login: "Acme-Renamed", type: "Organization" },
+                repository_selection: "all",
+                permissions: { members: "read" },
+                events: [],
+                suspended_at: null,
+            },
+        });
+
+        await expect(beginManagedGitHubDirectoryRead({ directorySourceId: "source-1" }))
+            .resolves.toMatchObject({ ok: true, organizationLogin: "Acme-Renamed" });
+        expect(mocks.updateInstallation).not.toHaveBeenCalled();
+        expect(mocks.updateSource).toHaveBeenCalledExactlyOnceWith({
+            where: { id: "source-1" },
+            data: {
+                ...renamed,
+                bindingConfig: { v: 1, kind: "github_organization", githubOrganizationLogin: "Acme-Renamed" },
+            },
+        });
     });
 
     it("refreshes an organization rename by immutable ids before reading pages", async () => {

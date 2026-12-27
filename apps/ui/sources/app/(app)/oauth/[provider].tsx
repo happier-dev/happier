@@ -100,6 +100,7 @@ import {
 } from '@/components/plugins/homeChannelApps/homeChannelAppReturn';
 import { HOME_CHANNEL_APP_RETURN_PARAMS_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { consumePendingGitHubAppManifestSetup, consumePendingGitHubAppVerification } from '@/components/settings/home/githubApps/githubAppOAuthReturn';
+import { managedGitHubAppFailureMessage } from '@/components/settings/home/githubApps/ManagedGitHubAppFailure';
 import { homeAdministrationGitHubAppPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { teamGitHubAppPath } from '@/components/settings/teams/teamsRoutes';
 import { teamSignInReturnPath } from '@/components/teams/entry/teamSignInHome';
@@ -928,7 +929,7 @@ function OAuthProviderReturnBody() {
                     return;
                 }
                 if (!pendingSetup || !resolvedRegistrationId || !created) {
-                    await Modal.alertAsync(t('common.error'), t('identityAdministration.error'));
+                    await Modal.alertAsync(t('common.error'), managedGitHubAppFailureMessage(error ?? ''));
                     safeReplace('/settings');
                     return;
                 }
@@ -958,7 +959,7 @@ function OAuthProviderReturnBody() {
                         t('identityAdministration.githubInstallationVerifiedElsewhere'),
                     );
                 } else if (!verified) {
-                    await Modal.alertAsync(t('common.error'), t('identityAdministration.error'));
+                    await Modal.alertAsync(t('common.error'), managedGitHubAppFailureMessage(error ?? ''));
                 }
                 safeReplace(fallback);
                 return;

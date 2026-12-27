@@ -26,6 +26,7 @@ import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import {
     beginGitHubAppInstallationVerification,
+    createGitHubAppRegistration,
     createHomeGitHubAppRegistration,
 } from "@/app/integrations/github/githubManagedAppLifecycle";
 import { registerOAuthCallbackRoute } from "./registerOAuthCallbackRoute";
@@ -174,6 +175,73 @@ describe("OAuth callback GitHub App installation verification", () => {
             select: { githubInstallationId: true, githubOrganizationId: true, state: true },
         })).toEqual({ githubInstallationId: 301n, githubOrganizationId: 401n, state: "verified" });
         expect(transport.close).toHaveBeenCalled();
+    });
+
+    it.each(["before the callback", "while GitHub answers"])("says the Team wants another sign-in when its requirement changes %s", async (moment) => {
+        harness.resetEnv({
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+            HAPPIER_WEBAPP_URL: "https://app.example.test",
+        });
+        const account = await db.account.create({
+            data: { publicKey: "github-app-team-admin", homeRole: "member", status: "active" },
+            select: { id: true },
+        });
+        const team = await db.team.create({ data: { name: "App owner" }, select: { id: true } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "owner" } });
+        const actor = {
+            actorAccountId: account.id,
+            owner: { kind: "team" as const, teamId: team.id },
+            authenticationAuthority: "present_user" as const,
+            authenticationEvidence: [ACCEPTED_EMAIL_PASSWORD],
+        };
+        const created = await createGitHubAppRegistration({
+            ...actor,
+            input: {
+                githubHost: "https://github.com",
+                githubAppId: 44n,
+                githubClientId: "Iv1.client",
+                secrets: { v: 1, clientSecret: "client-secret", privateKey: "private-key" },
+            },
+        });
+        if (created.status !== "created") throw new Error(`unexpected registration: ${created.status}`);
+        const started = await beginGitHubAppInstallationVerification({
+            ...actor,
+            registrationId: created.registration.id,
+            expectedRegistrationRevision: created.registration.revision,
+            expectedInstallationRevision: 0,
+            githubInstallationId: 301n,
+            githubOrganizationId: 401n,
+            env: process.env,
+        });
+        if (started.status !== "ready") throw new Error(`unexpected start: ${started.status}`);
+        const requireAnotherSignIn = async () => {
+            await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: {
+                v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "key_challenge" }],
+            } } });
+        };
+        transport.fetch
+            .mockImplementationOnce(async () => {
+                if (moment === "while GitHub answers") await requireAnotherSignIn();
+                return new Response(JSON.stringify({ access_token: "ephemeral-user-token" }), { status: 200 });
+            })
+            .mockResolvedValueOnce(new Response(JSON.stringify({ id: 501, login: "github-admin-1" }), { status: 200 }));
+        if (moment === "before the callback") await requireAnotherSignIn();
+
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        registerOAuthCallbackRoute(app.withTypeProvider<ZodTypeProvider>());
+        const callback = new URL(managedGitHubAppUserAuthorizationCallbackUrl("https://home.example.test"));
+        callback.searchParams.set("state", new URL(started.authorizeUrl).searchParams.get("state")!);
+        callback.searchParams.set("code", "one-time-code");
+        const response = await app.inject({ method: "GET", url: callback.pathname + callback.search });
+        await app.close();
+
+        expect(response.statusCode).toBe(302);
+        const redirect = new URL(response.headers.location as string);
+        expect(redirect.searchParams.get("error")).toBe("team_authentication_required");
+        expect(redirect.searchParams.get("verified")).toBeNull();
+        expect(await db.gitHubAppInstallation.count()).toBe(0);
     });
 
     it("refuses an invalid GitHub App verification callback locally on an API-only Home", async () => {
