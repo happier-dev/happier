@@ -621,9 +621,9 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
   const openedDetails = details && detailsOpen ? bindings.renderDetailsCode?.(details, 'start') ?? (
     <HappierText testID={props.testID ? `${props.testID}-details-code` : undefined} variant="code" tone="secondary" selectable>{details}</HappierText>
   ) : null;
-  // Beside a lone disclosure toggle, the diagnostic uses the space already allocated to that row.
+  // A one-line diagnostic uses the room beside a lone disclosure toggle; a list of facts opens under it, at full width.
   const hasActions = actions.some(Boolean);
-  const detailsBesideToggle = openedDetails && !hasActions && !props.actionSlot;
+  const detailsBesideToggle = openedDetails && !details?.includes('\n') && !hasActions && !props.actionSlot;
   const roundAction = !cause && props.lineActionGlyph && props.action && !details && bindings.renderRoundAction
     ? bindings.renderRoundAction({
       action: props.action,
