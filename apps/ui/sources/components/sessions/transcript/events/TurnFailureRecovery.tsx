@@ -8,11 +8,13 @@ import { readSessionComposerPresentationTargetAtAddress, requestRegisteredSessio
 import { useSessionModelPickerEntry } from '@/components/sessions/presentation/useSessionModelPickerEntry';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { alertComposerError } from '@/components/sessions/composer/alertComposerFailure';
-import { isUsageLimitedRuntimeIssue, presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isAgentsAtOnceLimitIssue, isUsageLimitedRuntimeIssue, presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isTemporaryThrottleIssue } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation';
 import { VisibleUsageLimitFailureContext } from '@/components/sessions/usageLimitRecovery/VisibleUsageLimitFailureContext';
 
@@ -32,6 +34,8 @@ function TurnFailureRecoveryActions({ issue, address }: React.ComponentProps<typ
     const turns = source.useSessionTurns?.();
     const messages = source.useMessagesById({ textUpdates: false });
     const picker = useSessionModelPickerEntry(address);
+    // The refusal counts the owner's agents, which only the owner sees and stops.
+    const guest = useSessionSelector(address?.sessionId ?? '', address?.serverId, session => session?.owner !== undefined);
     // A later queued input can already be in history. Only the failed turn's own anchors select its input.
     const { failed, input } = React.useMemo(() => {
         const failed = turns?.find(candidate => candidate.status === 'failed'
@@ -63,10 +67,16 @@ function TurnFailureRecoveryActions({ issue, address }: React.ComponentProps<typ
         composer.replace(snapshot.text ? `${snapshot.text}\n${text}` : text, snapshot.revision);
         requestRegisteredSessionComposerFocus(address);
     };
+    const stopAnother = newest && !guest && Boolean(mountedComposer.submitDraft) && isAgentsAtOnceLimitIssue(issue);
     return <View style={styles.actions}>
+        {stopAnother ? <RoundButton testID="transcript-turn-failure-stop-another" size="small" display="default"
+            title={t('planLimit.stopAgent')} action={async () => {
+                const { showAgentsLimitSheet } = await import('@/components/plans/limits/AgentsLimitSheet');
+                showAgentsLimitSheet({ address, text, onPlaceFreed: () => { fireAndForget(retry(), { tag: 'TurnFailureRecovery.placeFreed' }); } });
+            }} /> : null}
         {newest && chooseModel && picker.offered ? <RoundButton testID="transcript-turn-failure-change-model" size="small" display="default"
             title={t('session.providerBinding.chooseModelAction')} onPress={picker.open} /> : null}
-        {newest && mountedComposer.submitDraft ? <RoundButton testID="transcript-turn-failure-retry" size="small" display={chooseModel ? 'secondary' : 'default'}
+        {newest && mountedComposer.submitDraft ? <RoundButton testID="transcript-turn-failure-retry" size="small" display={chooseModel || stopAnother ? 'secondary' : 'default'}
             title={t('session.startFailure.sendAgain')} action={retry} /> : null}
         <View><TextLinkButton testID="transcript-turn-failure-edit" size={newest ? 'row' : 'meta'}
             label={t('session.startFailure.editAndResend')} onPress={edit} /></View>

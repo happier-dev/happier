@@ -123,6 +123,7 @@ import { sessionWorkTranslations as feature_sessionWorkTranslations } from './fe
 import { entityDragDropTranslations as feature_entityDragDropTranslations } from './features/zh-Hant';
 
 import { agentStartTranslations as feature_agentStartTranslations } from './features/zh-Hant';
+import { planLimitTranslations } from './planLimitTranslations';
 
 import { goalControlTranslations as feature_goalControlTranslations } from './features/zh-Hant';
 
@@ -2174,6 +2175,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     sessionWork: sessionWorkTranslations.zhHant,
     entityDragDrop: entityDragDropTranslations.zhHant,
     agentStart: agentStartTranslations.zhHant,
+    planLimit: planLimitTranslations['zh-Hant'],
     goalControl: goalControlTranslations.zhHant,
     sessionGitPane: sessionGitPaneTranslations.zhHant,
     sessionGitDisplay: sessionGitDisplayTranslations.zhHant,

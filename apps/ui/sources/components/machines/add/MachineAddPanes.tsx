@@ -211,6 +211,8 @@ export type MachineAddFailure = Readonly<{
     title: string;
     body: string;
     details: string | null;
+    /** The Account's Machine places are all taken: the way on is to free one, then Retry. */
+    onFreePlace?: (() => void) | null;
 }>;
 
 /**
@@ -223,6 +225,8 @@ export const MachineAddFailureNotice = React.memo(function MachineAddFailureNoti
     onRetry?: () => void;
     secondary?: Readonly<{ label: string; onPress: () => void }> | null;
 }>) {
+    const { onFreePlace } = props.failure;
+    const retry = props.onRetry ? { label: t('common.retry'), onPress: props.onRetry, testID: `${props.testID}.retry` } : null;
     return (
         <AttentionBanner
             testID={props.testID}
@@ -231,8 +235,8 @@ export const MachineAddFailureNotice = React.memo(function MachineAddFailureNoti
             description={props.failure.body}
             details={props.failure.details ? [props.failure.details] : undefined}
             announce="alert"
-            action={props.onRetry ? { label: t('common.retry'), onPress: props.onRetry, testID: `${props.testID}.retry` } : null}
-            secondaryAction={props.secondary ? { ...props.secondary, testID: `${props.testID}.secondary` } : null}
+            action={onFreePlace ? { label: t('planLimit.freePlace'), onPress: onFreePlace, testID: `${props.testID}.freePlace` } : retry}
+            secondaryAction={onFreePlace ? retry : props.secondary ? { ...props.secondary, testID: `${props.testID}.secondary` } : null}
         />
     );
 });

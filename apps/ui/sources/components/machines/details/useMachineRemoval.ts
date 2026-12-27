@@ -34,11 +34,16 @@ export type MachineRemoval = Readonly<{
  * machine, so both offer the one removal with the one consequence.
  */
 export function useMachineRemoval(
-  props: Readonly<{ machine: Machine; serverId: string }>,
+  props: Readonly<{
+    machine: Machine;
+    serverId: string;
+    /** The removal is one step of another flow (a limit's sheet), so no Machine page closes. */
+    stay?: true;
+  }>,
 ): MachineRemoval {
   const router = useRouter();
   const door = useMachinesDoor();
-  const { machine, serverId } = props;
+  const { machine, serverId, stay } = props;
   const machineId = machine.id;
   const execution = useMountedActionExecution(serverId);
   const expectedSettingsScope = useAccountSettingsScope();
@@ -115,7 +120,7 @@ export function useMachineRemoval(
           setCleanupPending(false);
           await sync.refreshMachines({ serverId, machineId });
           // The machine is gone: its pages close onto the Machines index of the same door.
-          router.replace(machinesIndexHref(door) as never);
+          if (!stay) router.replace(machinesIndexHref(door) as never);
         } finally {
           setRemoving(false);
         }
@@ -124,6 +129,7 @@ export function useMachineRemoval(
     );
   }, [
     door,
+    stay,
     removing,
     machine.revokedAt,
     machineId,

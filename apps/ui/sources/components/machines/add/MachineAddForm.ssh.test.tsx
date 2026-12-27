@@ -102,6 +102,64 @@ async function typeHost(name: string) {
 }
 
 describe('Over SSH', () => {
+  it('frees a place through the Machine actions when the Home has none left for the new one', async () => {
+    const { formatRemoteEnrollmentCommandFailure } = await import('@happier-dev/protocol/ssh/commandFailure');
+    const { createManualSystemTaskRunner } = await import('@/dev/testkit/harness/manualSystemTaskRunner');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { alwaysOnAccountPlanFixture } = await import('@/dev/testkit/fixtures/alwaysOnAccountPlan');
+    const { updateMachineAddFlowDraft } = await import('./machineAddFlowStore');
+    const { getActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+    const { Modal } = await import('@/modal');
+    const { t } = await import('@/text');
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('limit-sheet');
+    host.desktop = true;
+    const screen = await renderSsh();
+    const serverId = getActiveServerId();
+    const plan = alwaysOnAccountPlanFixture('free');
+    harness.answer(serverId, '/v1/account/plan?includeQuota=1', { body: { ...plan,
+      limits: { ...plan.limits, registeredPersistentMachinesMax: 2 },
+      quota: { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [], live: { workflowRuns: 0, activeVoiceSessions: 0, connectedMachines: 2, concurrentAgents: 0, sandboxAvailableMillicredits: null } } } });
+    const custodian = { accountId: 'owner', displayName: null, avatarUrl: null };
+    const machine = (id: string, activeAt: number, accountId = 'owner', extra = {}) => {
+      const fixture = createMachineFixture({ id, activeAt, ...extra });
+      return { ...fixture, access: { custodian: { ...custodian, accountId }, role: 'manage' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } };
+    };
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine('recent', 2_000), machine('old', 1_000),
+      machine('replaced', 500, 'owner', { replacedByMachineId: 'recent' }), machine('theirs', 100, 'someone-else')]);
+    const manual = createManualSystemTaskRunner();
+    const taskId = await manual.runner.start({ protocolVersion: 1, kind: 'remote.ssh.bootstrapMachine.v1', params: {
+      ssh: { target: 'box', auth: 'agent' }, relay: { relayUrl: 'https://ssh-pane.example', webappUrl: 'https://ssh-pane.example' },
+      channel: 'stable', serviceMode: 'user', knownHostsMode: 'app' } });
+    await act(async () => updateMachineAddFlowDraft((draft) => ({ ...draft, path: 'ssh',
+      sshDraft: { ...draft.sshDraft, host: 'box', username: 'deploy' }, sshTask: { runner: manual.runner, taskId, starting: false, startError: null } })));
+    await act(async () => manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: false, error: { code: 'remote_command_failed',
+      message: formatRemoteEnrollmentCommandFailure({ phase: 'auth.enroll-remote', exitStatus: 1, stdoutPresent: true, stderrPresent: false,
+        elapsedBucket: 'under_10s', requestEventSeen: true, finalResultEventSeen: false, guestCliCode: 'registered_persistent_machines_limit',
+        guestAuthCategory: 'http_error', guestHttpStatus: 403, controllerAbortCategory: 'none' }) } }));
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('planSurface.quotaLive.machines')));
+    expect(screen.findByTestId(`${PANE}.failure.retry`)).not.toBeNull();
+    await screen.pressByTestIdAsync(`${PANE}.failure.freePlace`);
+    await vi.waitFor(() => expect(show).toHaveBeenCalled());
+    const shown = show.mock.calls.at(-1)![0];
+    const Sheet = shown.component as React.ComponentType<Record<string, unknown>>;
+    const setChrome = vi.fn();
+    const sheet = await renderScreen(<Sheet {...shown.props} onClose={() => {}} setChrome={setChrome} />);
+    // It names the limit and lists only the Machines that hold this Account's places, the longest unseen first.
+    await waitForHomeGovernance(() => expect(setChrome).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: t('planLimit.machinesTitle'), subtitle: t('planLimit.machinesLead', { plan: t('planSurface.free'), limit: '2' }) })));
+    const rows = [...new Set(sheet.tree.findAll((node) => String(node.props.testID ?? '').startsWith('machines-limit-sheet.machine:'))
+      .map((node) => String(node.props.testID).split(':')[1]))];
+    expect(rows).toEqual(['old', 'recent']);
+    expect(sheet.findByTestId('machines-limit-sheet.replace:old')).not.toBeNull();
+    // Remove is the existing Action, with its own confirmation.
+    await harness.requireUiApproval(serverId, 'machines.remove');
+    const confirmation = (await import('@/dev/testkit/harness/nativeConfirmation')).holdNativeConfirmation();
+    await sheet.pressByTestIdAsync('machines-limit-sheet.remove:old');
+    await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+    confirmation.settle(false);
+    await sheet.unmount();
+  });
   it('publishes the existing SSH approval opener only while the SSH pane shows it', async () => {
     host.desktop = true;
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner', session: 'terminal-test' })).toString('base64url')}.test`;

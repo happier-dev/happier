@@ -2,6 +2,7 @@ import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { ruCrews } from './features/crews.ru';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { planLimitTranslations } from './planLimitTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
 import { cloudComputersTranslations } from './cloudComputersTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
@@ -1486,6 +1487,7 @@ function plural({
  */
 export const ru: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['ru'],
+    planLimit: planLimitTranslations['ru'],
     planInterval: planIntervalTranslations['ru'],
     cloudComputers: cloudComputersTranslations['ru'],
     machineMaintenance: machineMaintenanceTranslations['ru'],

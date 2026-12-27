@@ -21,7 +21,7 @@ export { readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol
 import type { AgentInputStatusBadge, AgentInputStatusBadgeTone } from '@/components/sessions/agentInput/agentInputContracts';
 import { summarizeConnectedServiceQuotaRecoveryCredits } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 import { formatMoment } from '@/utils/datetime/formatMoment';
-import { hasSessionUsageLimitResetElapsed, isSessionProviderCapacityFailure, isSessionProviderCreditExhausted, isUsageLimitedRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { hasSessionUsageLimitResetElapsed, isAgentsAtOnceLimitIssue, isSessionProviderCapacityFailure, isSessionProviderCreditExhausted, isUsageLimitedRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { connectedServicePoolOutcomeText, connectedServicePoolServiceLabel } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
 import { t } from '@/text';
 
@@ -421,7 +421,8 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     // banner on runtimeWorking made an unproven recovery look resolved. Hide only on genuine
     // provider-outcome proof (activity after the runtime issue boundary).
     const lastRuntimeIssue = params.lastRuntimeIssue;
-    if (!lastRuntimeIssue) return null;
+    // No reset ends the Home's own limit on Agents working at once; the failure row offers the way on.
+    if (!lastRuntimeIssue || isAgentsAtOnceLimitIssue(lastRuntimeIssue)) return null;
     const temporaryThrottle = isTemporaryThrottleIssue(lastRuntimeIssue);
     if (!isUsageLimitedRuntimeIssue(lastRuntimeIssue) && !temporaryThrottle) return null;
     const daemonRetry = isTemporaryThrottleRecoveryFingerprint(params.recoveryState?.issueFingerprint) ? params.recoveryState : null;

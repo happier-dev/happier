@@ -19,7 +19,7 @@ import { readSessionModelTransitionFailureStatus } from '@happier-dev/protocol/s
 import { isRuntimeIssueMessageMeta, readRuntimeIssueMessageMeta } from './events/runtimeIssueMessage';
 import { presentSessionTeamCredentialDenial } from '../presentation/sessionTeamCredentialDenialPresentation';
 import { presentSessionAgentAuthRequired } from '../presentation/sessionAgentAuthRequiredPresentation';
-import { formatSessionFailureLine, isUsageLimitedRuntimeIssue, presentExecutionRunFailure, presentSessionRuntimeIssue } from '../presentation/sessionRuntimeIssuePresentation';
+import { formatSessionFailureLine, isAgentsAtOnceLimitIssue, isUsageLimitedRuntimeIssue, presentExecutionRunFailure, presentSessionRuntimeIssue } from '../presentation/sessionRuntimeIssuePresentation';
 import { resolveSessionStartFailureNotice } from '../startFailure/sessionStartFailureNotice';
 import '@/components/tools/shell/approvals/approvalFailureOutcome';
 import {
@@ -110,7 +110,8 @@ export function prepareTranscriptMessageBody(
         ? formatSessionFailureLine([presentedIssue.summary], presentedIssue.transcriptModelDetail)
         : usageLimitIssue
         // Worded like the usage card's cause; the card owns the recovery action.
-        ? formatSessionFailureLine([usageLimitIssue.summary, usageLimitIssue.reset])
+        ? formatSessionFailureLine([usageLimitIssue.summary,
+            isAgentsAtOnceLimitIssue(runtimeIssue) ? t('planSurface.quotaLive.agents') : usageLimitIssue.reset])
         : runtimeIssue && (presentedIssue?.transcriptSummary
             || (presentedIssue?.unexplained && message.meta?.runtimeIssueHasNativeReason))
         ? formatSessionFailureLine([showNativeReason ? message.text : presentedIssue.transcriptSummary])

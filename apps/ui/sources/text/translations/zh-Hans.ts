@@ -2,6 +2,7 @@ import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { zhHansCrews } from './features/crews.zh-Hans';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { planLimitTranslations } from './planLimitTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
 import { cloudComputersTranslations } from './cloudComputersTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
@@ -1472,6 +1473,7 @@ function plural({
 
 export const zhHans: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['zh-Hans'],
+    planLimit: planLimitTranslations['zh-Hans'],
     planInterval: planIntervalTranslations['zh-Hans'],
     cloudComputers: cloudComputersTranslations['zh-Hans'],
     machineMaintenance: machineMaintenanceTranslations['zh-Hans'],

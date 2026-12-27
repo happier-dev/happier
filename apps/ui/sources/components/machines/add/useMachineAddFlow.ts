@@ -4,6 +4,7 @@ import { Platform } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
@@ -36,7 +37,7 @@ import { buildThisComputerSetupStageModel } from '@/components/systemTasks/thisC
 import { mapThisComputerSetupExecutionToStages } from '@/components/systemTasks/thisComputerSetup/mapThisComputerSetupExecutionToStages';
 import { resolveThisComputerSetupPrompt } from '@/components/systemTasks/thisComputerSetup/resolveThisComputerSetupPrompt';
 import { readLatestSystemTaskPrompt } from '@/components/systemTasks/prompts/readLatestSystemTaskPrompt';
-import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
+import { isMachineLimitRefusal, resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
 import { resolveSystemTaskStepLabel } from '@/components/systemTasks/resolveSystemTaskStepLabel';
 import type { SystemTaskRunState, SystemTaskRunner } from '@/components/systemTasks/types';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
@@ -193,7 +194,7 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
         kind: 'ssh' | 'thisComputer';
         running: boolean;
         steps: readonly MachineAddStep[];
-        failure: { title: string; body: string; details: null } | null;
+        failure: { title: string; body: string; details: null; onFreePlace: (() => void) | null } | null;
         prompt: ReturnType<typeof resolveRemoteSshBootstrapPrompt> | ReturnType<typeof resolveThisComputerSetupPrompt>;
     } | null;
     approval: ReturnType<typeof useMountedActionExecution>['approval'];
@@ -371,6 +372,9 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
     const taskError = snapshot?.result && !snapshot.result.ok ? snapshot.result.error : null;
     const failure = taskError || handle?.startError ? { title: t('machineAdd.failed'),
         body: taskError ? resolveSystemTaskFailureMessage(taskError) ?? t('settings.systemTaskStartFailed') : handle?.startError ?? t('settings.systemTaskStartFailed'), details: null,
+        onFreePlace: taskError && isMachineLimitRefusal(taskError) ? () => {
+            fireAndForget(import('@/components/plans/limits/MachinesLimitSheet').then(sheet => sheet.showMachinesLimitSheet(serverId)), { tag: 'MachineAdd.freePlace' });
+        } : null,
     } : null;
     const run = handle ? { kind: draft.path === 'ssh' ? 'ssh' as const : 'thisComputer' as const, running: handle.starting || Boolean(snapshot && !snapshot.result), steps, failure, prompt: draft.path === 'ssh' ? sshPrompt : localPrompt } : null;
     // Over SSH the command is also the app's "Run it yourself" fallback beside Connect and install.

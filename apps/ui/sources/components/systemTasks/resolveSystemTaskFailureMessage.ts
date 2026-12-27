@@ -1,4 +1,6 @@
 import { t, type TranslationKey } from '@/text';
+import { MACHINE_REGISTRATION_LIMIT_REACHED } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { readRemoteEnrollmentGuestErrorCode } from '@happier-dev/protocol/ssh/commandFailure';
 import type { ActionOperationFailureV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { VERCEL_BOOTSTRAP_STOPPED_REASON, VERCEL_RESOURCE_STOPPED_CODE } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveCliAcquisitionFailureMessage } from './cliAcquisitionPresentation';
@@ -25,11 +27,17 @@ const SYSTEM_TASK_FAILURE_TRANSLATION_KEYS: Readonly<Record<string, TranslationK
     cli_own_missing: 'machine.thisComputer.cliChoice.ownMissing',
 };
 
+/** The Home refused the computer being connected because the Account's Machine places are all taken. */
+export function isMachineLimitRefusal(error: Readonly<{ code?: string | null; message?: string | null }>): boolean {
+    return readRemoteEnrollmentGuestErrorCode(error.code, error.message) === MACHINE_REGISTRATION_LIMIT_REACHED;
+}
+
 /** The message to show for a failed system task: app copy for known codes, else the task's own message. */
 export function resolveSystemTaskFailureMessage(
     error: Readonly<{ code?: string | null; message?: string | null; details?: ActionOperationFailureV1['details'] }>,
 ): string | undefined {
     const code = error.code === 'bootstrap.home_not_guest_reachable' ? 'home_not_guest_reachable' : error.code;
+    if (isMachineLimitRefusal(error)) return `${t('session.usageLimitRecovery.banner.title')} · ${t('planSurface.quotaLive.machines')}`;
     const sshFailure = resolveSshSignInFailureCopy(code);
     if (sshFailure) return sshFailure;
     const acquisitionFailure = code ? resolveCliAcquisitionFailureMessage(code) : undefined;

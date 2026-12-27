@@ -666,6 +666,11 @@ export function isUsageLimitedRuntimeIssue<Issue extends Readonly<{ code?: strin
     return issue?.source === 'usage_limit' || issue?.code === 'usage_limit';
 }
 
+/** The Home refused the turn because the Account's Agents working at once are all taken: stopping one frees a place, no reset does. */
+export function isAgentsAtOnceLimitIssue(issue: Pick<SessionRuntimeIssueV1, 'failureCause'> | null | undefined): boolean {
+    return issue?.failureCause?.code === 'concurrent_interactive_runs_limit';
+}
+
 /**
  * A refused model where no Session can be restarted (a reviewer, a Workflow step, a Run): what happened to that
  * work, never the Session's restart or new-Session advice. A model the Agent can't take at all asks for another one,
