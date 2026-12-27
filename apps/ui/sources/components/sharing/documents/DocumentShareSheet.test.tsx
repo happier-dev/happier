@@ -3118,6 +3118,22 @@ describe('DocumentShareSheet', () => {
         expect(text).not.toContain(t('common.retry'));
     });
 
+    it('shows a Workflow link that was turned off elsewhere as gone when its contents are updated', async () => {
+        seedWorkflowPublication({ id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' });
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        await settle();
+        await screen.pressByTestIdAsync('document-share-public-link');
+        await settle();
+        host.publicShare = null;
+        await screen.pressByTestIdAsync('document-share-public-link-refresh-workflow');
+        await settle();
+        expect(screen.getTextContent()).toContain(t('shareSheet.publicLink.gone'));
+        expect(screen.findByTestId('session-public-link-options')).not.toBeNull();
+        expect(screen.findByTestId('session-public-link-turn-off')).toBeNull();
+    });
+
     it('turning off a link that is already gone leaves it off without an error', async () => {
         seedWorkflowPublication({ id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
             expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,

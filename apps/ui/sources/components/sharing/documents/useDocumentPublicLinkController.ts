@@ -298,8 +298,15 @@ export function useDocumentPublicLinkController(input: Readonly<{
         const active = publication.current;
         if (!workflow || !artifactId || !active) return;
         ++revision.current;
-        await request('artifact.public_link.update', { artifactId, shareId: active.id, refreshContent: true }, { confirmed: true });
-    }, [artifactId, request, workflow]);
+        try {
+            await request('artifact.public_link.update', { artifactId, shareId: active.id, refreshContent: true }, { confirmed: true });
+        } catch (error) {
+            // Turned off elsewhere: show that instead of the old link.
+            if (!isCurrent() || !isPublicLinkGone(error)) throw error;
+            setGone(true);
+            await refreshRef.current();
+        }
+    }, [artifactId, isCurrent, request, workflow]);
     const revoke = React.useCallback(async (current: StoredContentPublicShareV1) => {
         if (!isCurrent()) throw new HappyError(t('errors.permissionDenied'), false);
         const primary = current.id === publication.current?.id;
