@@ -38,6 +38,7 @@ export type ConnectedServiceAuthGroupQuotaMeterSnapshot = Readonly<{
   limitCategory: ConnectedServiceLimitCategoryV1;
   remainingPct: number | null;
   remaining?: number | null;
+  isExhausted?: boolean;
   resetAtMs: number | null;
   providerLimitId: string | null;
   windowDurationMs?: number | null;

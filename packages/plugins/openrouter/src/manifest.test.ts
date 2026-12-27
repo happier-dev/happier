@@ -168,7 +168,9 @@ describe('OpenRouter plugin manifest', () => {
         limits: [{ id: 'openrouter_key_limit', unit: 'usd', limit: null, remaining: 9 }],
       });
       response = { data: { usage: 1, limit: null, limit_remaining: null } };
-      await expect(registration.quota?.(readContext)).resolves.toMatchObject({ limits: [] });
+      await expect(registration.quota?.(readContext)).resolves.toMatchObject({
+        limits: [{ id: 'openrouter_key_limit', unit: 'usd', limit: null, remaining: null, isExhausted: false }],
+      });
       expect(requests).toEqual(Array.from({ length: 5 }, () => 'https://openrouter.ai/api/v1/key'));
     } finally { await kit.dispose(); }
   });

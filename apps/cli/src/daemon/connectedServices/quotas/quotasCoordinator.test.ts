@@ -2631,7 +2631,14 @@ function recordGroupMemberAccountUsageFixture(
 }
 
 describe('ConnectedServiceQuotasCoordinator', () => {
-  it('reads the OpenRouter key once per scheduled cadence and clears exhaustion in both active pools', async () => {
+  it.each([
+    { name: 'key has headroom', data: { limit: 10, limit_remaining: 9 }, recovered: true },
+    { name: 'key cap was removed', data: { limit: null, limit_remaining: null }, recovered: true },
+    { name: 'key cap was unread', data: { limit: 10 }, recovered: false },
+    { name: 'key read failed', data: null, recovered: false },
+    { name: 'account credits were exhausted', data: { limit: null, limit_remaining: null }, recovered: false,
+      failureLimitId: 'openrouter_credits' },
+  ])('reconciles active pools from one scheduled OpenRouter key read ($name)', async scenario => {
     let now = Date.now();
     vi.useFakeTimers({ toFake: ['Date'] });
     onTestFinished(() => { vi.useRealTimers(); });
@@ -2669,26 +2676,34 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         admit: unexpectedConfiguration, has: unexpectedConfiguration, read: unexpectedConfiguration,
       } },
     });
-    let remaining = 0;
+    let keyAllowance: typeof scenario.data = { limit: 10, limit_remaining: 0 };
     const requests: { method: string | undefined; url: string }[] = [];
-    const fetch = async (url: string, method: string | undefined) => {
+    const readVendorKey = (url: string, method: string | undefined) => {
       requests.push({ method, url });
       if (url !== 'https://openrouter.ai/api/v1/key') throw new Error('Unexpected vendor request');
-      return JSON.stringify({ data: { usage: 10, limit_remaining: remaining } });
+      return keyAllowance === null
+        ? { body: '{}', status: 503 }
+        : { body: JSON.stringify({ data: { usage: 10, ...keyAllowance } }), status: 200 };
     };
     if (process.versions.bun) {
-      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => new Response(await fetch(String(url), init?.method)));
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+        const { body, status } = readVendorKey(String(url), init?.method);
+        return new Response(body, { status });
+      });
     } else {
       const undici = await undiciRuntime.loadUndici();
       vi.spyOn(undiciRuntime, 'loadUndici').mockResolvedValue({
         ...undici,
-        fetch: async (url, init) => new undici.Response(await fetch(String(url), init?.method)),
+        fetch: async (url, init) => {
+          const { body, status } = readVendorKey(String(url), init?.method);
+          return new undici.Response(body, { status });
+        },
       });
     }
 
     const groupIds = ['first-pool', 'second-pool'];
     const exhausted = {
-      lastFailureKind: 'usage_limit', lastFailureProviderLimitId: 'openrouter_key_limit',
+      lastFailureKind: 'usage_limit', lastFailureProviderLimitId: scenario.failureLimitId ?? 'openrouter_key_limit',
       lastObservedAtMs: now - 60_000, quotaExhaustedUntilMs: now + 600_000, providerResetsAtMs: now + 600_000,
     };
     const groups = new Map(groupIds.map(groupId => [groupId, buildQualifiedConnectedAccountGroupV4Fixture({
@@ -2702,6 +2717,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: owner,
         listScheduledAccounts: async () => [profile], listGroupQuotaTargets: async () => [{ profile, groupGeneration: 1 }],
+        listAccounts: async () => [profile],
         listGroups, readGroup: async ({ groupId }) => groups.get(groupId) ?? null, readQuota: async () => null,
         writeProviderAccountUsage: async () => ({ success: true }),
         updateGroupRuntimeState: async ({ groupId, runtimeState }) => {
@@ -2731,7 +2747,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     expect(requests).toEqual([keyRead]);
     expect(groupStates()).toEqual([exhausted, exhausted]);
 
-    remaining = 9;
+    keyAllowance = scenario.data;
     now += cadenceMs - 1;
     vi.setSystemTime(now);
     await coordinator.tickOnce();
@@ -2742,8 +2758,14 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     vi.setSystemTime(now);
     await coordinator.tickOnce();
     expect(requests).toEqual([keyRead, keyRead]);
-    expect(groupStates()).toEqual([{}, {}]);
+    expect(groupStates()).toEqual(scenario.recovered ? [{}, {}] : [exhausted, exhausted]);
     expect(listGroups).not.toHaveBeenCalled();
+
+    if (keyAllowance !== null) {
+      await expect(coordinator.checkAccountLimit({
+        account: profile.ref, providerLimitId: exhausted.lastFailureProviderLimitId,
+      })).resolves.toBe(scenario.recovered ? 'ready' : 'cannot_check');
+    }
   });
 
   it.each(['same_window', 'same_window_local_subject', 'refresh_without_session', 'refresh_with_remaining_only', 'refresh_without_readable_quota',

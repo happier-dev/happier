@@ -55,9 +55,9 @@ const quota: NonNullable<ConnectedAccountPortableRuntime['quota']> = async (cont
     const { meters } = parseOpenRouterKeyUsage(JSON.parse(new TextDecoder().decode(response.body)));
     return {
       observedAtMs: context.invokedAtMs,
-      limits: meters.flatMap(({ providerLimitId, label, unit, used, limit, remaining, remainingPct }) =>
-        providerLimitId === OPENROUTER_KEY_LIMIT_ID && remaining != null
-          ? [{ id: providerLimitId, providerLimitId, label, unit, used, limit, remaining, remainingPct }] : []),
+      limits: meters.flatMap(({ providerLimitId, label, unit, used, limit, remaining, remainingPct, isExhausted, status }) =>
+        providerLimitId === OPENROUTER_KEY_LIMIT_ID && (remaining != null || isExhausted === false)
+          ? [{ id: providerLimitId, providerLimitId, label, unit, used, limit, remaining, remainingPct, isExhausted, status }] : []),
     };
   } catch {
     throw new QuotaFetchError('OpenRouter returned invalid usage', { quotaFetchErrorCode: 'malformed' });

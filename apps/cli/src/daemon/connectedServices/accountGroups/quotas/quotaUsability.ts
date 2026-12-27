@@ -28,9 +28,17 @@ export function isConnectedServiceAuthGroupRateLimitMeter(meter: ConnectedServic
   return meter.limitCategory === 'rate_limit';
 }
 
-/** What is left of this limit, as a percentage or else as a count; `null` without a reading. */
-function readMeterRemaining(meter: ConnectedServiceAuthGroupQuotaMeterSnapshot): number | null {
-  return numberOrNull(meter.remainingPct) ?? numberOrNull(meter.remaining);
+/** Measured headroom takes precedence. An explicit exhaustion status can resolve an unmeasured limit. */
+function readMeterHeadroom(meter: Pick<ConnectedServiceAuthGroupQuotaMeterSnapshot,
+  'remainingPct' | 'remaining' | 'isExhausted'>): boolean | null {
+  const remaining = numberOrNull(meter.remainingPct) ?? numberOrNull(meter.remaining);
+  if (remaining !== null) return remaining > 0;
+  return meter.isExhausted === undefined ? null : !meter.isExhausted;
+}
+
+export function readConnectedServiceQuotaMeterHeadroom(meter: Parameters<typeof readMeterHeadroom>[0]
+  & Pick<ConnectedServiceAuthGroupQuotaMeterSnapshot, 'reliable'>): boolean | null {
+  return meter.reliable === false ? null : readMeterHeadroom(meter);
 }
 
 /**
@@ -41,16 +49,12 @@ function readMeterRemaining(meter: ConnectedServiceAuthGroupQuotaMeterSnapshot):
 export function connectedServiceAuthGroupMetersProveRemainingQuota(
   meters: readonly ConnectedServiceAuthGroupQuotaMeterSnapshot[],
 ): boolean {
-  const readings = meters.flatMap((meter) => {
-    const remaining = meter.reliable === false ? null : readMeterRemaining(meter);
-    return remaining === null ? [] : [remaining];
-  });
-  return readings.length > 0 && readings.every((remaining) => remaining > 0);
+  const readings = meters.map(readConnectedServiceQuotaMeterHeadroom);
+  return readings.includes(true) && !readings.includes(false);
 }
 
 export function isConnectedServiceAuthGroupMeterExhausted(meter: ConnectedServiceAuthGroupQuotaMeterSnapshot): boolean {
-  const remaining = readMeterRemaining(meter);
-  return remaining !== null && remaining <= 0;
+  return readMeterHeadroom(meter) === false;
 }
 
 export function resolveConnectedServiceAuthGroupQuotaUsability(

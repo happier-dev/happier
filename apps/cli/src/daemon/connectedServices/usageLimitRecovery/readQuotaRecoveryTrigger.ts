@@ -8,7 +8,7 @@ import {
   normalizeConnectedServiceAuthGroupQuotaMeter,
   projectProviderAccountUsageSnapshotToAuthGroupRuntimeState,
 } from '../accountGroups/quotas/projection';
-import { connectedServiceAuthGroupSnapshotProvesQuotaUsable } from '../accountGroups/quotas/quotaUsability';
+import { connectedServiceAuthGroupSnapshotProvesQuotaUsable, readConnectedServiceQuotaMeterHeadroom } from '../accountGroups/quotas/quotaUsability';
 import { projectConnectedServiceAuthGroupQuotaSnapshot } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import type {
   AccountUsageStoreForAuthGroupSwitchState,
@@ -32,9 +32,10 @@ export function readQuotaLimitState(
   const relevant = allowanceMeters(meters.filter(meter => !isConnectedServiceQuotaCreditMeter(meter) && (isNamed(meter)
     || (isConnectedServiceQuotaMeterApplicableToModel(meter, { modelId: null, modelFamily: null })
       && !(hasNamed && meter.modelFamilies?.length)))))
-    .filter(meter => meter.reliable && meter.remainingPct !== null);
-  if (relevant.some(meter => meter.remainingPct! <= 0)) return 'waiting';
-  return (providerLimitId === null ? relevant.length > 0 : relevant.some(isNamed)) ? 'ready' : null;
+    .map(meter => ({ meter, headroom: readConnectedServiceQuotaMeterHeadroom(meter) }));
+  if (relevant.some(({ headroom }) => headroom === false)) return 'waiting';
+  return relevant.some(({ meter, headroom }) => headroom === true && (providerLimitId === null || isNamed(meter)))
+    ? 'ready' : null;
 }
 
 export function readQuotaRecoveryProviderBindings(providerId: string) {
@@ -68,9 +69,9 @@ export function readQuotaRecoveryTrigger(
     })) return null;
   const priorById = new Map(allowanceMeters(previous?.meters ?? []).map(meter => [meter.meterId, meter]));
   const recovered = allowanceMeters(snapshot.meters).filter(meter => {
-    if (!meter.reliable || meter.remainingPct === null || meter.remainingPct <= 0) return false;
+    if (readConnectedServiceQuotaMeterHeadroom(meter) !== true) return false;
     const prior = priorById.get(meter.meterId);
-    return !prior || !prior.reliable || prior.remainingPct === null || prior.remainingPct <= 0;
+    return !prior || readConnectedServiceQuotaMeterHeadroom(prior) !== true;
   });
   if (recovered.length === 0) return null;
   return limit => limit === null || recovered.some(meter => meter.providerLimitId === limit || meter.meterId === limit);

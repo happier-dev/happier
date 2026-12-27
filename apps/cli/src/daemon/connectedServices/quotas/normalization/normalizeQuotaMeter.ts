@@ -5,6 +5,7 @@ export type NormalizedQuotaMeter = Readonly<{
   label: string;
   limitCategory: ProviderLimitCategory;
   remaining: number | null;
+  isExhausted?: boolean;
   remainingPct: number | null;
   utilizationPct: number | null;
   resetAtMs: number | null;
@@ -37,6 +38,7 @@ export function normalizeQuotaMeter(input: Readonly<{
   label: unknown;
   limitCategory?: ProviderLimitCategory;
   remaining?: unknown;
+  isExhausted?: boolean;
   remainingPct?: unknown;
   utilizationPct?: unknown;
   used?: unknown;
@@ -71,11 +73,12 @@ export function normalizeQuotaMeter(input: Readonly<{
     label: normalizeString(input.label) ?? normalizeString(input.meterId) ?? 'Unknown',
     limitCategory: input.limitCategory ?? 'usage_limit',
     remaining,
+    ...(input.isExhausted === undefined ? {} : { isExhausted: input.isExhausted }),
     remainingPct: derivedRemainingPct === null ? null : clampPct(derivedRemainingPct),
     utilizationPct: normalizedUtilizationPct,
     resetAtMs: finiteNumber(input.resetAtMs),
     providerLimitId: normalizeString(input.providerLimitId),
-    reliable: input.reliable ?? (derivedRemainingPct !== null || remaining !== null),
+    reliable: input.reliable ?? (derivedRemainingPct !== null || remaining !== null || input.isExhausted !== undefined),
     applicable: input.applicable ?? true,
   };
 }
