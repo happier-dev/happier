@@ -36,7 +36,7 @@ vi.mock('@happier-dev/sdk', async (importOriginal) => {
 });
 
 import { withCliApiToken } from '@/auth/cliApiToken';
-import { reloadConfiguration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { disableMcpStdioConsolePatch } from '@/mcp/server/mcpStdioConsolePatch';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -177,7 +177,6 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
         'session_message_send',
         'session_needs_you_raise',
         'session_tasks_set',
-        'watch',
       ]);
     } finally {
       await client.close();
@@ -220,6 +219,11 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
 
   it('reuses one SDK connect() client across consecutive PAT action_execute calls and closes it once on server shutdown', async () => {
     const actionRequests: Array<Readonly<{ path: string; body: unknown; auth: string | undefined }>> = [];
+    const waitInput = {
+      target: { kind: 'execution_run', serverId: configuration.activeServerId, machineId: 'mach-1', runId: 'run' },
+      condition: { kind: 'terminal' },
+    };
+    const waitResult = { ...waitInput, disposition: 'matched', snapshot: { status: 'succeeded' } };
     const homeRequests: string[] = [];
     const machineRow = ExternalActionMachineBootstrapV1Schema.parse({
       id: 'mach-1',
@@ -249,6 +253,16 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
         }));
         return;
       }
+      if (request.url === '/v1/actions/wait') {
+        actionRequests.push({ path: request.url, body, auth: request.headers.authorization });
+        response.end(JSON.stringify({
+          v: 1,
+          actionId: 'wait',
+          requestId: body && typeof body === 'object' ? Reflect.get(body, 'requestId') : undefined,
+          execution: { ok: true, result: waitResult },
+        }));
+        return;
+      }
       if (request.url === '/v1/actions/action.invoke') {
         actionRequests.push({ path: request.url, body, auth: request.headers.authorization });
         response.end(JSON.stringify({
@@ -268,7 +282,7 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
     if (!address || typeof address === 'string') throw new Error('Missing test Home TCP address');
     const endpoint = `http://127.0.0.1:${address.port}`;
 
-    const { mcp } = runWithServerHttpBaseUrl(endpoint, () => createExternalMcpServer({
+    const { mcp, toolNames } = runWithServerHttpBaseUrl(endpoint, () => createExternalMcpServer({
       credentials: { token: patToken, encryption: null, credentialProvenance: 'api_token' },
       serverFeaturesSnapshot: {
         status: 'ready',
@@ -283,8 +297,13 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
       await mcp.connect(serverTransport);
       await client.connect(clientTransport);
 
+      const { tools } = await client.listTools();
+      expect(toolNames).not.toContain('watch');
+      expect.soft(tools.map(({ name }) => name)).not.toContain('watch');
+      expect.soft(client.getServerCapabilities()?.resources?.subscribe).not.toBe(true);
+      expect(tools.map(({ name }) => name)).toContain('action_execute');
+
       // No SDK client is opened merely by starting or listing tools.
-      await client.listTools();
       expect(sdkConnectTelemetry.connectCount).toBe(0);
       expect(sdkConnectTelemetry.closeCount).toBe(0);
 
@@ -349,11 +368,20 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
       expect(sdkConnectTelemetry.connectCount).toBe(1);
       expect(sdkConnectTelemetry.closeCount).toBe(0);
 
-      expect(actionRequests).toHaveLength(3);
+      const waited = CallToolResultSchema.parse(await withCliApiToken(patToken, () => client.callTool({
+        name: 'action_execute',
+        arguments: { actionId: 'wait', input: waitInput, machineId: 'mach-1' },
+      })));
+      expect(waited.isError, JSON.stringify(waited)).not.toBe(true);
+      const text = waited.content.find(entry => entry.type === 'text');
+      if (!text || text.type !== 'text') throw new Error('Missing wait result');
+      expect(JSON.parse(text.text)).toMatchObject(waitResult);
+
       expect(actionRequests.map((r) => r.path)).toEqual([
         '/v1/actions/projects.list',
         '/v1/actions/daemon.filesystem.copy',
         '/v1/actions/action.invoke',
+        '/v1/actions/wait',
       ]);
       expect(actionRequests.every((r) => r.auth === `Bearer ${patToken}`)).toBe(true);
 

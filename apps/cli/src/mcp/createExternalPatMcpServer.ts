@@ -80,10 +80,11 @@ export function assembleExternalMcpServer(params: Readonly<{
   };
   const isActionEnabled = Object.assign((id: ActionId) => readDecision(id).enabled, { readDecision });
 
+  const supportsWatch = !params.usesApiToken;
   const mcp = new McpServer({
     name: 'Happier MCP',
     version: '1.0.0',
-  }, { capabilities: { resources: { subscribe: true } } });
+  }, supportsWatch ? { capabilities: { resources: { subscribe: true } } } : undefined);
   cacheMcpToolList(mcp);
 
   const actionToolBridge = createActionToolExecutorBridge({
@@ -104,12 +105,12 @@ export function assembleExternalMcpServer(params: Readonly<{
   registerHappierMcpResources(mcp, {
     surface: toolSurface,
     isActionEnabled,
-    watch: {
+    ...(supportsWatch ? { watch: {
       server: mcp,
       execute: actionToolBridge.executeActionByToolName,
       defaultSessionId: params.getDefaultSessionAddress()?.sessionId ?? 'cli-global',
       isEnabled: () => isActionEnabled('wait'),
-    },
+    } } : {}),
   });
 
   const { toolNames } = registerHappierMcpBuiltInTools(mcp, {
@@ -153,7 +154,7 @@ export function assembleExternalMcpServer(params: Readonly<{
     };
   }
 
-  return { mcp, toolNames: listHappierMcpToolNames(toolNames) };
+  return { mcp, toolNames: supportsWatch ? listHappierMcpToolNames(toolNames) : toolNames };
 }
 
 /**

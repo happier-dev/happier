@@ -7097,7 +7097,9 @@ admits `{sourceId, condition, timeoutMs?}` against that declaration. GitHub's
 `wait/pull-request-checks-v1` accepts `checks_complete` and `checks_passed` for
 an admitted checks checkpoint source; failed checks do not satisfy passed.
 Plugin passive watching is not exposed by this one-result contract.
-Both the Session and external MCP servers advertise `resources.subscribe`.
+The Session MCP server and the external MCP server with a stored sign-in
+advertise `resources.subscribe`. An API-token client can invoke `wait` for
+a one-time result.
 For targets with an owner-backed passive feed, `watch` returns the exact target,
 condition, initial snapshot and `resourceUri`. Reading that URI builds the current
 snapshot through the same passive Action sink as CLI watch. On the 2025-11-25

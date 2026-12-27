@@ -696,8 +696,9 @@ Call `session_wait_idle`:
 
 ### Watch work (0.3 development)
 
-The 0.3 development MCP servers support passive resource subscriptions for
-targets whose owner exposes a change feed. Call `watch` with the same exact
+With a stored sign-in, the external MCP server supports passive resource
+subscriptions for targets whose owner exposes a change feed. API-token connections
+can use `wait` for a one-time result. Call `watch` with the same exact
 Home-qualified `{target, condition, timeout?}` input as `wait`. A supported
 request returns the target, condition, initial snapshot and `resourceUri`.
 The external MCP server can observe supported Session, execution-run and
