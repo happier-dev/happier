@@ -204,7 +204,8 @@ async function writeSessionOrganizationOrderInTx(
     // Sequential upserts used the last sort key for repeated items. Preserve that order contract.
     const replacement = new Map(entries.map(({ itemKind, itemKey, sortKey }) => {
         const itemHash = hashSessionOrganizationKey(itemKey);
-        return [`${itemKind}\u0000${itemHash}`, { ...where, scopeKey, itemKind, itemKey, itemHash, sortKey }] as const;
+        const key: string = `${itemKind}\u0000${itemHash}`;
+        return [key, { ...where, scopeKey, itemKind, itemKey, itemHash, sortKey }] as const;
     }));
     const rows = await tx.sessionOrganizationOrderEntry.findMany({
         where,
