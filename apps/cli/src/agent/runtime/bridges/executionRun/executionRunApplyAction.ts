@@ -203,7 +203,7 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       const { reviewInput, linkRun, ...prepared } = preparedReview;
       let started: ExecutionRunStartResult;
       try {
-        const { reviewRetryFromRunId: _previousRetry, ...roundInput } = paidSelection
+        const { reviewRetryFromRunId: _previousRetry, savedReviewDocument: _savedReviewDocument, ...roundInput } = paidSelection
           ? refreshReviewNewRoundCostConsentV1(reviewInput, paidSelection, consent)
           : readRecord(round.intentInput);
         const retained = resolveRetainedExecutionRunStartOptions(run);
