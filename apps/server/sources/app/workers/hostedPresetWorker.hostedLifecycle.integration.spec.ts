@@ -762,6 +762,44 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
         }
     });
 
+    it('keeps the operator spend refusal on the Run whose computer cannot renew', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant:renewal:${account.id}`, accountId: account.id, kind: 'included', credits: 10_000,
+        }));
+        const presetId = randomUUID();
+        await createHomePreset({ accountId: account.id, presetId });
+        const { run } = await admitRunForPreset(account.id, presetId);
+        let now = Date.now();
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            now: () => new Date(now),
+            provisionSandbox: async ({ managed }) => ({
+                nativeResource: { sandboxId: `sbx-${managed.id}` },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+            stopHostedMachine: async () => undefined,
+            onError: vi.fn(),
+        });
+        try {
+            await worker.settled();
+            const lease = await db.hostedSandboxLease.findFirstOrThrow({ where: { accountId: account.id } });
+            const { enrolledMachineId: machineId } = await db.managedMachine.findUniqueOrThrow({ where: { id: lease.managedMachineId } });
+            await db.machine.update({ where: { id: machineId! },
+                data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'busy' } });
+            process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify([{ ...homeProvider, standardHourUsd: 1, monthlySpendUsd: 0 }]);
+            now = lease.expiresAt.getTime() + 1;
+            emitHostedPresetWake({ kind: 'machine', machineId: machineId! });
+            await worker.settled();
+            expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } }))
+                .toMatchObject({ status: 'hibernated' });
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } }))
+                .toMatchObject({ state: 'failed', errorCode: 'spend_limit_reached' });
+        } finally {
+            await worker.stop();
+        }
+    }, 60_000);
+
     it('W21B-5: Team expired past grace still reports lapsed: true when Account has no active personal plan', async () => {
         const now = new Date('2026-12-09T12:00:00Z');
         const cloudEnv: NodeJS.ProcessEnv = { ...process.env, HAPPIER_PLANS__CONFIG: 'cloud' };

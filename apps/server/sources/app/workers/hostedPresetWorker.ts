@@ -814,6 +814,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
         type StopDecision = Readonly<{
             kind: 'stop';
             reason?: 'quiet' | 'silent' | 'never_connected' | 'plan_lapsed' | 'lease_expired';
+            renewalRefusal?: SandboxCreditError['code'];
             deleteAt?: number;
             lapsedAt?: number;
         }>;
@@ -974,12 +975,13 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         // An update uses only time that was held already.
                         const extended = lease.status === 'running' && !isHostedSandboxLeaseUsable(lease, leaseNow) && (!update || activity?.kind === 'busy')
                             ? await inTx(tx => extendHostedSandboxLeaseInTx(tx, { managedMachineId: row.id, now: new Date(leaseNow) }), sandboxReserveTx)
-                                .catch((error: unknown) => { if (error instanceof SandboxCreditError) return undefined; throw error; }) : undefined;
-                        if (extended) {
+                                .catch((error: unknown) => { if (error instanceof SandboxCreditError) return error; throw error; }) : undefined;
+                        if (extended && !(extended instanceof SandboxCreditError)) {
                             leaseWakeAt = now + (extended.expiresAt.getTime() - leaseNow);
                         } else if (!isHostedSandboxLeaseUsable(lease, leaseNow)) {
                             // Never delete for this: the files stay for the whole time after the stop.
-                            decision = { kind: 'stop' as const, reason: 'lease_expired', deleteAt: leaseNow + HOSTED_SANDBOX_DELETE_AFTER_MS };
+                            decision = { kind: 'stop', reason: 'lease_expired', deleteAt: leaseNow + HOSTED_SANDBOX_DELETE_AFTER_MS,
+                                renewalRefusal: extended instanceof SandboxCreditError ? extended.code : undefined };
                         } else {
                             leaseWakeAt = now + (lease.expiresAt.getTime() - leaseNow);
                         }
@@ -1030,7 +1032,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
             stopOptions: Readonly<{
                 endedAt?: Date;
                 buildHostedLifecycle?: (endedAtMs: number) => ManagedHostedLifecycleV1;
-                queuedRunErrorCode?: 'lease_unavailable' | 'provider_unavailable' | 'daemon_not_running';
+                queuedRunErrorCode?: SandboxCreditError['code'] | 'provider_unavailable' | 'daemon_not_running';
                 /** The computer worked before, so a Run that waits for it gets another one when this one is gone. */
                 retryRunWhenGone?: boolean;
             }>,
@@ -1315,7 +1317,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     const stop = () => stopHostedMachineAndCommit(row, {
                         ...(isFunded ? { buildHostedLifecycle: (endedAt: number) => buildStoppedHostedLifecycle(endedAt, stopDeleteAt, stopLapsedAt) } : {}),
                         // A Run that never reached this computer cannot start on it any more: say so instead of leaving it queued.
-                        ...(stopReason === 'lease_expired' ? { queuedRunErrorCode: 'lease_unavailable' as const }
+                        ...(stopReason === 'lease_expired' ? { queuedRunErrorCode: ('renewalRefusal' in decision ? decision.renewalRefusal : undefined) ?? 'lease_unavailable' }
                             // It reported before, and the provider did start it: its Happier is what doesn't answer.
                             : stopReason === 'silent' && !isNeverReportedMachine(row.enrolledMachine!) ? { queuedRunErrorCode: 'daemon_not_running' as const }
                             : stopReason === 'never_connected' || stopReason === 'silent' || stopReason === 'quiet' ? { queuedRunErrorCode: 'provider_unavailable' as const } : {}),
