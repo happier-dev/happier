@@ -52,8 +52,8 @@ export function prepareInstalledVercelGrant(input: Readonly<{
 }>, token: string) {
     const { lifetime, pin, projectSourceId } = input;
     const controller = new AbortController();
-    const publicKey = decodeCanonicalBase64UrlFixedLength(pin.wrappingKey.publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
-    if (!publicKey) return refuse('broker_signer_unavailable');
+    const publicKey = decodeCanonicalBase64UrlFixedLength(pin.wrappingKey.publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES)
+        ?? refuse('broker_signer_unavailable');
 
     const credential = { resourceId: createDeploymentBrokerGrantResourceIdV1(randomUUID()), resourceRevision: 1 };
     const redaction = createProviderRedactionLease({ values: [token] });

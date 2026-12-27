@@ -761,7 +761,7 @@ function EnvironmentCheckRows(props: SectionProps & Readonly<{ onAddCheck?: () =
         testID={`${props.testID}.alerts`}
         title={t('projects.deployments.alertsRow')}
         detail={saved.alerts === null ? undefined : saved.alerts.channelCount === 0 ? t('common.off')
-          : t('projects.deployments.monitoring.alertChannels', { count: saved.alerts.channelCount })}
+          : t('projects.deployments.services.alertChannels', { count: saved.alerts.channelCount })}
         {...(openAlerts ? { showChevron: true, onPress: openAlerts } : { mode: 'info' as const })}
       />
     </>

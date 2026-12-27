@@ -322,7 +322,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
         await waitForHomeGovernance(() => expect(checkRow()).not.toBeNull());
         // Alerts says what is chosen now and leads to the check that holds the choice, not to a new check.
         const alertsRow = 'project-deployments.environment.settings.checks-alerts.alerts';
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Alerts projects.deployments.monitoring.alertChannels'));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Alerts 1 channel'));
         expect(hook.getCurrent().alerts?.channelCount).toBe(1);
         const { router } = await import('expo-router');
         await screen.pressByTestIdAsync(alertsRow);

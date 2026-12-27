@@ -1519,6 +1519,7 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
       checkPlatformTarget: async () => { throw new Error('specimen_noop'); },
       inspectPlatformTarget: async () => ({ ok: false as const, code: 'specimen_noop' }),
       link: async () => { throw new Error('specimen_noop'); },
+      setBindings: async () => { throw new Error('specimen_noop'); },
     }),
     [],
   );

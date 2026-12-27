@@ -511,14 +511,15 @@ export function DeploymentDatabasePage(
   const uploadTarget: DeploymentRestoreSheetInput['uploadTarget'] = lifetime && target && activeId && uploadDestinations.length
     ? { scope: lifetime.scope, operands: { ...target, deploymentId: activeId }, destinations: uploadDestinations } : undefined;
   const restoreMachineId = restoreOperands?.machineId ?? target?.machineId ?? null;
-  const openRestore = restoreAction && readInventory && target && backupServiceId && restoreMachineId ? () => {
+  const restoreController = props.controller;
+  const openRestore = restoreAction && restoreController && readInventory && target && backupServiceId && restoreMachineId ? () => {
     let canReuseRetained = true;
     const loadChoices = async (signal: AbortSignal): Promise<readonly DeploymentRestoreChoice[]> => {
       const inventory = canReuseRetained && retainedInventory
         ? (canReuseRetained = false, retainedInventory)
         : await readInventory(signal);
       return loadDeploymentRestoreChoices({ inventory, target, deploymentId: activeId,
-        detail, controller: props.controller, demand: props.demand, signal,
+        detail, controller: restoreController, demand: props.demand, signal,
         sourceIds: ownSources.map(source => source.sourceId), backupSources: ownSources,
         service: backupServiceId, database: retainedBackup?.database ?? '',
         ...(selectedManagedLink ? { managed: true } : {}), retainedChoice });

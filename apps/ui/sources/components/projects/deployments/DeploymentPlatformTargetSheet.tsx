@@ -923,7 +923,7 @@ export function DeploymentPlatformTargetEditor(
       );
       if (installedGrant && !source) throw Object.assign(new Error('deployment_content_unavailable'), { code: 'deployment_content_unavailable' });
       const inspected = installedGrant && source ? await installedGrant.check({ ...draft, sourceMethod: 'gitIntegration' }, {
-        owner: source.owner, environmentId, branch: props.environment.repositoryBranch ?? props.environment.definition?.ref ?? projectBranch,
+        owner: source.owner, environmentId, branch: props.environment.repositoryBranch ?? props.environment.definition?.ref ?? projectBranch ?? undefined,
         target: { pluginId: target.pluginId, localId: target.targetId }, targetKind: target.targetKind,
       })
         : await actions.checkPlatformTarget({

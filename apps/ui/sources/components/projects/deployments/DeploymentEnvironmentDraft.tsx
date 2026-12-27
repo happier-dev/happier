@@ -438,7 +438,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       /** The build preview explicitly selected by the entry point, for Review only. */
       projectChoice?: DeploymentProjectChoiceModel;
       phone: boolean;
-      actions: Pick<Actions, 'prepareCreate' | 'checkPlatformTarget' | 'inspectPlatformTarget' | 'link'> & Partial<Pick<Actions, 'deploy' | 'createHosted' | 'deleteEnvironment' | 'updateEnvironment'>> | null;
+      actions: Pick<Actions, 'prepareCreate' | 'checkPlatformTarget' | 'inspectPlatformTarget' | 'link' | 'setBindings'> & Partial<Pick<Actions, 'deploy' | 'createHosted' | 'deleteEnvironment' | 'updateEnvironment'>> | null;
       copyFrom?: DeploymentEnvironmentDetailV1 | null;
       /** The backup pages open a copy with the newest backup already chosen. */
       copyLatestBackup?: DeploymentCopyBackupRequest;
