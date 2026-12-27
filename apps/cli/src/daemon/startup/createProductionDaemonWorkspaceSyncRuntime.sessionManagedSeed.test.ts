@@ -350,8 +350,9 @@ describe('same-Machine managed Session project files through reviewed session.sp
       openProject: f.openThroughProjectOpen(context),
     }))).rejects.toMatchObject({
       code: 'git_selection_unavailable',
-      effectAttempted: true,
-      failureCause: { phase: 'workspace_sync.copy_once.finalize', errorCode: 'git_selection_unavailable' },
+      // Refused before anything is written at the destination.
+      effectAttempted: false,
+      failureCause: { phase: 'projects.open', errorCode: 'git_selection_unavailable' },
     });
     await expect(readdir(f.targetRootPath)).rejects.toMatchObject({ code: 'ENOENT' });
   });
