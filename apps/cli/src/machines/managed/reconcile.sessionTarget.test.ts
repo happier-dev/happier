@@ -86,6 +86,9 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { PLUGIN_MANIFEST as githubManifest } from '@happier-dev/plugins-scm-github/manifest';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -1856,6 +1859,13 @@ describe('Session placement on a managed target (driver)', () => {
     });
 
     it('answers a repository presence request through the installed controller adapter', async () => {
+        const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: [githubManifest.id],
+                accountStorageDependencies: { readCredentials: async () => null } } });
+        onTestFinished(async () => {
+            try { await runtime.dispose(); }
+            finally { await pluginReloadController.shutdown(); }
+        });
         await withConfiguredDaemonTestHome({ prefix: 'repository-presence-' }, async () => {
             await seedTestServerProfile({ id: configuration.activeServerId, homeId, serverUrl: 'https://home.example' });
             const base = fixture({ credentialPurposes: [] }).manifest;

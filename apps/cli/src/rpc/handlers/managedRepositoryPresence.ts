@@ -1,29 +1,32 @@
 import { posix } from 'node:path';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { isSocketRpcActionApiServerOriginAuthorizationContext } from '@happier-dev/protocol/socketRpc';
-import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { readScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1, ManagedRepositoryPresenceRequestV1Schema,
     type ManagedRepositoryPresenceResponseV1 } from '@happier-dev/protocol/machines/managed/repositoryPresenceV1';
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
+import { resolveScmHostingRepositoryAddress } from '@/scm/hostingProviders/resolveAddress';
 import { managedRepositoryDirectoryNameForIdentity } from '@/scm/rpc/repositoryProvisioningDispatch';
 import type { createManagedMachineAcquisitionDriver } from '@/machines/managed/acquire';
 
 type OpenTarget = ReturnType<typeof createManagedMachineAcquisitionDriver>['openRepositoryPresenceTarget'];
 const unavailable: ManagedRepositoryPresenceResponseV1 = { status: 'unavailable' };
 
-function originMatchesRepository(remote: string, repository: Parameters<typeof managedRepositoryDirectoryNameForIdentity>[0]): boolean {
-    try {
-        const url = new URL(remote);
-        const deployment = new URL(repository.deployment);
-        if (url.protocol !== 'https:' || url.username || url.password || url.origin !== deployment.origin) return false;
-        const basePath = deployment.pathname.replace(/\/+$/, '');
-        const remotePath = url.pathname.replace(/\.git$/, '');
-        if (basePath && basePath !== '/' && !remotePath.startsWith(`${basePath}/`)) return false;
-        const relative = remotePath.slice(basePath === '/' ? 1 : basePath.length + 1);
-        const actual = normalizeScmHostingRepositoryIdentity({ kind: repository.kind,
-            deployment: repository.deployment, repository: relative });
-        return sameScmHostingRepositoryIdentity(actual, repository);
-    } catch { return false; }
+async function originMatchesRepository(
+    remote: string,
+    repository: Parameters<typeof managedRepositoryDirectoryNameForIdentity>[0],
+    signal: AbortSignal,
+): Promise<boolean> {
+    const url = new URL(remote);
+    const deployment = new URL(repository.deployment);
+    if (url.protocol !== 'https:' || url.username || url.password || url.origin !== deployment.origin) return false;
+    const basePath = deployment.pathname.replace(/\/+$/, '');
+    if (basePath && !url.pathname.startsWith(`${basePath}/`)) return false;
+    const address = await resolveScmHostingRepositoryAddress({ address: `${url.origin}${url.pathname}`, signal });
+    if (!address.success || address.kind !== 'resolved') return false;
+    const actual = readScmHostingRepositoryIdentity({ ...address.selector.provider,
+        nameWithOwner: address.selector.repository.nameWithOwner });
+    return sameScmHostingRepositoryIdentity(actual, repository);
 }
 
 /** One read of the already admitted guest cache. No allocation, fetch, or credential opening. */
@@ -48,7 +51,7 @@ export function registerManagedRepositoryPresence(rpc: RpcHandlerRegistrar, inpu
             const result = await target.exec(command, signal);
             if (result.status === 42) return { status: 'absent' };
             if (result.status !== 0) return unavailable;
-            return originMatchesRepository(result.stdout.trim(), request.repository) ? { status: 'present' } : unavailable;
+            return await originMatchesRepository(result.stdout.trim(), request.repository, signal) ? { status: 'present' } : unavailable;
         } catch { return unavailable; }
         finally { lifetime.abort(); }
     });
