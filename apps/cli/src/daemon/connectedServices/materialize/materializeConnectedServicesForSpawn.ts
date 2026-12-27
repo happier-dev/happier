@@ -1122,8 +1122,8 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
   connectedAccountsOwner?: Parameters<typeof materializeQualifiedConnectedAccountLaunchUses>[0]['connectedAccountsOwner'];
   isAccountRuntimeCurrent?: () => Promise<boolean>;
 }>, rootDir: string): Promise<ConnectedServicesMaterialization | null> {
-  // Qualified Agent ids contain '/'; staging has one owned root per attempt.
-  const attemptRoot = join(params.baseDir, '.attempts', randomUUID());
+  const containmentRoot = resolveMaterializedStoreRoot(params.baseDir);
+  const attemptRoot = join(containmentRoot, '.attempts', randomUUID());
   const attemptId = attemptRoot;
   // Only the first start builds the home elsewhere and moves it into place. After that it is the
   // only copy of what the Agent wrote, perhaps still open in a process that outlived its Session.
@@ -1166,7 +1166,7 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
   const settleRoot = async (failed: boolean): Promise<void> => {
     if (!await isCanonicalConnectedServiceMaterializedRoot({ baseDir: params.baseDir, rootDir })) return;
     await settleStoppedConnectedServiceMaterializedHome({ agentId: params.agentId, materializationKey: params.materializationKey,
-      homeRoot: rootDir, identityRoot: join(params.baseDir, normalizeMaterializationKeyForPath(params.materializationKey)), containmentRoot: resolveMaterializedStoreRoot(params.baseDir),
+      homeRoot: rootDir, identityRoot: join(params.baseDir, normalizeMaterializationKeyForPath(params.materializationKey)), containmentRoot,
       probe: params.probePurpose === 'probe', retainedForSession: params.retainedForSession || (failed && preparedRoot === rootDir),
       remove: removeRoot });
   };
@@ -1263,7 +1263,7 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
   let materialized: ConnectedServicesMaterialization | null;
   try {
     if (!await isCanonicalConnectedServiceMaterializedRoot({ baseDir: params.baseDir, rootDir, allowMissing: true })
-      || !await isCanonicalConnectedServiceMaterializedRoot({ baseDir: params.baseDir, rootDir: attemptRoot, allowMissing: true })) {
+      || !await isCanonicalConnectedServiceMaterializedRoot({ baseDir: containmentRoot, rootDir: attemptRoot, allowMissing: true })) {
       throw new Error('connected_service_materialization_root_unsafe');
     }
     if (await isCanonicalConnectedServiceMaterializedRoot({ baseDir: params.baseDir, rootDir })) preparedRoot = rootDir;

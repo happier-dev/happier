@@ -1,6 +1,6 @@
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
@@ -8,8 +8,10 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveSelectedBuiltInContributions } from '@/plugins/projection/registry/selected';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { resolveRequesterSessionRuntimeDirectories } from '@/daemon/sessionEncryption/requesterSessionRuntimeDirectories';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
+import { ConnectedServiceMaterializedHomeCleanupScheduler } from './cleanup/ConnectedServiceMaterializedHomeCleanupScheduler';
 import { materializeConnectedServicesForSpawn } from './materializeConnectedServicesForSpawn';
 import { resolveConnectedServiceMaterializedRootDir } from './resolveConnectedServiceMaterializedRootDir';
 import { resolveConnectedServiceNativeHomeTargetRoot } from './resolveConnectedServiceNativeHomeTarget';
@@ -149,8 +151,9 @@ describe('fileless native home', () => {
   afterAll(async () => { await runtimeFixture?.dispose(); });
 
 it.each([
-  ['openai', undefined], ['openai', 'probe'], ['gemini', undefined],
-] as const)('prepares the declared fileless native home for a selected %s Account (%s)', async (purpose, probePurpose) => {
+  ['openai', undefined, false], ['openai', 'probe', false], ['gemini', undefined, false],
+  ['openai', 'probe', true],
+] as const)('prepares the declared fileless native home for a selected %s Account (probe=%s, requester=%s)', async (purpose, probePurpose, requester) => {
   const root = await mkdtemp(join(tmpdir(), 'happier-fileless-native-home-'));
   let result: Awaited<ReturnType<typeof materializeConnectedServicesForSpawn>> = null;
   let bindingLease: { dispose(): void } | undefined;
@@ -164,12 +167,36 @@ it.each([
       agentId: 'ohMyPi', contributions: runtimeFixture!.registry.contributes,
     })!;
     const scope = declaration.environmentUses!.find(use => use.purpose.purpose === purpose)!;
+    const storeRoot = join(root, 'materialized');
+    const activeServerDir = join(root, 'server');
+    const requesterDirectories = resolveRequesterSessionRuntimeDirectories({
+      activeServerDir, connectedServicesMaterializationBaseDir: storeRoot, attribution: { accountId: 'guest' },
+    });
+    let abandonedAttempt: string | undefined;
+    let interruptBeforePromotion = requester;
     const fixture = createForegroundPurposeOwnerFixture({
       consumer: scope.purpose.consumer, service: scope.serviceRefs[0]!, purpose,
       // Account storage is the boundary; the declared native home and publication stay real.
-      materializeAccount: async ({ request }) => request.kind === 'environment'
-        ? { kind: 'environment', env: { [scope.environmentKey]: 'selected-key' } }
-        : { kind: 'files', files: {} },
+      materializeAccount: async ({ request }) => {
+        if (interruptBeforePromotion) {
+          interruptBeforePromotion = false;
+          // Leave the actual staged directory on disk as a stopped writer would.
+          for (const base of [storeRoot, requesterDirectories.connectedServicesMaterializationBaseDir]) {
+            const staging = join(base, '.attempts');
+            const entries = await readdir(staging).catch((error: NodeJS.ErrnoException) => {
+              if (error.code === 'ENOENT') return [];
+              throw error;
+            });
+            if (entries.length === 0) continue;
+            abandonedAttempt = join(staging, 'stopped-guest-attempt');
+            await rename(join(staging, entries[0]!), abandonedAttempt);
+            break;
+          }
+          throw new Error('Stopped before publication');
+        }
+        return request.kind === 'environment' ? { kind: 'environment', env: { [scope.environmentKey]: 'selected-key' } }
+          : { kind: 'files', files: {} };
+      },
     });
     const sessionId = `fileless-${purpose}-${probePurpose ?? 'session'}`;
     bindingLease = fixture.owner.activateSessionPurposeBindings({
@@ -177,7 +204,9 @@ it.each([
     });
     const params = {
       agentId: 'ohMyPi', materializationKey: sessionId, purposeBindingSessionId: sessionId,
-      activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'), recordsByServiceId: new Map(),
+      activeServerDir: requester ? requesterDirectories.activeServerDir : activeServerDir,
+      baseDir: requester ? requesterDirectories.connectedServicesMaterializationBaseDir : storeRoot,
+      recordsByServiceId: new Map(),
       connectedAccountsOwner: fixture.owner,
       connectedAccountMaterializationAuthority: { kind: 'qualified' as const, purposeBindings: [fixture.binding], requestAuthPurposeBindings: [] },
       qualifiedPurposeBindingSnapshot: { ...declaration, bindings: [fixture.binding] },
@@ -186,7 +215,23 @@ it.each([
         v: 1, defaults: { configMode: 'isolated', stateMode: 'isolated' }, byAgentId: {}, acknowledgedRisksByAgentId: {},
       } },
     } satisfies Parameters<typeof materializeConnectedServicesForSpawn>[0];
+    if (requester) {
+      await expect(materializeConnectedServicesForSpawn(params)).rejects.toThrow();
+      expect(abandonedAttempt).toBeDefined();
+    }
     result = await materializeConnectedServicesForSpawn(params);
+    if (abandonedAttempt) {
+      await utimes(abandonedAttempt, new Date(1_000), new Date(1_000));
+      const siblingRoot = dirname(result!.env.PI_CODING_AGENT_DIR!);
+      expect(siblingRoot).toContain(requesterDirectories.connectedServicesMaterializationBaseDir);
+      const cleanup = new ConnectedServiceMaterializedHomeCleanupScheduler({
+        baseDir: storeRoot, nowMs: Date.now, orphanTtlMs: 1_000, attemptTtlMs: 1_000,
+        getLiveMaterializationKeys: () => [], getRetainedMaterializationKeys: async () => [],
+      });
+      await cleanup.reconcile();
+      await expect(lstat(abandonedAttempt)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect((await lstat(siblingRoot)).isDirectory()).toBe(true);
+    }
     expect(result?.env.PI_CODING_AGENT_DIR).toBeTruthy();
     expect(result?.env.PI_CODING_AGENT_DIR).not.toBe(native);
     expect((await lstat(result!.env.PI_CODING_AGENT_DIR!)).isDirectory()).toBe(true);

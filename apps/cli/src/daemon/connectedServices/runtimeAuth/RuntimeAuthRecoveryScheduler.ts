@@ -180,7 +180,7 @@ export type RuntimeAuthRecoverySchedulerLike = Readonly<{
     switchesThisTurn?: number;
     classification: ConnectedServiceRuntimeFailureClassification;
     result: unknown;
-  }>): Promise<RuntimeAuthRecoveryScheduleResult>;
+  }>): Promise<RuntimeAuthRecoveryScheduleResult | null>;
   read(sessionId: string): RuntimeAuthRecoveryIntent | null;
   readForSession(sessionId: string): ReadonlyArray<RuntimeAuthRecoveryIntent>;
   classifyDirectSignInRefusal?: (
@@ -519,25 +519,6 @@ function buildDegradedRecoveryOutcome(input: Readonly<{
   };
 }
 
-function readApplyFailureDiagnostics(result: unknown): Readonly<{
-  errorCode: string | null;
-  diagnostics: Record<string, unknown> | null;
-}> {
-  const outer = asRecord(result);
-  const inner = asRecord(outer?.result);
-  if (inner?.status === 'generation_apply_failed') {
-    return {
-      errorCode: readString(inner.errorCode),
-      diagnostics: asRecord(inner.diagnostics),
-    };
-  }
-  const applyResult = asRecord(inner?.applyResult);
-  return {
-    errorCode: readString(applyResult?.errorCode),
-    diagnostics: asRecord(applyResult?.diagnostics),
-  };
-}
-
 function readVerificationReason(diagnostics: Record<string, unknown> | null): string | null {
   return readString(asRecord(diagnostics?.verification)?.reason);
 }
@@ -550,15 +531,17 @@ function isDurableContinuityReconstructionExhausted(diagnostics: Record<string, 
     || durableContinuity?.reconstructionExhausted === true;
 }
 
-function classifyApplyFailure(result: unknown): Readonly<{
+type RuntimeAuthRecoveryFailureDetails = Readonly<{
   classification: DaemonServerWorkErrorClassification | null;
   lastError: string;
   failureReason?: string;
   terminalReason?: string | null;
-}> | null {
-  const failure = readApplyFailureDiagnostics(result);
-  if (!failure.errorCode) return null;
+}>;
 
+function classifyApplyFailure(failure: Readonly<{
+  errorCode: string;
+  diagnostics: Record<string, unknown> | null;
+}>): RuntimeAuthRecoveryFailureDetails {
   if (isRetryableConnectedServiceCredentialApplyFailure(failure.errorCode)) {
     return { classification: { kind: 'protocol_error', retryable: true }, lastError: failure.errorCode };
   }
@@ -663,6 +646,34 @@ function classifyApplyFailure(result: unknown): Readonly<{
   };
 }
 
+function classifyRecoveryFailureResult(result: unknown): (RuntimeAuthRecoveryFailureDetails & Readonly<{
+  failurePhase: 'handler' | 'apply';
+  failureReason: string;
+}>) | null {
+  const outer = asRecord(result);
+  if (
+    outer?.status === 'recovery_handler_failed'
+    && outer.errorCode === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialRefreshUnavailable
+    && asRecord(outer.uxDiagnostic)?.retryable === true
+  ) {
+    return {
+      classification: { kind: 'dependency_unavailable', retryable: true },
+      lastError: outer.errorCode,
+      failurePhase: 'handler',
+      failureReason: outer.errorCode,
+    };
+  }
+  if (outer?.status !== 'switch_attempted') return null;
+  const inner = asRecord(outer.result);
+  const applyFailure = inner?.status === 'generation_apply_failed'
+    ? inner
+    : inner?.status === 'apply_failed' ? asRecord(inner.applyResult) : null;
+  if (!applyFailure) return null;
+  const errorCode = readString(applyFailure.errorCode) ?? 'non_retryable_apply_failure';
+  const details = classifyApplyFailure({ errorCode, diagnostics: asRecord(applyFailure.diagnostics) });
+  return { ...details, failurePhase: 'apply', failureReason: details.failureReason ?? errorCode };
+}
+
 function classifyHandlerError(error: unknown): Readonly<{
   classification: DaemonServerWorkErrorClassification;
   degradedReason: string | null;
@@ -688,21 +699,8 @@ function classifyThrownApplyFailure(error: unknown): Readonly<{
 }> | null {
   const failure = readConnectedServiceAuthGenerationApplyFailure(error);
   if (!failure) return null;
-  const result = {
-    status: 'switch_attempted',
-    result: {
-      status: 'generation_apply_failed',
-      errorCode: failure.errorCode,
-      ...(failure.diagnostics === undefined ? {} : { diagnostics: failure.diagnostics }),
-    },
-  };
-  const classified = classifyApplyFailure(result);
-  return {
-    classification: classified?.classification ?? ({ kind: 'protocol_error', retryable: false } satisfies DaemonServerWorkErrorClassification),
-    lastError: classified?.lastError ?? failure.errorCode,
-    failureReason: classified?.failureReason ?? failure.errorCode,
-    terminalReason: classified?.terminalReason ?? null,
-  };
+  const classified = classifyApplyFailure({ errorCode: failure.errorCode, diagnostics: asRecord(failure.diagnostics) });
+  return { ...classified, failureReason: classified.failureReason ?? failure.errorCode };
 }
 
 function resolveInitialRetryAtMs(input: Readonly<{
@@ -1359,7 +1357,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
               degradedBackoffMs: this.#degradedBackoffMs,
             });
           }
-          const applyFailure = classifyApplyFailure(result);
+          const applyFailure = classifyRecoveryFailureResult(result);
           if (applyFailure?.classification) {
             if (!applyFailure.classification.retryable) {
               const terminalReason = applyFailure.terminalReason ?? applyFailure.lastError;
@@ -1378,8 +1376,8 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
               lastError: applyFailure.lastError,
               intent: {
                 ...intent,
-                failurePhase: 'apply',
-                failureReason: readApplyFailureDiagnostics(result).errorCode ?? intent.failureReason,
+                failurePhase: applyFailure.failurePhase,
+                failureReason: applyFailure.failureReason,
                 lastErrorClassification: applyFailure.classification,
               },
             };
@@ -1609,20 +1607,19 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     switchesThisTurn?: number;
     classification: ConnectedServiceRuntimeFailureClassification;
     result: unknown;
-  }>): Promise<RuntimeAuthRecoveryScheduleResult> {
-    const applyFailure = classifyApplyFailure(input.result);
+  }>): Promise<RuntimeAuthRecoveryScheduleResult | null> {
+    const failure = classifyRecoveryFailureResult(input.result);
+    if (!failure) return null;
     return await this.#enqueue({
       sessionId: input.sessionId,
       classification: input.classification,
-      failurePhase: 'apply',
-      failureReason: applyFailure?.failureReason
-        ?? readApplyFailureDiagnostics(input.result).errorCode
-        ?? 'non_retryable_apply_failure',
-      lastError: applyFailure?.lastError ?? 'non_retryable_apply_failure',
-      errorClassification: applyFailure?.classification ?? null,
-      terminalReason: applyFailure?.classification?.retryable === true
+      failurePhase: failure.failurePhase,
+      failureReason: failure.failureReason,
+      lastError: failure.lastError,
+      errorClassification: failure.classification,
+      terminalReason: failure.classification?.retryable === true
         ? null
-        : applyFailure?.terminalReason ?? 'non_retryable_apply_failure',
+        : failure.terminalReason ?? 'non_retryable_apply_failure',
       reportId: input.reportId,
       expectedAttemptId: input.expectedAttemptId,
       transition: 'scheduled',

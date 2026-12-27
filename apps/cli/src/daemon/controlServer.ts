@@ -629,18 +629,6 @@ function isRuntimeAuthRecoveryScheduled(value: unknown): boolean {
     && (value as { retryable?: unknown }).retryable === true;
 }
 
-function isConnectedServiceRuntimeAuthApplyFailure(result: unknown): boolean {
-  const outer = result && typeof result === 'object' && !Array.isArray(result)
-    ? result as { status?: unknown; result?: unknown }
-    : null;
-  const inner = outer?.result && typeof outer.result === 'object' && !Array.isArray(outer.result)
-    ? outer.result as { status?: unknown; applyResult?: unknown }
-    : null;
-  return outer?.status === 'switch_attempted'
-    && inner?.status === 'apply_failed'
-    && Boolean(inner.applyResult);
-}
-
 async function beginRuntimeAuthRecoveryIntake(input: Readonly<{
   reportId?: string;
   runtimeAuthRecoveryScheduler?: RuntimeAuthRecoverySchedulerLike | null;
@@ -2670,7 +2658,7 @@ export function createDaemonControlApp({
         ...(classification.rejectedInput && isCurrent ? { isCurrent } : {}),
         ...(body.requestedSwitch ? { requestedSwitch: true as const } : {}),
       });
-      if (isConnectedServiceRuntimeAuthApplyFailure(result) && runtimeAuthRecoveryScheduler) {
+      if (runtimeAuthRecoveryScheduler?.enqueueApplyFailure) {
         try {
           const recovery = await runtimeAuthRecoveryScheduler.enqueueApplyFailure({
             ...(body.reportId ? { reportId: body.reportId } : {}),
@@ -2690,7 +2678,7 @@ export function createDaemonControlApp({
             });
           }
         } catch (schedulerError) {
-          logger.warn('[CONTROL SERVER] Connected-service runtime auth recovery scheduling failed after apply failure', {
+          logger.warn('[CONTROL SERVER] Connected-service runtime auth recovery result retry scheduling failed', {
             sessionId,
             error: readSafeDaemonControlErrorDiagnostic(schedulerError),
           });

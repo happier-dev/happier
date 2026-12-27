@@ -357,18 +357,24 @@ describe('ConnectedServiceMaterializedHomeCleanupScheduler', () => {
     }
   });
 
-  it('rechecks retained identity roots immediately before deletion', async () => {
+  it('checks references again only for homes without local resume state', async () => {
     const root = await createTempDir('happier-materialized-home-cleanup-race-');
     try {
       const baseDir = join(root, 'materialized');
       const materializationKey = 'race-retained';
       const retainedRoot = await createIdentityRoot(baseDir, materializationKey, 'codex');
-      await touchOld(retainedRoot, 1_000);
+      const resumableRoots = await Promise.all(['resumable-a', 'resumable-b'].map(async key => {
+        const root = await createIdentityRoot(baseDir, key, 'codex');
+        await mkdir(join(root, 'codex', 'sessions'));
+        await writeFile(join(root, 'codex', 'sessions', 'rollout.jsonl'), '{}');
+        return root;
+      }));
+      for (const root of [retainedRoot, ...resumableRoots]) await touchOld(root, 1_000);
       const removePath = vi.fn(async () => undefined);
       const retainedReads = vi
         .fn<() => Promise<Iterable<string>>>()
         .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([materializationKey]);
+        .mockResolvedValue([materializationKey]);
       const scheduler = new ConnectedServiceMaterializedHomeCleanupScheduler({
         baseDir,
         nowMs: () => 10_000,
@@ -379,18 +385,19 @@ describe('ConnectedServiceMaterializedHomeCleanupScheduler', () => {
         getRetainedMaterializationKeys: retainedReads,
       });
 
-      await expect(scheduler.reconcile()).resolves.toEqual([
+      const outcomes = await scheduler.reconcile();
+      expect(outcomes).toEqual(expect.arrayContaining([
         expect.objectContaining({
           path: retainedRoot,
           cleaned: false,
           retained: true,
           targetKind: 'identity_root',
         }),
-      ]);
+      ]));
 
       expect(retainedReads).toHaveBeenCalledTimes(2);
       expect(removePath).not.toHaveBeenCalled();
-      await expectExists(retainedRoot);
+      for (const path of [retainedRoot, ...resumableRoots]) await expectExists(path);
     } finally {
       await removeTempDir(root);
     }
