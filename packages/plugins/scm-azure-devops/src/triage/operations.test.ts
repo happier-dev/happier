@@ -21,6 +21,7 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import { describe, expect, it, vi } from 'vitest';
 
+import { buildAzureDevOpsEventSourceInstanceId, normalizeAzureDevOpsWebhookDelivery } from '../events.js';
 import { encodeAzureSourceConfiguration } from './configuration.js';
 import { AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS } from './detailActions.js';
 import {
@@ -1680,6 +1681,76 @@ describe('Azure DevOps review-workspace preparation', () => {
       actions: { execute } as unknown as ActionsService,
     };
   }
+
+  it('prepares and verifies each Azure push at its recorded head after a newer push', async () => {
+    const targetTip = 'a'.repeat(40);
+    const queuedHead = 'b'.repeat(40);
+    const liveHead = 'c'.repeat(40);
+    const commonCommit = 'd'.repeat(40);
+    const sourceInstance = buildAzureDevOpsEventSourceInstanceId(configuredOrigin(), REPOSITORY_ID, 'sourceBranch');
+    if (!sourceInstance) throw new Error('Invalid Azure event source fixture');
+    const resource = (head: string) => pullRequest(17, {
+      sourceRepository: { ...repository(), remoteUrl: `${BASE_URL}/Payments/_git/checkout` },
+      lastMergeSourceCommit: { commitId: head },
+      lastMergeTargetCommit: { commitId: targetTip },
+    });
+    const target = (head: string, id: string) => {
+      const delivery = normalizeAzureDevOpsWebhookDelivery(new TextEncoder().encode(JSON.stringify({
+        id, publisherId: 'tfs', eventType: 'git.pullrequest.updated', createdDate: '2026-11-17T15:36:00Z',
+        resource: resource(head),
+      })), sourceInstance);
+      if (!delivery || delivery.payload.reviewTarget.comparisonSource.kind !== 'pullRequest') {
+        throw new Error('Expected Azure source-branch delivery with a pull request target');
+      }
+      return delivery.payload.reviewTarget;
+    };
+    const queued = target(queuedHead, 'a0a0a0a0-bbbb-cccc-dddd-e1e1e1e1e1e1');
+    const live = target(liveHead, 'a0a0a0a0-bbbb-cccc-dddd-e1e1e1e1e1e2');
+    const iterations = [queuedHead, liveHead].map((head, index) => ({
+      id: index + 1, sourceRefCommit: { commitId: head }, commonRefCommit: { commitId: commonCommit },
+    }));
+    const recorder = createRecorder(({ url }) => url.includes('/iterations?')
+      ? page(iterations)
+      : { body: resource(liveHead) });
+    const path = '/selected/workspace/review';
+    const execute = vi.fn(async (_id: string, request: {
+      verification?: unknown; sourceTip: { sourceHeadSha: string };
+    }) => request.verification
+      ? { success: true, verification: { targetPath: path, sourceHeadSha: request.sourceTip.sourceHeadSha } }
+      : { success: true, targetPath: path, branchName: 'review', created: true,
+        currentness: { kind: 'currentAtObservedHead' } });
+    const services = workspaceServices(recorder, execute);
+    const signal = new AbortController().signal;
+    for (const [event, expectedHead] of [[queued, queuedHead], [live, liveHead]] as const) {
+      expect(event.occurrenceNativeRevision).toBe(expectedHead);
+      const request = input({
+        entryRef: event.entryRef, lastKnownLocator: event.lastKnownLocator,
+        observed: { ...input().observed, baseSha: targetTip, headSha: expectedHead,
+          nativeRevision: event.occurrenceNativeRevision!, pinnedOccurrence: true },
+      });
+      const result = TriagePrepareReviewWorkspaceResultV1Schema.parse(
+        await runAzureTriagePrepareReviewWorkspace({ services, request, signal }),
+      );
+      expect(result).toMatchObject({ kind: 'prepared', comparisonSource: { kind: 'pullRequest', locator: {
+        baseOid: targetTip, headOid: expectedHead,
+        sourceAction: { input: { comparison: { baseOid: targetTip, headOid: expectedHead } } },
+      } } });
+      expect(execute).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+        sourceTip: expect.objectContaining({ sourceHeadSha: expectedHead, fetchRef: expectedHead }),
+      }), expect.anything());
+      await expect(runAzureTriageVerifyReviewWorkspace({
+        services, signal, request: { ...request, prepared: { repositoryPath: path, pullRequest: { number: 17 } } },
+      })).resolves.toMatchObject({ kind: 'verified' });
+    }
+    const { observed } = input();
+    const old = { ...observed, baseSha: targetTip, headSha: queuedHead, nativeRevision: queuedHead };
+    await expect(runAzureTriagePrepareReviewWorkspace({ services, signal, request: input({ observed: old }) }))
+      .resolves.toEqual({ kind: 'refused', reason: 'observedHeadMoved' });
+    iterations.shift();
+    await expect(runAzureTriagePrepareReviewWorkspace({
+      services, signal, request: input({ observed: { ...old, pinnedOccurrence: true } }),
+    })).resolves.toEqual({ kind: 'refused', reason: 'observedHeadMoved' });
+  });
 
   it.each(['prepare', 'verify'] as const)('retains structured SCM refusal through %s result', async (operation) => {
     const recorder = createRecorder(() => ({ body: pullRequest(17, {

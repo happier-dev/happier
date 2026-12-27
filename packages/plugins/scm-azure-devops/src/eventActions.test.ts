@@ -241,6 +241,7 @@ describe('Azure DevOps pull-request lifecycle Event', () => {
               entryId: '17',
             },
             lastKnownLocator: { v: 1, routingToken: 'Fabrikam/Engineering/Widget' },
+            occurrenceNativeRevision: head,
             comparisonSource: { kind: 'pullRequest', locator: {
               providerId: 'azure-devops', repository: 'Fabrikam/Engineering/Widget', number: 17, baseOid: baseHead, headOid: head,
             } },

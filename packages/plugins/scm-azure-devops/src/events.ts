@@ -131,6 +131,7 @@ export function normalizeAzureDevOpsWebhookDelivery(rawBody: Uint8Array, sourceI
   });
   const entryId = buildAzureEntryId(row.pullRequestId);
   const headSha = row.lastMergeSourceCommitId?.toLowerCase();
+  const baseOid = row.lastMergeTargetCommitId?.toLowerCase();
   const action = eventType === 'git.pullrequest.created' ? 'opened'
     : filter.data === 'sourceBranch' ? 'synchronize' : 'reopened';
   return {
@@ -165,9 +166,10 @@ export function normalizeAzureDevOpsWebhookDelivery(rawBody: Uint8Array, sourceI
           providerId: 'azure-devops',
           repository: repository.nameWithOwner,
           number: row.pullRequestId,
-          ...(row.lastMergeTargetCommitId === null ? {} : { baseOid: row.lastMergeTargetCommitId.toLowerCase() }),
+          ...(baseOid === undefined ? {} : { baseOid }),
           headOid: headSha,
         } },
+        ...(baseOid && headSha ? { occurrenceNativeRevision: headSha } : {}),
       },
     }),
   };

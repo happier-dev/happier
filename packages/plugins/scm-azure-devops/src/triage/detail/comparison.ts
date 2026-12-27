@@ -21,10 +21,11 @@ export function buildAzureComparisonSource(input: Readonly<{
   repository: string;
   routingToken: string;
   row: AzurePullRequestRow;
+  revision?: Revision;
 }>) {
   const { row, localRef: { kindId, collisionScope, entryId } } = input;
-  const baseOid = row.lastMergeTargetCommitId;
-  const headOid = row.lastMergeSourceCommitId;
+  const baseOid = input.revision?.baseOid ?? row.lastMergeTargetCommitId;
+  const headOid = input.revision?.headOid ?? row.lastMergeSourceCommitId;
   if (!baseOid || !headOid || !FULL_COMMIT.test(baseOid) || !FULL_COMMIT.test(headOid)) return null;
   return { kind: 'pullRequest' as const, locator: {
     providerId: AZURE_DEVOPS_SCM_HOSTING_PROVIDER_LOCAL_ID, repository: input.repository, number: row.pullRequestId,
@@ -45,6 +46,22 @@ function comparisonStatus(changeType: string): string {
   return changes.includes('edit') ? 'modified' : changeType;
 }
 
+/** Resolve the newest recorded iteration for this exact head, independent of the target tip. */
+export async function readAzureComparisonIteration(
+  address: Parameters<typeof readAzureIterationObservation>[0],
+  headOid: string,
+  dependencies: AzureDetailReadDependenciesV1,
+) {
+  const iterations = await readAzureIterationObservation(address, dependencies);
+  if (!iterations.ok) return { kind: 'unavailable' as const, failure: projectAzureSourceFailure(iterations.failure) };
+  const iteration = iterations.value.rows
+    .filter(({ raw }) => readCommitId(raw.sourceRefCommit)?.toLowerCase() === headOid.toLowerCase())
+    .reduce<(typeof iterations.value.rows)[number] | null>((latest, next) => latest && latest.id > next.id ? latest : next, null);
+  const beforeOid = iteration && readCommitId(iteration.raw.commonRefCommit)?.toLowerCase();
+  if (!iteration || !beforeOid || !FULL_COMMIT.test(beforeOid)) return { kind: 'missing' as const };
+  return { kind: 'recorded' as const, id: iteration.id, beforeOid };
+}
+
 /**
  * Every file between two exact commits, from the iteration Azure DevOps recorded for that head.
  * Azure DevOps publishes no patch text; the checkout that holds both commits supplies it.
@@ -58,13 +75,9 @@ export async function readAzureComparison(input: Readonly<{
   url: string | undefined;
 }>, dependencies: AzureDetailReadDependenciesV1): Promise<AzureIterationChangesResultV1> {
   const { address, revision, row } = input;
-  const iterations = await readAzureIterationObservation(address, dependencies);
-  if (!iterations.ok) return { kind: 'unavailable', failure: projectAzureSourceFailure(iterations.failure) };
-  const iteration = iterations.value.rows
-    .filter(({ raw }) => readCommitId(raw.sourceRefCommit) === revision.headOid)
-    .reduce<(typeof iterations.value.rows)[number] | null>((latest, next) => latest && latest.id > next.id ? latest : next, null);
-  const beforeOid = iteration && readCommitId(iteration.raw.commonRefCommit);
-  if (!iteration || !beforeOid || !FULL_COMMIT.test(beforeOid)) {
+  const iteration = await readAzureComparisonIteration(address, revision.headOid, dependencies);
+  if (iteration.kind === 'unavailable') return iteration;
+  if (iteration.kind === 'missing') {
     return { kind: 'unavailable', failure: createAzureSourceFailure({
       class: 'unsupportedContract', code: 'azure-devops/comparison-iteration-unavailable',
       detail: 'Azure DevOps has no iteration for the reviewed commit.',
@@ -98,7 +111,7 @@ export async function readAzureComparison(input: Readonly<{
       comparison: {
         locator: { providerId: AZURE_DEVOPS_SCM_HOSTING_PROVIDER_LOCAL_ID, repository: input.repository, number: row.pullRequestId },
         ...(input.url ? { url: input.url } : {}), ...(row.title ? { title: row.title } : {}),
-        beforeOid, ...revision, totalFileCount: files.length + omitted, enumeratedFileCount: included.length,
+        beforeOid: iteration.beforeOid, ...revision, totalFileCount: files.length + omitted, enumeratedFileCount: included.length,
         freshness: 'current' as const, inventory: missing > 0 ? 'incomplete' as const : 'complete' as const,
         content: rows.length > 0 ? 'incomplete' as const : 'complete' as const, reasons: [],
       },

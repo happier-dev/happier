@@ -50,7 +50,7 @@ import {
 import { decodeAzureScanContinuation, encodeAzureScanContinuation } from './continuation.js';
 import { decodeAzureConnectionData, decodeAzurePullRequestRow, readRecord, readString } from './decode.js';
 import { AZURE_DEVOPS_TRIAGE_PURPOSE } from './descriptor.js';
-import { buildAzureComparisonSource } from './detail/comparison.js';
+import { buildAzureComparisonSource, readAzureComparisonIteration } from './detail/comparison.js';
 import { createAzureSourceFailure, projectAzureSourceFailure } from './failureProjection.js';
 import { classifyAzureDevOpsTransportFailure } from './failures.js';
 import { isAzureGuid } from './identity.js';
@@ -989,6 +989,7 @@ export async function runAzureTriagePrepareReviewWorkspace(input: Readonly<{
     // Transport only the canonical SCM reference from the authoritative reread;
     // Triage remains opaque to its grammar.
     pullRequest: { number: proof.row.pullRequestId },
+    ...(proof.comparisonSource ? { comparisonSource: proof.comparisonSource } : {}),
   };
 }
 
@@ -997,6 +998,7 @@ type AzureReviewWorkspaceProviderProof =
     kind: 'current';
     row: AzurePullRequestRow;
     sourceTip: AzurePreparedSourceTip;
+    comparisonSource?: NonNullable<ReturnType<typeof buildAzureComparisonSource>>;
   }>
   | Extract<
     TriagePrepareReviewWorkspaceResultV1,
@@ -1055,7 +1057,30 @@ async function readCurrentAzureReviewWorkspaceProviderProof(input: Readonly<{
   if (reread.kind === 'unavailable') return { kind: 'unavailable', reason: 'account', failure: projectAzureSourceFailure(reread.failure) };
   if (reread.kind === 'malformed') return { kind: 'refused', reason: 'pullRequestMoved' };
 
-  const { row } = reread;
+  const { row, scope } = reread;
+  const { observed } = request;
+  if (observed.pinnedOccurrence === true) {
+    if (!sameAzureRevision(observed.headSha, observed.nativeRevision)) {
+      return { kind: 'refused', reason: 'observedHeadMoved' };
+    }
+    const iteration = await readAzureComparisonIteration({
+      project: scope.projectName, repositoryId: scope.repository.id, pullRequestId: row.pullRequestId,
+    }, observed.headSha, { client: authorized.client, signal: input.signal });
+    if (iteration.kind === 'unavailable') return { kind: 'unavailable', reason: 'account', failure: iteration.failure };
+    if (iteration.kind === 'missing') return { kind: 'refused', reason: 'observedHeadMoved' };
+
+    const comparisonSource = buildAzureComparisonSource({
+      instance: request.instance, localRef, repository: route.routingToken, routingToken: route.routingToken, row,
+      revision: { baseOid: observed.baseSha, headOid: observed.headSha },
+    });
+    const sourceTip = readAzurePreparedSourceTip(row);
+    if (comparisonSource === null || sourceTip === null) return { kind: 'refused', reason: 'pullRequestMoved' };
+    return {
+      kind: 'current', row, comparisonSource,
+      sourceTip: { ...sourceTip, sourceHeadSha: observed.headSha, fetchRef: observed.headSha,
+        branch: `review/pr-${row.pullRequestId}/${observed.headSha}` },
+    };
+  }
   if (!sameAzureRevision(row.lastMergeTargetCommitId, request.observed.baseSha)) {
     return { kind: 'refused', reason: 'pullRequestMoved' };
   }
