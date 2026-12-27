@@ -387,8 +387,12 @@ function ServiceCheckListBody(
         ),
       },
       accessibilityLabel: (row) => {
-        const { title, status, valueText, ruleText } = factsOf(row);
-        return [title, serviceCheckStatusWord(status), valueText, ruleText,
+        const facts = factsOf(row);
+        const { title, status, valueText, ruleText } = facts;
+        const result = staleOf(row)
+          ? [checkStaleStateLabel(facts) ?? serviceCheckStatusWord('notChecked')]
+          : [serviceCheckStatusWord(status), valueText, ruleText];
+        return [title, ...result,
           row.kind === 'sharedCheck' ? sharedServiceCheckMeta(row) : null].filter(Boolean).join(', ');
       },
       testID: (row) => {
@@ -580,6 +584,11 @@ function CheckCardFacts(props: Readonly<{ facts: ServiceCheckListFacts; scope: S
   );
 }
 
+function checkStaleStateLabel(facts: ServiceCheckListFacts): string | null {
+  const lastObservedAt = facts.recent.bars[facts.recent.bars.length - 1]?.observedAt ?? null;
+  return lastObservedAt === null ? null : t(`${m}.staleState`, { time: formatServiceCheckMoment(lastObservedAt) });
+}
+
 const CheckState = React.memo(function CheckState(
   props: Readonly<{
     row: ServiceCheckRow;
@@ -607,11 +616,8 @@ const CheckState = React.memo(function CheckState(
     return (
       <Status tone="muted" label={t(`${k}.paused`)} presentation="inline" />
     );
-  const lastObservedAt =
-    props.facts.recent.bars[props.facts.recent.bars.length - 1]?.observedAt ??
-    null;
-  if (stale && lastObservedAt !== null)
-    return quiet(t(`${m}.staleState`, { time: formatServiceCheckMoment(lastObservedAt) }));
+  const staleState = stale ? checkStaleStateLabel(props.facts) : null;
+  if (staleState !== null) return quiet(staleState);
   const tone = serviceCheckStatusTone(props.facts.status);
   if (tone)
     return (

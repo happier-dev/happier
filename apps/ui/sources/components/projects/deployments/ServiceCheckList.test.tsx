@@ -119,24 +119,27 @@ it('names an opened Check by what it checks, as its row does', async () => {
 // MONITOR-ACCEPT-1116 F1 (live: "eadc runs this check and is offline" while eadc reported every minute and the Machines
 // list called it online). A Machine's heartbeat moves its activity, not its record: the row must follow the presence
 // owner's pushed answer, not a reading frozen when the record last changed.
-it('says the observing Machine stopped checking only while its presence owner says offline, and follows its heartbeat', async () => {
+it('shows and announces a stale check while its observing Machine is offline, and follows its heartbeat', async () => {
   const observer = createMachineFixture({ id: 'observer-1', active: false, activeAt: Date.now() - 3_600_000, storageMode: 'plain' });
   const scope = await account.restore({ machines: [observer] });
   storage.getState().applyMachineActivityUpdates([{ id: observer.id, active: false, activeAt: Date.now() - 3_600_000 }],
     { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
-  const watched = { ...(row('down', 'n8n.acme.dev', results('down', 900)) as object), scope,
+  const watched = { ...(row('ok', 'n8n.acme.dev', results('up', 142)) as object), scope,
     definitionFacts: { kind: 'available', observerMachineId: observer.id,
-      checks: [{ checkId: 'down', name: 'HTTP', targetLabel: 'n8n.acme.dev', titleTarget: { kind: 'host', label: 'n8n.acme.dev' }, periodMs: 60_000, domainId: null }] } } as never;
+      checks: [{ checkId: 'ok', name: 'HTTP', targetLabel: 'n8n.acme.dev', titleTarget: { kind: 'host', label: 'n8n.acme.dev' }, periodMs: 60_000, domainId: null }] } } as never;
   const screen = await renderScreen(
     <ServiceCheckList testID="monitoring.checks" rows={[watched]} scope={scope as never} selection={SELECTION} accessibilityLabel="Checks" />,
   );
+  const rowLabel = () => screen.findHostByTestId('services.checks.row.a-ok.t-ok')?.props.accessibilityLabel;
   expect(screen.getTextContent()).toContain('is offline');
+  expect(rowLabel()).toContain('Not checked since');
+  expect(rowLabel()).not.toContain('Passing');
   await act(async () => {
     storage.getState().applyMachineActivityUpdates([{ id: observer.id, active: true, activeAt: Date.now() }],
       { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
   });
   expect(screen.getTextContent()).not.toContain('is offline');
-  expect(screen.getTextContent()).toContain('Down');
+  expect(rowLabel()).toContain('Passing, 142 ms');
 });
 
 // MONITOR-ACCEPT-1116 F9: Services → Checks (no sections) leads with what fails, as lab A1 does.
