@@ -6,6 +6,8 @@ export function shouldReopenAfterPersonalProviderCredentialRefusal(
     cause: SessionRuntimeIssueV1['failureCause'],
     model: SessionModelRef | null | undefined,
 ): boolean {
-    return cause?.failureReason === 'authentication_required' && cause.httpStatus === 401
-        && model != null && readSessionModelRefProviderConnectionId(model) !== null;
+    if (!cause || model == null || readSessionModelRefProviderConnectionId(model) === null) return false;
+    const { httpStatus, failureReason } = cause;
+    return httpStatus === 401 || httpStatus === 402 || httpStatus === 403
+        || (httpStatus === undefined && failureReason === 'authentication_required');
 }

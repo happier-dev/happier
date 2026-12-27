@@ -7,7 +7,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { ANTHROPIC_PROVIDER_CONTRIBUTION } from '@happier-dev/plugins-claude';
 import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '@happier-dev/plugins-cliproxyapi';
 import { OPENROUTER_PROVIDER_CONTRIBUTION } from '@happier-dev/plugins-openrouter';
-import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentExecutionRunOpenRequest, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AccountSettingsSchema, ProviderBoundModelRefSchema, ProviderConnectionIdSchema,
     ProviderSettingsV1Schema, ProviderConnectionV1Schema, FeaturesResponseSchema, sealSavedSecretResourceStoredContentV1, type PluginAgentContributionV2, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
@@ -23,6 +23,7 @@ import { resolveLlmTaskRunnerV1 } from '@happier-dev/protocol/llm/tasks/llmTaskR
 import { projectSessionModelRefToExecutionModelSelection, SessionModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createEncryptedRpcTestClient } from '@/rpc/handlers/encryptedRpc.testkit';
@@ -53,6 +54,8 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 
+import { buildOpenCodeProviderErrorIssue, projectOpenCodeRuntimeIssueDiagnostic } from '../../../../../../../../packages/plugins/opencode/src/agent/runtime/server/openCodeRuntimeEvents';
+
 const runtimeAccountId = 'account';
 
 async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
@@ -62,6 +65,8 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     maxTokens?: number;
     nativeText?: string;
     appCredential?: boolean;
+    providerRefusalStatus?: number | null;
+    detachedRun?: boolean;
     cwd?: string;
     useGit?: boolean;
     titleInstructions?: string;
@@ -70,44 +75,50 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     // the attached-Run broker journey; here it is the boundary under the Run.
     prepareRunTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
 }> = {}) {
-    const nativeRequests: AgentSessionOpenRequest[] = [];
+    const nativeRequests: (AgentSessionOpenRequest | AgentExecutionRunOpenRequest)[] = [];
     const keyRef = formatSharedSavedSecretRefV1('app-provider-key');
     const credentials = { token: 'provider-recovery-test-account', encryption: null };
     const scopeKey = options.appCredential ? resolveAccountSettingsScopeKeyForToken(credentials.token) : 'recovery-account';
     const nativeTurnCredentials: boolean[] = [];
-    const open = async (request: AgentSessionOpenRequest): Promise<AgentSessionRuntime> => {
+    const open = async (request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest): Promise<AgentSessionRuntime> => {
         nativeRequests.push(request);
+        const sessionId = 'sessionId' in request ? request.sessionId : request.runId;
         let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
         let sequence = 0;
         return {
             watch(listener) {
                 emit = listener;
                 emit({ kind: 'provider-session-id', providerSessionId: 'custom-provider-thread',
-                    sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence });
+                    sessionId, sequence: ++sequence, emittedAtMs: sequence });
                 return { dispose() { emit = undefined; } };
             },
             async send(input) {
                 const turnId = input.delivery.turnId;
                 emit?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery,
-                    sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence });
+                    sessionId, sequence: ++sequence, emittedAtMs: sequence });
                 emit?.({ kind: 'turn-start', turnId, startedBy: 'host',
-                    sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence });
+                    sessionId, sequence: ++sequence, emittedAtMs: sequence });
                 const correctedCredential = request.launchEnvironment?.values.FIXTURE_PROVIDER_KEY === 'fixture-corrected';
                 if (options.appCredential) nativeTurnCredentials.push(correctedCredential);
                 if (options.appCredential && !correctedCredential) {
-                    emit?.({ kind: 'turn-failed', turnId, diagnostic: {
-                        code: 'opencode_provider_session_error', severity: 'error',
-                        details: { v: 1, source: 'auth_error', agentId: 'opencode',
-                            failureCause: { phase: 'turn', failureReason: 'authentication_required', httpStatus: 401 } },
-                    }, sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence });
+                    const status = options.providerRefusalStatus === undefined ? 401 : options.providerRefusalStatus;
+                    const error = status === null
+                        ? { name: 'ProviderAuthError', data: { message: 'Incorrect API key provided.' } }
+                        : { name: 'APIError', data: { statusCode: status, isRetryable: false, message:
+                            status === 402 ? 'Insufficient credits' : status === 403 ? 'Key limit reached' : 'Incorrect API key provided.' } };
+                    const diagnostic = projectOpenCodeRuntimeIssueDiagnostic(buildOpenCodeProviderErrorIssue({
+                        code: 'opencode_provider_session_error', error, occurredAt: sequence,
+                    }));
+                    emit?.({ kind: 'turn-failed', turnId, diagnostic,
+                        sessionId, sequence: ++sequence, emittedAtMs: sequence });
                 } else if (!options.appCredential && request.kind === 'create' && !publishCatalog) {
                     emit?.({ kind: 'turn-failed', turnId, diagnostic: { code: 'fixture_provider_failed', severity: 'error' },
-                        sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence });
+                        sessionId, sequence: ++sequence, emittedAtMs: sequence });
                 } else {
                     emit?.({ kind: 'message-delta', turnId, channel: 'assistant', text: options.nativeText ?? 'Recovered with the selected Provider.',
-                        sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence });
+                        sessionId, sequence: ++sequence, emittedAtMs: sequence });
                     emit?.({ kind: 'turn-complete', turnId,
-                        sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence });
+                        sessionId, sequence: ++sequence, emittedAtMs: sequence });
                 }
                 return { status: 'admitted' };
             },
@@ -125,7 +136,8 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     const plugin = definePlugin({ id: 'test.provider-recovery', version: '0.0.0', displayName: 'Provider recovery boundary',
         entrypoints: { daemon: './daemon.mjs' }, agents: { agent: {
             declaration: { title: 'Boundary Agent', runtime: { kind: 'custom' }, primary: 'sessions',
-                capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
+                capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true,
+                    ...(options.detachedRun ? { workspaceWrites: 'deny', executionRunContext: { versions: [1] } } : {}) },
                     tools: { delivery: 'native_mcp', noTools: true } },
                 connectedAccounts: [{ purpose: 'primary', service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, credentialKinds: ['oauth', 'token'] }],
                 providerRequirements: support },
@@ -135,7 +147,15 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     // Only the native process boundary is substituted. Committed plugin admission,
     // Provider consent, materialization, runtime creation and Run recovery stay real.
     const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ ...(publishCatalog ? { controller: pluginReloadController } : {}),
-        ...(options.useGit ? { runtimeOptions: { pluginIds: [plugin.manifest.id, 'happier.scm.backend.git'] } } : {}),
+        runtimeOptions: {
+            ...(options.useGit ? { pluginIds: [plugin.manifest.id, 'happier.scm.backend.git'] } : {}),
+            ...(options.detachedRun ? { agentIsolation: {
+                requesterIdentity: selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: 'fixture-home',
+                    hostAccountAgent: { accountId: runtimeAccountId, custodianAccountId: runtimeAccountId,
+                        machineId: 'machine', installationId: 'fixture-installation' } }),
+                read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+            } } : {}),
+        },
         plugins: [{ manifest: plugin.manifest, files: {
         'runtime.mjs': `let open; export function configure(value) { open = value; }
             export function createRuntime() { return { sessions: { open: request => open(request) } }; }`,
@@ -297,8 +317,8 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     const admitStart = vi.fn(async () => {});
     const bridge = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd, happyHomeDir: fixture.happyHomeDir, admitStart,
         machineId: 'machine', runtimeAccountId, sendAcp: async () => {}, resolveProvidersFeatureEnabled: () => true,
-        sessionInteractionHost: { session, machineId: 'machine', permissionHandler,
-            prepareRunTeamCredentialProviderBinding: options.prepareRunTeamCredentialProviderBinding ?? (async () => null) },
+        ...(options.detachedRun ? {} : { sessionInteractionHost: { session, machineId: 'machine', permissionHandler,
+            prepareRunTeamCredentialProviderBinding: options.prepareRunTeamCredentialProviderBinding ?? (async () => null) } }),
         resolveRunReportPolicy: async () => ({ preset: 'important' }),
         resolveAccountSettingsSnapshot: async () => options.requesterSettingsScopeKey
             ? { ...snapshot, scopeKey: options.requesterSettingsScopeKey } : snapshot,
@@ -808,18 +828,20 @@ describe('real custom Provider Run recovery', () => {
         } finally { await test.cleanup(); }
     });
 
-    it('continues an idle Run on its next queued input after an App Saved Secret correction', async () => {
-        const test = await createRecoveryFixture(false, { appCredential: true });
+    it.each([401, 402, 403, null])('continues an idle Session Run with the saved replacement key after a %s refusal', async status => {
+        const test = await createRecoveryFixture(false, { appCredential: true, providerRefusalStatus: status });
         try {
             const started = await test.bridge.start({ sessionId: 'parent', intent: 'agent', backendTarget: test.input.backendTarget,
                 modelSelection: test.input.selection, instructions: 'Try the initial key.', localInputId: 'initial-key-input',
                 permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' });
-            await vi.waitFor(() => expect(test.bridge.getPublic(started.runId)).toMatchObject({
-                status: 'running', turnInFlight: false,
-                inputTurns: { last: { state: 'failed', error: { runtimeIssueV1: {
-                    source: 'auth_error', failureCause: { failureReason: 'authentication_required', httpStatus: 401 },
-                } } } },
-            }));
+            await vi.waitFor(() => {
+                const run = test.bridge.getPublic(started.runId);
+                expect(run?.inputTurns?.last, JSON.stringify(run?.error)).toMatchObject({
+                    inputIds: ['initial-key-input'], state: 'failed', error: { runtimeIssueV1: {
+                        failureCause: status === null ? { failureReason: 'authentication_required' } : { httpStatus: status },
+                    } },
+                });
+            });
             expect(test.nativeTurnCredentials).toEqual([false]);
             expect(test.nativeRequests).toHaveLength(1);
 
@@ -830,6 +852,47 @@ describe('real custom Provider Run recovery', () => {
             expect(test.nativeTurnCredentials).toEqual([false, true]);
             expect(test.nativeRequests.map(request => request.kind)).toEqual(['create', 'resume']);
             expect(test.nativeRequests.at(-1)).toMatchObject({ kind: 'resume', providerSessionId: 'custom-provider-thread' });
+
+            const preparationsAfterRecovery = test.requests.length;
+            test.enqueueInput('Continue with the current key.', 'unchanged-key-input');
+            await vi.waitFor(() => expect(test.bridge.getPublic(started.runId)?.inputTurns?.last)
+                .toMatchObject({ state: 'completed', inputIds: ['unchanged-key-input'] }));
+            expect(test.nativeTurnCredentials).toEqual([false, true, true]);
+            expect(test.nativeRequests).toHaveLength(2);
+            expect(test.requests).toHaveLength(preparationsAfterRecovery);
+        } finally { await test.cleanup(); }
+    });
+
+    it('resumes a failed background Run with the current saved key after a credit refusal', async () => {
+        const test = await createRecoveryFixture(false, { appCredential: true, providerRefusalStatus: 402, detachedRun: true });
+        try {
+            const started = await test.bridge.start({ sessionId: null, intent: 'agent', backendTarget: test.input.backendTarget,
+                modelSelection: test.input.selection, instructions: 'Try the initial key.', localInputId: 'initial-key-input',
+                permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' });
+            await test.bridge.waitForTerminal(started.runId);
+            expect(test.bridge.getPublic(started.runId)).toMatchObject({
+                status: 'failed', error: { runtimeIssueV1: { failureCause: { httpStatus: 402 } } },
+            });
+            expect(test.nativeTurnCredentials).toEqual([false]);
+
+            test.correctSavedKey();
+            const executor = createExecutionRunRpcActionExecutor({
+                manager: test.bridge, context: { sessionId: null, cwd: test.fixture.happyHomeDir, serverId: 'home', runtimeAccountId },
+                policy: resolveExecutionRunPolicy(), isExecutionRunsEnabled: () => true,
+            });
+            const resumed = await executor.execute('execution.run.ensure', { sessionId: null, runId: started.runId, resume: true }, {
+                authority: 'present_user', surface: 'rpc', serverId: 'home',
+                machineAdmission: {
+                    actorAccountId: runtimeAccountId, custodianAccountId: runtimeAccountId,
+                    machineId: 'machine', installationId: 'fixture-installation', role: 'manage', encryptionMode: 'plain',
+                },
+            });
+            expect(resumed, JSON.stringify(resumed)).toMatchObject({ ok: true });
+            expect(test.nativeRequests.map(request => request.kind)).toEqual(['create', 'resume']);
+            expect(test.nativeRequests.at(-1)).toMatchObject({
+                kind: 'resume', checkpointId: 'custom-provider-thread',
+                launchEnvironment: { values: { FIXTURE_PROVIDER_KEY: 'fixture-corrected' } },
+            });
         } finally { await test.cleanup(); }
     });
 
