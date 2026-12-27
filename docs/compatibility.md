@@ -20885,6 +20885,13 @@ Storage allocations retained after access withdrawal. A prior 0.3 Home may ignor
 the query and return the full roster. The daemon uses only the requested Accounts
 from that response.
 
+## Unreadable process identities in Kill confirmation (unreleased 0.3)
+
+The Processes Check result can report `ownership_unavailable` for an unreadable
+identity. Earlier strict development readers reject a response carrying the
+optional reason. Update the App with the daemon. A Check without the reason
+retains its previous interpretation. No persisted data changes.
+
 ## Session Resources scoped Processes watch (unreleased 0.3)
 
 `daemon.processes.watchScoped.v1` is a separate strict Machine RPC method beside

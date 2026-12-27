@@ -4,7 +4,6 @@ import {
   MachineProcessesActionResultV1Schema,
   MachineProcessesCheckResultV1Schema,
   MachineProcessesCleanUpResultV1Schema,
-  MachineProcessesGetResultV1Schema,
   MachineProcessesStartAgainResultV1Schema,
   type MachineProcessesAnswerV1,
   type MachineProcessTargetV1,
@@ -423,16 +422,14 @@ export function useProcessesController(
         if (!captured)
           return {
             kind: 'blocked',
-            line: t('machineProcesses.kill.recheckedChanged'),
+            line: t('common.requestFailed'),
           };
         const { machineId, actionScope } = captured;
-        const [outcome, detail] = await Promise.all([executeMachineProcessesActionV1(
+        const outcome = await executeMachineProcessesActionV1(
           'machines.processes.check',
           { machineId, refs: [ref] },
           actionScope,
-        ),
-        executeMachineProcessesActionV1('machines.processes.get', { machineId, ref }, actionScope),
-      ]);
+        );
         const result = readActionResult(outcome, (value) =>
           MachineProcessesCheckResultV1Schema.safeParse(value),
         );
@@ -441,10 +438,6 @@ export function useProcessesController(
           const fallback = t('common.requestFailed');
           return { kind: 'blocked', line: outcome.ok ? fallback : resolveActionExecutionErrorMessage(outcome, fallback) };
         }
-        const fresh = readActionResult(detail, (value) => MachineProcessesGetResultV1Schema.safeParse(value));
-        const freshRow = fresh.kind === 'ok' && fresh.value.row && 'level' in fresh.value.row ? fresh.value.row : null;
-        const met = freshRow?.evidence?.find((entry) => entry.state === 'met');
-        const evidence = met ? { title: t(`machineProcesses.detail.evidence.${met.kind}`), detail: t(`machineProcesses.detail.reasons.${met.reason}`) } : null;
         if (!check.present)
           return {
             kind: 'blocked',
@@ -453,19 +446,20 @@ export function useProcessesController(
         if (!check.identityEqual)
           return {
             kind: 'blocked',
-            line: t('machineProcesses.kill.recheckedChanged'),
+            line: check.reasonCode === 'ownership_unavailable'
+              ? t('machineProcesses.detail.reasons.required_fields_unreadable')
+              : t('machineProcesses.kill.recheckedChanged'),
           };
-        const row =
-          latest.current.answer?.owners
-            .flatMap((owner) => owner.members)
-            .find((member) => member.ref === ref) ??
-          latest.current.answer?.leftBehind.find(
-            (member) => member.ref === ref,
-          );
+        const freshRow = check.row && 'level' in check.row ? check.row : undefined;
+        const row = freshRow
+          ?? latest.current.answer?.owners.flatMap(owner => owner.members).find(member => member.ref === ref)
+          ?? latest.current.answer?.leftBehind.find(member => member.ref === ref);
+        const met = freshRow?.evidence?.find(entry => entry.state === 'met');
+        const evidence = met ? { title: t(`machineProcesses.detail.evidence.${met.kind}`), detail: t(`machineProcesses.detail.reasons.${met.reason}`) } : null;
         return {
-      kind: 'same',
-      evidence,
-      line: t('machineProcesses.kill.rechecked', {
+          kind: 'same',
+          evidence,
+          line: t('machineProcesses.kill.rechecked', {
             time: row ? formatAsOfTime(row.startedAtMs) : '',
           }),
         };
@@ -488,20 +482,15 @@ export function useProcessesController(
       const { machineId, actionScope, isCurrent } = captured;
       fireAndForget(
         (async () => {
-          // Identity and evidence remain required input validation even when approval is waived.
-          const checked = await content.recheck?.();
-          if (!isCurrent()) return;
-          if (checked?.kind === 'blocked') {
-            publishPresentationNotice({ key: `machine-processes:kill:${key}`, severity: 'warning', message: checked.line });
-            return;
-          }
           const outcome = await executeMachineProcessesActionV1(
             'machines.processes.kill',
             { machineId, targets: [target], tree },
             { ...actionScope, confirmation: async () => {
               if (!isCurrent()) return false;
+              const check = content.recheck;
               const decision = await showProcessConfirmDialog({ ...content,
-                ...(checked ? { recheck: async () => checked } : {}) });
+                ...(check ? { recheck: async () => isCurrent() ? check()
+                  : { kind: 'blocked', line: t('common.requestFailed') } } : {}) });
               if (!isCurrent()) return false;
               if (decision === 'alternative') alternative?.();
               return decision === 'confirm';

@@ -77,7 +77,7 @@ function ProcessConfirmDialog(props: DialogProps) {
         if (live)
           setRecheck({
             kind: 'blocked',
-            line: t('machineProcesses.kill.recheckedChanged'),
+            line: t('common.requestFailed'),
           });
       },
     );

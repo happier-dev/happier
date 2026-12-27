@@ -229,6 +229,7 @@ export const MachineProcessesCheckInputV1Schema = lazyZodSchema(() => z.strictOb
 export type MachineProcessesCheckInputV1 = z.infer<typeof MachineProcessesCheckInputV1Schema>;
 export const MachineProcessesCheckResultV1Schema = lazyZodSchema(() => z.strictObject({ checks: z.array(z.strictObject({
   ref: id(), present: z.boolean(), identityEqual: z.boolean(), level: z.optional(ProcessOwnershipLevelV1Schema), owner: z.optional(z.nullable(ProcessOwnerRefV1Schema)), memoryBytes: z.optional(z.nullable(bytes())),
+  reasonCode: z.optional(z.literal('ownership_unavailable')),
   // Presentation from the same authorized observation as the identity check.
   // Omitted on older answers, absence, identity mismatch or inaccessible work.
   row: z.optional(z.union([ProcessRowV1Schema, NotHappierRowV1Schema])),

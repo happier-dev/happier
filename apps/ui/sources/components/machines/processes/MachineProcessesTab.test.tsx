@@ -1080,27 +1080,21 @@ describe('MachineProcessesTab', () => {
     expect(kills).toEqual([]);
   });
 
-  it.each([false, true])('checks a process before killing and honors Get policy (denied=%s)', async denyProcessGet => {
+  it.each([false, true])('uses one authorized Check to populate the Kill confirmation (Get denied=%s)', async denyProcessGet => {
     const kills: unknown[] = [];
     const { screen } = await mount({
       askBeforeKill: true,
       denyProcessGet,
       reply: (rpc) => {
-        if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_GET) {
-                return { row: { ...createProcessesAnswer().owners[0]!.members.find(row => row.ref === 'vite')!, evidence: [
-                    { kind: 'fence', state: 'not_available', reason: 'macos_no_fence' },
-                    { kind: 'group_and_port', state: 'met', reason: 'same_group_port_opened_while_running' }] }, owner: { kind: 'session', sessionId: 'refactor' } };
-            }
-            if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_CHECK)
+        if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_CHECK)
           return {
-            checks: [
-              {
-                ref: 'vite',
-                present: true,
-                identityEqual: true,
-                level: 'likely',
-              },
-            ],
+            checks: [{
+              ref: 'vite', present: true, identityEqual: true, level: 'likely',
+              row: { ...createProcessesAnswer().owners[0]!.members.find(row => row.ref === 'vite')!, evidence: [
+                { kind: 'fence', state: 'not_available', reason: 'macos_no_fence' },
+                { kind: 'group_and_port', state: 'met', reason: 'same_group_port_opened_while_running' },
+              ] },
+            }],
           };
         if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_KILL) {
           kills.push(rpc.payload);
@@ -1135,11 +1129,8 @@ describe('MachineProcessesTab', () => {
     const reviewReads = transport.rpc.mock.calls
       .map(([rpc]) => rpc.method)
       .filter(method => method === RPC_METHODS.MACHINES_PROCESSES_CHECK || method === RPC_METHODS.MACHINES_PROCESSES_GET);
-    expect(reviewReads).toEqual(denyProcessGet
-      ? [RPC_METHODS.MACHINES_PROCESSES_CHECK]
-      : [RPC_METHODS.MACHINES_PROCESSES_CHECK, RPC_METHODS.MACHINES_PROCESSES_GET]);
-    if (denyProcessGet) expect(screen.getTextContent()).not.toContain(evidence);
-    else expect(screen.getTextContent()).toContain(evidence);
+    expect(reviewReads).toEqual([RPC_METHODS.MACHINES_PROCESSES_CHECK]);
+    expect(screen.getTextContent()).toContain(evidence);
     await act(async () => {
       screen.pressByTestId('machine-processes-kill-ask-first-confirm');
     });
@@ -1160,39 +1151,15 @@ describe('MachineProcessesTab', () => {
     });
   });
 
-  it.each([true, false])('rechecks unproven identity even when Kill approval is waived (same=%s)', async (same) => {
+  it.each([true, false])('dispatches waived Kill directly and presents the daemon result (same=%s)', async (same) => {
     retirePresentationNotice();
-    const kills: unknown[] = [];
     const { screen } = await mount({
       reply: (rpc) => {
-        if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_GET)
-          return { row: createProcessesAnswer().owners[0]!.members.find(row => row.ref === 'vite')!, owner: { kind: 'session', sessionId: 'refactor' } };
-        if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_CHECK)
-          return { checks: [{ ref: 'vite', present: true, identityEqual: same, level: 'likely' }] };
         if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_KILL) {
-          kills.push(rpc.payload);
-          return { status: 'ended', outcomes: [{ ref: 'vite', outcome: 'ended' }] };
+          return same
+            ? { status: 'ended', outcomes: [{ ref: 'vite', outcome: 'ended' }] }
+            : { status: 'refused', outcomes: [{ ref: 'vite', outcome: 'refused', reasonCode: 'identity_changed' }] };
         }
-        return undefined;
-      },
-    });
-    await act(async () => { screen.pressByTestId('machine-processes-row-o:session:refactor'); });
-    await act(async () => { chooseMenuItem(screen, 'p:vite', 'kill'); });
-    await act(async () => {
-      await vi.waitFor(() => expect(transport.rpc.mock.calls.some(([rpc]) => rpc.method === RPC_METHODS.MACHINES_PROCESSES_CHECK)).toBe(true));
-      if (same) await vi.waitFor(() => expect(kills).toHaveLength(1));
-      else await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({ key: 'machine-processes:kill:p:vite', severity: 'warning' }));
-    });
-    expect(kills).toHaveLength(same ? 1 : 0);
-    expect(screen.findByTestId('machine-processes-kill-ask-first-confirm')).toBeNull();
-  });
-
-  it('shows a refused identity check as a permission failure and leaves the process alone', async () => {
-    retirePresentationNotice();
-    const { screen } = await mount({
-      reply: rpc => {
-        if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_GET) return { row: null };
-        if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_CHECK) throw new RpcError('Private diagnostic', RPC_ERROR_CODES.FORBIDDEN);
         return undefined;
       },
     });
@@ -1200,8 +1167,29 @@ describe('MachineProcessesTab', () => {
       await act(async () => { screen.pressByTestId('machine-processes-row-o:session:refactor'); });
       await act(async () => { chooseMenuItem(screen, 'p:vite', 'kill'); });
       await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({
-        key: 'machine-processes:kill:p:vite', severity: 'warning', message: t('errors.permissionDenied'),
+        key: 'machine-processes:kill:p:vite', severity: same ? 'info' : 'warning',
       }));
+      const methods = transport.rpc.mock.calls.map(([rpc]) => rpc.method);
+      expect(methods.filter(method => method === RPC_METHODS.MACHINES_PROCESSES_KILL)).toHaveLength(1);
+      expect(methods).not.toContain(RPC_METHODS.MACHINES_PROCESSES_CHECK);
+      expect(methods).not.toContain(RPC_METHODS.MACHINES_PROCESSES_GET);
+      expect(screen.findByTestId('machine-processes-kill-ask-first-confirm')).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  it('shows a refused Kill confirmation check as a permission failure and leaves the process alone', async () => {
+    retirePresentationNotice();
+    const { screen } = await mount({
+      askBeforeKill: true,
+      reply: rpc => {
+        if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_CHECK) throw new RpcError('Private diagnostic', RPC_ERROR_CODES.FORBIDDEN);
+        return undefined;
+      },
+    });
+    try {
+      await act(async () => { screen.pressByTestId('machine-processes-row-o:session:refactor'); });
+      await act(async () => { chooseMenuItem(screen, 'p:vite', 'kill'); });
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('errors.permissionDenied')));
       expect(transport.rpc.mock.calls.some(([rpc]) => rpc.method === RPC_METHODS.MACHINES_PROCESSES_KILL)).toBe(false);
     } finally { await screen.unmount(); }
   });

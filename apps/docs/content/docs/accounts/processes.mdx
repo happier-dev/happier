@@ -159,10 +159,12 @@ in it, and killing it asks first because they all end with it.
 Action approval setting. If a service definition changes, review the updated
 effect through the service launcher.
 
-**Kill process…** and **Kill tree…** ask you to review the consequence, including
-unsaved work. A session tree offers **Stop session instead** as the gentler
-choice. The machine checks each target's identity and expected ownership again
-before acting—even if the row was Proven when you opened it. A reused PID,
+When your Action approval setting asks, **Kill process…** and **Kill tree…**
+show the consequences, including unsaved work. A session tree offers **Stop
+session instead** as the gentler choice. For a process whose ownership is
+unproven, the confirmation checks that it is still the same process. The
+machine checks each target's identity and expected ownership before acting,
+including when you waive confirmation. A reused PID,
 changed owner, unreadable identity or protected process is refused. If Happier
 cannot confirm that a process ended, it reports that uncertainty instead of
 showing success.

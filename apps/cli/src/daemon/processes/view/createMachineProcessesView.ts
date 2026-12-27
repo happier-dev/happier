@@ -761,7 +761,9 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
             return { checks: request.refs.map(ref => {
                 const decoded = decodeProcessRef(ref);
                 const row = decoded ? rowByPid.get(decoded.pid) : undefined;
-                if (!row) return { ref, present: !!decoded && unreadable.has(decoded.pid), identityEqual: false };
+                if (!row) return decoded && unreadable.has(decoded.pid)
+                    ? { ref, present: true, identityEqual: false, reasonCode: 'ownership_unavailable' }
+                    : { ref, present: false, identityEqual: false };
                 if (row.ref !== ref) return { ref, present: true, identityEqual: false };
                 const owner = ownerByRef.get(ref);
                 return { ref, present: true, identityEqual: true, level: 'level' in row ? row.level : 'not_happier', owner: owner ?? null, memoryBytes: row.memoryBytes, row };
