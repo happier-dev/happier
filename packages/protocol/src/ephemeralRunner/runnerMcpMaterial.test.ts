@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { materializeMcpServerImportV1 } from '../mcp/servers/import/mcpServerImportV1.js';
+import { parseMcpServerImportV1 } from '../mcp/servers/import/parseMcpServerImportV1.js';
 import { McpServersSettingsV1Schema } from '../mcp/servers/settingsV1.js';
 import { resolveRunnerMcpMaterialV1, RunnerMcpMaterialV1Schema } from './runnerMcpMaterial.js';
 
@@ -23,6 +25,39 @@ describe('resolveRunnerMcpMaterialV1', () => {
     expect(resolveRunnerMcpMaterialV1({ agentId: 'claude', agentAcceptsUserMcp: true, settings: machineVariable,
       resolveSavedSecret: () => ({ value: 'secret', revision: 3 }) }))
       .toMatchObject({ ok: false, reason: 'endpoint_environment', serverId: 'tools', valuePath: 'env:TOKEN' });
+  });
+  it('freezes the reviewed Saved Secret in an imported MCP endpoint template', async () => {
+    const template = 'https://tools.example.test/mcp?token={token}';
+    const parsed = parseMcpServerImportV1(JSON.stringify({
+      name: 'tools', description: 'Remote tools', version: '1.0.0',
+      remotes: [{ type: 'streamable-http', url: template,
+        variables: { token: { isRequired: true, isSecret: true } } }],
+    }));
+    expect(parsed.errors).toEqual([]);
+    const imported = await materializeMcpServerImportV1({ parsed, catalog: { servers: [] }, nowMs: 1,
+      newId: () => 'tools', values: { 'tools:url-variable:token': { t: 'savedSecret', secretId: 'ref' } },
+      createSecret: async () => { throw new Error('unexpected secret write'); },
+    });
+    if (!imported.ok) throw new Error(imported.code);
+    const settings = McpServersSettingsV1Schema.parse({ servers: imported.entries, bindings: [
+      { id: 'all', serverId: 'tools', target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 2 },
+    ] });
+    const admission = { agentId: 'claude', agentAcceptsUserMcp: true, settings };
+    const result = resolveRunnerMcpMaterialV1({ ...admission,
+      resolveSavedSecret: id => id === 'ref' ? { value: 'reviewed-token', revision: 3 } : null,
+    });
+    expect(result).toMatchObject({ ok: true, material: { servers: [{
+      savedSecretRevisions: [{ secretId: 'ref', revision: 3 }],
+      config: { remote: { urlTemplate: { t: 'template', template,
+        vars: { token: { t: 'literal', v: 'reviewed-token' } } } } },
+    }] } });
+    expect(resolveRunnerMcpMaterialV1({ ...admission, resolveSavedSecret: () => null }))
+      .toMatchObject({ ok: false, reason: 'saved_secret_unavailable', serverId: 'tools', valuePath: 'url:token' });
+
+    if (!result.ok) throw new Error(result.reason);
+    expect(RunnerMcpMaterialV1Schema.safeParse({ ...result.material, servers: result.material.servers.map(server => ({
+      ...server, config: imported.entries[0],
+    })) }).success).toBe(false);
   });
   it('preserves both capability selections while materializing the MCP subset', () => {
     const settings = McpServersSettingsV1Schema.parse({ servers: [], bindings: [] });
