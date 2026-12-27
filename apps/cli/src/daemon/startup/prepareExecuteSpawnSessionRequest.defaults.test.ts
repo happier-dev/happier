@@ -18,6 +18,7 @@ import * as persistence from '@/persistence';
 import { validateEnvVarRecordStrict } from '@/terminal/runtime/envVarSanitization';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { ApiClient } from '@/api/api';
+import { classifyPendingActivationSpawnResult } from '../sessions/activatePendingInactiveSession';
 import { prepareExecuteSpawnSessionRequest } from './prepareExecuteSpawnSessionRequest';
 import { executeSpawnSessionRequest } from './executeSpawnSessionRequest';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
@@ -119,27 +120,44 @@ function prepare(connectedServices?: unknown, operationContext?: SavedSecretOper
   }));
 }
 
-// It runs without the guest's sign-in, so neither their Session's id nor an admission comes with it.
-it.each([
-  ['a Machine that runs Sessions in a sandbox', 'sandbox', {}, false],
-  ['a Machine that runs Sessions directly', 'directly', {}, true],
-  ['the sandbox it ran in', 'sandbox', { managedTargetPlacement: { managedId: 'guest', workspaceRoot: '/project' } }, true],
-] as const)('reopens a guest Session for a waiting message on %s', async (_where, choice, place, starts) => {
+// The waiting message brings no Machine admission, so the Home tells the guest's role as it is now.
+async function prepareQueuedGuestReopen(choice: 'sandbox' | 'directly',
+  place: Pick<SpawnSessionOptions, 'managedTargetPlacement'>, roleNow: 'manage' | 'use' | undefined,
+  policyReadable = true) {
   installHome('empty');
   const sessions = choice === 'sandbox' ? { kind: 'sandbox', configuredSandboxId: 'container', lifecycle: 'fresh' } : { kind: 'directly' };
-  const prepared = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareExecuteSpawnSessionRequest({
+  return runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareExecuteSpawnSessionRequest({
     request: { credentials,
       options: { directory: configuration.happyHomeDir, agentTarget, ...place,
-        scopedSessionReopen: { sessionId: 'guest-session', waitingMessageId: 'waiting', requestedAt: 1, requester: { homeServerIdentityId: 'home',
+        scopedSessionReopen: { sessionId: 'guest-session', waitingMessageId: 'waiting', requestedAt: 1, readMachineRole: async () => roleNow, requester: { homeServerIdentityId: 'home',
           attribution: { serverId: 'home', accountId: 'guest-account', machineId: 'machine-connected', installationId: 'install' } } } },
-      readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: { isolationPolicyV1: {
+      readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: { isolationPolicyV1: policyReadable ? {
         configuredSandboxes: { container: { provisioner: { pluginId: 'happier.docker', localId: 'docker' }, presetId: 'default' } },
         workKinds: { sessions, botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } },
-      } } }),
+      } : { invalid: true } } }),
     }, validateEnvVarRecordStrict,
   }));
+}
+
+it.each([
+  ['Can-use on a Machine that requires a sandbox', 'sandbox', {}, 'use', false],
+  ['Manage on a Machine that requires a sandbox', 'sandbox', {}, 'manage', true],
+  ['no word from the Home on a Machine that requires a sandbox', 'sandbox', {}, undefined, false],
+  ['a Machine that runs Sessions directly', 'directly', {}, 'use', true],
+  ['the sandbox it ran in', 'sandbox', { managedTargetPlacement: { managedId: 'guest', workspaceRoot: '/project' } }, 'use', true],
+] as const)('reopens a guest Session for a waiting message with %s', async (_where, choice, place, role, starts) => {
+  const prepared = await prepareQueuedGuestReopen(choice, place, role);
   expect('type' in prepared ? prepared : 'starts').toEqual(starts ? 'starts'
     : expect.objectContaining({ type: 'error', errorDetail: expect.objectContaining({ code: 'target_unavailable' }) }));
+});
+
+it('preserves the unreadable isolation policy cause for a waiting guest message', async () => {
+  const prepared = await prepareQueuedGuestReopen('sandbox', {}, 'use', false);
+  expect(prepared).toMatchObject({ type: 'error', errorDetail: { code: 'machine_isolation_policy_unreadable' } });
+  if (!('type' in prepared)) throw new Error('Expected the unreadable policy to refuse the start');
+  expect(classifyPendingActivationSpawnResult(prepared, 'guest-session')).toMatchObject({
+    status: 'rejected', failureDetails: { runtimeReason: 'machine_isolation_policy_unreadable' },
+  });
 });
 
 function execute(options: SpawnSessionOptions, launchCredentials: persistence.StoredCredentials = credentials) {

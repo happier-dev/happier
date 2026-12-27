@@ -2,6 +2,7 @@ import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRe
 import { requestOriginHeaders } from '@/api/client/requestOrigin';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { UsageSessionTimingV1, UsageTimingBoundsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import axios from '@/api/client/credentialAxios';
 import { type AxiosResponse } from 'axios';
@@ -534,6 +535,8 @@ export async function fetchRestrictedSessionAttachDetail(params: Pick<SessionByI
   session: RawSessionRecord;
   machineEnvelope: NonNullable<V2SessionByIdResponse['accessKey']>['machineEnvelope'];
   runtimeAdmitted: boolean;
+  /** The person's role on this Machine now, told for a stopped Session. */
+  machineRole?: MachineAccessRoleV1;
 }> | null> {
   const { resolveAuthorizationHeaders, onHttpRefusal, ...request } = params;
   const result = await readSessionByIdPayload({
@@ -554,7 +557,8 @@ export async function fetchRestrictedSessionAttachDetail(params: Pick<SessionByI
   const admission = result.restrictedRuntimeAdmission;
   const runtimeAdmitted = Boolean(resolveAuthorizationHeaders && admission && typeof admission === 'object'
     && 'v' in admission && admission.v === 1);
-  return { session: result.session, machineEnvelope: result.accessKey.machineEnvelope, runtimeAdmitted };
+  return { session: result.session, machineEnvelope: result.accessKey.machineEnvelope, runtimeAdmitted,
+    ...(runtimeAdmitted && admission?.machineRole ? { machineRole: admission.machineRole } : {}) };
 }
 
 export async function lookupSessionsByTags(params: Readonly<{

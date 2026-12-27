@@ -93,6 +93,7 @@ import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentic
 import { listQueuedExecutionRunPendingTargetsForSessions } from "@/app/session/pending/pendingMessageService";
 import { loadPendingActivationPublicationsInTx } from '@/app/session/pending/publishPendingMutation';
 import { readPendingActivationTargetInTx } from '@/app/session/pending/pendingActivationAuthorization';
+import { resolveMachineAccessInTx } from '@/app/machines/machineAccess';
 import { PRESENT_USER_REQUIRED_ERROR, resolveRestrictedMachineSessionDetailAdmissionInTx } from "@/app/api/utils/apiTokenRouteAdmission";
 import { projectSessionManagerForRowsInTx, readSessionFinishedTurnsInTx, SESSION_FINISHED_TURN_SELECT } from "@/app/session/awareness/sessionManagerProjection";
 import { projectSessionTurnWaitingCompatibility } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
@@ -1861,12 +1862,15 @@ export function registerSessionListingRoutes(app: Fastify) {
                 const waiting = admission.signedRuntime ? await readPendingActivationTargetInTx(tx, input.sessionId) : undefined;
                 // The computer runs the Team model the person's own device recorded here, and asks for no other.
                 const teamModel = admission.signedRuntime ? await readAcceptedSessionTeamCredentialProviderModelBindingInTx(tx, input.sessionId) : null;
+                // The computer asks its rules again before it starts a stopped Session, with the role the person has there now.
+                const machine = admission.signedRuntime && !detail.body.session.active && request.restrictedMachineSessionAdmission?.kind === "runtime-detail"
+                    ? await resolveMachineAccessInTx(tx, { machineId: request.restrictedMachineSessionAdmission.machineId, actorAccountId: admission.accountId }) : null;
                 return { status: 200, body: parseProjectedSessionByIdResponse({
                     session: { ...detail.body.session, dataEncryptionKey: null, ...(teamModel ? { acceptedTeamCredentialBinding: teamModel } : {}), ...(waiting?.machinePublication ? { pendingActivationAuthorization: {
                         status: 'waiting', requestId: waiting.requestId, requestedAt: waiting.machinePublication.requestedAt,
                         admittedTarget: waiting.machinePublication.target } } : {}) },
                     accessKey: { machineEnvelope: admission.machineEnvelope },
-                    ...(admission.signedRuntime ? { restrictedRuntimeAdmission: { v: 1 } } : {}),
+                    ...(admission.signedRuntime ? { restrictedRuntimeAdmission: { v: 1, ...(machine ? { machineRole: machine.role } : {}) } } : {}),
                 }) } as const;
             });
             if (result.status === 200) {

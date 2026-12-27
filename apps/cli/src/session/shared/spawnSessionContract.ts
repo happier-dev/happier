@@ -157,7 +157,9 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   /** Host-only: another person's stopped Session, run again on its signed start. Its launch creates no Session. */
   scopedSessionReopen?: Readonly<{ sessionId: string; waitingMessageId: string; requestedAt: number; localPersonStopAt?: number;
     requester: import('@/daemon/spawn/scopedSessionLaunch').ScopedSessionRequester;
-    followedApprovalProfile?: import('@happier-dev/protocol/actions/approvalProfileActionRowV1').SessionApprovalProfilePolicyV1 | null }>;
+    followedApprovalProfile?: import('@happier-dev/protocol/actions/approvalProfileActionRowV1').SessionApprovalProfilePolicyV1 | null;
+    /** Asks the Home for the person's role on this Machine now; undefined when it doesn't say. */
+    readMachineRole?: () => Promise<import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessRoleV1 | undefined> }>;
   machineId?: string;
   directory: string;
   /** Daemon-owned directory routing fact; filesystem authority comes from the allocation record. */

@@ -27470,6 +27470,13 @@ describe("external Action execution authorization", () => {
                 expect(back.json().session.pendingActivationAuthorization).toEqual({ status: 'waiting', requestId: localId,
                     requestedAt: pendingActivationRequestedAt!.getTime(),
                     admittedTarget: { homeId: await getOrCreateServerIdentityId(), accountId: guest.id, sessionId, machineId, installationId } });
+                // The signed start keeps the role of its day; the computer's rules follow the one the person has now.
+                expect(back.json().restrictedRuntimeAdmission).toEqual({ v: 1, machineRole: 'use' });
+                for (const [level, machineRole] of [['admin', 'manage'], ['view', 'use']] as const) {
+                    expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: fixture.account.id, machineId,
+                        principal: { kind: 'team', teamId: fixture.team.id }, level }))).toMatchObject({ kind: 'saved' });
+                    expect((await read(sessionId, detailProof(sessionId))).json().restrictedRuntimeAdmission).toEqual({ v: 1, machineRole });
+                }
                 // Without the Session's own signed start this same computer learns nothing about it, and neither does another one.
                 const second = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: fixture.account.id, installationId: crypto.randomUUID(),
                     installationPublicKey: fixture.machine.installationPublicKey, installationXWingPublicKey: fixture.machine.installationXWingPublicKey, metadata: fixture.machine.metadata,

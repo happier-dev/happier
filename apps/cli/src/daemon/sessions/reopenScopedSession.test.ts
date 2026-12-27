@@ -87,7 +87,7 @@ describe('reopening a stopped Session of another person', () => {
   });
 
   /** Two runners of the Session ended: one is settled, the other left its marker behind. A third may still be there. */
-  async function stopGuestSession({ exiting = false, place = {}, movedAtSeq, copies = false, role, startValues, sealsSignIn = false }: { exiting?: boolean; movedAtSeq?: number; copies?: boolean;
+  async function stopGuestSession({ exiting = false, place = {}, movedAtSeq, copies = false, role, startValues, sealsSignIn = false, admittedMachineRole }: { admittedMachineRole?: 'use' | 'manage'; exiting?: boolean; movedAtSeq?: number; copies?: boolean;
     role?: ScopedSessionRequester['role']; startValues?: ScopedSessionRequester['startValues']; sealsSignIn?: boolean; place?: Partial<SessionRunnerRespawnDescriptorV1> } = {}) {
     const { readOrCreateInstallationIdentitySync } = await import('@/daemon/identity/store');
     const { removeSessionMarker, writeSessionMarker } = await import('@/daemon/sessionRegistry');
@@ -107,6 +107,7 @@ describe('reopening a stopped Session of another person', () => {
           start: { v: 1, token: 'signed-start', binding: {
             actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
             accountId: 'guest', custodianAccountId: 'owner', serverIdentityId: 'home', machineId: 'machine', installationId,
+            ...(admittedMachineRole ? { admittedMachineRole } : {}),
             requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true, target: { kind: 'machine', machineId: 'machine' },
             ...(sealsSignIn ? { accountEncryptionMode: 'e2ee' as const, restrictedSessionSpawnCodec: true as const, restrictedSpawnBeforeActionSelection: [], sealsRequesterSignIn: true as const } : {}),
             ...(movedAtSeq === undefined ? {} : { accountEncryptionMode: 'e2ee' as const, restrictedSessionSpawnCodec: true as const, restrictedSpawnBeforeActionSelection: [], movesSession: { sessionId, fromMachineId: 'before', fromInstallationId: 'instance-before', atSeq: movedAtSeq } }) } } } });
@@ -174,6 +175,20 @@ describe('reopening a stopped Session of another person', () => {
     }
     expect(started).toHaveLength(delivered ? 0 : 1);
     expect(reported).toEqual([]);
+  });
+
+  it('asks the Home for the role the person has now, whatever their first start was admitted with', async () => {
+    const { installationId } = await stopGuestSession({ admittedMachineRole: 'manage' });
+    const waiting = detail({ pendingActivationAuthorization: { status: 'waiting', requestId: 'waiting-message', requestedAt: 5,
+      admittedTarget: { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId } } });
+    answer = () => waiting;
+    await (await machine()).reconnect();
+    const readRole = started[0]?.scopedSessionReopen?.readMachineRole;
+    expect(await readRole?.()).toBeUndefined();
+    for (const machineRole of ['manage', 'use'] as const) {
+      answer = () => ({ ...waiting, body: { ...waiting.body, restrictedRuntimeAdmission: { v: 1, machineRole } } });
+      expect(await readRole?.()).toBe(machineRole);
+    }
   });
 
   // Somebody else's message may start it, and the person may have chosen a lower mode meanwhile. Their own message names theirs.

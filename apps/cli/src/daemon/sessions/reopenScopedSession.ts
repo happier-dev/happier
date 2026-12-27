@@ -230,7 +230,11 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
     permissionMode: resolvePermissionPrivilegeOrdinal(keptMode)! > resolvePermissionPrivilegeOrdinal('default')! ? 'default' : keptMode,
     permissionModeUpdatedAt: 0,
     scopedSessionReopen: { sessionId, waitingMessageId: request.requestId, requestedAt: request.requestedAt,
-      localPersonStopAt: stopped.personStoppedAt, requester, followedApprovalProfile },
+      localPersonStopAt: stopped.personStoppedAt, requester, followedApprovalProfile,
+      readMachineRole: async () => {
+        const detail = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => readScopedSessionHere(host, stopped, detailProof));
+        return detail && detail !== 'no_access' ? detail.machineRole : undefined;
+      } },
     spawnActionContext: { externalActionExecutionAuthorization: authorization,
       // Its secrets come back through the picks and grants of this Session.
       ...(keptPresetId && keptPresetId !== restored.profileId

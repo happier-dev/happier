@@ -54,7 +54,7 @@ import { readRetainedSessionPlacement } from '@/session/creation/retainedSession
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { applyMoveRecapOnResume, SessionMoveRecapUnavailableError } from '@/daemon/sessions/moveRecap';
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
-import { mayRunSessionsDirectly } from '@/daemon/agentIsolation/sessionPreparation';
+import { readDirectSessionPlacementRefusal } from '@/daemon/agentIsolation/sessionPreparation';
 
 /**
  * A requested Agent that is not installed in the current catalog is an invalid
@@ -267,16 +267,18 @@ export async function prepareExecuteSpawnSessionRequest(
     const leavesPlacement = retainedPlacement !== undefined && !retainedWorkspace && !staysPlaced && !options.managedTargetPlacement;
     // A guest's own Session is theirs to write, its record of where it runs too. Its first start was admitted under
     // this Machine's policy; every later one that would run on the Machine itself asks the policy again.
-    // A scoped reopen is always a guest's: it has neither the Session's id nor an admission here.
+    // A scoped reopen has no admission here, so the Home tells the person's role now. Without an answer the policy holds.
     const machineAdmission = params.request.operationContext?.machineAdmission;
     const reopenedByGuest = options.scopedSessionReopen !== undefined || Boolean(normalizedExistingSessionId
         && machineAdmission && !isCustodianMachineAdmission(machineAdmission) && machineAdmission.role !== 'manage');
     const isAdmittedFirstStart = options.freshSessionCreation === true
         && options.spawnActionContext?.externalActionExecutionAuthorization?.binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
-    if (reopenedByGuest && !isAdmittedFirstStart && (leavesPlacement || !(options.managedTargetPlacement ?? retainedPlacement))
-        && !await mayRunSessionsDirectly({ readMachineMetadataSnapshot: params.request.readMachineMetadataSnapshot,
-            awaitReadable: params.request.agentIsolation?.awaitReadable })) {
-        return projectSpawnValidationFailure('target_unavailable',
+    if (reopenedByGuest && !isAdmittedFirstStart && (leavesPlacement || !(options.managedTargetPlacement ?? retainedPlacement))) {
+        const refusal = await readDirectSessionPlacementRefusal({ readMachineMetadataSnapshot: params.request.readMachineMetadataSnapshot,
+            awaitReadable: params.request.agentIsolation?.awaitReadable });
+        const manages = refusal !== null && await options.scopedSessionReopen?.readMachineRole?.().catch(() => undefined) === 'manage';
+        if (refusal === 'machine_isolation_policy_unreadable' && !manages) return projectSpawnValidationFailure(refusal);
+        if (refusal === 'sandbox_required' && !manages) return projectSpawnValidationFailure('target_unavailable',
             'This computer runs Sessions in a sandbox, and this Session has none here. Start a new Session on it.');
     }
     try {

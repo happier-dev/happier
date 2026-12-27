@@ -83,18 +83,18 @@ export async function prepareSharedAgentNativeIdentity(agentIsolation: HostAgent
   return { snapshot, identity: await readAgentIsolationNativeIdentity(signal) };
 }
 
-/** Whether this Machine may run a Session directly on itself now; false too while its policy can't be read. */
-export async function mayRunSessionsDirectly(input: Readonly<{
+/** Why this Machine cannot run a guest's Session directly, or null when it can. */
+export async function readDirectSessionPlacementRefusal(input: Readonly<{
   readMachineMetadataSnapshot?(): MachineMetadataFieldReadV1;
   awaitReadable?: HostAgentIsolationLaunchContext['awaitReadable'];
-}>): Promise<boolean> {
+}>): Promise<'sandbox_required' | 'machine_isolation_policy_unreadable' | null> {
   const { readMachineMetadataSnapshot } = input;
-  if (!readMachineMetadataSnapshot) return false;
+  if (!readMachineMetadataSnapshot) return 'machine_isolation_policy_unreadable';
   const snapshot = await readSettledMachineIsolationPolicy({ read: readMachineMetadataSnapshot,
     isUnread: read => read.status !== 'ready', awaitReadable: input.awaitReadable });
-  if (snapshot.status !== 'ready') return false;
-  try { return readMachineIsolationPolicyV1(snapshot.metadata)?.workKinds.sessions.kind !== 'sandbox'; }
-  catch { return false; }
+  if (snapshot.status !== 'ready') return 'machine_isolation_policy_unreadable';
+  try { return readMachineIsolationPolicyV1(snapshot.metadata)?.workKinds.sessions.kind === 'sandbox' ? 'sandbox_required' : null; }
+  catch { return 'machine_isolation_policy_unreadable'; }
 }
 
 /**
