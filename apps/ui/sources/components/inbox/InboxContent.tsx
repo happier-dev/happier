@@ -735,6 +735,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                             {notices.machines.map(({ entry, notice }) => (
                                 <MachineVitalsNoticeInboxRow key={entry.artifact.id} entry={entry} notice={notice}
                                     navigate={navigate} narrow={!wide}
+                                    onSetReminder={model.setAccountNoticeReminder}
                                     onDismiss={model.dismissUsageNotice} />
                             ))}
                             {model.machineReachabilityEntries.map((entry, index) => (
@@ -757,6 +758,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                             {notices.usage.map((entry) => (
                                 <UsageNoticeInboxRow key={entry.artifact.id} entry={entry}
                                     onOpen={openUsage} narrow={!wide}
+                                    onSetReminder={model.setAccountNoticeReminder}
                                     onDismiss={model.dismissUsageNotice} />
                             ))}
                         </InboxSection>

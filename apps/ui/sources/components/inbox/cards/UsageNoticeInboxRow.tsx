@@ -66,6 +66,7 @@ export const UsageNoticeInboxRow = React.memo(function UsageNoticeInboxRow(props
     entry: OpenUsageNoticeArtifact;
     onOpen: (entry: OpenUsageNoticeArtifact) => void;
     onDismiss: (entry: OpenUsageNoticeArtifact) => Promise<void>;
+    onSetReminder: (entry: OpenUsageNoticeArtifact, remindAt: number | null) => Promise<void>;
     /** A phone row gives the title the row's width (see `InboxWorkRow`). */
     narrow?: boolean;
 }>) {
@@ -91,7 +92,8 @@ export const UsageNoticeInboxRow = React.memo(function UsageNoticeInboxRow(props
             } : {})}
             onPress={open}
             narrow={props.narrow}
-            trailingAccessory={<InboxDismissRowMenu testID={`inbox.usage-notice.dismiss.${props.entry.artifact.id}`} onDismiss={dismiss} />}
+            trailingAccessory={<InboxDismissRowMenu testID={`inbox.usage-notice.dismiss.${props.entry.artifact.id}`} onDismiss={dismiss}
+                reminder={{ entry: props.entry, onSetReminder: remindAt => props.onSetReminder(props.entry, remindAt) }} />}
         />
     );
 });
