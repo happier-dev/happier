@@ -162,9 +162,12 @@ export const SESSION_STOP_PRESENTATION: ActionCliPresentation = {
     const result = SessionStopResultSchema.safeParse(payload);
     if (!result.success || result.data.stopped || result.data.stopOutcome?.status !== 'physical_stop_unconfirmed') return null;
     const { sessionId, stopOutcome, failureCause, effectAttempted, processFailure, holdFailure, holdRecorded } = result.data;
+    const recovery = stopOutcome.reason === 'target_daemon_unavailable'
+      ? '. If the computer is gone for good, remove it with `happier machines remove --machine-id <id>`.'
+      : '';
     return {
       errorCode: 'session_stop_unconfirmed',
-      errorMessage: `stop could not be confirmed (${stopOutcome.reason})`,
+      errorMessage: `stop could not be confirmed (${stopOutcome.reason})${recovery}`,
       details: { sessionId, stopOutcome, ...(processFailure ? { processFailure } : {}),
         ...(holdFailure ? { holdFailure, holdRecorded } : {}) },
       ...(failureCause ? { failureCause } : {}),
