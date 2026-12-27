@@ -352,19 +352,20 @@ describe('attention parallel fan-out', () => {
         },
         actions: {
           executeAdmittedTargetedOperation: async () => ({ kind: 'page', items: [], nextPage: false }),
-          execute: async (actionId: string, input: { reviewId?: string; artifactIds?: string[] }) => {
-            if (actionId === 'review.get') {
+          execute: async (actionId: string, input: { reviewIds?: string[]; artifactIds?: string[] }) => {
+            if (actionId === 'reviews.list') {
               if (controller.signal.aborted) throw new Error('aborted');
-              const reviewId = input.reviewId!;
+              const reviewId = input.reviewIds![0]!;
               startedReviewReads.push(reviewId);
               const gate = createDeferred();
               reviewGates.set(reviewId, gate);
               await gate.promise;
               if (controller.signal.aborted) throw new Error('aborted');
               return {
-                review: { reviewId, subjectKind: 'plan', createdAt: 1, updatedAt: 2, currentRoundOrdinal: 1,
-                  counts: { total: 0, needsDecision: 0 } },
-                human: { needsYou: { reviewId, needsYou: true, reason: 'reviewRequested', requestedVerdict: true } },
+                items: [{ reviewId, subjectKind: 'plan', createdAt: 1, updatedAt: 2, currentRoundOrdinal: 1,
+                  counts: { total: 0, needsDecision: 0 },
+                  needsYou: { reviewId, needsYou: true, reason: 'reviewRequested', requestedVerdict: true } }],
+                cursor: null,
               };
             }
             if (actionId === 'artifact.list') {

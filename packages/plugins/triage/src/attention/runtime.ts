@@ -12,7 +12,7 @@ import { projectActiveConfiguredSourceRows, readStoredActiveConfiguredSourceRows
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../targetedContributions.js';
 import { requireTriageAccountStorage, TRIAGE_ACCOUNT_STORAGE_UNAVAILABLE_CODE } from '../requiredAccountStorage.js';
 import { REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
-import { REVIEW_ACCOUNT_DATA_INSTANCE_V1, readOneReviewAttentionV1, readUnresolvedReviewNoticeIdsV1 } from '../reviews/source.js';
+import { REVIEW_ACCOUNT_DATA_INSTANCE_V1, readOneReviewAttentionV1, readUnresolvedReviewNoticesV1, type ReviewNoticeV1 } from '../reviews/source.js';
 import { buildTriageQueueNoticeActivity, readTriageAttentionQueue } from './queue.js';
 
 const TRIAGE_REVIEW_ATTENTION_CONCURRENCY = 4;
@@ -24,6 +24,26 @@ type Feed = {
   running?: Promise<void>;
   cursor?: { v: 1; token: string };
 };
+
+async function reconcileReviewAttention(
+  context: Pick<BackgroundServiceContext, 'services' | 'signal'>,
+  reviewId: string,
+  readNotice: () => ReviewNoticeV1 | undefined | Promise<ReviewNoticeV1 | undefined>,
+  publish: (item: NonNullable<Awaited<ReturnType<typeof readOneReviewAttentionV1>>>) => Promise<unknown>,
+) {
+  context.signal.throwIfAborted();
+  const item = await readOneReviewAttentionV1(reviewId, context);
+  if (item) {
+    await publish(item);
+  } else if (item === null) {
+    const notice = await readNotice();
+    if (!notice) return;
+    context.signal.throwIfAborted();
+    await context.services.notifications.send({
+      ...notice, clientRequestId: globalThis.crypto.randomUUID(), categoryId: 'source-attention', resolved: true,
+    }, { signal: context.signal });
+  }
+}
 
 async function followFeed(context: BackgroundServiceContext, instance: TriageConfiguredSourceInstanceV1, operation: Operation, feed: Feed,
   readQueue: () => ReturnType<typeof readTriageAttentionQueue>) {
@@ -75,12 +95,13 @@ async function followFeed(context: BackgroundServiceContext, instance: TriageCon
     if (result.nextPage) continue;
     if (activeReviews) {
       const noticeContext = { services: context.services, signal };
-      const unresolved = await readUnresolvedReviewNoticeIdsV1(noticeContext);
-      const staleReviewIds = [...unresolved].filter(reviewId => !activeReviews.has(reviewId));
+      const unresolved = await readUnresolvedReviewNoticesV1(noticeContext);
+      const staleReviewIds = [...unresolved.keys()].filter(reviewId => !activeReviews.has(reviewId));
       await mapWithConcurrency(staleReviewIds, TRIAGE_REVIEW_ATTENTION_CONCURRENCY, async reviewId => {
         try {
-          const item = await readOneReviewAttentionV1(reviewId, noticeContext);
-          if (item.resolved) await publishItem({ source: instance.instance.source, ...item.localRef }, item);
+          await reconcileReviewAttention(noticeContext, reviewId, () => unresolved.get(reviewId), async item => {
+            if (item.resolved) await publishItem({ source: instance.instance.source, ...item.localRef }, item);
+          });
         } catch (error) {
           if (signal.aborted) throw error;
           context.services.logger.warn('Review notice reconciliation unavailable');
@@ -163,18 +184,21 @@ export async function runTriageAttention(context: BackgroundServiceContext): Pro
     onError: () => { if (!context.signal.aborted) context.services.logger.warn('Review attention unavailable'); },
     drain: async () => {
       const ids = [...reviewIds]; reviewIds.clear();
+      let unresolved: ReturnType<typeof readUnresolvedReviewNoticesV1> | undefined;
       await mapWithConcurrency(ids, TRIAGE_REVIEW_ATTENTION_CONCURRENCY, async reviewId => {
         try {
-          context.signal.throwIfAborted();
-          const item = await readOneReviewAttentionV1(reviewId, context);
-          context.signal.throwIfAborted();
-          const entryRef = { source: REVIEW_TRIAGE_SOURCE_V1, ...item.localRef };
-          await publishTriageAttentionV1(context, { entryRef, reason: item.reason,
-            notice: { clientRequestId: globalThis.crypto.randomUUID(), categoryId: 'source-attention', title: item.title,
-              type: item.type, resolved: item.resolved,
-              ...(item.reviewAttention ? { reviewAttention: item.reviewAttention } : {}),
-              ...(item.noticeActivity ? { noticeActivity: item.noticeActivity } : {}),
-              page: { pageId: 'triage', subPath: buildTriageEntryRouteSegmentV1(entryRef) } } });
+          await reconcileReviewAttention(context, reviewId,
+            async () => (await (unresolved ??= readUnresolvedReviewNoticesV1(context))).get(reviewId),
+            async item => {
+              context.signal.throwIfAborted();
+              const entryRef = { source: REVIEW_TRIAGE_SOURCE_V1, ...item.localRef };
+              await publishTriageAttentionV1(context, { entryRef, reason: item.reason,
+                notice: { clientRequestId: globalThis.crypto.randomUUID(), categoryId: 'source-attention', title: item.title,
+                  type: item.type, resolved: item.resolved,
+                  ...(item.reviewAttention ? { reviewAttention: item.reviewAttention } : {}),
+                  ...(item.noticeActivity ? { noticeActivity: item.noticeActivity } : {}),
+                  page: { pageId: 'triage', subPath: buildTriageEntryRouteSegmentV1(entryRef) } } });
+            });
         } catch (error) {
           if (context.signal.aborted) throw error;
           context.services.logger.warn('Review attention unavailable');

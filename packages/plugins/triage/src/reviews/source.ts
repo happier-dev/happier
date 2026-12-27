@@ -1,3 +1,5 @@
+import type { NotificationsService } from '@happier-dev/plugin-sdk/notifications';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, readOwnedAccountNoticeHeaderV1, ReviewAttentionV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import {
@@ -12,6 +14,7 @@ type Review = PluginActionResultById['reviews.list']['items'][number];
 type Facts = Review['needsYou'];
 type ReviewHeader = Readonly<{ title: string; requestedBy: unknown }>;
 type ReviewHeaders = ReadonlyMap<string, ReviewHeader>;
+export type ReviewNoticeV1 = Pick<Parameters<NotificationsService['send']>[0], 'itemId' | 'title' | 'type' | 'page'>;
 const unavailable = { class: 'transient', code: 'review_unavailable' } as const;
 
 export const REVIEW_DRAFT_V1 = { v: 1, keyStability: 'stable', binding: { purpose: 'reviews', source: 'accountData' },
@@ -63,9 +66,26 @@ function attention(facts: Facts, review: Pick<Review, 'subjectKind' | 'state' | 
 
 /** The Review owner already intersected request eligibility with Artifact access. */
 export async function readOneReviewAttentionV1(reviewId: string, context: Context) {
-    const result = await context.services.actions.execute('review.get', { reviewId, includeHeaderArtifact: true }, { signal: context.signal });
+    const { actions } = context.services;
+    const options = { signal: context.signal };
+    const result = await actions.execute('reviews.list', { reviewIds: [reviewId] }, options);
     if (isPluginActionApprovalRequestCreated(result)) throw new Error('Review unavailable');
-    return attention(result.human.needsYou, result.review, await detailHeader(result, context));
+    const review = result.items.find(item => item.reviewId === reviewId);
+    if (review) {
+        return attention(review.needsYou, review, header(reviewId, await readHeaders([reviewId], context)));
+    }
+
+    // The list also omits Reviews blocked on Team sign-in. Only detail names that Team.
+    try {
+        await actions.execute('review.get', { reviewId }, options);
+    } catch (error) {
+        if (isPluginError(error) && error.code === 'review_not_found'
+            && error.details && typeof error.details === 'object' && 'error' in error.details
+            && error.details.error === 'review_not_found' && !('signInTeamId' in error.details)) return null;
+        throw error;
+    }
+    // Access may have changed between the two reads, or detail may need approval.
+    return undefined;
 }
 
 /** Finite pages reconnect through the existing lifecycle; no Review polling. */
@@ -79,8 +99,8 @@ export async function readReviewAttentionV1(input: TriageReadAttentionInputV1, c
 }
 
 /** Reconnect can settle an existing Inbox notice even when its Review left the attention selection. */
-export async function readUnresolvedReviewNoticeIdsV1(context: Context): Promise<ReadonlySet<string>> {
-    const ids = new Set<string>();
+export async function readUnresolvedReviewNoticesV1(context: Context) {
+    const notices = new Map<string, ReviewNoticeV1>();
     let cursor: string | undefined;
     do {
         const page = await context.services.actions.execute('artifact.list', { kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1,
@@ -91,12 +111,12 @@ export async function readUnresolvedReviewNoticeIdsV1(context: Context): Promise
             const target = notice?.page;
             if (notice?.source.kind !== 'plugin' || !target || !('pageId' in target) || notice.resolved) continue;
             const reviewId = readReviewTriageRouteV1(notice.source.pluginId, target.pageId, target.subPath);
-            if (reviewId !== null) ids.add(reviewId);
+            if (reviewId !== null) notices.set(reviewId, { itemId: notice.source.itemId, title: notice.title, type: notice.type, page: target });
         }
         cursor = page.nextCursor;
         context.signal.throwIfAborted();
     } while (cursor !== undefined);
-    return ids;
+    return notices;
 }
 
 /**

@@ -252,10 +252,13 @@ titles are opened locally through the recipient's `artifact.list` Action with
 selected `artifactIds`: one header batch per demanded Review page, with no
 inventory scan or Review body read. Single-item source reads use the same
 selected-header path; the Review body loads only when explicitly opened.
-Review invalidations reread only the
-hinted Reviews; reconnects replay the finite list through the existing feed
-lifecycle. Inbox opens these items at the Review's canonical Artifact route
-on the notice's Home.
+Review invalidations reread the hinted Reviews through `reviews.list` with
+selected `reviewIds`. Reconnects replay the finite list and recheck saved open
+notices that did not appear. When the exact list omits a Review, a detail refusal
+distinguishes confirmed absence from required Team sign-in. Confirmed absence
+resolves the same notice using its saved title, type and route. An unavailable
+read, required sign-in or pending approval leaves the notice open. Inbox opens
+these items at the Review's canonical Artifact route on the notice's Home.
 
 In unreleased 0.3 source, the same attention item carries optional
 `reviewAttention` presentation facts from the Review owner: `requestedVerdict`

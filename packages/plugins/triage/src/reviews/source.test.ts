@@ -17,7 +17,12 @@ function context(facts: Facts, bundled = false) {
     signal: new AbortController().signal,
     services: {
       actions: {
-        execute: async (id: string) => {
+        execute: async (id: string, input: { reviewIds?: string[] }) => {
+          if (id === 'reviews.list') {
+            expect(input.reviewIds).toEqual(['review-a']);
+            return { items: [{ reviewId: 'review-a', subjectKind: 'pull_request', counts: { total: 0, needsDecision: 0 },
+              needsYou: { ...facts, reviewId: 'review-a', reason: 'review_needs_you', canSubmitVerdict: true } }], cursor: null };
+          }
           if (id === 'artifact.list') {
             if (bundled) throw new Error('Review title fetched twice');
             return {
@@ -63,11 +68,11 @@ const read = (facts: Facts) =>
   );
 
 describe('Review observation', () => {
-  it('uses the admitted header from one Review read for detail and attention', async () => {
+  it('uses the bundled header for detail and the exact list for attention', async () => {
     const single = context({ needsYou: true, requestedVerdict: true, pendingDecisions: false }, true);
     await expect(getReviewV1({ v: 1, localRef: reviewTriageLocalRefV1('review-a') } as Parameters<typeof getReviewV1>[0], single))
       .resolves.toMatchObject({ kind: 'present', snapshot: { title: 'Fix settings modal remount' } });
-    await expect(readOneReviewAttentionV1('review-a', single)).resolves.toMatchObject({ title: 'Fix settings modal remount' });
+    await expect(readOneReviewAttentionV1('review-a', context({ needsYou: true, requestedVerdict: true, pendingDecisions: false }))).resolves.toMatchObject({ title: 'Fix settings modal remount' });
   });
   it('names the Review by its subject and place, never its raw id', async () => {
     const result = await read({

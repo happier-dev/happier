@@ -13,7 +13,16 @@ import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 type Notice = Parameters<PluginInvocationContext['services']['notifications']['send']>[0];
 
 describe('Review attention invalidation', () => {
-  it('finds off-page Review debt without opening clean history and settles an existing notice after reconnect', async () => {
+  it.each([
+    { change: 'settled', trigger: 'reconnect', retires: true },
+    { change: 'withdrawn', trigger: 'connected invalidation', retires: true },
+    { change: 'deleted', trigger: 'reconnect', retires: true },
+    { change: '503', trigger: 'reconnect', retires: false },
+    { change: 'offline', trigger: 'connected invalidation', retires: false },
+    { change: 'list approval', trigger: 'reconnect', retires: false },
+    { change: 'detail approval', trigger: 'connected invalidation', retires: false },
+    { change: 'sign-in required', trigger: 'connected invalidation', retires: false },
+  ])('reconciles an open notice after $change on $trigger', async ({ change, trigger, retires }) => {
     vi.useFakeTimers();
     const { watchableCollections } = createTestkitCorpusCollections();
     const listeners = new Map<string, (event: { payload: unknown }) => Promise<void>>();
@@ -40,10 +49,17 @@ describe('Review attention invalidation', () => {
       }] }), dispose() {} }) },
       actions: {
         executeAdmittedTargetedOperation: async (_operation: unknown, input: TriageReadAttentionInputV1) => readReviewAttentionV1(input, context),
-        execute: async (id: string, input: { scope?: string; cursor?: string; artifactIds?: string[] }) => {
+        execute: async (id: string, input: { scope?: string; cursor?: string; artifactIds?: string[]; reviewIds?: string[] }) => {
           if (id === 'reviews.list') {
             reviewReads.push(input);
             if (input.scope === 'needsYou') return { items: hasDebt ? [review('owed', true)] : [], cursor: null };
+            if (input.reviewIds) {
+              expect(input.reviewIds).toEqual(['owed']);
+              if (change === '503') throw new PluginError({ code: 'home_unavailable', details: { status: 503 } });
+              if (change === 'offline') throw new TypeError('fetch failed');
+              if (change === 'list approval') return { kind: 'approval_request_created', artifactId: 'approval', actionId: id };
+              return { items: change === 'settled' ? [review('owed', false)] : [], cursor: null };
+            }
             return input.cursor ? { items: [review('owed', hasDebt)], cursor: null }
               : { items: [review('clean', false)], cursor: 'next' };
           }
@@ -59,7 +75,12 @@ describe('Review attention invalidation', () => {
                 page: { pageId: 'triage', subPath: reviewTriageRouteV1('owed') } },
             }] : [] };
           }
-          if (id === 'review.get') return { review: review('owed', hasDebt), reviewHeader: { title: 'owed' }, human: { needsYou: review('owed', hasDebt).needsYou } };
+          if (id === 'review.get') {
+            if (change === 'detail approval') return { kind: 'approval_request_created', artifactId: 'approval', actionId: id };
+            if (hasDebt || change === 'settled') return { review: review('owed', hasDebt), reviewHeader: { title: 'owed' }, human: { needsYou: review('owed', hasDebt).needsYou } };
+            const details = change === 'sign-in required' ? { error: 'review_not_found', signInTeamId: 'team' } : { error: 'review_not_found' };
+            throw new PluginError({ code: 'review_not_found', details });
+          }
           throw new Error(`Unexpected Action ${id}`);
         },
       }, notifications: { send: async (notice: Notice) => { notices.push(notice); return { deliveries: [], replayed: false }; } },
@@ -72,12 +93,16 @@ describe('Review attention invalidation', () => {
       expect(reviewHeaderReads).toEqual([['owed']]);
       expect(notices).toEqual([expect.objectContaining({ title: 'owed', resolved: false })]);
       hasDebt = false;
-      await listeners.get('@happier/automation/event-sources-invalidated')?.({ payload: { reason: 'reconnect' } });
+      if (trigger === 'reconnect') {
+        await listeners.get('@happier/automation/event-sources-invalidated')?.({ payload: { reason: 'reconnect' } });
+      } else {
+        await listeners.get('@happier/account/entities-invalidated')?.({ payload: { reviewIds: ['owed'] } });
+      }
       await vi.advanceTimersByTimeAsync(0);
-      expect(reviewReads).toEqual([expect.objectContaining({ scope: 'needsYou' }), expect.objectContaining({ scope: 'needsYou' })]);
-      expect(reviewHeaderReads).toEqual([['owed']]);
-      expect(notices).toHaveLength(2);
-      expect(notices[1]).toMatchObject({ itemId: notices[0]?.itemId, title: 'owed', resolved: true });
+      expect(reviewReads.at(-1)).toMatchObject({ reviewIds: ['owed'] });
+      expect(notices).toHaveLength(retires ? 2 : 1);
+      expect(notices.at(-1)).toMatchObject({ itemId: notices[0]?.itemId, title: 'owed', type: 'decision',
+        page: notices[0]?.page, resolved: retires });
     } finally { controller.abort(); await running; vi.useRealTimers(); }
   });
 
@@ -120,16 +145,18 @@ describe('Review attention invalidation', () => {
         executeAdmittedTargetedOperation: async (_operation: unknown, input: TriageReadAttentionInputV1) => {
           calls.push('list'); return readReviewAttentionV1(input, context);
         },
-        execute: async (id: string, input: { reviewId: string; artifactIds?: string[] }) => {
+        execute: async (id: string, input: { reviewIds?: string[]; artifactIds?: string[] }) => {
           if (id === 'artifact.list') return { items: input.artifactIds ? [{ artifactId: 'review-a',
             ownerAccountId: '5e3a0581-6f3d-4e73-bf40-383db0be6c3e',
             header: { v: 1, kind: 'review.v1', reviewId: 'review-a', title: 'Review title',
               ...(requestedBy ? { requestedBy } : {}) },
           }] : [] };
-          if (id === 'reviews.list') return { items: needsYou
-            ? [{ reviewId: 'review-a', subjectKind: 'comparison', counts, needsYou: facts() }] : [], cursor: null };
-          calls.push(`${id}:${input.reviewId}`);
-          return { review: { reviewId: input.reviewId, subjectKind: 'comparison', counts }, human: { needsYou: facts() } };
+          if (id === 'reviews.list') {
+            if (input.reviewIds) calls.push(`${id}:${input.reviewIds.join(',')}`);
+            return { items: needsYou || input.reviewIds
+              ? [{ reviewId: 'review-a', subjectKind: 'comparison', counts, needsYou: facts() }] : [], cursor: null };
+          }
+          throw new Error(`Unexpected Action ${id}`);
         },
       }, notifications: { send: async (notice: Notice) => {
         notices.push(notice); return { deliveries: [], replayed: false };
@@ -171,20 +198,20 @@ describe('Review attention invalidation', () => {
       needsYou = false;
       await listeners.get('@happier/account/entities-invalidated')?.({ payload: { entityIds: ['review-a'], reviewIds: ['review-a'] } });
       await vi.advanceTimersByTimeAsync(0);
-      expect(calls).toEqual(['list', 'review.get:review-a', 'review.get:review-a', 'review.get:review-a']);
+      expect(calls).toEqual(['list', 'reviews.list:review-a', 'reviews.list:review-a', 'reviews.list:review-a']);
       expect(notices).toHaveLength(4);
       expect(notices[3]).toMatchObject({ itemId: notices[0]?.itemId, page: notices[0]?.page,
         type: 'decision', resolved: true, noticeActivity: { verdictOwed: false, result: 'settled' } });
       expect(notices[3]).not.toHaveProperty('reviewAttention');
       await listeners.get('@happier/automation/event-sources-invalidated')?.({ payload: { reason: 'reconnect' } });
       await vi.advanceTimersByTimeAsync(0);
-      expect(calls).toEqual(['list', 'review.get:review-a', 'review.get:review-a', 'review.get:review-a', 'list']);
+      expect(calls).toEqual(['list', 'reviews.list:review-a', 'reviews.list:review-a', 'reviews.list:review-a', 'list']);
       expect(notices.at(-1)).toMatchObject({ itemId: notices[0]?.itemId, resolved: true });
       expect(notices).toHaveLength(4);
     } finally { controller.abort(); await running.catch(() => {}); await kit.dispose(); vi.useRealTimers(); }
   });
 
-  it('bounds concurrent review.get calls during reconnect notice reconciliation and invalidation bursts', async () => {
+  it('bounds concurrent exact Review list calls during reconnect notice reconciliation and invalidation bursts', async () => {
     vi.useFakeTimers();
     const { watchableCollections } = createTestkitCorpusCollections();
     const listeners = new Map<string, (event: { payload: unknown }) => Promise<void>>();
@@ -197,7 +224,7 @@ describe('Review attention invalidation', () => {
     const burstIds = Array.from({ length: 8 }, (_, idx) => `burst-${idx}`);
     let inFlight = 0;
     let maxInFlight = 0;
-    let totalGets = 0;
+    let totalReads = 0;
     const settledReview = (reviewId: string) => ({
       reviewId, subjectKind: 'comparison', state: 'completed', counts,
       needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
@@ -214,9 +241,11 @@ describe('Review attention invalidation', () => {
       }] }), dispose() {} }) },
       actions: {
         executeAdmittedTargetedOperation: async (_operation: unknown, input: TriageReadAttentionInputV1) => readReviewAttentionV1(input, context),
-        execute: async (id: string, input: { reviewId?: string; artifactIds?: string[] }) => {
-          if (id === 'reviews.list') return { items: [], cursor: null };
-          if (id === 'artifact.list' && input.artifactIds) return { items: [] };
+        execute: async (id: string, input: { reviewIds?: string[]; artifactIds?: string[] }) => {
+          if (id === 'reviews.list' && !input.reviewIds) return { items: [], cursor: null };
+          if (id === 'artifact.list' && input.artifactIds) {
+            return { items: input.artifactIds.map(artifactId => ({ artifactId, header: { title: artifactId } })) };
+          }
           if (id === 'artifact.list') {
             return {
               items: staleIds.map((reviewId, idx) => ({
@@ -232,15 +261,15 @@ describe('Review attention invalidation', () => {
               })),
             };
           }
-          if (id === 'review.get' && input.reviewId) {
-            totalGets += 1;
+          const reviewId = input.reviewIds?.[0];
+          if (id === 'reviews.list' && reviewId) {
+            totalReads += 1;
             inFlight += 1;
             maxInFlight = Math.max(maxInFlight, inFlight);
             try {
               await new Promise<void>(resolve => setTimeout(resolve, 10));
-              if (input.reviewId === 'stale-3' || input.reviewId === 'burst-1') throw new Error('transient read error');
-              const rev = settledReview(input.reviewId);
-              return { review: rev, reviewHeader: { title: input.reviewId }, human: { needsYou: rev.needsYou } };
+              if (reviewId === 'stale-3' || reviewId === 'burst-1') throw new Error('transient read error');
+              return { items: [settledReview(reviewId)], cursor: null };
             } finally {
               inFlight -= 1;
             }
@@ -256,7 +285,7 @@ describe('Review attention invalidation', () => {
     try {
       // Phase 1: initial/reconnect stale review notice reconciliation (8 stale notices, 1 transient error).
       await vi.advanceTimersByTimeAsync(100);
-      expect(totalGets).toBe(8);
+      expect(totalReads).toBe(8);
       expect(maxInFlight).toBeGreaterThanOrEqual(2);
       expect(maxInFlight).toBeLessThanOrEqual(4);
       expect(warnings).toContain('Review notice reconciliation unavailable');
@@ -265,12 +294,12 @@ describe('Review attention invalidation', () => {
       // Phase 2: invalidation burst with 8 reviewIds (1 early transient error on burst-1) must stay bounded (<= 4)
       // and still read/publish queued siblings beyond the concurrency window (burst-4..7).
       maxInFlight = 0;
-      totalGets = 0;
+      totalReads = 0;
       notices.length = 0;
       warnings.length = 0;
       await listeners.get('@happier/account/entities-invalidated')?.({ payload: { entityIds: burstIds, reviewIds: burstIds } });
       await vi.advanceTimersByTimeAsync(100);
-      expect(totalGets).toBe(8);
+      expect(totalReads).toBe(8);
       expect(maxInFlight).toBeGreaterThanOrEqual(2);
       expect(maxInFlight).toBeLessThanOrEqual(4);
       expect(warnings).toContain('Review attention unavailable');
