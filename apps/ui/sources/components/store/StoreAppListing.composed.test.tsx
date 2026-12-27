@@ -769,6 +769,96 @@ it.each(['corrected mapping', 'executed approval'] as const)('opens the installe
   }
 });
 
+it.each([true, false])('saves, reopens and uses the Store App with a reviewed mapping (%s)', async corrected => {
+  const { StoreAppListing } = await import('./StoreAppListing');
+  const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+  const { createMachinePresetCollectionClient } = await import('@/sync/ops/machines/machinePresetCollectionClient');
+  const { ManagedMachinePresetUpdateInputV1Schema, ManagedMachinePresetV1Schema } =
+    await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+  const { MachineSetupPlanResultV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+  const { prepareMachineSetupPresetApplyInput } = await import('@/components/settings/machines/managed/machineSetupApply');
+  const fixture = await createFixture([], { mappingReview: corrected });
+  const { scope } = fixture.lifetime;
+  const homeId = fixture.account.serverIdentityId!;
+  const preset = createPlainManagedMachinePresetFixture({ id: 'app-preset', name: 'Apps', homeId, revision: 1,
+    owner: { kind: 'account', accountId: scope.accountId }, setup: {} });
+  let saved: ReturnType<typeof ManagedMachinePresetV1Schema.parse> = preset;
+  homes.answer(scope.serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [preset] } });
+  homes.answer(scope.serverId, '/v1/machines/presets/recipient-census', {
+    body: { kind: 'ready', contentEncryptionMode: 'plain', recipients: [] },
+  });
+  homes.answer(scope.serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: saved } }) });
+  homes.answer(scope.serverId, '/v1/machines/presets/update', { select: raw => {
+    const { patch } = ManagedMachinePresetUpdateInputV1Schema.parse(raw);
+    saved = ManagedMachinePresetV1Schema.parse({
+      ...preset, content: patch.content, recipients: patch.recipients, revision: 2, setupRevision: 2,
+    });
+    return { body: { kind: 'saved', preset: saved } };
+  } });
+  await homes.setActionPolicy(scope.serverId, ['machines.presets.update'], 'ui', 'allowed');
+  const correction = { document: JSON.stringify(fixture.app) };
+  let listing: ReturnType<typeof useStoreAppListing> | undefined;
+  function Listing() {
+    listing = useStoreAppListing({ selection: { sourceId: fixture.sourceId, itemId: 'uptime-kuma' },
+      lifetime: fixture.lifetime, demand: { presented: true } });
+    return listing.kind === 'ready'
+      ? <StoreAppListing state={listing} lifetime={fixture.lifetime} pushed={false} onClose={() => {}} />
+      : null;
+  }
+
+  const screen = await renderScreen(<Listing />);
+  try {
+    if (corrected) {
+      await waitForHomeGovernance(() => expect(listing?.kind).toBe('needs_review'));
+      if (listing?.kind !== 'needs_review') throw new Error('Expected the invalid App mapping');
+      const unresolved = listing;
+      await act(() => unresolved.correctMappings(correction));
+    }
+    await waitForHomeGovernance(() => expect(listing?.kind).toBe('ready'));
+    if (listing?.kind !== 'ready') throw new Error('Expected the ready App');
+    const templateRef = listing.templateRef;
+    const menu = () => screen.tree.findAll(node => node.props.testID === 'store.app.listing.addToPreset.menu'
+      && typeof node.props.onSelect === 'function')[0];
+    await act(async () => menu()?.props.onOpenChange(true));
+    await waitForHomeGovernance(() => expect(menu()?.props.items).toContainEqual(expect.objectContaining({ id: preset.id })));
+    await act(async () => menu()?.props.onSelect(preset.id));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('managed-config.create');
+    await waitForHomeGovernance(() => expect(saved.revision, JSON.stringify({
+      paths: homes.requests.map(request => request.path).filter(path => /preset|approval|action|encryption/.test(path)),
+      error: screen.findByTestId('managed-config.error')?.props.diagnosticCode,
+      screen: screen.getTextContent(),
+    })).toBe(2));
+
+    const reopened = await createMachinePresetCollectionClient(scope, homeId)
+      .read('machines.presets.get', { homeId, id: preset.id });
+    if (reopened.kind !== 'succeeded' || reopened.value.kind !== 'found') throw new Error('Expected the reopened preset');
+    const opened = reopened.value.preset;
+    if (!corrected) {
+      expect(JSON.stringify(opened.setup)).toBe(JSON.stringify({ items: [{ kind: 'app', definition: {
+        name: 'Uptime Kuma', project: { kind: 'create' }, definition: { from: 'catalogApp', templateRef }, bindings: [],
+      } }] }));
+    }
+    const currentPlan = MachineSetupPlanResultV1Schema.parse({ desiredRevision: 0,
+      sources: [{ kind: 'direct', setup: {} }], exclusions: [], support: [] });
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({ machineSetupPlan: async ({ input }) => {
+      if ('targets' in input || input.mode !== 'effects') throw new Error('Expected the Use effects Plan');
+      return { ...currentPlan, sources: input.sources!, appChildren: input.appChildren, recipePlans: [],
+        review: { target: { homeId, machineId: 'target' }, administratorRequired: false, downtime: 'none',
+          presetUpdateEffects: { toolchain: false, scripts: [] } } };
+    } }));
+    const use = await prepareMachineSetupPresetApplyInput({ executeAction: executor.execute, homeId,
+      context: { surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId },
+      machineId: 'target', installationId: 'installed', currentPlan, preset: opened, isCurrent: () => true });
+    if (!use?.ok) throw new Error(`Preset Use did not produce an Apply input (${use?.errorCode ?? 'cancelled'})`);
+    const child = use.input.targets[0]?.appChildren?.[0];
+    expect(child).toMatchObject({ actionId: 'deployments.templates.instantiate', input: { templateRef } });
+    if (corrected) expect(child?.input).toHaveProperty('appMappingCorrection', correction);
+    else expect(child?.input).not.toHaveProperty('appMappingCorrection');
+    expect(fixture.creations).toHaveLength(0);
+  } finally { await screen.unmount(); await fixture.dispose(); }
+});
+
 it('installs from the person’s Store confirmation without a self-approval Artifact', async () => {
   const { StoreAppPreparationReview } = await import('./StoreAppPreparation');
   const fixture = await createFixture([], { receivingTemplate: true });

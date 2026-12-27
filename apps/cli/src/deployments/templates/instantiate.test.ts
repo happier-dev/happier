@@ -182,12 +182,14 @@ it.each([false, true, 'metadata-unavailable', 'metadata-transaction-rolled-back'
                 // A valid authored review is not yet valid persisted binding content.
                 expect(DeploymentEnvironmentContentV1Schema.safeParse({ ...current.content, bindings: preview.review.bindings }).success).toBe(false);
             }
-            if (ordinal === 1 && !reviewedMapping) {
+            if (ordinal === 1) {
                 const createInput = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ serverId: 'home', projectSourceId: 'project',
                     name: 'PostgreSQL', requestKey: 'catalog-create-preview', mode: 'preview', protection: 'nonProduction',
                     purpose: 'standard', deployerMode: 'managers', controllerMachineId: 'target',
                     firstTargetLink: { machines: [{ machineId: 'target', installationId: identity.installationId }] },
-                    definition: { from: 'catalogApp', templateRef: input.templateRef }, bindings: input.bindings });
+                    definition: { from: 'catalogApp', templateRef: input.templateRef,
+                        ...(input.appMappingCorrection === undefined ? {} : { appMappingCorrection: input.appMappingCorrection }) },
+                    bindings: input.bindings });
                 const blankBinding = [{ purpose: 'variable' as const, phase: 'runtime' as const, name: 'DB_USER',
                     source: { kind: 'value' as const, value: '   ' } }];
                 const refusal = { ok: false, effectAttempted: false, errorCode: 'template_variable_required', details: { key: 'DB_USER' } };

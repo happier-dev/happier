@@ -2905,6 +2905,17 @@ stored readers may drop it. The inspected `../0.2` frontier
 `c8867dad513ef489183953878c084d660fbe0653` has neither affected Protocol module.
 No migration, wire epoch or compatibility adapter is added.
 
+## Stored catalog App mapping corrections (unreleased 0.3)
+
+The shared catalog App definition accepts optional `appMappingCorrection` using
+the same closed mapping schema as template instantiation. The preset stores it
+alongside the original template pin. Machine Setup and ordinary catalog
+Environment creation pass it to the template owner for preparation. Stored
+definitions without corrections retain their previous shape. Earlier strict
+0.3 development readers reject a definition carrying the field. Matching
+Protocol, preset readers and daemon reload together. This update needs no
+database migration or wire epoch.
+
 ## Machine OS-update check time (unreleased 0.3)
 
 The closed `MachineSetupUpdatesObservationV1` admits optional `checkedAt`, Unix

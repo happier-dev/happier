@@ -432,9 +432,11 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
         const target = input.firstTargetLink?.machines[0];
         if (input.definition?.from !== 'catalogApp' || input.purpose !== 'standard'
             || input.firstTargetLink && input.firstTargetLink.machines.length !== 1 || input.copyFrom) return refuse('unsupported_action');
+        const { templateRef, appMappingCorrection } = input.definition;
         return { mode: input.mode ?? 'apply', serverId: input.serverId, machineId: target?.machineId ?? host.machineId,
             managedRetention: input.managedRetention,
-            projectSourceId: input.projectSourceId, newProject: input.newProject, templateRef: input.definition.templateRef,
+            projectSourceId: input.projectSourceId, newProject: input.newProject, templateRef,
+            ...(appMappingCorrection === undefined ? {} : { appMappingCorrection }),
             environment: { kind: 'create', name: input.name, requestKey: input.requestKey,
                 protection: input.protection, purpose: 'standard', deployerMode: input.deployerMode,
                 deployerPrincipals: input.deployerPrincipals, controllerMachineId: input.controllerMachineId,

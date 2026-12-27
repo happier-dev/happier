@@ -2,6 +2,7 @@ import { isSameActionInputOptionValue } from '@happier-dev/protocol/actions/acti
 import { mergeMachineSetupsV1, readMachineSetupAppIdentityV1, readMachineSetupCatalogAppIdentityV1, readMachineSetupRecipeIdentityV1, type MachinePresetItemV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import type { MachineRecipeReferenceV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { InputOptionValue } from '@happier-dev/protocol/inputs/inputFields';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { listMachineSetupAdaptersV1, type BuiltinNativeToolchainAdapterV1 } from '@happier-dev/protocol/plugins/contributions/projectNativeAdapters';
 import type { AgentId } from '@happier-dev/agents';
 
@@ -150,10 +151,17 @@ export function containsMachineSetupCatalogApp(setup: MachineSetupV1 | undefined
   return (setup?.items ?? []).some(entry => itemIdentity(entry) === identity);
 }
 
-/** Recipes, Agents and App pins retain one identity in the preset's single item list. */
+/** A catalog App's correction is part of the selection offered by the Store. */
 export function containsMachineSetupItem(setup: MachineSetupV1 | undefined, item: MachinePresetItemV1): boolean {
   const identity = itemIdentity(item);
-  return identity !== undefined && (setup?.items ?? []).some(entry => itemIdentity(entry) === identity);
+  if (identity === undefined) return false;
+  const definition = item.kind === 'app' ? item.definition.definition : undefined;
+  return (setup?.items ?? []).some(entry => {
+    if (itemIdentity(entry) !== identity) return false;
+    if (definition?.from !== 'catalogApp') return true;
+    return entry.kind === 'app' && entry.definition.definition.from === 'catalogApp'
+      && sameStrictJsonValue(entry.definition.definition.appMappingCorrection, definition.appMappingCorrection);
+  });
 }
 
 /** Every authoring door appends through the existing setup merge; saving the draft executes nothing. */

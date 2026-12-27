@@ -5,6 +5,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DeploymentDigestV1Schema, DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
 import { SharedSavedSecretReferenceSelectionV1Schema } from '../account/settings/savedSecretReferenceV1.js';
 import { CanonicalHttpOriginSchema } from '../http/canonicalHttpOrigin.js';
+import { RegistryAppMappingV1Schema } from '../registries/registryAppMappingV1.js';
 import { RegistryContentRefV1Schema, RegistryItemPointerV1Schema } from '../registries/registryContentRefV1.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { PluginUiRuntimeOccurrenceIdV1Schema } from '../plugins/ui/runtimeOccurrenceV1.js';
@@ -422,6 +423,7 @@ export function hasOneDeploymentProjectV1(source: unknown, newProject: unknown):
 /** One catalog operand is shared by presets and ordinary Environment creation. */
 export const DeploymentCatalogAppDefinitionInputV1Schema = lazyZodSchema(() => z.strictObject({
     from: z.literal('catalogApp'), templateRef: DeploymentTemplateRefV1Schema,
+    appMappingCorrection: z.optional(RegistryAppMappingV1Schema),
 }));
 /** Inert template Domain selections shared by reusable App intent and template preparation. */
 export const DeploymentTemplateDomainBindingsV1Schema = lazyZodSchema(() => z.array(z.strictObject({

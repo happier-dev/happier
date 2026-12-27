@@ -414,6 +414,7 @@ export function deriveMachineSetupAppChildrenV1(params: Readonly<{
       readMachineSetupAppIdentityV1(item)!,
       phase,
     ]);
+    const { templateRef, appMappingCorrection } = item.definition.definition;
     const selected: DeploymentTemplateInstantiateInputV1 = {
       mode: 'apply',
       serverId: params.homeId,
@@ -427,7 +428,8 @@ export function deriveMachineSetupAppChildrenV1(params: Readonly<{
               owner: { kind: 'account', accountId: params.accountId! },
             },
           }),
-      templateRef: item.definition.definition.templateRef,
+      templateRef,
+      ...(appMappingCorrection === undefined ? {} : { appMappingCorrection }),
       environment: {
         kind: 'create',
         name: item.definition.name,

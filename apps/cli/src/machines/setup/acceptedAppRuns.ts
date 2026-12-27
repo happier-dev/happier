@@ -117,6 +117,7 @@ function matchesRetainedCatalogApp(intent: StoredAppPresetInputV1, child: Return
   return input.environment.kind === 'create' && input.environment.name === intent.name
     && (intent.project.kind === 'existing' ? input.projectSourceId === intent.project.projectSourceId : input.newProject !== undefined)
     && sameStrictJsonValue(input.templateRef, intent.definition.templateRef)
+    && sameStrictJsonValue(input.appMappingCorrection, intent.definition.appMappingCorrection)
     && sameStrictJsonValue(input.bindings, intent.bindings)
     && sameStrictJsonValue(input.domainBindings ?? [], intent.domainBindings ?? []);
 }

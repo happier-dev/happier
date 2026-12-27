@@ -1,7 +1,7 @@
 import type { OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import type { MachinePresetItemV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import type { DeploymentTemplateRefV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
-import type { RegistryItemV1 } from '@happier-dev/protocol/registries';
+import type { RegistryAppMappingV1, RegistryItemV1 } from '@happier-dev/protocol/registries';
 import { containsMachineSetupItem } from '@/components/settings/machines/managed/machineSetupItems';
 
 /** One item carried from a Store listing into the preset editor’s Setup. */
@@ -21,8 +21,15 @@ export function readStoreAppTemplateRef(item: RegistryItemV1): DeploymentTemplat
 }
 
 /** Both App doors keep the same inert new-Project intent and exact catalog selection. */
-export function storeAppPresetItem(name: string, templateRef: DeploymentTemplateRefV1): Extract<MachinePresetItemV1, { kind: 'app' }> {
-    return { kind: 'app', definition: { name, project: { kind: 'create' }, bindings: [], definition: { from: 'catalogApp', templateRef } } };
+export function storeAppPresetItem(
+    name: string,
+    templateRef: DeploymentTemplateRefV1,
+    appMappingCorrection?: RegistryAppMappingV1,
+): Extract<MachinePresetItemV1, { kind: 'app' }> {
+    return { kind: 'app', definition: { name, project: { kind: 'create' }, bindings: [], definition: {
+        from: 'catalogApp', templateRef,
+        ...(appMappingCorrection === undefined ? {} : { appMappingCorrection }),
+    } } };
 }
 
 /** The presets the door offers, each saying whether it already sets this item up. */

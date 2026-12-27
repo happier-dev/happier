@@ -139,9 +139,13 @@ export function StoreAppListing(
   const summary = item.summary;
   const name = storeAppListingName(state);
   const ready = state.kind === 'ready' ? state : null;
-  // The exact pin joins a preset as an App in its own new Environment; saving the preset deploys nothing.
+  // Saving the pinned App and its correction to a preset deploys nothing.
   const templateRef = ready?.templateRef;
-  const presetItem = React.useMemo((): StorePresetDoorItem | null => templateRef ? storeAppPresetItem(name, templateRef) : null, [templateRef, name]);
+  const appMappingCorrection = ready?.appMappingCorrection;
+  const presetItem = React.useMemo(
+    (): StorePresetDoorItem | null => templateRef ? storeAppPresetItem(name, templateRef, appMappingCorrection) : null,
+    [templateRef, name, appMappingCorrection],
+  );
   const [presetHandoff, setPresetHandoff] = React.useState<StorePresetChoice | null>(null);
   const returnFromPreset = React.useCallback(() => setPresetHandoff(null), []);
   // The App's header carries its kind in the kicker, so the pane or phone bar around it stays bare (S10 fix 7).

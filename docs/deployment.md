@@ -4177,6 +4177,10 @@ ids against the pinned template; in 0.3 development, an undeclared id returns
 Stored App Presets can retain the same optional `domainBindings` alongside
 `bindings` for a catalog App. Machine Setup forwards these selections into its
 ordinary template child and binds the reviewed child to that saved intent.
+When someone corrects a Store App's mapping before adding it to a preset, the
+stored catalog definition keeps the optional `appMappingCorrection` alongside
+the original template pin. Use runs the usual template preparation with both
+values, so the pinned App receives the mapping the person reviewed.
 The same preparer fills declared public defaults and omitted generator selections
 through `buildCatalogAppTemplateBindings`, after explicit selections and retained
 upgrade bindings. A preset's `bindings` carries public values or Saved Secret

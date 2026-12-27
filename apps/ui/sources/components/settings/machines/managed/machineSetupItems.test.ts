@@ -159,6 +159,21 @@ describe('addMachineSetupSoftware', () => {
 });
 
 
+it('distinguishes another correction for the same catalog App from an item already in the preset', () => {
+  const definition = { from: 'catalogApp' as const, templateRef: {
+    sourceId: 'apps', itemId: 'status', version: '1', ref: { kind: 'version' as const, version: '1' },
+  } };
+  const entry = { kind: 'app' as const, definition: { name: 'Status', project: { kind: 'create' as const },
+    definition, bindings: [] } };
+  const corrected = (document: string) => ({ ...entry, definition: { ...entry.definition,
+    definition: { ...definition, appMappingCorrection: { document } } } });
+  const held = corrected('first reviewed mapping');
+  const setup = { items: [held] };
+  expect(containsMachineSetupItem(setup, corrected('first reviewed mapping'))).toBe(true);
+  expect(addMachineSetupItem(setup, corrected('second reviewed mapping'))).toEqual({ ok: false, reason: 'conflict' });
+  expect(containsMachineSetupItem(setup, entry)).toBe(false);
+});
+
 describe('catalog Agent preset items', () => {
   const agent = { kind: 'agent' as const, agentId: 'acme.coding/reviewer' };
 
