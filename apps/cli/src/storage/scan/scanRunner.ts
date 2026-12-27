@@ -61,16 +61,17 @@ export function createStorageScanRunner(deps: Readonly<{ index: StorageScanIndex
             const usedBytes = 'volumeId' in input.target && excludedPaths.length === 0 ? volume.usedBytes : undefined;
             if (disposed) throw Object.assign(new Error('Scan runner closed'), { code: 'closed' });
             if (input.resume && deps.index.root(volume.id) !== root) throw Object.assign(new Error('Resume target changed'), { code: 'invalid_resume_target' });
-            if (!await deps.readEnabled()) throw Object.assign(new Error('Whole-disk scan disabled'), { code: 'disabled' });
-            await options.beforeEffect?.();
-            const state = await deps.index.begin({ ...input, relistOnly: options.relistOnly, volumeId: volume.id, root, usedBytes,
-                reservedBytes: volume.reservedBytes, apfsContainerId: volume.apfsContainerId, fullDiskAccess: deps.fullDiskAccess() }, { throwIfCancelled: () => {
-                    if (disposed) throw Object.assign(new Error('Scan cancelled'), { name: 'AbortError' });
-                } });
-            const run: { native?: NativeDiskScan; done: Promise<void>; volumeId: string; cancelled: boolean; skipped: Set<string> } =
-                { done: Promise.resolve(), volumeId: volume.id, cancelled: false, skipped: new Set(input.resume ? deps.index.skippedPaths(volume.id) : []) };
             const lowPower = options.lowPower ?? await deps.readLowPower?.();
             const scanHints = await deps.readScanHints?.(root);
+            if (!await deps.readEnabled()) throw Object.assign(new Error('Whole-disk scan disabled'), { code: 'disabled' });
+            await options.beforeEffect?.();
+            const admission = { ...input, relistOnly: options.relistOnly, volumeId: volume.id, root, usedBytes,
+                reservedBytes: volume.reservedBytes, apfsContainerId: volume.apfsContainerId, fullDiskAccess: deps.fullDiskAccess() };
+            const state = await deps.index.begin(admission, { throwIfCancelled: () => {
+                if (disposed) throw Object.assign(new Error('Scan cancelled'), { name: 'AbortError' });
+            } });
+            const run: { native?: NativeDiskScan; done: Promise<void>; volumeId: string; cancelled: boolean; skipped: Set<string> } =
+                { done: Promise.resolve(), volumeId: volume.id, cancelled: false, skipped: new Set(input.resume ? deps.index.skippedPaths(volume.id) : []) };
             const throwIfCancelled = () => {
                 if (run.cancelled || disposed) throw Object.assign(new Error('Scan cancelled'), { name: 'AbortError' });
             };
@@ -99,6 +100,7 @@ export function createStorageScanRunner(deps: Readonly<{ index: StorageScanIndex
                         const summary = await run.native.done;
                         deps.index.finish(volume.id, summary);
                         if (summary.termination !== 'interrupted' || run.cancelled || !run.skipped.size || !deps.index.hasRunnableFrontier(volume.id)) break;
+                        await deps.index.begin({ ...admission, resume: true }, { throwIfCancelled });
                         resume = true;
                         } finally { await prior?.dispose(); }
                     } while (!run.cancelled);
@@ -154,10 +156,10 @@ export function createStorageScanRunner(deps: Readonly<{ index: StorageScanIndex
                         } });
                         await api.wait(state.scanId); pendingVolumes.delete(id);
                     } catch (error) {
-                        if (typeof error === 'object' && error !== null && 'code' in error
-                            && (error.code === 'scheduled_scan_blocked' || error.code === 'volumes_unavailable')) break;
-                        if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'volume_unavailable') { pendingVolumes.delete(id); continue; }
-                        pendingVolumes.delete(id); throw error;
+                        const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+                        if (code === 'scheduled_scan_blocked' || code === 'volumes_unavailable') break;
+                        pendingVolumes.delete(id);
+                        if (code !== 'volume_unavailable' && code !== 'storage_system_partition') throw error;
                     }
                 }
             })().finally(() => { scheduled = undefined; const resume = resumeRequested; resumeRequested = false; if (resume) api.resumeScheduled(); });

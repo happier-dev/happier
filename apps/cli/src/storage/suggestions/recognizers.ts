@@ -1,7 +1,7 @@
 import { MachineStoragePolicyV1Schema, type DiskNodeV1, type StorageItemV1, type StorageSizeV1, type StorageReasonV1, type StorageEvidenceV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { StorageProtectionFacts } from '../protection/protectedPaths';
 import { classifyPath, createStoragePathClassifier, type StoragePathClassification } from '../protection/protectedPaths';
-import { lstat, readdir, stat } from 'node:fs/promises';
+import { lstat, opendir, readdir, stat } from 'node:fs/promises';
 import { storageAbsolutePath, storagePathBasename as basename, storagePathDirname as dirname, storagePathJoin as join,
   createStoragePathIndex, storagePathsEqual as canonicalAbsolutePathsEqual, storagePathContains, storagePathToFs } from '../storagePath';
 import type { NativeDiskScanRequest } from '../measure/nativeDiskMeasure';
@@ -148,21 +148,22 @@ export async function readStorageScanHints(input: Readonly<{ root: string; facts
   return { atomicRules, priorityHints: [...priorityHints] };
 }
 
-function absent(error: unknown): boolean {
-  return error !== null && typeof error === 'object' && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR');
+function unavailable(error: unknown): boolean {
+  return error !== null && typeof error === 'object' && 'code' in error
+    && (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'EACCES' || error.code === 'EPERM');
+}
+async function readEntry(path: string) {
+  try { return await lstat(storagePathToFs(path)); }
+  catch (error) { if (unavailable(error)) return null; throw error; }
 }
 async function names(path: string): Promise<readonly Buffer[] | null> {
-  try { return await readdir(storagePathToFs(path), { encoding: 'buffer' }); } catch (error) { if (absent(error) || (error as NodeJS.ErrnoException).code === 'EACCES' || (error as NodeJS.ErrnoException).code === 'EPERM') return null; throw error; }
+  try { return await readdir(storagePathToFs(path), { encoding: 'buffer' }); }
+  catch (error) { if (unavailable(error)) return null; throw error; }
 }
 async function hasManifest(parent: string, manifests: readonly string[]): Promise<string | null> {
   const results = await Promise.all(manifests.map(async (name) => {
-    try {
-      const entry = await lstat(storagePathToFs(join(parent, name)));
-      return entry.isFile() && !entry.isSymbolicLink() ? name : null;
-    } catch (error) {
-      if (absent(error)) return null;
-      throw error;
-    }
+    const entry = await readEntry(join(parent, name));
+    return entry?.isFile() && !entry.isSymbolicLink() ? name : null;
   }));
   return results.find((name): name is string => name !== null) ?? null;
 }
@@ -194,9 +195,10 @@ export async function isEmptyStorageFolder(path: string, verifiedEmptyFolders: R
   const children = await names(path);
   if (!children) return false;
   const checks = await Promise.all(children.map(async (name) => {
-    const child = await lstat(storagePathToFs(join(path, name)));
-    if (child.isSymbolicLink()) return false;
-    if (child.isDirectory() && verifiedEmptyFolders.has(join(path, name))) return true;
+    const childPath = join(path, name);
+    const child = await readEntry(childPath);
+    if (!child || child.isSymbolicLink()) return false;
+    if (child.isDirectory() && verifiedEmptyFolders.has(childPath)) return true;
     return child.isFile() && METADATA_FILE_NAME_BUFFERS.some(metadata => name.equals(metadata));
   }));
   return checks.every(Boolean);
@@ -216,8 +218,8 @@ export function recognizeStorageCandidate(candidate: StorageRecognitionCandidate
 async function recognizeCandidate(candidate: StorageRecognitionCandidate, facts: StorageRecognitionFacts,
   classify: (candidate: StorageRecognitionCandidate) => Promise<StoragePathClassification>): Promise<StorageRecognitionResult | null> {
   if (!canRecognizeStorageCandidate(candidate, facts)) return null;
-  let entry; try { entry = await lstat(storagePathToFs(candidate.path)); } catch (error) { if (absent(error)) return null; throw error; }
-  if (entry.isSymbolicLink()) return null;
+  const entry = await readEntry(candidate.path);
+  if (!entry || entry.isSymbolicLink()) return null;
   const protection = await classify(candidate);
   if (protection.tier === 'keep' || protection.tier === 'forbidden') return null;
   const candidateName = basename(candidate.path);
@@ -259,7 +261,13 @@ async function recognizeCandidate(candidate: StorageRecognitionCandidate, facts:
       if (changed === undefined || !Number.isFinite(changed) || changed <= 0 || changed > facts.now - facts.suggestUnusedAfterDays * 86_400_000) continue;
       evidence.push('unused_after_policy');
     }
-    if (rule.empty && !await isEmptyStorageFolder(candidate.path, facts.verifiedEmptyFolders)) continue;
+    if (rule.empty) {
+      if (!await isEmptyStorageFolder(candidate.path, facts.verifiedEmptyFolders)) continue;
+    } else if (entry.isDirectory()) {
+      // Metadata and manifests do not prove that the folder can still be read.
+      try { await (await opendir(storagePathToFs(candidate.path))).close(); }
+      catch (error) { if (unavailable(error)) return null; throw error; }
+    }
     if (rule.unusedRepository) evidence.push('repository_not_in_use');
     if (rule.paths) evidence.push('verified_cache_location');
     if (rule.empty) evidence.push('empty_folder_relisted');

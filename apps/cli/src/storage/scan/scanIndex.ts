@@ -608,6 +608,7 @@ export function createStorageScanIndex(deps: Readonly<{ activeServerDir: string;
             }
         },
         async begin(input: ScanAdmission, options: Readonly<{ throwIfCancelled?: () => void }> = {}): Promise<DiskScanStateV1> {
+            options.throwIfCancelled?.();
             const current = dbFor(input.volumeId); const prior = readState(current);
             if (input.resume && prior && prior.status !== 'complete') {
                 // Resume consumes the existing retained tree. Reclaiming it
@@ -616,7 +617,6 @@ export function createStorageScanIndex(deps: Readonly<{ activeServerDir: string;
                 progressBases.set(current, { sizedBytes: prior.progress.sizedBytes, items: prior.progress.items });
                 prior.status = 'running'; delete prior.finishedAt; saveMetadata(current, 'state', JSON.stringify(prior)); return prior;
             }
-            options.throwIfCancelled?.();
             attachPrevious(input.volumeId, current);
             // A short-lived writer connection keeps the existing connection's
             // readers on the committed tree while admission yields. SQLite's

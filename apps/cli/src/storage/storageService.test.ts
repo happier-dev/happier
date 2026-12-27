@@ -49,7 +49,8 @@ import { createLocalHistoryService } from './agentSessions/localHistoryService';
 // Pass through the real OS boundaries while observing summary enumeration and helper work.
 vi.mock('node:fs/promises', async importOriginal => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
-    return { ...actual, readdir: vi.fn(actual.readdir), realpath: vi.fn(actual.realpath), open: vi.fn(actual.open) };
+    return { ...actual, readdir: vi.fn(actual.readdir), realpath: vi.fn(actual.realpath), open: vi.fn(actual.open),
+        lstat: vi.fn(actual.lstat), opendir: vi.fn(actual.opendir) };
 });
 vi.mock('node:child_process', async importOriginal => {
     const actual = await importOriginal<typeof import('node:child_process')>();
@@ -2434,6 +2435,76 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect((await service.suggestionsList({ machineId: 'machine' }, { actor: { ...actor, kind: 'agent' } })).items.some(item => item.path === cache)).toBe(true);
         } finally { service.dispose(); resourceSummary.stop(); await sampler.stop(); }
     });
+
+    it.each(['folder metadata', 'folder listing', 'marker metadata', 'manifest metadata'] as const)(
+        'keeps other recommendations available when the OS denies %s', async denied => {
+            const root = join(scratch, `recommendation-root-${denied}`);
+            const home = join(scratch, `recommendation-home-${denied}`);
+            const readable = join(root, 'readable');
+            const parent = join(root, 'workspace');
+            const hidden = denied === 'folder listing' || denied === 'manifest metadata'
+                ? join(parent, 'node_modules') : join(parent, 'unused');
+            const marker = join(hidden, '.DS_Store');
+            const manifest = join(parent, 'package.json');
+            await mkdir(home);
+            await mkdir(readable, { recursive: true });
+            await mkdir(hidden, { recursive: true });
+            await writeFile(join(parent, 'keep'), 'data');
+            if (denied === 'marker metadata') await writeFile(marker, 'metadata');
+            if (hidden === join(parent, 'node_modules')) {
+                await writeFile(manifest, '{}');
+                await writeFile(join(hidden, 'dependency'), 'data');
+            }
+            const actor = { accountId: 'owner', kind: 'person' as const, custodianAccountId: 'owner',
+                assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
+            const service = createStorageService({ homeDir: scratch,
+                scmRegistry: createScmBackendRegistry([]),
+                catalog: { happyHomeDir: home, activeServerDir: home, tempRoot: join(home, 'no-temp'),
+                    readProjects: () => ({ status: 'ready', projects: [{ repositoryRoot: parent }] }),
+                    readInUsePaths: () => ({ reliable: true, paths: [] }) },
+                resourcesPolicy: await createStoragePolicyFixture({ wholeDiskEnabled: true }),
+                readVolumes: () => [{ id: 'data', label: 'Data', mount: root, totalBytes: 1_000_000, availableBytes: 500_000 }],
+            });
+            const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+            const list = () => service.suggestionsList({ machineId: 'machine', group: 'outside-happier' }, { actor });
+            const deniedError = () => Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+            try {
+                const scan = await service.scanStart({ machineId: 'machine', target: { volumeId: 'data' } }, { actor });
+                await waitForStorageScan(service, scan.scanId, actor);
+                const before = (await list()).items;
+                expect(before).toContainEqual(expect.objectContaining({ path: readable, verdict: 'safe' }));
+                expect(before).toContainEqual(expect.objectContaining({ path: hidden, verdict: 'safe' }));
+
+                const deniedMetadata = denied === 'folder metadata' ? hidden : denied === 'marker metadata' ? marker
+                    : denied === 'manifest metadata' ? manifest : undefined;
+                if (deniedMetadata) vi.mocked(filesystem.lstat).mockImplementation((path, options) => {
+                    if (String(path) === deniedMetadata) return Promise.reject(deniedError());
+                    return actual.lstat(path, options);
+                });
+                if (denied === 'folder listing') {
+                    vi.mocked(filesystem.readdir).mockImplementation((path, options) => {
+                        if (String(path) === hidden) return Promise.reject(deniedError());
+                        return actual.readdir(path, options);
+                    });
+                    vi.mocked(filesystem.opendir).mockImplementation((path, options) => {
+                        if (String(path) === hidden) return Promise.reject(deniedError());
+                        return actual.opendir(path, options);
+                    });
+                }
+
+                const summary = await service.refresh({ actor });
+                for (const suggestions of [summary.suggestionsTop, (await list()).items]) {
+                    expect(suggestions).toContainEqual(expect.objectContaining({ path: readable, verdict: 'safe' }));
+                    expect(suggestions).not.toContainEqual(expect.objectContaining({ path: hidden }));
+                }
+            } finally {
+                vi.mocked(filesystem.lstat).mockImplementation(actual.lstat);
+                vi.mocked(filesystem.readdir).mockImplementation(actual.readdir);
+                vi.mocked(filesystem.opendir).mockImplementation(actual.opendir);
+                service.dispose();
+            }
+        },
+    );
 
     it('consumes the completed native whole-disk index and verifies build outputs through the real SCM owner', async () => {
         const home = join(scratch, 'suggestions-home'); const repo = join(scratch, 'suggestions-repo');
