@@ -224,6 +224,13 @@ describe('decodeVoiceAssistantActions', () => {
     ]);
   });
 
+  it('keeps message text that looks like a number, a truth value or null while repairing another field', () => {
+    for (const message of ['404', 'true', 'null']) {
+      expect(decodeVoiceAssistantActions([{ t: 'sendSessionMessage', args: { message, reply: 'wait', timeoutSeconds: '30' } }]).actions)
+        .toEqual([{ t: 'sendSessionMessage', args: { message, reply: 'wait', timeoutSeconds: 30 } }]);
+    }
+  });
+
   it.each([
     { t: 'inbox_get', args: {} },
     { t: 'searchActionSpecs', args: { query: 'recent paths directory', limit: 5 } },

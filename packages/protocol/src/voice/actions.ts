@@ -178,6 +178,8 @@ function splitVoiceActionListString(value: string): string[] {
 }
 
 function coerceVoiceActionValueForSchema(value: unknown, schema: z.core.$ZodType): unknown {
+  // Only what the Action refuses is repaired: message text "404" stays text.
+  if (z.safeParse(schema, value).success) return value;
   const core = unwrapVoiceActionSchema(schema);
 
   if (core instanceof z.ZodMiniObject) {
