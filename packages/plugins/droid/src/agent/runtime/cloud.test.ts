@@ -377,6 +377,39 @@ describe('Factory hosted Droid Session', () => {
     } finally { await session.dispose(); }
   });
 
+  it.each(['answered an earlier turn', 'never answered and the person pressed Stop'] as const)('ends the turn when the Factory Session is gone after it %s', async before => {
+    const factory = fixture();
+    const answer = factory.request.getMockImplementation()!;
+    let gone = false;
+    factory.request.mockImplementation(async (request, options) => gone && !request.url.endsWith('/droid/execute')
+      ? { status: 404, headers: {}, body: new Uint8Array(), finalUrl: request.url } : answer(request, options));
+    const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { savedEnvironmentId: 'environment:env-one' } });
+    const session = await factory.runtime.sessions.open({ kind: 'create', sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
+      runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose: FACTORY_CLOUD_QUALIFIED_PURPOSE.purpose, account }] }, factory.context);
+    const events: AgentSessionRuntimeEvent[] = [];
+    session.watch(event => events.push(event));
+    const next = { ...input, inputIds: ['next'] as [string], input: { text: 'Go on' }, delivery: { kind: 'newTurn', turnId: 'turn-two' } as const };
+    try {
+      await session.send(input);
+      let turnId = 'turn-one';
+      if (before === 'answered an earlier turn') {
+        factory.finishVendorQuestion(); factory.recordReply();
+        await expect(session.readCloudTranscript!({ after: null, signal })).resolves.toMatchObject({ terminalTurn: { kind: 'turn-complete' } });
+        await expect(session.send(next)).resolves.toEqual({ status: 'admitted' });
+        turnId = 'turn-two';
+        gone = true;
+      } else {
+        // Factory may answer 404 just after accepting a first turn.
+        gone = true;
+        await session.readCloudTranscript!({ after: null, signal });
+        expect(events.map(event => event.kind)).not.toContain('turn-failed');
+        await session.cancel!({ turnId, reason: 'user' });
+      }
+      await expect(session.readCloudTranscript!({ after: null, signal })).resolves.toMatchObject({ status: 'unavailable', diagnostic: { code: 'cloud_task_gone' } });
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-failed', turnId, diagnostic: expect.objectContaining({ code: 'cloud_task_gone' }) }));
+    } finally { await session.dispose(); }
+  });
+
   it('goes on with a turn that another process started and ends it only with the answer to its own message', async () => {
     const factory = fixture();
     const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { savedEnvironmentId: 'environment:env-one' } });

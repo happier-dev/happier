@@ -134,6 +134,8 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
     ? readNonBlankOpaqueIdentifier(modelSelection.value)
     : null;
   let sessionId = identifier(retained) ? retained : null;
+  /** Factory may answer 404 just after accepting the first turn of a new Session. */
+  let mayStillAppear = !retained;
   let computerId: string | null = null;
   let active: {
     turnId: string; messageId: string; promptTime: number | null; replyTime: number | null; terminalTurn?: TerminalTurn;
@@ -247,6 +249,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
       if (reason !== 'user') return { status: 'unsupported' };
       const turn = active;
       if (!turn || turn.terminalTurn || turn.turnId !== turnId || !sessionId) return { status: 'notRunning' };
+      mayStillAppear = false;
       const signal = signalFor(options?.signal);
       try {
         const { authorization } = await acquireAuthorization(signal);
@@ -302,6 +305,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         void pendingElicitations?.catch(() => {});
         const { messages, nextCursor } = readMessages(await pendingMessages);
         cloudTurn.readingAnswered();
+        mayStillAppear = false;
         const events: Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' }>[] = [];
         const append = (messageId: string, text: string) => {
           events.push(stamp({ kind: 'transcript-message-committed', messageId, role: 'assistant', text } as const));
@@ -370,8 +374,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
           turn && turn === active && !turn.terminalTurn ? {
             turnId: turn.turnId,
             agentTurnId: turn.messageId,
-            // Factory may return 404 just after accepting the first turn in a new Session.
-            taskMayBePending: !retained && !turn.ran && turn.promptTime === null,
+            taskMayBePending: mayStillAppear,
             finish: () => { active = null; },
           } : undefined, signal);
       }
