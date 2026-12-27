@@ -1,3 +1,5 @@
+import { TeamInvitationPostAuthContinuationV1Schema } from "@happier-dev/protocol/teams/invitation";
+import { readTeamInvitationPostAuthContinuationInTx } from "@/app/teams/invitations/postAuthContinuation";
 import { createApiServer } from "../../apiServer";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
@@ -1975,11 +1977,19 @@ describe("authRoutes (mTLS) (integration)", () => {
         await app.close();
     });
 
-    it("prepares a native Team invitation handoff without placing its bearer in the browser URL", async () => {
+    it.each(["join", "paid seat", "encrypted return"] as const)(
+        "keeps the browser invitation exact and handles %s",
+        async (outcome) => {
         const proof = "native-certificate-sign-in-initiating-app-proof";
         const proofHash = createHash("sha256").update(proof).digest("hex");
         harness.resetEnv({
             HAPPIER_PUBLIC_SERVER_URL: "https://gateway.example.test",
+            ...(outcome === "paid seat" ? {
+                HAPPIER_FEATURE_PLANS__ENABLED: "true",
+                HAPPIER_PLANS__CONFIG: "cloud",
+                POLAR_ACCESS_TOKEN: "test-token",
+            } : {}),
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
             AUTH_ANONYMOUS_SIGNUP_ENABLED: "0",
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
@@ -2001,7 +2011,7 @@ describe("authRoutes (mTLS) (integration)", () => {
                 id: "home",
                 authenticationPolicy: {
                     v: 1,
-                    enabledMethodIds: ["mtls"],
+                    enabledMethodIds: ["mtls", "key_challenge"],
                     admission: "invitation_only",
                 },
             },
@@ -2009,6 +2019,7 @@ describe("authRoutes (mTLS) (integration)", () => {
         const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
         const team = await db.team.create({ data: {
             name: "Native mTLS Team",
+            ...(outcome === "paid seat" ? { paidSeats: 1 } : {}),
             admissionMode: "invite_only",
             authenticationPolicy: {
                 v: 1,
@@ -2164,30 +2175,66 @@ describe("authRoutes (mTLS) (integration)", () => {
                 },
             },
         });
-        // Protected-operation qualification is independent of this exact
-        // invitation's structural admission, even after policy changes.
+        let returning: { id: string } | null = null;
+        if (outcome === "encrypted return") {
+            const signing = tweetnacl.sign.keyPair();
+            const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
+            const contentPublicKeySig = signAccountContentKeyBindingV1({
+                accountSigningSecretKey: signing.secretKey, contentPublicKey,
+            });
+            returning = await db.account.create({ data: {
+                publicKey: Buffer.from(signing.publicKey).toString("hex"),
+                encryptionMode: "e2ee",
+                contentPublicKey,
+                contentPublicKeySig,
+            } });
+        }
+        if (returning) await db.accountIdentity.create({ data: {
+            accountId: returning.id, provider: "mtls", providerUserId: "native-joiner@example.com", profile: {},
+        } });
         const claimed = await app.inject({
             method: "POST",
             url: "/v1/auth/mtls/claim",
             payload: { proof, code, admissionReference: preparation.admissionReference },
         });
-        expect(claimed.statusCode, claimed.body).toBe(200);
-        expect(claimed.json()).toMatchObject({ success: true, token: expect.any(String), teamId: team.id });
+        expect(claimed.statusCode).toBe(returning ? 409 : 200);
         const identity = await db.accountIdentity.findFirstOrThrow({
             where: { provider: "mtls", providerUserId: "native-joiner@example.com" },
         });
-        await expect(db.teamMembership.findUnique({
+        const membership = await db.teamMembership.findUnique({
             where: { teamId_accountId: { teamId: team.id, accountId: identity.accountId } },
-        })).resolves.toMatchObject({ role: "member" });
-        expect(await db.repeatKey.findUnique({
-            where: { key: `mtls_claim_${code}` },
-        })).toBeNull();
+        });
+        if (outcome === "join") {
+            expect(claimed.json()).toMatchObject({ success: true, token: expect.any(String), teamId: team.id });
+            expect(membership).toMatchObject({ role: "member" });
+            expect(await db.repeatKey.findUnique({ where: { key: `mtls_claim_${code}` } })).toBeNull();
+        } else {
+            expect(membership).toBeNull();
+            const continuation = TeamInvitationPostAuthContinuationV1Schema.parse(claimed.json().teamInvitationContinuation);
+            expect(continuation.teamId).toBe(team.id);
+            await expect(inTx(tx => readTeamInvitationPostAuthContinuationInTx(tx, {
+                continuation, accountId: owner.id,
+            }))).resolves.toBeNull();
+            await expect(inTx(tx => readTeamInvitationPostAuthContinuationInTx(tx, {
+                continuation, accountId: identity.accountId,
+            }))).resolves.toMatchObject({ stored: { teamId: team.id, accountId: identity.accountId } });
+            if (returning) {
+                expect(claimed.json()).toMatchObject({ error: "restore-required" });
+                expect(claimed.json().token).toBeUndefined();
+                expect(identity.accountId).toBe(returning.id);
+            } else {
+                expect(claimed.json()).toMatchObject({ success: true, token: expect.any(String), teamId: null });
+                await expect(db.teamSeatRequest.findFirst({ where: { teamId: team.id, accountId: identity.accountId } }))
+                    .resolves.toMatchObject({ status: "pending_approval" });
+            }
+        }
         const replay = await app.inject({
             method: "POST",
             url: "/v1/auth/mtls/claim",
             payload: { proof, code, admissionReference: preparation.admissionReference },
         });
         expect(replay.statusCode).toBe(401);
+        await app.close();
     });
 
     it("binds native invitation references exactly for an existing Account and rejects expiry, revocation, mismatch, and replay", async () => {

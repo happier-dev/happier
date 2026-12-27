@@ -42,7 +42,7 @@ type CertificateProblem =
     | { kind: 'unverified-home'; code: 'no_approved_application_origin' | 'iroh_transport_failed_closed'; serverId?: string }
     | { kind: 'invalid-link' | 'certificate-required' | 'e2ee-required' | 'terms_acceptance_required' | 'restore-required' | 'method-off' | 'link-spent' | 'failed' };
 
-type CertificateFailure = Readonly<CertificateProblem & { returnTo: string }>;
+type CertificateFailure = Readonly<CertificateProblem & { returnTo: string; restore?: () => void }>;
 
 function readCertificateClaimFailure(response: Response, body: unknown, serverId: string, serverUrl: string): CertificateProblem {
     const code = body !== null && typeof body === 'object' && 'error' in body ? body.error : undefined;
@@ -205,7 +205,37 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     if (mounted) setFailure({ kind: 'invalid-link', returnTo: failureReturnTo });
                     return;
                 }
-                const finishRestoreRequired = async () => {
+                const retainInvitation = async (value: unknown) => {
+                    const parsed = TeamInvitationPostAuthContinuationV1Schema.safeParse(value);
+                    if (!parsed.success || parsed.data.teamId !== pending.teamContinuation?.teamId) return 'invalid-link';
+                    const updated = await TokenStorage.recordTeamInvitationPostAuthContinuation(continuationPending, parsed.data, target);
+                    if (!mounted || !updated) return 'failed';
+                    continuationPending = updated;
+                    return 'retained';
+                };
+                const finishRestoreRequired = async (continuation: unknown) => {
+                    if (pending.teamContinuation && continuation !== undefined) {
+                        if (!await ownsContinuation()) return;
+                        const result = await retainInvitation(continuation);
+                        if (result !== 'retained') {
+                            await clearExact();
+                            if (mounted) setFailure({ kind: result, returnTo: failureReturnTo });
+                            return;
+                        }
+                        const destination = teamSignInReturnPath({
+                            teamId: pending.teamContinuation.destination.teamId,
+                            carrier: pending.teamContinuation.homeServerIdentityId,
+                            postAuthInvitation: true,
+                        });
+                        setFailure({
+                            kind: 'restore-required',
+                            returnTo: failureReturnTo,
+                            restore: () => { void continueToHome(serverId, () => {
+                                if (mounted) router.replace(admitInternalRouteHref('/restore?returnTo=' + encodeURIComponent(destination)));
+                            }); },
+                        });
+                        return;
+                    }
                     if (!await ownsContinuation() || !await clearExact() || !mounted) return;
                     if (pending.accountContinuation) {
                         const destination = createAccountServiceReturn(pending.accountContinuation);
@@ -315,7 +345,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     else if (!res.ok) problem = readCertificateClaimFailure(res, json, serverId, address);
                     else problem = { kind: typeof json?.token === 'string' ? 'invalid-link' : 'failed' };
                     if (problem.kind === 'restore-required') {
-                        await finishRestoreRequired();
+                        await finishRestoreRequired(json?.teamInvitationContinuation);
                         return;
                     }
                     if (problem.kind !== 'unavailable') await clearExact();
@@ -326,29 +356,12 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
 
                 let retainPostAuthInvitation = false;
                 if (json.teamInvitationContinuation !== undefined) {
-                    const parsed = TeamInvitationPostAuthContinuationV1Schema.safeParse(
-                        json.teamInvitationContinuation,
-                    );
-                    if (!pending.teamContinuation
-                        || json.teamId === null
-                        || !parsed.success
-                        || parsed.data.teamId !== pending.teamContinuation.teamId) {
+                    const result = await retainInvitation(json.teamInvitationContinuation);
+                    if (result !== 'retained') {
                         await clearExact();
-                        if (mounted) setFailure({ kind: 'invalid-link', returnTo: failureReturnTo });
+                        if (mounted) setFailure({ kind: result, returnTo: failureReturnTo });
                         return;
                     }
-                    const updatedPending = await TokenStorage.recordTeamInvitationPostAuthContinuation(
-                        continuationPending,
-                        parsed.data,
-                        target,
-                    );
-                    if (!mounted) return;
-                    if (!updatedPending) {
-                        await clearExact();
-                        if (mounted) setFailure({ kind: 'failed', returnTo: failureReturnTo });
-                        return;
-                    }
-                    continuationPending = updatedPending;
                     retainPostAuthInvitation = true;
                 }
 
@@ -460,9 +473,11 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                 problem
                 title={title}
                 subtitle={subtitle}
-                primary={canRetry
-                    ? { testID: 'mtls-callback-retry', label: t('surfaceState.tryAgain'), onPress: leave, iconName: null }
-                    : { ...goHome, iconName: null }}
+                primary={failure.restore
+                    ? { testID: 'mtls-callback-restore', label: t('connect.restoreAccount'), onPress: failure.restore, iconName: null }
+                    : canRetry
+                        ? { testID: 'mtls-callback-retry', label: t('surfaceState.tryAgain'), onPress: leave, iconName: null }
+                        : { ...goHome, iconName: null }}
                 secondary={canRetry ? goHome : undefined}
             />
         );

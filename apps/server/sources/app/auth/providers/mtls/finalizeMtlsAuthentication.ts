@@ -85,21 +85,65 @@ export type PreparedExistingMtlsSignIn = Readonly<{
     account: NonNullable<Awaited<ReturnType<typeof readMtlsAuthenticationAccountInTx>>>;
 }>;
 
-export async function prepareExistingMtlsIdentityForSignInInTx(
+type MtlsInvitationRestore = Readonly<{
+    restoreRequired: true;
+    teamInvitationContinuation: TeamInvitationPostAuthContinuationV1;
+}>;
+
+export async function retainMtlsTeamInvitationInTx(
     tx: Tx,
-    current: PreparedExistingMtlsSignIn["identity"],
-    next: MtlsIdentity,
-): Promise<void> {
-    if (isDeepStrictEqual(current.profile, next.profile) && current.providerLogin === next.providerLogin) {
-        await acquireAccountSessionOwnerMetadataFencesInTx(tx, [current.accountId], "content");
-        return;
+    claim: AcquiredMtlsAuthenticationClaim,
+    invitation: MtlsTeamInvitationReference,
+    accountId: string,
+): Promise<TeamInvitationPostAuthContinuationV1> {
+    const claimed = await claimTeamInvitationPostAuthContinuationInTx(tx, {
+        reference: claim.key,
+        expectedValue: claim.value,
+        accountId,
+        invitation,
+    });
+    if (!claimed) abort("invalid-code");
+    return claimed.continuation;
+}
+
+export async function prepareExistingMtlsSignInInTx(
+    tx: Tx,
+    input: Readonly<{
+        current: PreparedExistingMtlsSignIn["identity"];
+        identity: MtlsIdentity;
+        restoreExisting: boolean;
+        confirmNew?: boolean;
+        claim?: AcquiredMtlsAuthenticationClaim;
+    }>,
+): Promise<PreparedExistingMtlsSignIn | MtlsInvitationRestore> {
+    const { current, identity, claim } = input;
+    const evidenceChanged = !input.confirmNew
+        && (!isDeepStrictEqual(current.profile, identity.profile) || current.providerLogin !== identity.providerLogin);
+    await acquireAccountSessionOwnerMetadataFencesInTx(tx, [current.accountId], evidenceChanged ? "exclusive" : "content");
+    const account = await readMtlsAuthenticationAccountInTx(tx, current.accountId);
+    if (!account) abort("not-eligible");
+    if (account.status !== "active") abort("account-disabled");
+    const currentness = deriveAccountEncryptionCurrentnessFromRow(account);
+    if (currentness.status === "inconsistent") abort(input.restoreExisting ? "restore-required" : "not-eligible");
+    if (currentness.currentness.encryptionMode === "e2ee") {
+        if (!input.restoreExisting) abort("not-eligible");
+        const invitation = claim?.claim.team?.invitation;
+        if (!claim || !invitation) abort("restore-required");
+        if (!await readActiveTeamInvitationAdmissionReferenceInTx(tx, invitation)) abort("not-eligible");
+        return {
+            restoreRequired: true,
+            teamInvitationContinuation: await retainMtlsTeamInvitationInTx(tx, claim, invitation, current.accountId),
+        };
     }
-    try {
-        await applyMtlsIdentityChangesInTx(tx, [{ current, next }]);
-    } catch (error) {
-        if (error instanceof MtlsIdentitySnapshotStaleError) abort("not-eligible");
-        throw error;
+    if (evidenceChanged) {
+        try {
+            await applyMtlsIdentityChangesInTx(tx, [{ current, next: identity }]);
+        } catch (error) {
+            if (error instanceof MtlsIdentitySnapshotStaleError) abort("not-eligible");
+            throw error;
+        }
     }
+    return { identity: current, account };
 }
 
 export async function finalizeMtlsAuthenticationInTx(
@@ -122,7 +166,7 @@ export async function finalizeMtlsAuthenticationInTx(
     accountId: string;
     teamId?: string | null;
     teamInvitationContinuation?: TeamInvitationPostAuthContinuationV1;
-}>> {
+}> | MtlsInvitationRestore> {
     const { env, homeGovernancePolicy } = params;
     if (params.team?.invitation && !await isTeamMembershipAdmissionEnabled({ tx, env })) abort("not-eligible");
     const team = params.team
@@ -149,14 +193,13 @@ export async function finalizeMtlsAuthenticationInTx(
         if (!admission.keylessLogin && !admission.restoreExisting) abort("not-eligible");
         if (!prepared) {
             if (!acceptsMtlsIdentityBinding(env, existingIdentity, params.identity, settings)) abort("not-eligible");
-            await prepareExistingMtlsIdentityForSignInInTx(tx, existingIdentity, params.identity);
-        }
-        const account = prepared?.account ?? await readMtlsAuthenticationAccountInTx(tx, existingIdentity.accountId);
-        if (!account) abort("not-eligible");
-        if (account.status !== "active") abort("account-disabled");
-        const currentness = deriveAccountEncryptionCurrentnessFromRow(account);
-        if (currentness.status === "inconsistent" || currentness.currentness.encryptionMode === "e2ee") {
-            abort(admission.restoreExisting ? "restore-required" : "not-eligible");
+            const existing = await prepareExistingMtlsSignInInTx(tx, {
+                current: existingIdentity,
+                identity: params.identity,
+                restoreExisting: admission.restoreExisting,
+                claim: params.claim,
+            });
+            if ("restoreRequired" in existing) return existing;
         }
         if (!admission.keylessLogin) abort("not-eligible");
         accountId = existingIdentity.accountId;
@@ -234,15 +277,8 @@ export async function finalizeMtlsAuthenticationInTx(
     });
 
     let teamInvitationContinuation: TeamInvitationPostAuthContinuationV1 | undefined;
-    if (params.claim && invitation && existingAccount) {
-        const claimed = await claimTeamInvitationPostAuthContinuationInTx(tx, {
-            reference: params.claim.key,
-            expectedValue: params.claim.value,
-            accountId,
-            invitation,
-        });
-        if (!claimed) abort("invalid-code");
-        teamInvitationContinuation = claimed.continuation;
+    if (params.claim && invitation && (existingAccount || pendingSeat)) {
+        teamInvitationContinuation = await retainMtlsTeamInvitationInTx(tx, params.claim, invitation, accountId);
     } else if (params.claim && !await consumeAcquiredMtlsAuthenticationClaimInTx(tx, params.claim)) {
         abort("invalid-code");
     }

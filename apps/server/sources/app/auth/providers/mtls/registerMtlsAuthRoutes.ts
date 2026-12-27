@@ -646,6 +646,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                             ...(team ? { team } : {}),
                         };
                         const admissionState = await resolveMtlsAccountEnrollmentInTx(tx, context, "sign_in_existing");
+                        if (admissionState.kind === "restore_required") throw new MtlsFinalizationAbort("restore-required");
                         if (admissionState.kind === "existing_plain") {
                             return await finalizeMtlsAuthenticationInTx(tx, { ...context, credentialKind }, admissionState.prepared);
                         }
@@ -659,6 +660,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                     }, { isolationLevel: "Serializable" });
                     if (!prepared) return reply.code(403).send({ error: "not-eligible" });
                     if ("pending" in prepared) return reply.send({ success: true, pending: prepared.pending });
+                    if ("restoreRequired" in prepared) return reply.code(409).send({ error: "restore-required" });
                     return reply.send({
                         success: true,
                         token: prepared.token,
@@ -773,6 +775,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         ...(team ? { team } : {}),
                     });
                 }, { isolationLevel: "Serializable" /* mTLS finalization composes Account creation/currentness with invitation and Team-policy admission. */ });
+                if ("restoreRequired" in finalized) return reply.code(409).send({ error: "restore-required" });
                 return reply.send({
                     success: true,
                     token: finalized.token,
@@ -824,7 +827,13 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         z.object({ error: z.enum(["account-disabled", "e2ee-required", "not-eligible", "terms_acceptance_required", "invalid-code"]) }),
                         PresentUserRequiredResponseSchema,
                     ]),
-                    409: z.object({ error: z.enum(["restore-required", "identity-changed", "identity-unavailable"]) }),
+                    409: z.union([
+                        z.strictObject({
+                            error: z.literal("restore-required"),
+                            teamInvitationContinuation: z.optional(TeamInvitationPostAuthContinuationV1Schema),
+                        }),
+                        z.strictObject({ error: z.enum(["identity-changed", "identity-unavailable"]) }),
+                    ]),
                 },
             },
         },
@@ -877,7 +886,10 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                             ...(team ? { team } : {}),
                         };
                         if ("challengeId" in body) return await finalizeMtlsAccountEnrollmentInTx(tx, context, acquired, body);
-                        const admission = await resolveMtlsAccountEnrollmentInTx(tx, context, "sign_in_existing");
+                        const admission = await resolveMtlsAccountEnrollmentInTx(tx, context, "sign_in_existing", acquired);
+                        if (admission.kind === "restore_required") {
+                            return { restoreRequired: true as const, teamInvitationContinuation: admission.teamInvitationContinuation };
+                        }
                         if (admission.kind === "existing_plain") {
                             return await finalizeMtlsAuthenticationInTx(tx, { ...context, claim: acquired }, admission.prepared);
                         }
@@ -898,6 +910,10 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         } : {}),
                     });
                 }, { isolationLevel: "Serializable" /* mTLS claim consumption, Account currentness and Team admission form one finalization. */ });
+                if ("restoreRequired" in finalized) return reply.code(409).send({
+                    error: "restore-required",
+                    teamInvitationContinuation: finalized.teamInvitationContinuation,
+                });
                 if ("connected" in finalized) return reply.send({ success: true, connected: true });
                 if ("pending" in finalized) return reply.send({ success: true, pending: finalized.pending });
                 return reply.send({

@@ -659,18 +659,35 @@ describe('MtlsCallbackScreen', () => {
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token });
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
     });
-    it('keeps the Home sign-in when the matched invitation is waiting for a seat', async () => {
-        await seedPending(true);
-        claimResponse = { token, teamId: null };
+    it('keeps the protected invitation when the matched Account is waiting for a seat', async () => {
+        const pending = await seedPending(true);
+        const invitation = { v: 1, kind: 'post_auth_invitation', reference: 'mtls_claim_mtls-admission-1', teamId: 'team-1' };
+        claimResponse = { token, teamId: null, teamInvitationContinuation: invitation };
+
         await mountRoute();
-        await vi.waitFor(() => {
-            const problem = screen?.findByTestId('mtls-callback-problem') ?? null;
-            expect(problem !== null || boundary.replace.mock.calls.length > 0).toBe(true);
-        });
+
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith(teamReturn() + '&postAuthInvitation=1'));
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token });
-        expect(boundary.replace).toHaveBeenCalledWith(teamReturn());
-        expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+        expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toEqual({ ...pending, postAuthInvitation: invitation });
     });
+
+    it('offers restore on the exact Home while keeping the returning encrypted Account’s protected invitation', async () => {
+        const pending = await seedPending(true);
+        const invitation = { v: 1, kind: 'post_auth_invitation', reference: 'mtls_claim_mtls-admission-1', teamId: 'team-1' };
+        claimStatus = 409;
+        claimResponse = { error: 'restore-required', teamInvitationContinuation: invitation };
+
+        await mountRoute();
+
+        await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-restore')).not.toBeNull());
+        expect(login).not.toHaveBeenCalled();
+        expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toEqual({ ...pending, postAuthInvitation: invitation });
+        await screen?.pressByTestIdAsync('mtls-callback-restore');
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/restore?returnTo='
+            + encodeURIComponent(teamReturn() + '&postAuthInvitation=1')));
+        expect(getActiveServerUrl()).toBe(home.serverUrl);
+    });
+
     it('retains an existing-Account invitation continuation for the canonical explicit Join', async () => {
         const pending = await seedPending(true);
         const invitation = { v: 1, kind: 'post_auth_invitation', reference: 'mtls_claim_mtls-admission-1', teamId: 'team-1' };
