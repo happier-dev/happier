@@ -133,14 +133,11 @@ export function useSessionSubagents(params: Readonly<{
             activeExecutionRuns: finishedExecutionRuns.length > 0 ? [...runningExecutionRuns, ...finishedExecutionRuns] : runningExecutionRuns,
         });
         return applyExecutionRunControlCapabilities(derivedSubagents, {
-            canControlExecutionRuns:
-                !externalSessionRuntime.takeoverRequired
-                || externalSessionRuntime.status?.runnerActive === true,
+            canControlExecutionRuns: !externalSessionRuntime.takeoverRequired,
         });
     }, [
         accountScope,
         externalSessionRuntime.takeoverRequired,
-        externalSessionRuntime.status?.runnerActive,
         params.session != null,
         finishedExecutionRuns,
         runningExecutionRuns,

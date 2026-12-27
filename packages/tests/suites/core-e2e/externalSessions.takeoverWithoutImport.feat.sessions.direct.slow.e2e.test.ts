@@ -206,9 +206,7 @@ describe('continuing a conversation begun outside Happier', () => {
       source: { machineId, remoteSessionId, qualifiedIdentity: linked.qualifiedIdentity, linkGeneration: String(linked.linkedAtMs) },
       plan: 'takeover', targetStorageMode: 'external-linked', targetDirectory: project, targetRuntimeMode: 'terminal' } satisfies ExternalSessionTakeoverStartInputV1['request'] });
     expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { ok: true, progress: { operationId: expect.any(String), revision: expect.any(Number) } } });
-    const { operationId, revision } = (started as OperationResult).result.progress;
-    const resumed = await call(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME, { sessionId, operationId, revision });
-    expect(resumed, JSON.stringify(resumed)).toMatchObject({ ok: true, result: { ok: true } });
+    const { operationId } = (started as OperationResult).result.progress;
     await waitForCompleted(operationId, 'taken over');
 
     const page = async () => {

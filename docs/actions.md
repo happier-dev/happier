@@ -6057,8 +6057,10 @@ with `sessions.external.status.get`, read transcript deltas with
 id and destination intent; the host captures the current linked source for the
 existing Machine operation. Readiness excludes private Machine observations,
 and takeover results expose the shared operation reference and presentation.
-Dangerous takeover follows the ordinary surface approval policy. Standalone
-MCP keeps viewer leases and the predecessor takeover adapter internal. For a
+Takeover Start follows the ordinary surface approval policy. Once admitted,
+it records the operation and begins takeover. Use
+`sessions.external.operation.resume` to continue an interrupted operation.
+Standalone MCP keeps viewer leases and the predecessor takeover adapter internal. For a
 cold link, address the SDK's viewer lease Actions to the exact owning Machine
 and pass the linked Session ID. The daemon projects the persisted Link into
 the private RPC request after checking that it belongs to the receiving Machine.

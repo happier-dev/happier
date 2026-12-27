@@ -142,7 +142,8 @@ export function createHostExternalSessionActionTransport(params: Readonly<{
       if (transportInput && !transportInput.success) {
         return { ok: false, errorCode: 'invalid_action_transport_input', error: 'invalid_action_transport_input' };
       }
-      const mayCarryResumeIntent = method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME
+      const mayCarryResumeIntent = method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START
+        || method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME
         || method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RETRY;
       // The relay's terminal credential must preserve the admitted caller for Stop/Resume.
       const authorityCeiling = mayCarryResumeIntent && !isPresentUserHostInvocation(context)

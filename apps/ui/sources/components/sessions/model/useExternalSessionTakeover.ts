@@ -11,7 +11,7 @@ import {
 import { Modal } from '@/modal';
 import { externalSessionNeedsNewSession } from '@/components/sessions/model/useExternalSessionContinueInNewSession';
 import type { UseExternalSessionRuntimeResult } from '@/components/sessions/model/useExternalSessionRuntime';
-import { executeUiExternalSessionOperationControl, startConfirmedUiExternalSessionTakeover } from '@/sync/ops/actions/externalSessionOperationUiAction';
+import { startConfirmedUiExternalSessionTakeover } from '@/sync/ops/actions/externalSessionOperationUiAction';
 import { randomUUID } from '@/platform/randomUUID';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
@@ -243,27 +243,10 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                 return null;
             }
 
-            // The person confirmed the whole takeover, so it goes on at once.
-            // If it can't, it stays in the conversation with its Resume button.
-            let presentation = result.presentation;
-            if (presentation.status === 'awaiting_user_resume') {
-                const signal = requestControllerRef.current?.signal;
-                if (!signal || !isRequestCurrent()) return null;
-                const continued = await executeUiExternalSessionOperationControl(
-                    'sessions.external.operation.resume', result.operation, { serverId, signal },
-                );
-                if (!isRequestCurrent() && (!sendSignal || sendSignal.aborted)) return null;
-                if (!continued.ok) {
-                    Modal.alert(t('common.error'), presentExternalSessionTakeoverActionError(continued.error, 'resume'));
-                } else {
-                    presentation = continued.presentation;
-                }
-            }
-
             // A transcript catch-up failure cannot undo the takeover.
             await sync.refreshSessionMessages(normalizedSessionId).catch(() => {});
 
-            return presentation;
+            return result.presentation;
         } catch (error) {
             if (isRequestCurrent() && !tryAlertExternalSessionOperationActionFailure(error)) {
                 Modal.alert(t('common.error'), error instanceof Error ? error.message : t('errors.failedToSwitchControl'));

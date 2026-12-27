@@ -75,7 +75,7 @@ describe('useSessionSubagents', () => {
             source: 'provider',
         };
         externalSessionRuntimeState.takeoverRequired = true;
-        externalSessionRuntimeState.status = { runnerActive: false };
+        externalSessionRuntimeState.status = { runnerActive: true };
 
         const now = Date.now();
         const seen = await renderHookAndCollectValues(() =>

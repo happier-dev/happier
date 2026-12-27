@@ -17318,7 +17318,7 @@ const de: typeof en = {
             machineOffline: ({ machine }) => `Zum Starten von Agenten muss ${machine} online sein.`,
             machineOfflineUnnamed: 'Zum Starten von Agenten muss dieser Rechner online sein.',
             sessionInactive: 'Diese Session wurde beendet. Setze sie fort, um hier Agenten zu starten.',
-            externalRunnerInactive: 'Diese Session wurde außerhalb von Happier gestartet. Agenten können von hier starten, solange Happier verbunden ist.',
+            externalRunnerInactive: 'Diese Session wurde außerhalb von Happier gestartet. Übernimm die Session, um hier Agenten zu starten.',
             sharedSession: 'Nur wem diese Session gehört, kann hier Agenten starten. Starte sie aus einer eigenen Session.',
         },
     },

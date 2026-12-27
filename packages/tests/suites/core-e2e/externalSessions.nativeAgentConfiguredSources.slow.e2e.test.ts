@@ -84,13 +84,6 @@ function requireString(value: unknown, context: string): string {
   return value;
 }
 
-function requireNumber(value: unknown, context: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new Error(`Expected ${context} to be a finite number.`);
-  }
-  return value;
-}
-
 function requireStringArray(value: unknown, context: string): readonly string[] {
   if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string')) {
     throw new Error(`Expected ${context} to be a string array.`);
@@ -993,25 +986,10 @@ describe('core e2e: configured native-Agent external-session sources', () => {
       unwrapDataKeyRpcResult(start, 'Pi exact-file takeover start'),
       'Pi exact-file takeover start',
     );
-    expect(startResult).toEqual(expect.objectContaining({
-      ok: true,
-      progress: expect.objectContaining({
-        status: 'awaiting_user_resume',
-        phase: 'validating',
-        currentStorageState: 'machine_only',
-      }),
-    }));
+    expect(startResult).toMatchObject({ ok: true });
     const startProgress = requireRecord(startResult.progress, 'Pi exact-file start progress');
+    expect(['running', 'completed']).toContain(startProgress.status);
     const operationId = requireString(startProgress.operationId, 'Pi exact-file operation id');
-    const startRevision = requireNumber(startProgress.revision, 'Pi exact-file start revision');
-
-    // One Resume imports the conversation and starts the Session.
-    const resumed = await client.call(
-      `${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME}`,
-      { sessionId: linked.sessionId, operationId, revision: startRevision },
-      180_000,
-    );
-    expect(unwrapDataKeyRpcResult(resumed, 'Pi exact-file resume')).toMatchObject({ ok: true, progress: { operationId } });
     const serverBaseUrl = server.baseUrl;
     let progress: unknown;
     await waitFor(async () => {

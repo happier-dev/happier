@@ -195,7 +195,7 @@ function ToolCallDetailsView(props: Readonly<{
         metadata: ownerMetadata,
         serverId: props.session.serverId,
     });
-    const canControlExecutionRuns = !externalSessionRuntime.takeoverRequired || externalSessionRuntime.status?.runnerActive === true;
+    const canControlExecutionRuns = !externalSessionRuntime.takeoverRequired;
 
     const interaction = useSessionTranscriptSource().useInteraction();
 

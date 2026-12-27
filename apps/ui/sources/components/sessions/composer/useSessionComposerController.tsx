@@ -9138,7 +9138,7 @@ export function useSessionComposerController({
                                         return presentRefusedArmedSend(attachmentSendDestination);
                                     }
                                     if (!resetStart && attachmentSendDestination.kind === 'sessionAgent'
-                                        && !isSessionActive && isResumable && resumeEligibility !== 'unknown') {
+                                        && !readLatestSessionForSubmit().active && isResumable && resumeEligibility !== 'unknown') {
                                         const resumed = await handleResumeSession();
                                         // Resume already said why it can't start; the text and file stay.
                                         if (!resumed || !outboundAccountLifetime.isCurrent()) return { status: 'rejected' };

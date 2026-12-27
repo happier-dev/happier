@@ -124,15 +124,15 @@ describe('core e2e: direct Codex app-server sessions takeover+continue', () => {
   for (const { targetStorageMode, terminalMode, restartDaemon } of [
     { targetStorageMode: 'persisted', terminalMode: 'plain', restartDaemon: true },
     { targetStorageMode: 'persisted', terminalMode: 'tmux', restartDaemon: true },
-    { targetStorageMode: 'external-linked', terminalMode: 'tmux', restartDaemon: true },
+    { targetStorageMode: 'external-linked', terminalMode: 'tmux', restartDaemon: false },
     { targetStorageMode: 'persisted', terminalMode: 'tmux', restartDaemon: false },
   ] as const) {
     it(
       targetStorageMode === 'external-linked'
-        ? 'refuses external-linked takeover after daemon restart while no background Codex server runs'
+        ? 'refuses external-linked takeover while no background Codex server runs'
         : restartDaemon
-          ? `retains ${targetStorageMode} takeover for ${terminalMode} across daemon restart and resumes the same vendor thread`
-          : 'resumes persisted takeover for tmux without daemon restart', async () => {
+          ? `starts ${targetStorageMode} takeover for ${terminalMode} and retains the settled operation across daemon restart`
+          : 'starts persisted takeover for tmux with one request', async () => {
     const testDir = run.testDir(`direct-sessions-codex-app-server-takeover-${targetStorageMode}-${terminalMode}-${restartDaemon ? 'restart' : 'initial'}-continue`);
     const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
     const codexHomeDir = resolve(join(testDir, '.codex'));
@@ -330,90 +330,21 @@ describe('core e2e: direct Codex app-server sessions takeover+continue', () => {
       unwrapDataKeyRpcResult(start, 'durable Codex takeover start'),
       'durable Codex takeover start',
     );
-    expect(startResult).toEqual(expect.objectContaining({
-      ok: true,
-      progress: expect.objectContaining({
-        status: 'awaiting_user_resume',
-        phase: 'validating',
-        currentStorageState: 'machine_only',
-        revision: 0,
-      }),
-    }));
-    const startProgress = requireRecord(startResult.progress, 'takeover start progress');
-    const operationId = requireString(startProgress.operationId, 'takeover operation id');
-    const startRevision = requireNumber(startProgress.revision, 'takeover start revision');
-
-    const duplicateStart = await machineRpc.call(
-      route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START),
-      { request },
-      180_000,
-    );
-    expect(unwrapDataKeyRpcResult(duplicateStart, 'idempotent Codex takeover start')).toEqual(startResult);
-
-    const status = await machineRpc.call(
-      route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_STATUS_GET),
-      { sessionId, operationId, revision: startRevision },
-    );
-    expect(unwrapDataKeyRpcResult(status, 'Codex takeover status')).toEqual(startResult);
-
-    const requestsBeforeResume = await readFakeCodexAppServerRequestLog(appServerRequestLogPath);
-    expect(requestsBeforeResume.filter((entry) => entry.method === 'thread/resume')).toEqual([]);
-
-    const publishedBeforeResume = await fetchSessionMetadataV2({
-      baseUrl: serverBaseUrl,
-      token: auth.token,
-      sessionId,
-      machineKeys: [auth.accountMachineKey],
-    });
-    expect(publishedBeforeResume.externalSessionOperationV1).toEqual({
-      v: 1,
-      progress: startProgress,
-    });
-
-    if (restartDaemon) {
-      const originalDaemon = daemon;
-      if (!originalDaemon) throw new Error('Expected running daemon before takeover restart.');
-      daemon = await replaceTestDaemonWithoutStoppingSessions({
-        testDir, happyHomeDir: daemonHomeDir, env: daemonEnv, originalDaemon,
-      });
-      retiredDaemon = originalDaemon;
-      await waitFor(async () => {
-        try {
-          const recovered = requireRecord(unwrapDataKeyRpcResult(await machineRpc.call(
-            route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_STATUS_GET),
-            { sessionId, operationId, revision: startRevision },
-          ), 'takeover restart status'), 'takeover restart status');
-          const progress = requireRecord(recovered.progress, 'takeover restart progress');
-          return recovered.ok === true && progress.status === 'awaiting_user_resume' && progress.revision === startRevision;
-        } catch {
-          // The replacement daemon may not have reconnected its machine RPC route yet.
-          return false;
-        }
-      }, { timeoutMs: 60_000, context: 'takeover checkpoint hydrates after daemon restart' });
-      expect(await readFakeCodexAppServerRequestLog(appServerRequestLogPath)).toEqual(requestsBeforeResume);
-    }
-
     if (targetStorageMode === 'external-linked') {
-      const resumed = requireRecord(unwrapDataKeyRpcResult(await machineRpc.call(
-        route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME),
-        { sessionId, operationId, revision: startRevision },
-        180_000,
-      ), 'external-linked takeover resume'), 'external-linked takeover resume');
-      // Codex itself refuses at the launch; the conversation stays where it was.
-      expect(resumed, JSON.stringify(resumed)).toMatchObject({ ok: true, progress: { status: 'failed', currentStorageState: 'machine_only',
+      // Codex refuses at launch and the conversation stays where it was.
+      expect(startResult, JSON.stringify(startResult)).toMatchObject({ ok: true, progress: { status: 'failed', currentStorageState: 'machine_only',
         error: { code: 'admission_failed', failureCause: { phase: 'external_session.takeover_launch', nativeErrorCode: 'unsupported' } } } });
       expect((await readFakeCodexAppServerRequestLog(appServerRequestLogPath))
         .filter((entry) => entry.method === 'thread/resume')).toEqual([]);
       return;
     }
 
-    // One Resume imports the conversation and starts the Session.
-    const resumed = requireRecord(unwrapDataKeyRpcResult(await machineRpc.call(
-      route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME),
-      { sessionId, operationId, revision: startRevision },
-      180_000,
-    ), 'durable Codex takeover resume'), 'durable Codex takeover resume');
-    expect(resumed, JSON.stringify(resumed)).toMatchObject({ ok: true, progress: { operationId } });
+    expect(startResult).toMatchObject({ ok: true });
+    const startProgress = requireRecord(startResult.progress, 'takeover start progress');
+    expect(['running', 'completed']).toContain(startProgress.status);
+    const operationId = requireString(startProgress.operationId, 'takeover operation id');
+    const startRevision = requireNumber(startProgress.revision, 'takeover start revision');
+
     let takenOver: unknown;
     await waitFor(async () => {
       const metadata = await fetchSessionMetadataV2({
@@ -437,7 +368,17 @@ describe('core e2e: direct Codex app-server sessions takeover+continue', () => {
       'completed takeover progress',
     );
     const completedRevision = requireNumber(completedProgress.revision, 'completed takeover revision');
-    expect(completedRevision).toBeGreaterThan(startRevision);
+    expect(completedRevision).toBeGreaterThanOrEqual(startRevision);
+
+    const duplicateStart = await machineRpc.call(
+      route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START),
+      { request },
+      180_000,
+    );
+    expect(unwrapDataKeyRpcResult(duplicateStart, 'replayed Codex takeover start')).toMatchObject({
+      ok: false,
+      error: { code: 'invalid_state' },
+    });
     await assertResumedOnce();
 
     const appServerRequests = await readFakeCodexAppServerRequestLog(appServerRequestLogPath);
@@ -481,6 +422,27 @@ describe('core e2e: direct Codex app-server sessions takeover+continue', () => {
       error: expect.objectContaining({ code: 'invalid_state' }),
     });
     expect(await readFakeCodexAppServerRequestLog(appServerRequestLogPath)).toEqual(appServerRequests);
+
+    if (restartDaemon) {
+      const originalDaemon = daemon;
+      if (!originalDaemon) throw new Error('Expected running daemon before takeover restart.');
+      daemon = await replaceTestDaemonWithoutStoppingSessions({
+        testDir, happyHomeDir: daemonHomeDir, env: daemonEnv, originalDaemon,
+      });
+      retiredDaemon = originalDaemon;
+      await waitFor(async () => {
+        try {
+          const recovered = requireRecord(unwrapDataKeyRpcResult(await machineRpc.call(
+            route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_STATUS_GET),
+            { sessionId, operationId, revision: completedRevision },
+          ), 'takeover restart status'), 'takeover restart status');
+          return recovered.ok === true;
+        } catch {
+          return false;
+        }
+      }, { timeoutMs: 60_000, context: 'settled takeover status is available after daemon restart' });
+      await assertResumedOnce();
+    }
 
     const terminalStatus = await machineRpc.call(
       route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_STATUS_GET),

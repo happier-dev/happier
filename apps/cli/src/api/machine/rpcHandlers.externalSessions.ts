@@ -12,7 +12,7 @@ import { EXTERNAL_SESSION_SOURCE_UNAVAILABLE_OCCURRENCE_EVENT_V1 } from '@happie
 import { PLUGIN_SESSION_HOOK_MANAGEMENT_FEATURE_ID } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
-import type { ActionExecuteResult, ActionId, ExternalSessionTranscriptInvalidationV1, ExternalSessionSourceUnavailableOccurrenceV1, ExternalSessionOperationActionResponseV1 } from '@happier-dev/protocol';
+import type { ActionExecuteResult, ActionId, ExternalSessionTranscriptInvalidationV1, ExternalSessionSourceUnavailableOccurrenceV1, ExternalSessionOperationActionResponseV1, ExternalSessionOperationRecordV1 } from '@happier-dev/protocol';
 
 import { createExternalSessionFollowLeaseManager } from '@/api/session/external/leases/createExternalSessionFollowLeaseManager';
 import { writeExternalSessionFollowStatus } from '@/api/session/external/backgroundFollow/externalSessionBackgroundFollowMetadata';
@@ -150,7 +150,7 @@ export type ExternalSessionDeletedChange = Readonly<{
   accountScope: ExternalSessionOperationAccountScope;
 }>;
 
-function unsupportedExternalSessionAction(actionId: ActionId): ActionExecuteResult {
+function unsupportedExternalSessionAction(actionId: ActionId): Extract<ActionExecuteResult, { ok: false }> {
   return {
     ok: false,
     errorCode: 'unsupported_action',
@@ -164,6 +164,7 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
     | 'sessions.external.operation.retry'
     | 'sessions.external.operation.cancel';
   raw: unknown;
+  record?: ExternalSessionOperationRecordV1;
   readRecord(): ReturnType<typeof readExternalSessionOperationRecord>;
   materialize: ExternalSessionMaterializeActionExecutor | null;
   takeoverPhaseRunner: ExternalSessionPersistedTakeoverPhaseRunner | null;
@@ -171,15 +172,18 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
     ExternalSessionExternalLinkedTakeoverPhaseRunner | null;
   takeoverAdmission: ExternalSessionTakeoverAdmissionActionExecutor | null;
   accountAdmission?: ExternalSessionOperationAccountAdmission;
-  executionContext?: RpcActionExecutorContext;
-}>): Promise<ActionExecuteResult> {
+  executionContext?: Parameters<ExternalSessionTakeoverAdmissionActionExecutor['resume']>[2];
+}>): Promise<
+  | { ok: true; result: ExternalSessionOperationActionResponseV1 }
+  | Extract<ActionExecuteResult, { ok: false }>
+> {
   // Import continuations outlive their RPC, just like materialize Start. Only
   // the executor's committed running revision acknowledges admission; early
   // refusals and settled results still answer through the completion promise.
   const continueImport = async (
     execute: (context: ExternalSessionMaterializeContinuationContext) =>
       Promise<ExternalSessionOperationActionResponseV1>,
-  ): Promise<ActionExecuteResult> => {
+  ): Promise<{ ok: true; result: ExternalSessionOperationActionResponseV1 }> => {
     return {
       ok: true,
       result: await acknowledgeExternalSessionOperationAdmission(
@@ -187,7 +191,7 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
       ),
     };
   };
-  const record = await input.readRecord();
+  const record = input.record ?? await input.readRecord();
   if (record?.request.plan === 'takeover') {
     if (record.request.targetStorageMode === 'external-linked') {
       if (!input.externalLinkedTakeoverPhaseRunner) {
@@ -403,8 +407,8 @@ export function createExternalSessionRpcActionExecutor(
           ok: true,
           result: await takeoverStart.start(
             input,
-            executionContext?.signal || accountAdmission
-              ? { ...(accountAdmission ?? {}), ...(executionContext?.signal ? { signal: executionContext.signal } : {}) }
+            executionContext || accountAdmission
+              ? { ...(accountAdmission ?? {}), ...(executionContext ? { executionContext, signal: executionContext.signal } : {}) }
               : undefined,
           ),
         };
@@ -1031,23 +1035,6 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
       ...(materializeActionExecutor ? { materialize: materializeActionExecutor } : {}),
     })
     : null;
-  const takeoverStartActionExecutor =
-    createDefaultExternalSessionTakeoverStartActionExecutor({
-      activeServerDir: configuration.activeServerDir,
-      operationExclusion,
-      publishProgress: publishExternalSessionOperationProgressForServer,
-      sendHistoricalCommand: async (command) => {
-        if (!params.executeExternalSessionHistoricalImportCommand) {
-          return {
-            v: 1,
-            kind: 'error',
-            errorCode: 'upgrade_required',
-            message: 'External-session private storage inspection is unavailable.',
-          };
-        }
-        return await params.executeExternalSessionHistoricalImportCommand(command);
-      },
-    });
   const persistedTakeoverAdmissionOwner =
     params.executeExternalSessionHistoricalImportCommand
     && params.persistedTakeoverAdmissionWaiter
@@ -1155,6 +1142,46 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
       publishProgress: publishExternalSessionOperationProgressForServer,
     })
     : null;
+  const takeoverStartActionExecutor =
+    createDefaultExternalSessionTakeoverStartActionExecutor({
+      activeServerDir: configuration.activeServerDir,
+      operationExclusion,
+      publishProgress: publishExternalSessionOperationProgressForServer,
+      runAdmitted: async (record, accountAdmission, executionContext) => {
+        const response = await executeExternalSessionOperationContinuation({
+          actionId: 'sessions.external.operation.resume',
+          raw: { sessionId: record.request.sessionId, operationId: record.operationId, revision: record.revision },
+          record,
+          readRecord: async () => await readExternalSessionOperationRecord(
+            configuration.activeServerDir, record.operationId, accountAdmission?.accountScope,
+          ),
+          accountAdmission,
+          executionContext,
+          materialize: materializeActionExecutor,
+          takeoverPhaseRunner,
+          externalLinkedTakeoverPhaseRunner,
+          takeoverAdmission: takeoverAdmissionActionExecutor,
+        });
+        return response.ok ? response.result : {
+          ok: false,
+          error: {
+            code: 'upgrade_required',
+            message: 'External-session takeover continuation is unavailable.',
+          },
+        };
+      },
+      sendHistoricalCommand: async (command) => {
+        if (!params.executeExternalSessionHistoricalImportCommand) {
+          return {
+            v: 1,
+            kind: 'error',
+            errorCode: 'upgrade_required',
+            message: 'External-session private storage inspection is unavailable.',
+          };
+        }
+        return await params.executeExternalSessionHistoricalImportCommand(command);
+      },
+    });
   const sessionHookActionExecutor = params.machineId
     ? createPluginSessionHookManagementActionExecutor({
       machineId: params.machineId,

@@ -6,6 +6,7 @@ import {
   projectExternalSessionOperationActionResultV1,
   resolveExternalSessionOperationTimelineV1,
   type ExternalSessionOperationRecordV1,
+  type ExternalSessionOperationSocketCommandV1,
 } from '@happier-dev/protocol';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -18,6 +19,7 @@ import {
   readExternalSessionOperationRecord,
   resolveExternalSessionOperationAccountScope,
   writeExternalSessionOperationRecord,
+  type ExternalSessionOperationAccountAdmission,
 } from './operationRecordStore';
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import {
@@ -32,6 +34,7 @@ import {
 import {
   createExternalSessionExternalLinkedTakeoverPhaseRunner,
 } from './takeoverPhaseRunner';
+import { createExternalSessionTakeoverStartActionExecutor } from './takeoverStartAction';
 import {
   ExternalSessionPersistedTakeoverPreflightError,
 } from './materializeAction';
@@ -146,7 +149,7 @@ const noCommittedRuntimeBindingFailure = async (): Promise<
 > => null;
 
 describe('external-linked durable takeover continuation', () => {
-  it('finishes admitted Account A work in A after ambient selection changes to B', async () => {
+  it('finishes Account A takeover from Start in A after ambient selection changes to B', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-takeover-account-'));
     const credentialsFor = (sub: string) => ({
       token: `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`,
@@ -165,13 +168,17 @@ describe('external-linked durable takeover continuation', () => {
       quiescenceIdentity: 'exact-source-and-process',
       takeoverRefusal: null,
     };
+    if (record.request.plan !== 'takeover') throw new Error('expected takeover request');
+    const semanticRequest = record.request;
+    const { sourceCustody: _sourceCustody, sourceGeneration: _sourceGeneration, ...source } = record.request.source;
+    const request = { ...record.request, source };
+    const operationExclusion = createExternalSessionOperationExclusion({
+      activeServerDir, ownerId: 'account-pin-owner',
+    });
     try {
-      await writeExternalSessionOperationRecord(activeServerDir, record, { accountScope });
       const runner = createExternalSessionExternalLinkedTakeoverPhaseRunner({
         activeServerDir,
-        operationExclusion: createExternalSessionOperationExclusion({
-          activeServerDir, ownerId: 'account-pin-owner',
-        }),
+        operationExclusion,
         loadCurrent: async () => prepared,
         followLeaseManager: {
           suspendSession: async () => {
@@ -195,10 +202,12 @@ describe('external-linked durable takeover continuation', () => {
           ok: true, value: await input.spawnSession({ ...input.resolved.options, ...input.options }),
         }),
         spawnSession: async (options) => {
-          const latest = await readExternalSessionOperationRecord(activeServerDir, record.operationId, accountScope);
+          const operationId = options.persistedTakeoverAdmission?.operationId;
+          if (!operationId) throw new Error('expected takeover admission');
+          const latest = await readExternalSessionOperationRecord(activeServerDir, operationId, accountScope);
           if (!latest) throw new Error('expected admitted Account A record');
           const completed = await mutateExternalSessionOperationRecordAtRevision(
-            activeServerDir, record.operationId, latest.revision,
+            activeServerDir, operationId, latest.revision,
             (fresh) => ({
               ...fresh, revision: fresh.revision + 1, status: 'completed', phase: 'finalizing',
               updatedAtMs: 30,
@@ -214,12 +223,37 @@ describe('external-linked durable takeover continuation', () => {
         publishProgress: async () => undefined,
         nowMs: () => 20,
       });
-      await expect(runner.resume({
-        sessionId: record.request.sessionId, operationId: record.operationId, revision: record.revision,
-      })).resolves.toMatchObject({ ok: true, progress: { status: 'completed' } });
+      const dependencies = {
+        activeServerDir,
+        operationExclusion,
+        nowMs: () => 10,
+        describeSession: async () => ({
+          request: semanticRequest,
+          sourceSnapshotEvidenceRef: 'source-cursor-1',
+          linkedSessionRevision: 1,
+        }),
+        sendHistoricalCommand: async (command: ExternalSessionOperationSocketCommandV1) => {
+          if (command.kind !== 'inspect') throw new Error('expected authority inspection');
+          return {
+            v: 1 as const, kind: 'authority' as const, claim: command.claim,
+            revision: 0, priorStableStorage: { state: 'machine_only' as const },
+          };
+        },
+        validateProgressSelection: async () => undefined,
+        publishProgress: async () => undefined,
+        runAdmitted: async (admitted: ExternalSessionOperationRecordV1, admission?: ExternalSessionOperationAccountAdmission) =>
+          await runner.resume({
+            sessionId: admitted.request.sessionId, operationId: admitted.operationId, revision: admitted.revision,
+          }, admission),
+      };
+      const start = createExternalSessionTakeoverStartActionExecutor(dependencies);
+      const result = await start.start({ request });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, progress: { status: 'completed' } });
+      if (!result.ok) throw new Error('expected successful takeover');
+      const { operationId } = result.progress;
       expect(ambientCredentials.reads).toBe(1);
-      await expect(readExternalSessionOperationRecord(activeServerDir, record.operationId)).resolves.toBeNull();
-      await expect(readExternalSessionOperationRecord(activeServerDir, record.operationId, accountScope))
+      await expect(readExternalSessionOperationRecord(activeServerDir, operationId)).resolves.toBeNull();
+      await expect(readExternalSessionOperationRecord(activeServerDir, operationId, accountScope))
         .resolves.toMatchObject({ status: 'completed' });
     } finally {
       await rm(activeServerDir, { recursive: true, force: true });

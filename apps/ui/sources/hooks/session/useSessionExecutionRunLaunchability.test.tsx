@@ -138,11 +138,11 @@ describe('useSessionExecutionRunLaunchability', () => {
         expect(stopped.getCurrent()).toMatchObject({ canShowExecutionRunLauncher: false, launchUnavailableReason: 'sessionInactive' });
         await stopped.unmount();
 
-        // A Session started outside Happier can start agents only while Happier's runner is attached.
+        // A running Session still needs takeover before Happier can launch agents.
         sessionState.value = createSessionFixture({ id: 'session-1', active: true, serverId: 'server-explicit', metadata: { path: '/tmp/project', host: 'tester.local', flavor: 'claude' } });
         externalSessionRuntimeSpy.mockImplementation(() => ({
             takeoverRequired: true,
-            status: { runnerActive: false },
+            status: { runnerActive: true },
         }));
         const external = await renderHook(() => useSessionExecutionRunLaunchability('session-1', sessionState.value));
         expect(external.getCurrent()).toMatchObject({ canShowExecutionRunLauncher: false, launchUnavailableReason: 'externalRunnerInactive' });

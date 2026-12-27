@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
-import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata, sealEncryptedDataKeyEnvelopeV1, type ExternalSessionTakeoverStartInputV1 } from '@happier-dev/protocol';
+import { ExternalSessionOperationActionResponseV1Schema, readNonAuthoritativeLinkedExternalSessionV1FromMetadata, sealEncryptedDataKeyEnvelopeV1, type ExternalSessionTakeoverStartInputV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { readFakeCodexAppServerRequestLog, writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
@@ -106,8 +106,6 @@ describe('takeover of a conversation begun outside Happier', () => {
     };
     await waitFor(async () => (await list()).length >= Object.keys(ids).length, { timeoutMs: 600_000, intervalMs: 5_000, context: 'outside conversations listed' });
 
-    type Answer = { ok: true; progress: { operationId: string; revision: number; status: string; phase: string; error?: unknown } }
-      | { ok: false; error: { code: string } };
     const requests = async () => await readFakeCodexAppServerRequestLog(requestLogPath);
     const send = async (name: string, remoteSessionId: string, sessionId: string, text: string) => {
       const sent = await cli(`${name}-send`, ['session', 'send', sessionId, text, '--json']);
@@ -139,8 +137,8 @@ describe('takeover of a conversation begun outside Happier', () => {
       const source = { machineId, remoteSessionId, qualifiedIdentity: linked.qualifiedIdentity, linkGeneration: String(linked.linkedAtMs) };
       const answer = async (method: string, payload: unknown) => {
         const response = await call(method, payload, 600_000);
-        expect(response.ok, JSON.stringify(response)).toBe(true);
-        return (response as unknown as { result: Answer }).result;
+        if (!response.ok) throw new Error(JSON.stringify(response));
+        return ExternalSessionOperationActionResponseV1Schema.parse(response.result);
       };
       const start = async (plan: 'import' | 'persisted' | 'external-linked') => {
         const request = { v: 1 as const, idempotencyKey: `outside-${randomUUID()}`, sessionId, source };
@@ -150,32 +148,17 @@ describe('takeover of a conversation begun outside Happier', () => {
           : await answer(RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START, { request: { ...request, plan: 'takeover', targetStorageMode: plan,
             targetDirectory: project, targetRuntimeMode: 'terminal' } satisfies ExternalSessionTakeoverStartInputV1['request'] });
         if (!step.ok) throw new Error('Expected the operation to start');
+        expect(['running', 'completed']).toContain(step.progress.status);
         const { operationId } = step.progress;
-        let { revision } = step.progress;
-        const settled = async (what: string, status: string, phase?: string) => await waitFor(async () => {
+        return async (what: string) => await waitFor(async () => {
           const { externalSessionOperationV1: current } = await account.readSessionMetadata(sessionId) as {
-            externalSessionOperationV1?: { progress: { operationId: string; revision: number; status: string; phase: string } } };
+            externalSessionOperationV1?: { progress: { operationId: string; status: string } } };
           if (current?.progress.operationId !== operationId) return false;
-          revision = current.progress.revision;
-          if (current.progress.status === 'failed' && status !== 'failed') throw new Error(JSON.stringify(current.progress));
-          return current.progress.status === status && (phase === undefined || current.progress.phase === phase);
+          if (current.progress.status === 'failed') throw new Error(JSON.stringify(current.progress));
+          return current.progress.status === 'completed';
         }, { timeoutMs: 300_000, intervalMs: 1_000, failFast: true, context: `${name}: ${what}` });
-        const act = async (method: string) => {
-          const result = await answer(method, { sessionId, operationId, revision });
-          if (result.ok) revision = result.progress.revision;
-          return result;
-        };
-        return { settled,
-          resume: async () => await act(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME),
-          cancel: async () => await act(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_CANCEL) };
       };
-      /** One Resume, as the App sends it after the person's confirmation, runs the whole takeover. */
-      const finish = async (takeover: Awaited<ReturnType<typeof start>>) => {
-        const resumed = await takeover.resume();
-        expect(resumed, JSON.stringify(resumed)).toMatchObject({ ok: true });
-        await takeover.settled('taken over', 'completed');
-      };
-      return { sessionId, remoteSessionId, start, finish };
+      return { sessionId, remoteSessionId, start };
     };
     const texts = (sessionId: string, text: string) => rows(sessionId).text.filter(row => row.includes(text)).length;
     /** Rows with the person's question and rows with the stand-in's answer, which repeats all it was given. */
@@ -220,7 +203,7 @@ describe('takeover of a conversation begun outside Happier', () => {
     const asked = async () => (await requests()).filter(entry => entry.method === 'turn/start')
       .flatMap(entry => early.filter(text => JSON.stringify(entry.params).includes(text)));
     expect(await asked()).toEqual([]);
-    await waiting.finish(await waiting.start('persisted'));
+    await (await waiting.start('persisted'))('taken over');
     await waitFor(() => exchange(waiting.sessionId, early[1]!).answers > 0, { timeoutMs: 300_000, intervalMs: 1_000, context: 'the waiting messages were answered' });
     expect(await asked()).toEqual(early);
     for (const text of early) expect(exchange(waiting.sessionId, text), rows(waiting.sessionId).text.join('\n')).toEqual({ questions: 1, answers: 1 });
@@ -228,12 +211,8 @@ describe('takeover of a conversation begun outside Happier', () => {
     await stop('waiting', waiting.sessionId);
 
     const stopped = await open('stopped');
-    const cancelled = await stopped.start('persisted');
-    expect(await cancelled.cancel()).toMatchObject({ ok: true });
-    await cancelled.settled('cancelled', 'cancelled');
     expect(rows(stopped.sessionId)).toMatchObject({ state: 'machine_only', count: 0 });
-    const again = await stopped.start('persisted');
-    await stopped.finish(again);
+    await (await stopped.start('persisted'))('taken over');
     const taken = rows(stopped.sessionId);
     expect(taken, taken.text.join('\n')).toMatchObject({ state: 'hosted', count: 2 });
     await send('stopped', stopped.remoteSessionId, stopped.sessionId, 'ASKED_AFTER_stopped');
@@ -257,13 +236,12 @@ describe('takeover of a conversation begun outside Happier', () => {
     await machine.restart();
 
     const shared_ = await open('shared');
-    await shared_.finish(await shared_.start('external-linked'));
+    await (await shared_.start('external-linked'))('taken over');
     expect(rows(shared_.sessionId)).toEqual({ state: 'machine_only', text: [], count: 0 });
 
     const copied = await open('copied');
-    const copy = await copied.start('import');
-    await copy.settled('import finished', 'completed');
+    await (await copied.start('import'))('import finished');
     expect(rows(copied.sessionId)).toMatchObject({ state: 'snapshot_complete', count: 2 });
-    await copied.finish(await copied.start('external-linked'));
+    await (await copied.start('external-linked'))('taken over');
   }, 1_800_000);
 });

@@ -7,6 +7,7 @@ import { loadLinkedExternalSession } from '@/api/session/external/takeover/loadL
 import type { StoredCredentials } from '@/persistence';
 import type { ExternalSessionMaterializeAccountAdmission, ExternalSessionMaterializeSourceAdmission } from './materializeAction';
 import type { ExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
+import type { ExternalSessionTakeoverAdmissionActionExecutor } from './takeoverAdmissionAction';
 import type { ExternalSessionTranscriptPage } from '@/session/external/providerOps';
 
 import {
@@ -68,6 +69,8 @@ export async function captureExternalSessionTakeoverSourceSnapshot(
   };
 }
 
+type TakeoverExecutionContext = Parameters<ExternalSessionTakeoverAdmissionActionExecutor['resume']>[2];
+
 type TakeoverStartDependencies = Readonly<{
   activeServerDir: string;
   operationExclusion: ExternalSessionOperationExclusion;
@@ -110,6 +113,11 @@ type TakeoverStartDependencies = Readonly<{
     incoming: ExternalSessionOperationRecordV1,
     admission?: ExternalSessionMaterializeAccountAdmission,
   ): Promise<void>;
+  runAdmitted?(
+    record: ExternalSessionOperationRecordV1,
+    accountAdmission: ExternalSessionMaterializeAccountAdmission | undefined,
+    executionContext: TakeoverExecutionContext,
+  ): Promise<ExternalSessionOperationActionResponseV1>;
   nowMs?: () => number;
 }>;
 
@@ -118,6 +126,7 @@ export type ExternalSessionTakeoverStartActionExecutor = Readonly<{
     input: unknown,
     context?: Readonly<{
       signal?: AbortSignal;
+      executionContext?: TakeoverExecutionContext;
       /** Host-stamped private contextual-author admission evidence. */
       authorIntent?: ExternalSessionOperationAuthorIntentV1;
       /**
@@ -163,6 +172,7 @@ export function createDefaultExternalSessionTakeoverStartActionExecutor(
     operationExclusion: ExternalSessionOperationExclusion;
     publishProgress: TakeoverStartDependencies['publishProgress'];
     sendHistoricalCommand: TakeoverStartDependencies['sendHistoricalCommand'];
+    runAdmitted: NonNullable<TakeoverStartDependencies['runAdmitted']>;
   }>,
 ): ExternalSessionPluginTakeoverStartActionExecutor {
   return createExternalSessionTakeoverStartActionExecutor({
@@ -606,6 +616,7 @@ export function createExternalSessionTakeoverStartActionExecutor(
         return failure('operation_conflict', 'Takeover operation is already active.');
       }
 
+      let record: ExternalSessionOperationRecordV1;
       try {
         const authority = await dependencies.sendHistoricalCommand({
           v: 1,
@@ -631,7 +642,7 @@ export function createExternalSessionTakeoverStartActionExecutor(
         const createdAtMs = nowMs();
         let expectedDifferentTerminalPresentation:
           ExternalSessionOperationSharedPresentationV1 | undefined;
-        let record = await writeExternalSessionOperationRecord(
+        record = await writeExternalSessionOperationRecord(
           dependencies.activeServerDir,
           {
             v: 1,
@@ -716,11 +727,19 @@ export function createExternalSessionTakeoverStartActionExecutor(
             }
             : {}),
         }) ?? record;
-        return success(record);
       } catch (error) {
         return classifyStartFailure(error);
       } finally {
         await acquired.claim.release().catch(() => undefined);
+      }
+      // The phase runner takes the operation claim itself. Start has already
+      // admitted the work and left a durable recovery checkpoint.
+      try {
+        return dependencies.runAdmitted
+          ? await dependencies.runAdmitted(record, accountAdmission, context?.executionContext)
+          : success(record);
+      } catch (error) {
+        return classifyStartFailure(error);
       }
     },
     async startPluginTakeover(raw, context) {

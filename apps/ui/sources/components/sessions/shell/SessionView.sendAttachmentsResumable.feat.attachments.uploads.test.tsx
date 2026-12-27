@@ -57,6 +57,13 @@ import { SessionAttachmentUploadInitRequestV1Schema } from '@happier-dev/protoco
 import { RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { MachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ExternalSessionStatusGetResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import {
+    EXTERNAL_SESSION_OPERATION_TIMELINES_V1,
+    ExternalSessionOperationActionResponseV1Schema,
+    ExternalSessionTakeoverStartInputV1Schema,
+} from '@happier-dev/protocol/sessions';
+import { ExternalSessionOperationSharedPresentationV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { ScmDiffSummaryDiscussInputSchema, ScmDiffSummaryResultResponseSchema } from '@happier-dev/protocol/scm';
@@ -387,6 +394,11 @@ let discussionHttpBoundary: Awaited<ReturnType<typeof import('@/dev/testkit/harn
 const preparedUploads = new Map<string, ReturnType<typeof SessionAttachmentUploadInitRequestV1Schema.parse>>();
 const serverPendingRows = new Map<string, Record<string, unknown>>();
 const observedSocketRpcMethods: string[] = [];
+const chooseTakeover = vi.hoisted(() => vi.fn<typeof import('@/components/sessions/external/takeover/showExternalSessionTakeoverDialog').showExternalSessionTakeoverDialog>());
+
+vi.mock('@/components/sessions/external/takeover/showExternalSessionTakeoverDialog', () => ({
+    showExternalSessionTakeoverDialog: chooseTakeover,
+}));
 let serverPendingVersion = 0;
 const pendingEditMetadataWrites = { count: 0, version: 0 };
 const pendingEditDeclarations: Array<ReadonlyArray<{ sessionId: string; holdId: string }>> = [];
@@ -482,6 +494,32 @@ function configureAttachmentSocket(socket: Socket, serverUrl?: string) {
             }
             if (method === RPC_METHODS.SPAWN_HAPPY_SESSION || method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
                 return { ok: true, result: await resumeSessionSpy(payload.params) };
+            }
+            if (method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_STATUS_GET) {
+                return { ok: true, result: ExternalSessionStatusGetResponseSchema.parse({
+                    ok: true, machineOnline: true, runnerActive: false, activity: 'idle',
+                    canTakeOverDirect: true, canTakeOverPersist: true, canForceStop: false,
+                }) };
+            }
+            if (method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START) {
+                const { request } = ExternalSessionTakeoverStartInputV1Schema.parse(payload.params);
+                return { ok: true, result: ExternalSessionOperationActionResponseV1Schema.parse({
+                    ok: true,
+                    progress: {
+                        v: 1, operationId: 'attachment-takeover', revision: 1,
+                        request: {
+                            plan: request.plan, targetStorageMode: request.targetStorageMode,
+                            targetRuntimeMode: request.targetRuntimeMode, targetDirectory: request.targetDirectory,
+                        },
+                        status: 'running', phase: 'validating',
+                        timeline: EXTERNAL_SESSION_OPERATION_TIMELINES_V1.takeover_persisted,
+                        updatedAtMs: Date.now(), priorStableStorage: { state: 'machine_only' },
+                        currentStorageState: 'machine_only',
+                        checkpoint: { sourcePagesRead: 0, stagedItemCount: 0, importedItemCount: 0,
+                            requiredItemFailures: { total: 0, record: 0, media: 0, conversion: 0, diagnosticsTruncated: false } },
+                        fence: { kind: 'none' },
+                    },
+                }) };
             }
             if (method === RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE) {
                 return { ok: true, result: createExistingSessionDirectoryPreflightResult(payload.params) };
@@ -1588,6 +1626,100 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 tree?.unmount();
             });
             pendingFireAndForget.length = 0;
+        }
+    });
+
+    it('sends an attachment without resuming again when takeover starts the Session', async () => {
+        const { storage } = originalStorageModule;
+        const identity = { pluginId: 'happier.codex', localId: 'codex' } as const;
+        const sourceKind = 'codexHome';
+        const projection = attachmentAgentInventory.projection;
+        daemonMergedProjectionState.value = {
+            phase: 'ready',
+            inputs: {
+                pluginProjectionById: {},
+                pluginProjectionV2: PluginProjectionV2Schema.parse({
+                    ...projection,
+                    agentsById: {
+                        ...projection.agentsById,
+                        codex: {
+                            ...projection.agentsById.codex,
+                            identity,
+                            externalSessions: {
+                                agent: identity,
+                                generation: projection.generation,
+                                operations: { listCandidates: true, resolveLinkIdentity: true, pageTranscript: true, readAfterTranscript: true },
+                                sources: [{
+                                    sourceKind,
+                                    schema: { fields: [{ kind: 'literal', name: 'kind', value: sourceKind }] },
+                                    key: { segments: [{ kind: 'literal', value: sourceKind }] },
+                                }],
+                            },
+                        },
+                    },
+                }),
+            },
+        };
+        sessionState.session = createSessionFixture({
+            ...sessionState.session,
+            currentStorageState: 'machine_only',
+            metadata: {
+                ...sessionState.session.metadata,
+                externalSessionV1: {
+                    v: 1, agentId: 'codex', machineId: 'm1', remoteSessionId: 'codex-session-1',
+                    source: { kind: 'codexHome', home: 'user' }, linkedAtMs: 1_000,
+                    qualifiedIdentity: {
+                        v: 1, agent: identity, source: { kind: sourceKind, contractVersion: 1 },
+                    },
+                },
+            },
+        });
+        chooseTakeover.mockResolvedValueOnce({ action: 'persisted', targetDirectory: '/tmp' });
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" surfaceFocusedOverride /></AppPaneProvider>);
+        const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+        pendingFireAndForget.length = 0;
+        try {
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onChangeText', 'Read my file', 'AgentInput');
+                invokeTestInstanceHandler(readInput(), 'onAttachmentsAdded', [
+                    new File([new Uint8Array([97])], 'file.txt', { type: 'text/plain' }),
+                ], 'AgentInput');
+            });
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onSend', undefined, 'AgentInput');
+            });
+            await vi.waitFor(() => expect(observedSocketRpcMethods, JSON.stringify(modalAlertSpy.mock.calls))
+                .toContain(RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START));
+            expect(modalAlertSpy).not.toHaveBeenCalled();
+            expect(uploadSpy).not.toHaveBeenCalled();
+            expect(storage.getState().sessions.s1.metadata?.externalSessionOperationPresentationV1).toBeUndefined();
+
+            await act(async () => {
+                const current = storage.getState().sessions.s1;
+                sessionState.session = {
+                    ...current, active: true, presence: 'online', currentStorageState: 'hosted',
+                    metadataVersion: current.metadataVersion + 1,
+                    metadata: {
+                        ...current.metadata, startedBy: 'terminal',
+                        externalSessionOperationPresentationV1: ExternalSessionOperationSharedPresentationV1Schema.parse({
+                            v: 1, operationId: 'attachment-takeover', revision: 2,
+                            kind: 'takeover_persisted', status: 'completed', phase: 'finalizing',
+                        }),
+                    },
+                };
+                storage.getState().applySessions([sessionState.session]);
+                expect(storage.getState().sessions.s1).toMatchObject({
+                    active: true, metadata: { externalSessionOperationPresentationV1: { status: 'completed' } },
+                });
+                await pendingFireAndForget[0];
+            });
+            expect(resumeSessionSpy).not.toHaveBeenCalled();
+            expect(uploadSpy, JSON.stringify(modalAlertSpy.mock.calls)).toHaveBeenCalledTimes(1);
+            const sent = expectSingleRelayedSend();
+            expect(sent.message).toBe('Read my file');
+            expect(sent.structuredInput?.sessionAttachments).toEqual([{ v: 1, sessionId: 's1', id: 'attachment-upload-1' }]);
+        } finally {
+            await screen.unmount();
         }
     });
 

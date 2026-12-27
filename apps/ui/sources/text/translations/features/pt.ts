@@ -17311,7 +17311,7 @@ const pt: typeof en = {
             machineOffline: ({ machine }) => `Iniciar agentes exige que ${machine} esteja online.`,
             machineOfflineUnnamed: 'Iniciar agentes exige que esta máquina esteja online.',
             sessionInactive: 'Esta sessão parou. Retome-a para iniciar agentes aqui.',
-            externalRunnerInactive: 'Esta sessão foi iniciada fora do Happier. Agentes podem iniciar daqui enquanto o Happier estiver conectado.',
+            externalRunnerInactive: 'Esta sessão foi iniciada fora do Happier. Assuma o controle da sessão para iniciar agentes aqui.',
             sharedSession: 'Só o proprietário desta sessão pode iniciar agentes aqui. Inicia-os a partir de uma sessão tua.',
         },
     },

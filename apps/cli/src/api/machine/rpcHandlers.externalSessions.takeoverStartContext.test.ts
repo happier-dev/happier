@@ -120,6 +120,7 @@ describe('external-session takeover Start RPC context', () => {
       },
     });
     expect(start).toHaveBeenCalledWith(input, {
+      executionContext: { surface: 'rpc', signal: controller.signal },
       signal: controller.signal,
     });
   });

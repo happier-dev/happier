@@ -119,14 +119,13 @@ export function useSessionExecutionRunLaunchability(
             // An inactive Session starts agents by resuming, which needs its Machine. Presence not answered yet is not offline.
             return machineReachability === 'unreachable' ? 'machineOffline' : 'sessionInactive';
         }
-        if (externalSessionRuntime.takeoverRequired && externalSessionRuntime.status?.runnerActive !== true) {
+        if (externalSessionRuntime.takeoverRequired) {
             return 'externalRunnerInactive';
         }
         return null;
     }, [
         allowWhileInactive,
         externalSessionRuntime.takeoverRequired,
-        externalSessionRuntime.status?.runnerActive,
         executionRunsEnabled,
         machineReachability,
         scopedSession?.active,
@@ -140,11 +139,9 @@ export function useSessionExecutionRunLaunchability(
         executionRunsBackends,
         allowWhileInactive,
         takeoverRequired: externalSessionRuntime.takeoverRequired,
-        externalSessionRunnerActive: externalSessionRuntime.status?.runnerActive,
     }), [
         allowWhileInactive,
         externalSessionRuntime.takeoverRequired,
-        externalSessionRuntime.status?.runnerActive,
         executionRunsBackends,
         executionRunsSupported,
         scopedSession,

@@ -2,7 +2,7 @@ import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/ac
 import { EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { LinkedExternalSessionV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import { ExternalSessionOperationResumeInputV1Schema, ExternalSessionTakeoverStartInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
+import { ExternalSessionTakeoverStartInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { EXTERNAL_SESSION_OPERATION_TIMELINES_V1, ExternalSessionOperationProgressV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -47,7 +47,8 @@ const status = {
     canTakeOverDirect: true, canTakeOverPersist: true, canForceStop: false,
 };
 let serverId: string;
-let resumeRefusal: { code: 'external_process_active'; message: string } | undefined;
+let startRefusal: { code: 'external_process_active'; message: string } | undefined;
+let awaitingRecovery = false;
 const isResume = (request: Readonly<{ method: string }>) =>
     request.method === `${machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME}`;
 const startRequests = () => requests.filter(request => !isResume(request));
@@ -103,7 +104,8 @@ async function confirmTakeover(
 beforeEach(async () => {
     await homes.reset();
     requests.length = 0;
-    resumeRefusal = undefined;
+    startRefusal = undefined;
+    awaitingRecovery = false;
     modal.spies.alert.mockClear();
     modal.spies.show.mockClear();
     modal.spies.confirm.mockReset().mockResolvedValue(true);
@@ -119,21 +121,16 @@ beforeEach(async () => {
     installActionSetting(true);
     answerRpc = (request, context) => {
         expect(context.serverUrl).toBe(serverUrl);
-        if (isResume(request)) {
-            expect(ExternalSessionOperationResumeInputV1Schema.parse(request.params))
-                .toEqual({ sessionId, operationId: 'takeover-operation', revision: 1 });
-            if (resumeRefusal) return { ok: false, error: resumeRefusal };
-        } else {
-            expect(request.method).toBe(`${machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START}`);
-        }
-        const { request: intent } = ExternalSessionTakeoverStartInputV1Schema.parse(startRequests()[0]?.params);
+        expect(request.method).toBe(`${machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START}`);
+        if (startRefusal) return { ok: false, error: startRefusal };
+        const { request: intent } = ExternalSessionTakeoverStartInputV1Schema.parse(request.params);
         expect(intent.sessionId).toBe(sessionId);
         expect(intent.source).toEqual({ machineId, remoteSessionId: link.remoteSessionId,
             qualifiedIdentity: link.qualifiedIdentity, linkGeneration: '1000' });
         return { ok: true, progress: ExternalSessionOperationProgressV1Schema.parse({
-            v: 1, operationId: 'takeover-operation', revision: isResume(request) ? 2 : 1,
+            v: 1, operationId: 'takeover-operation', revision: 1,
             request: { plan: intent.plan, targetStorageMode: intent.targetStorageMode, targetRuntimeMode: intent.targetRuntimeMode, targetDirectory },
-            ...(isResume(request) ? { status: 'running' } : { status: 'awaiting_user_resume', retryTargetPhase: 'validating' }),
+            ...(awaitingRecovery ? { status: 'awaiting_user_resume', retryTargetPhase: 'validating' } : { status: 'running' }),
             phase: 'validating',
             timeline: intent.targetStorageMode === 'persisted'
                 ? EXTERNAL_SESSION_OPERATION_TIMELINES_V1.takeover_persisted
@@ -268,23 +265,24 @@ it.each([
     }
 });
 
-it.each(['persisted', 'direct'] as const)('goes on after Start without a second press (%s)', async (action) => {
+it.each(['persisted', 'direct'] as const)('leaves interrupted work for an explicit Resume (%s)', async (action) => {
+    awaitingRecovery = true;
     const hook = await mount();
     try {
         expect(await confirmTakeover(hook, action)).toBe(true);
-        expect(requests.map(isResume)).toEqual([false, true]);
+        expect(requests.map(isResume)).toEqual([false]);
         expect(modal.spies.alert).not.toHaveBeenCalled();
     } finally {
         await hook.unmount();
     }
 });
 
-it('says why a started takeover could not go on, once', async () => {
-    resumeRefusal = { code: 'external_process_active', message: 'busy' };
+it('says why Start was refused, once', async () => {
+    startRefusal = { code: 'external_process_active', message: 'busy' };
     const hook = await mount();
     try {
-        expect(await confirmTakeover(hook, 'persisted')).toBe(true);
-        expect(requests.map(isResume)).toEqual([false, true]);
+        expect(await confirmTakeover(hook, 'persisted')).toBe(false);
+        expect(requests.map(isResume)).toEqual([false]);
         expect(modal.spies.alert).toHaveBeenCalledOnce();
     } finally {
         await hook.unmount();
