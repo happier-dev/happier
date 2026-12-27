@@ -1960,6 +1960,62 @@ describe('Machine → Setup tab (P-M1)', () => {
     await screen.unmount();
   });
 
+  it.each([
+    ['a person who only uses it', 'use', true],
+    ['a person who only uses it, while it is offline', 'use', false],
+    ['its owner while it is offline', undefined, false],
+  ] as const)('lists the attached presets without controls for %s', async (_who, role, online) => {
+    const home = await harness.addHome({
+      name: 'Build', serverUrl: 'https://build.example', serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true,
+    });
+    const serverId = resolveServerProfileScopeIdForIdentifier(home);
+    const saved = preset('build', 'Build tools');
+    const items = [{ kind: 'setupRecipe' as const, selection: { ref: { pluginId: bundledSetupPluginId, recipeId: 'journal', revision: '1' }, inputs: {} } }];
+    const machine = await publishManagedDevbox(serverId, role, undefined, { version: 1, revision: 1, exclusions: [], sources: [
+      { kind: 'bundledPreset', ref: { pluginId: bundledSetupPluginId, localId: 'private-box', revision: '1' }, setup: { items } },
+      { kind: 'accountPreset', presetId: saved.id, presetRevision: 2, contentEncryptionMode: 'plain', setup: { items } },
+      { kind: 'accountPreset', presetId: 'not-mine', presetRevision: 5, contentEncryptionMode: 'plain', setup: {} },
+      { kind: 'direct', setup: { items } },
+    ] });
+    harness.answer(home, '/v1/machines/devbox', { body: { machine: createPlainMachineRowFixture({ id: 'devbox', accountId: 'owner', machine }) } });
+    harness.answer(home, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [presetWire(saved)] } });
+    const [{ MachineSetupTab }, { MachineSetupSummarySection }, { Item }, { t }, { AppShellPluginUiProjectionValueProvider },
+      { EMPTY_PLUGIN_UI_PROJECTION }] = await Promise.all([
+      import('./MachineSetupTab'), import('./MachineSetupSummarySection'), import('@/components/ui/lists/Item'), import('@/text'),
+      import('@/components/appShell/plugins/AppShellPluginUiProjection'), import('@/sync/domains/plugins/ui/projection')]);
+    const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, machineSetupPresetsById: {
+      [`${bundledSetupPluginId}/private-box`]: { id: `${bundledSetupPluginId}/private-box`, pluginId: bundledSetupPluginId, pluginVersion: '1',
+        occurrenceId: 'example', definition: { id: 'private-box', revision: '1', title: 'Private box', description: 'Private', setup: { items } } },
+    } };
+    const withPlugins = (page: React.ReactElement) => <AppShellPluginUiProjectionValueProvider value={{ pluginUiProjection: projection,
+      pluginBrowserProjection: null, phase: 'current', interactionEnabled: true, machineId: null, serverId,
+      platform: 'web', accountLifetime: null, clientExecutableActivation: { status: 'ready' },
+      reloadClientExecutables() {}, reloadConnectedAccountProjection() {} }}>{page}</AppShellPluginUiProjectionValueProvider>;
+    const screen = await renderScreen(withPlugins(<MachineSetupTab serverId={serverId} machineId="devbox" machineName="devbox" online={online}
+      params={{ id: 'setup' }} setParams={vi.fn()} />));
+    onTestFinished(() => screen.unmount());
+    const rowsUnder = (rendered: typeof screen, prefix: string) => rendered.findAllByType(Item)
+      .filter(row => row.props.testID?.startsWith(prefix)).map(row => [row.props.title, row.props.subtitle ?? null]);
+    const expected = [['Private box', t('machinePresets.setup.itemCount', { count: 1 })],
+      ['Build tools', t('machinePresets.setup.itemCount', { count: 1 })],
+      [t('machinePresets.setup.tab.presetUnreadable'), null]];
+    await waitForHomeGovernance(() => expect(rowsUnder(screen, 'machine-setup-source:')).toEqual(expected));
+    for (const row of screen.findAllByType(Item).filter(row => row.props.testID?.startsWith('machine-setup-source:'))) {
+      expect(row.props.rightElement).toBeUndefined();
+      expect(row.props.onPress).toBeUndefined();
+    }
+    for (const absent of ['machine-setup-attach-preset', 'machine-setup-error', 'machine-setup-preset-none', 'machine-setup-recipes-none']) {
+      expect(screen.findByTestId(absent), absent).toBeNull();
+    }
+    // Agents & tools leads to this page, so it names the same presets instead of saying nothing is set up.
+    const summary = await renderScreen(withPlugins(<MachineSetupSummarySection serverId={serverId} machineId="devbox" machineName="devbox"
+      online={online} onOpenSetup={vi.fn()} />));
+    onTestFinished(() => summary.unmount());
+    await waitForHomeGovernance(() => expect(rowsUnder(summary, 'machine-tools-setup.preset:')).toEqual(expected));
+    expect(summary.findByTestId('machine-tools-setup.none')).toBeNull();
+    expect(harness.requests.some(request => request.path === '/v1/actions/machines.setup.plan')).toBe(false);
+  });
+
   it('settles the Setup read when the Home lacks a portable identity', async () => {
     const home = await harness.addHome({
       name: 'Build', serverUrl: 'https://setup-unidentified.example', accountId: 'owner', currentAccount: true,
