@@ -249,6 +249,96 @@ it('opens an admitted editorial Software choice through the native exact read wi
     await waitForHomeGovernance(() => expect(turnedOn()).toHaveLength(1));
 });
 
+it('saves a routed Software offering without reading an unanswered Machine', async () => {
+    const url = 'https://inert-store-software.test';
+    const accountId = 'alice';
+    await network.addHome(url, accountId);
+    const homeId = 'srv_inert_software';
+    const serverId = await homes.addHome({ name: 'Software Home', serverUrl: url,
+        serverIdentityId: homeId, accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+    const scope = { serverId, accountId };
+    const applied = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const previousState = storage.getState();
+    const previousApplied = applied.getAppliedActiveServerSnapshot();
+    const previousAvailable = applied.isAppliedActiveServerRuntimeAvailable();
+    const { PLUGIN_MANIFEST } = await import('../../../../../packages/plugins/machine-recipes/src/manifest');
+    const definition = PLUGIN_MANIFEST.contributes?.machineRecipes?.find(entry => entry.id === 'coder');
+    if (!definition) throw new Error('Expected the Coder declaration');
+    const { PluginAccountAvailabilityIntentReadResponseV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+    const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } =
+        await import('@/sync/domains/plugins/availability/projection');
+    const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+        availabilityCursor: 1, hostingCapability: { enabled: false },
+        intent: { pluginId: PLUGIN_MANIFEST.id, desiredVersion: PLUGIN_MANIFEST.version, enabled: true,
+            offlineUiHosting: 'disabled', writableCollections: [], revision: 'intent-1' },
+        release: { ref: { pluginId: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+            archiveDigestSha256: `sha256:${'a'.repeat(64)}`, normalizedManifest: PLUGIN_MANIFEST,
+            collectionContracts: [], uiSlots: [],
+            packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
+        packageAssets: [], uiArtifacts: [],
+    });
+    onTestFinished(() => {
+        clearPluginAccountAvailabilityProjection();
+        storage.setState(previousState, true);
+        applied.publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
+    });
+    await act(async () => {
+        storage.setState({ profileScope: scope, settingsScope: scope });
+        applied.publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        // Retained inventory can be visible before the Machine answers presence.
+        storage.getState().replaceMachineDisplays([createMachineFixture({ id: 'unanswered', active: false, activeAt: 0 })],
+            { sourceServerId: serverId, sourceAccountId: accountId, replace: true });
+        replacePluginAccountAvailabilityProjection({ scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId },
+            snapshot: { availabilityCursor: 1, intentReads: [{ pluginId: PLUGIN_MANIFEST.id, response }], materializations: [], snapshots: [] } });
+    });
+    const { useSoftwareMachines } = await import('./StoreSoftwareTargets');
+    const machines = await renderHook(useSoftwareMachines);
+    await waitForHomeGovernance(() => expect(machines.getCurrent().targets.map(entry => entry.machine.online)).toEqual([null]));
+    const { StoreSoftwareRouteListing } = await import('./StoreSoftwarePage');
+    const value = { pluginId: PLUGIN_MANIFEST.id, recipeId: definition.id, revision: definition.revision };
+    const screen = await renderScreen(<StoreSoftwareRouteListing reference={{ type: 'software', value }} pushed={false} onClose={() => {}} />);
+    const field = 'store.software.listing.input.accessUrl';
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(field), screen.getTextContent()).not.toBeNull());
+    const accessUrl = 'https://coder.example.com';
+    await act(async () => { changeTextTestInstance(screen.findHostByTestId(field), accessUrl); });
+    const door = 'store.software.listing.addToPreset';
+    expect(screen.findByTestId(door)).not.toBeNull();
+    expect(screen.findHostByTestId('store.software.listing:primary')?.props.accessibilityState?.disabled).toBe(true);
+    expect(network.requests).toHaveLength(0);
+
+    const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const { ManagedMachinePresetUpdateInputV1Schema, ManagedMachinePresetV1Schema } =
+        await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    const preset = createPlainManagedMachinePresetFixture({ id: 'existing', homeId, name: 'Software',
+        owner: { kind: 'account', accountId }, revision: 1, setup: {} });
+    let saved: ReturnType<typeof ManagedMachinePresetV1Schema.parse> = preset;
+    network.setHttpResponder(async (input, init) => homes.request(input, init));
+    homes.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [preset] } });
+    homes.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: saved } }) });
+    homes.answer(serverId, '/v1/machines/presets/recipient-census', { body: { kind: 'ready', contentEncryptionMode: 'plain', recipients: [] } });
+    homes.answer(serverId, '/v1/machines/presets/update', { select: raw => {
+        const { expectedRevision, patch } = ManagedMachinePresetUpdateInputV1Schema.parse(raw);
+        expect(expectedRevision).toBe(preset.revision);
+        saved = ManagedMachinePresetV1Schema.parse({
+            ...preset, content: patch.content, recipients: patch.recipients, revision: 2, setupRevision: 2,
+        });
+        return { body: { kind: 'saved', preset: saved } };
+    } });
+    await homes.setActionPolicy(serverId, ['machines.presets.update'], 'ui', 'allowed');
+    const menu = () => screen.tree.findAll(node => node.props.testID === door + '.menu' && typeof node.props.onSelect === 'function')[0];
+    await act(async () => menu()?.props.onOpenChange(true));
+    await waitForHomeGovernance(() => expect(menu()?.props.items).toContainEqual(expect.objectContaining({ id: preset.id })));
+    await act(async () => menu()?.props.onSelect(preset.id));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('managed-config.create');
+    await waitForHomeGovernance(() => expect(saved.revision).toBe(2));
+    expect(saved.content).toMatchObject({ t: 'plain', v: { setup: {
+        items: [{ kind: 'softwareRecipe', selection: { ref: value, inputs: { accessUrl } } }],
+    } } });
+    expect(network.requests).toHaveLength(0);
+});
+
 it('searches Software on the explicitly routed Machine without reading any of the other held Machines', async () => {
     const { target } = await setup();
     const applied = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');

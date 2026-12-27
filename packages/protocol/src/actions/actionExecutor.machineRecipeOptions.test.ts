@@ -87,6 +87,22 @@ describe('Action executor Machine recipe options', () => {
     expect(reads).toBe(1);
   });
 
+  it('returns only the selected declaration for an inert recipe listing', async () => {
+    const other = PluginProjectedMachineRecipeEntryV1Schema.parse({ ...selected, id: `${ref.pluginId}/other`,
+      definition: { ...selected.definition, id: 'other' } });
+    const executor = createActionExecutor(createDeps(async request => {
+      expect(request).toEqual({ offerings: true, recipeRefs: [ref] });
+      return { entries: [selected, other] };
+    }));
+    const result = await executor.execute('action.options.resolve', {
+      optionsSourceId: 'machines.setup.recipes.available', draftInput: {}, values: [ref],
+    }, context);
+    if (!result.ok) throw new Error(result.errorCode);
+    expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['action.options.resolve'].parse(result.result)).toMatchObject({
+      options: [{ value: ref }], machineRecipeDetails: [selected],
+    });
+  });
+
   it('keeps partial target operands and Plan recipe fields target-bound', async () => {
     let reads = 0;
     const executor = createActionExecutor(createDeps(async () => { reads++; return { entries: [selected] }; }));

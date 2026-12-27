@@ -245,7 +245,7 @@ export function StoreSoftwareRouteListing(props: Readonly<{
   const machines = useSoftwareMachines();
   const scope = useAccountSettingsScope();
   // Exact selected details are read from a Machine that can answer; with none, the listing still shows what it is.
-  const target = props.reference.target ?? machines.targets.find((entry) => entry.machine.online !== false)?.target
+  const target = props.reference.target ?? machines.targets.find((entry) => entry.machine.online === true)?.target
     ?? { scope, machine: null };
   return <SoftwareListing target={target} initialInputs={props.reference.inputs} openedFor={props.reference.target}
     item={{ value: props.reference.value, label: t('capabilities.store.kinds.software.title') }}
@@ -355,7 +355,7 @@ function SoftwareListingBody(
               })
             : packageChecked && !packageChecked.ok
               ? t('capabilities.store.softwarePage.invalidPackage')
-              : selectedTargets.length === 0
+              : (selectedTargets.length === 0 || props.target.machine === null)
                 ? t('capabilities.store.softwarePage.chooseMachines')
                 : toolchain && !config.trim()
                   ? t('capabilities.store.softwarePage.configLabel')
