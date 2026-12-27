@@ -476,6 +476,7 @@ function bindSelectedLeaseToNativeHandle(input: Readonly<{
     return Object.freeze({
         token: input.handle.token,
         storagePartitionId: input.handle.storagePartitionId,
+        ...(input.handle.frameOrigin === undefined ? {} : { frameOrigin: input.handle.frameOrigin }),
         policyTable: input.handle.policyTable,
         isCurrent: () => input.handle.isCurrent(),
         onRevoke: input.handle.onRevoke,
