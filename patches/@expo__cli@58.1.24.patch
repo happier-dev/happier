@@ -18,3 +18,21 @@ diff --git a/build/src/start/server/metro/withMetroMultiPlatform.js b/build/src/
      }
      // Change the default metro-runtime to a custom one that supports bundle splitting.
      // NOTE(@kitten): This is now always active and EXPO_USE_METRO_REQUIRE / isNamedRequiresEnabled is disregarded
+diff --git a/build/src/start/server/metro/instantiateMetro.js b/build/src/start/server/metro/instantiateMetro.js
+--- a/build/src/start/server/metro/instantiateMetro.js
++++ b/build/src/start/server/metro/instantiateMetro.js
+@@ -507,13 +507,7 @@
+                 logger?.point('updateGraph_start');
+                 const { revision, delta } = await this._bundler.updateGraph(await revPromise, false);
+                 logger?.point('updateGraph_end');
+-                this._clientGroups.delete(group.revisionId);
+-                group.revisionId = revision.id;
+-                for (const client of group.clients){
+-                    client.revisionIds = client.revisionIds.filter((revisionId)=>revisionId !== group.revisionId);
+-                    client.revisionIds.push(revision.id);
+-                }
+-                this._clientGroups.set(group.revisionId, group);
++                this._advanceClientGroupRevision(group, revision.id);
+                 logger?.point('serialize_start');
+                 // NOTE(EvanBacon): This is the patch
+                 const moduleIdContext = {

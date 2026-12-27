@@ -163,40 +163,61 @@ index 7711866..ab03dc9 100644
  }>;
  
 diff --git a/src/Server.js b/src/Server.js
-index 64575c0..5c39c6d 100644
 --- a/src/Server.js
 +++ b/src/Server.js
-@@ -623,6 +623,7 @@ class Server {
-     delete: deleteFn,
-     finish,
-   }) {
-+    const pendingBuilds = new Map();
-     return async function requestProcessor(
-       req,
-       res,
-@@ -766,7 +767,21 @@ class Server {
-       try {
-         this._fetchTimings.push(fetchTiming);
-         this._activeFetchCount++;
--        result = await build(startContext);
-+        if (bundleType === "bundle" && bundleOptions.platform === "web" && bundleOptions.dev) {
-+          // Only admitted, overlapping web-development responses share work.
-+          // Parsed options retain serializer URLs and all transform variations.
-+          const key = JSON.stringify(bundleOptions);
-+          let pending = pendingBuilds.get(key);
-+          if (pending == null) {
-+            pending = Promise.resolve()
-+              .then(() => build(startContext))
-+              .finally(() => pendingBuilds.delete(key));
-+            pendingBuilds.set(key, pending);
+@@ -839,6 +839,8 @@
+       );
+     };
+   }
++  // One revision per graph, even if an older request is still in flight.
++  #bundleResponses = new WeakMap();
+   _processBundleRequest = this._createRequestProcessor({
+     bundleType: "bundle",
+     createStartEntry(context) {
+@@ -910,7 +912,7 @@
+           (0, _bundleToString.default)(
+             (0, _baseJSBundle.default)(entryPoint, preModules, graph, options),
+           ).code);
+-      const bundle = await serializer(
++      const serialize = async () => serializer(
+         entryFile,
+         revision.prepend,
+         revision.graph,
+@@ -952,8 +954,33 @@
+             this._config.serializer.unstable_inlineDependencyMap,
+         },
+       );
++      let result;
++      if (transformOptions.platform === "web" && transformOptions.dev) {
++        const active = this._bundler.getRevisionByGraphId(graphId);
++        const latest = await active;
++        let cached = this.#bundleResponses.get(revision.graph);
++        if (cached?.revision !== revision) {
++          cached = { revision, responses: new Map() };
++          if (revision === latest && active === this._bundler.getRevisionByGraphId(graphId)) {
++            this.#bundleResponses.set(revision.graph, cached);
 +          }
-+          result = await pending;
-+        } else {
-+          result = await build(startContext);
 +        }
-       } catch (error) {
-         const formattedError = (0, _formatBundlingError.default)(error);
-         const status =
++        const { responses } = cached;
++        const key = JSON.stringify(serializerOptions);
++        result = responses.get(key);
++        if (!result) {
++          result = serialize().then((bundle) =>
++            Buffer.from(typeof bundle === "string" ? bundle : bundle.code),
++          ).catch((error) => {
++            responses.delete(key);
++            throw error;
++          });
++          responses.set(key, result);
++        }
++      }
++      const bundle = await (result ?? serialize());
+       bundlePerfLogger.point("serializingBundle_end");
+-      const bundleCode = typeof bundle === "string" ? bundle : bundle.code;
++      const bundleCode = typeof bundle === "string" || Buffer.isBuffer(bundle) ? bundle : bundle.code;
+       return {
+         numModifiedFiles: delta.reset
+           ? delta.added.size + revision.prepend.length
 diff --git a/src/lib/formatBundlingError.js b/src/lib/formatBundlingError.js
 index 964d991..acbd15c 100644
 --- a/src/lib/formatBundlingError.js
@@ -306,3 +327,48 @@ index 56c83c3..9ee20a2 100644
      computeSha1: !config.watcher.unstable_lazySha1,
      enableSymlinks: true,
      extensions: Array.from(
+diff --git a/src/HmrServer.js b/src/HmrServer.js
+--- a/src/HmrServer.js
++++ b/src/HmrServer.js
+@@ -290,6 +290,24 @@
+       logger.end("SUCCESS");
+     }
+   }
++  _advanceClientGroupRevision(group, nextRevisionId) {
++    const previousRevisionId = group.revisionId;
++    // The last client can disconnect while updateGraph is in flight.
++    if (
++      this._clientGroups.get(previousRevisionId) !== group ||
++      previousRevisionId === nextRevisionId
++    ) {
++      return;
++    }
++    this._clientGroups.delete(previousRevisionId);
++    group.revisionId = nextRevisionId;
++    for (const client of group.clients) {
++      client.revisionIds = client.revisionIds.map((id) =>
++        id === previousRevisionId ? nextRevisionId : id,
++      );
++    }
++    this._clientGroups.set(nextRevisionId, group);
++  }
+   async _prepareMessage(group, options, changeEvent) {
+     const logger = !options.isInitialUpdate ? changeEvent?.logger : null;
+     try {
+@@ -308,15 +326,7 @@
+         false,
+       );
+       logger?.point("updateGraph_end");
+-      this._clientGroups.delete(group.revisionId);
+-      group.revisionId = revision.id;
+-      for (const client of group.clients) {
+-        client.revisionIds = client.revisionIds.filter(
+-          (revisionId) => revisionId !== group.revisionId,
+-        );
+-        client.revisionIds.push(revision.id);
+-      }
+-      this._clientGroups.set(group.revisionId, group);
++      this._advanceClientGroupRevision(group, revision.id);
+       logger?.point("serialize_start");
+       const hmrUpdate = (0, _hmrJSBundle.default)(delta, revision.graph, {
+         clientUrl: new URL(group.clientUrl),

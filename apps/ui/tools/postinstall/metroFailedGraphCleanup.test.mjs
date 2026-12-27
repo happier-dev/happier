@@ -46,7 +46,8 @@ function createMetroFixture() {
         fs.mkdirSync(projectRoot);
         fs.writeFileSync(path.join(projectRoot, 'entry.js'), "require('./good'); require('./missing');\n");
         fs.writeFileSync(path.join(projectRoot, 'good.js'), 'module.exports = "GOOD";\n');
-        return { root, projectRoot, Server: requireFromUi(path.join(packageDir, 'src/Server.js')).default };
+        return { root, projectRoot, Server: requireFromUi(path.join(packageDir, 'src/Server.js')).default,
+            HmrServer: requireFromUi(path.join(packageDir, 'src/HmrServer.js')).default };
     } catch (error) {
         fs.rmSync(root, { recursive: true, force: true });
         throw error;
@@ -156,6 +157,46 @@ test('finite asset dependency traversal releases subscriptions on failure and su
         assert.deepEqual(await metro.getAssets(options), []);
         assert.equal(watcher.listenerCount('change'), baseline);
     } finally {
+        if (metro) await metro.end();
+        fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+});
+
+test('HMR advances the client revision and releases the group on disconnect during an edit', { timeout: 15_000 }, async () => {
+    const fixture = createMetroFixture();
+    let metro, listener;
+    try {
+        fs.writeFileSync(path.join(fixture.projectRoot, 'missing.js'), 'globalThis.hmrValue = 0;');
+        metro = await startMetro(fixture);
+        listener = http.createServer((req, res) => void metro.processRequest(req, res));
+        await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve));
+        const port = listener.address().port;
+        assert.equal((await requestBundle(port)).status, 200);
+        const bundleUrl = `http://127.0.0.1:${port}/entry.bundle?platform=web&dev=true&minify=false`;
+        const hmr = new fixture.HmrServer(metro.getBundler(), metro._createModuleId, metro._config);
+        let update, done, closeOnUpdate;
+        const send = payload => {
+            const message = JSON.parse(payload);
+            if (message.type === 'update-start') closeOnUpdate?.();
+            if (message.type === 'update') update = message.body;
+            if (message.type === 'update-done') done?.resolve();
+        };
+        const client = await hmr.onClientConnect(bundleUrl, send);
+        await hmr.onClientMessage(client, JSON.stringify({ type: 'register-entrypoints', entryPoints: [bundleUrl] }), send);
+        const watcher = metro.getBundler().getBundler().getWatcher();
+        done = Promise.withResolvers();
+        await writeObservedModule(fixture.projectRoot, watcher, 'globalThis.hmrValue = 1;');
+        await done.promise;
+        assert.match(JSON.stringify(update.modified), /hmrValue\s*=\s*1/);
+        const revisions = [...client.revisionIds];
+        const latest = update.revisionId;
+        closeOnUpdate = () => queueMicrotask(() => hmr.onClientDisconnect(client));
+        done = Promise.withResolvers();
+        await writeObservedModule(fixture.projectRoot, watcher, 'globalThis.hmrValue = 2;');
+        await done.promise;
+        assert.deepEqual({ revisions, groups: hmr._clientGroups.size }, { revisions: [latest], groups: 0 });
+    } finally {
+        if (listener) await new Promise(resolve => listener.close(resolve));
         if (metro) await metro.end();
         fs.rmSync(fixture.root, { recursive: true, force: true });
     }
