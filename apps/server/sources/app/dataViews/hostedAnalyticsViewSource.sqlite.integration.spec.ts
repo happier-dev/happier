@@ -735,7 +735,7 @@ describe('hosted analytics Data View source', () => {
             return new Response(buckets.map(row => JSON.stringify(row)).join('\n'));
         });
         const source = measure === 'events' ? { operation: 'trend' as const, measure, input }
-            : { operation: 'overview' as const, measure, input };
+            : { operation: 'overview' as const, measure, input: { ...input, limit: 1, includeVisitMetrics: true as const } };
         const read = (outputBytesLimit = view.outputBytesLimit) => runHostedAnalyticsViewEffect({
             view: { ...view, outputBytesLimit }, source, partition: 'hosted:account:environment', env,
             signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000),
