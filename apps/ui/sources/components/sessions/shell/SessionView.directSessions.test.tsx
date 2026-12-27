@@ -748,7 +748,6 @@ function installCodexAgentProjection(
   });
 }
 
-let admittedTakeover: ReturnType<typeof takeoverAdmissionResponse> | null = null;
 function takeoverAdmissionResponse(input: unknown) {
   const { request } = ExternalSessionTakeoverStartInputV1Schema.parse(input);
   return ExternalSessionOperationActionResponseV1Schema.parse({
@@ -763,9 +762,8 @@ function takeoverAdmissionResponse(input: unknown) {
         targetDirectory: request.targetDirectory,
         targetRuntimeMode: request.targetRuntimeMode,
       },
-      status: 'awaiting_user_resume',
+      status: 'running',
       phase: 'validating',
-      retryTargetPhase: 'validating',
       timeline: EXTERNAL_SESSION_OPERATION_TIMELINES_V1[request.targetStorageMode === 'persisted'
         ? 'takeover_persisted' : 'takeover_external_linked'],
       updatedAtMs: 1,
@@ -849,10 +847,6 @@ installDisconnectedServerSocketBoundary((socket: Socket, serverUrl) => {
         result = request.targetStorageMode === 'persisted'
           ? await machineDirectSessionTakeoverPersistSpy(rpc.params)
           : await machineDirectSessionTakeoverSpy(rpc.params);
-        admittedTakeover = ExternalSessionOperationActionResponseV1Schema.parse(result);
-      } else if (method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME && admittedTakeover?.ok) {
-        const { retryTargetPhase: _waiting, ...progress } = admittedTakeover.progress;
-        result = { ok: true, progress: { ...progress, revision: progress.revision + 1, status: 'running' } };
       } else if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
         result = pendingProjectionReceipt ? await pendingProjectionReceipt.promise : connectedAccountProjection ?? DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
           protocolVersion: 1, projection: readyAgentInventory.projection,
@@ -10243,7 +10237,7 @@ describe('SessionView (direct sessions)', () => {
     let send: Promise<unknown> | undefined;
     await act(async () => { send = findAgentInput(screen).props.onSend(); });
     await vi.waitFor(() => expect(externalRpcRequests).toContainEqual(expect.objectContaining({
-      method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME,
+      method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START,
     })));
     expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
 
@@ -10270,10 +10264,6 @@ describe('SessionView (direct sessions)', () => {
     expect(modalAlertSpy.mock.calls).toEqual([]);
     expect(externalRpcRequests).toContainEqual(expect.objectContaining({
       targetId: 'machine-1', method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START,
-    }));
-    expect(externalRpcRequests).toContainEqual(expect.objectContaining({
-      targetId: 'machine-1', method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME,
-      payload: { sessionId: 's1', operationId: 'takeover-operation-1', revision: 1 },
     }));
     expect(machineDirectSessionTakeoverSpy).toHaveBeenCalledExactlyOnceWith({
       request: {
@@ -10419,7 +10409,7 @@ describe('SessionView (direct sessions)', () => {
     let send: Promise<unknown> | undefined;
     await act(async () => { send = agentInput.props.onSend(); });
     await vi.waitFor(() => expect(externalRpcRequests).toContainEqual(expect.objectContaining({
-      method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME,
+      method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START,
     })));
     await act(async () => {
       const current = storage.getState().sessions.s1!;
@@ -10434,10 +10424,6 @@ describe('SessionView (direct sessions)', () => {
     expect(modalAlertSpy.mock.calls).toEqual([]);
     expect(externalRpcRequests).toContainEqual(expect.objectContaining({
       targetId: 'machine-1', method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START,
-    }));
-    expect(externalRpcRequests).toContainEqual(expect.objectContaining({
-      targetId: 'machine-1', method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME,
-      payload: { sessionId: 's1', operationId: 'takeover-operation-1', revision: 1 },
     }));
     expect(machineDirectSessionTakeoverPersistSpy).toHaveBeenCalledWith({
       request: {
