@@ -83,6 +83,7 @@ export type StorageCategoryCatalogDeps = Readonly<{
     readSessionDraftPresence?: (sessionId: string) => Promise<SessionDraftPresence>;
     trashRoots?: () => readonly string[];
     readTrackedSessions?: () => readonly StorageTrackedSession[];
+    readStoppedSessions?: (sessionIds: readonly string[]) => Promise<ReadonlyMap<string, StorageTrackedSession>>;
     agentSessions?: Pick<AgentSessionsInventory, 'roots' | 'find'> & Partial<Pick<AgentSessionsInventory, 'invalidate'>>;
     readAcpCatalog?: () => AcpCatalogSnapshotV1 | undefined;
     acpAccountId?: string;

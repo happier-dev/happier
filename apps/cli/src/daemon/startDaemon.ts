@@ -7,6 +7,7 @@ import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
 import { readSessionTargetHolderArtifacts } from '@/subprocess/supervision/sessionHolderTargetArtifacts';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { resolveExistingSessionAttachContext } from './sessionEncryption/resolveExistingSessionAttachContext';
+import { readStorageStoppedSessions } from './resources/readStorageStoppedSession';
 import { fetchSessionByIdCompat, fetchSessionListQueryPage } from '@/session/transport/http/sessionsHttp';
 import { createManagedCheckoutOccupancyQuery, readManagedCheckoutAccountUse, type ManagedCheckoutAccountUsePass } from './sessions/readManagedCheckoutAccountUse';
 import { readManagedTargetWorkspaceUse } from './sessions/sessionTargetWorkspaces';
@@ -3830,6 +3831,7 @@ export async function startDaemon(
                   throw Object.assign(new Error('Storage reference authority changed'), { code: 'unauthorized' });
               } }),
             readProjects, readTrackedSessions,
+            readStoppedSessions: sessionIds => readStorageStoppedSessions({ credentials: capturedCredentials, machineId: target.machineId, sessionIds }),
             agentSessions: {
               roots: async () => (await getLocalHistory()).inventory.roots(),
               find: async paths => (await getLocalHistory()).inventory.find(paths),
