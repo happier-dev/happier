@@ -74,8 +74,9 @@ export function useAcknowledgedBoardWidgetArrivals(
         // Removing from the end preserves the captured indices of the remaining arrivals.
         for (const [index, { placement, capture }] of removals.entries()) {
             const outcome = await dispatch({ kind: 'widget_remove', boardId, ref: placement.ref, ...capture });
-            if (outcome.status !== 'unknown') continue;
-            // The save was lost: this copy and those not tried yet are offered again.
+            // A copy changed since it arrived answers for itself and stays; the others are still tried.
+            if (outcome.status !== 'unknown' && (outcome.status !== 'refused' || outcome.code.startsWith('widget_'))) continue;
+            // The save never reached the Account: this copy and those not tried yet are offered again.
             const left = new Set(removals.slice(index).map(removal => removal.placement.instance.id));
             setDismissed(previous => new Set([...previous].filter(id => !left.has(id))));
             return;

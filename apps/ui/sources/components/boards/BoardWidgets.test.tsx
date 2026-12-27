@@ -552,7 +552,10 @@ describe('WorkBoard widgets', () => {
         expect(onOpen).not.toHaveBeenCalled();
     });
 
-    it('offers Undo again for the arrivals a lost save left on the Board', async () => {
+    it.each([
+        { status: 'unknown', code: 'board_write_unknown' },
+        { status: 'refused', code: 'action_unavailable' },
+    ] as const)('offers Undo again for the arrivals a save lost as $status left on the Board', async (lostOutcome) => {
         const agentA = placement(copy('agent-a', NOTES));
         const agentB = placement(copy('agent-b', NOTES));
         const b = boardStore(boardWith([]));
@@ -560,7 +563,7 @@ describe('WorkBoard widgets', () => {
         await b.store.refresh();
         let lost = true;
         const dispatch = (intent: WorkBoardIntentV1) => lost && 'ref' in intent && intent.ref.instanceId === 'agent-a'
-            ? Promise.resolve({ status: 'unknown', code: 'board_write_unknown' } as const) : b.store.queue.dispatch(intent);
+            ? Promise.resolve(lostOutcome) : b.store.queue.dispatch(intent);
         const ownAdds = new Set<string>();
         const hook = await renderHook(() => {
             const acknowledged = React.useSyncExternalStore(b.store.subscribe, b.store.getBoards, b.store.getBoards);
