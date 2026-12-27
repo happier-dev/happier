@@ -102,7 +102,8 @@ async function readImprovedDesignInput(context: PluginAccountActionContext, acce
     if (!frame) throw new PluginError({ code: 'design_frame_not_found', message: 'The selected frame is unavailable.' });
     // One engine improved it. A new round draws several designs with that engine.
     const [engine] = Array.isArray(accepted.engines) ? accepted.engines : [];
-    return { brief: typeof accepted.brief === 'string' ? accepted.brief : '',
+    const brief = typeof accepted.brief === 'string' ? accepted.brief.trim() : '';
+    return { brief: brief || (typeof artifact.header.title === 'string' ? artifact.header.title : ''),
         target: { ref, revision: artifact.revision, frames: [{ frameId, frameRevision: frame.frameRevision }] },
         engines: Array.from({ length: designs }, () => engine), judgeEngine: accepted.judgeEngine };
 }

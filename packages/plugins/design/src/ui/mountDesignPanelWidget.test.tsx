@@ -193,7 +193,11 @@ it('starts a new round from the accepted preceding request and uses explicit cou
     expect(accepted).toMatchObject({ engines: [engines[0]], judgeSelection: [] });
 });
 
-it('explores again from an improved design, with the note in what the engines and the Judge read', async () => {
+it.each([
+    { brief: 'Explain the plans', note: 'calmer', expectedBrief: 'Explain the plans' },
+    { brief: undefined, note: '', expectedBrief: 'Improved' },
+    { brief: undefined, note: 'calmer', expectedBrief: 'Improved' },
+])('explores again from an improved design with brief=$brief and note=$note', async ({ brief, note, expectedBrief }) => {
     const work = createPricingHeroResult();
     const engine = { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
     const judge = { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
@@ -215,15 +219,16 @@ it('explores again from an improved design, with the note in what the engines an
     } as unknown as PluginAccountActionContext;
     const start = (input: Record<string, unknown>) => designPanelStartAction.run({ runId: globalThis.crypto.randomUUID(), sessionId: session.sessionId, ...input }, context);
     const previous = { runId, round: 1 };
-    await start({ brief: 'Explain the plans', improve, engines: [engine], judgeEngine: judge });
-    await start({ previous, mode: 'approaches', note: 'calmer' });
-    // The design as it is saved now, not the one the improvement began with.
-    expect(accepted).toMatchObject({ request: { brief: 'Explain the plans', note: 'calmer' }, previous,
+    await start({ ...(brief === undefined ? {} : { brief }), improve, engines: [engine], judgeEngine: judge });
+    await start({ previous, mode: 'approaches', note });
+    // The design as it is saved now, with the note separate from the goal.
+    expect(accepted).toMatchObject({ request: { brief: expectedBrief, ...(note ? { note } : {}) }, previous,
         target: { ref: improve.ref, revision: improved, frames: [{ frameId: 'f1', frameRevision: work.frames.f1!.frameRevision }] },
         engines: [engine, engine, engine], judgeSelection: [judge] });
+    if (!note) expect(accepted?.request).not.toHaveProperty('note');
     // Keep improving a design of that round still follows its note.
     await start({ previous, improve, engines: [engine], judgeEngine: judge });
-    expect(accepted).toMatchObject({ brief: 'Explain the plans\n\ncalmer' });
+    expect(accepted).toMatchObject({ brief: [expectedBrief, note].filter(Boolean).join('\n\n') });
 });
 
 it('carries Styles into the admitted request and retains it when exploring again', async () => {
