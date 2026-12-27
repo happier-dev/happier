@@ -547,6 +547,35 @@ describe('OpenCode catalog observation', () => {
       expect(source?.read()).toMatchObject({ currentModelId: 'example/text', models: [{ id: 'example/text', name: 'Text' }] });
     } finally { await runtime.dispose(); }
   });
+
+  it('keeps an active turn’s model readback when OpenCode updates a cancelled earlier turn', async () => {
+    const client = createClientFixture();
+    const operations = await createStartedRuntime({ client, dialect: 'v1' });
+    const send = async (text: string) => {
+      beginTestHostTurn(operations);
+      return (await operations.sendTurnPrompt(text)).providerUserMessageId;
+    };
+    const observe = (sessionID: string, parentID: string, modelID: string, error?: unknown) =>
+      operations.handleProviderEvent({ type: 'message.updated', properties: { info: {
+        id: `${parentID}-answer`, role: 'assistant', sessionID, parentID, providerID: 'example', modelID,
+        time: { created: 1_000 }, ...(error ? { error } : {}),
+      } } });
+    try {
+      const earlier = await send('Earlier');
+      await operations.cancelTurn();
+      const current = await send('Current');
+      await observe('ses-1', current, 'working');
+      expect(operations.readModelCatalog().currentModelId).toBe('example/working');
+      await observe('background-run', 'run-input', 'other');
+      expect(operations.readModelCatalog().currentModelId).toBe('example/working');
+      await observe('ses-1', earlier, 'previous', {
+        name: 'MessageAbortedError', data: { message: 'The operation was aborted.' },
+      });
+      expect(operations.readModelCatalog().currentModelId).toBe('example/working');
+      await observe('ses-1', current, 'unexpected');
+      expect(operations.readModelCatalog().currentModelId).toBe('example/unexpected');
+    } finally { await operations.resetOrDisposeRuntime(); }
+  });
 });
 
 describe('createOpenCodeServerRuntime', () => {

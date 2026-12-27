@@ -468,6 +468,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   const observeNativeModel = (info: Readonly<Record<string, unknown>> | null, fromHistory = false): boolean => {
     if (!info || info.role !== 'assistant' || info.summary === true
       || readNonBlankOpaqueIdentifier(info.sessionID) !== state.providerSessionId) return false;
+    // An earlier answer can still receive a cancellation update after a new turn starts.
+    if (state.turnInFlight && !state.currentTurnProviderUserMessageIds.has(readNonBlankOpaqueIdentifier(info.parentID) ?? '')) return false;
     const currentModelId = readNativeModelId(info);
     if (!currentModelId) return false;
     // Without its Provider this model can't be the running one, only what an earlier start used.
@@ -492,7 +494,6 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     // so rereading several model selections cannot replay older selections into the host.
     for (let index = messages.length - 1; index >= 0; index--) {
       const info = asRecord(asRecord(messages[index])?.info);
-      if (state.turnInFlight && readNonBlankOpaqueIdentifier(info?.parentID) !== state.currentTurnProviderUserMessageId) continue;
       if (observeNativeModel(info, true)) return;
     }
   };
