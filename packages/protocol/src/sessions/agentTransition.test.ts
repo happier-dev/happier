@@ -7,6 +7,7 @@ import {
   SESSION_AGENT_TRANSITION_REJECTED_CODES_V1,
   SESSION_AGENT_TRANSITION_SOURCE_STOPPED_CODES_V1,
   ComposerAgentContinuationIntentV1Schema,
+  SessionAgentTransitionBriefPreviewV1Schema,
   SessionAgentTransitionRequestV1Schema,
   SessionAgentTransitionResultV1Schema,
   SessionAgentTransitionSelectionV1Schema,
@@ -51,6 +52,11 @@ function expectAllReject(schema: z.ZodMiniType, group: Readonly<Record<string, u
     expect(schema.safeParse(value).success, `${name} should be rejected but parsed`).toBe(false);
   }
 }
+
+it('preserves the complete rebuilt brief returned by the Machine', () => {
+  const preview = { type: 'rebuilt', protocolVersion: 1, briefText: 'x'.repeat(1_000_001) };
+  expect(SessionAgentTransitionBriefPreviewV1Schema.parse(preview)).toEqual(preview);
+});
 
 describe('session agent transition — portable selection', () => {
   it('retains a Team model through armed intent, inspection and transition admission', () => {

@@ -42,6 +42,11 @@ vi.mock('@/sync/ops/sessionAgentTransitionBriefPreview', () => ({
     previewSessionAgentTransitionBriefOnMachine: previewMock.preview,
 }));
 
+const machineRpc = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
+    machineRpcWithServerScope: machineRpc,
+}));
+
 const { AgentTransitionHandedOverContextModal } = await import('./AgentTransitionHandedOverContextModal');
 
 /**
@@ -74,6 +79,31 @@ describe('Agent transition handed-over context card', () => {
         await flushHookEffects();
         return screen;
     }
+
+    it('displays the end of a large recap returned by the Machine', async () => {
+        const lastLine = 'End of the reconstructed recording.';
+        machineRpc.mockResolvedValueOnce({
+            type: 'rebuilt',
+            protocolVersion: 1,
+            briefText: `${'x'.repeat(1_000_000)}
+${lastLine}`,
+        });
+        const actual = await vi.importActual<typeof import('@/sync/ops/sessionAgentTransitionBriefPreview')>(
+            '@/sync/ops/sessionAgentTransitionBriefPreview',
+        );
+        previewMock.preview.mockImplementationOnce(actual.previewSessionAgentTransitionBriefOnMachine);
+        const screen = await renderScreen(
+            <AgentTransitionHandedOverContextModal {...BASE} sourceCutoffSeqInclusive={29_979} />,
+        );
+        await flushHookEffects();
+
+        const brief = screen.findByTestId('agent-transition-handed-over-brief');
+        expect(renderedText(brief).some(text => text.endsWith(lastLine))).toBe(true);
+        expect(machineRpc).toHaveBeenCalledWith(expect.objectContaining({
+            machineId: BASE.machineId,
+            authorization: { kind: 'session.read', sessionId: BASE.sessionId },
+        }));
+    });
 
     it('always says the brief is rebuilt now rather than stored at the time', async () => {
         const screen = await renderRebuilt(SEED);

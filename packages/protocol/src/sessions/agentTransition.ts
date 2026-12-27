@@ -498,7 +498,7 @@ export const SessionAgentTransitionBriefPreviewV1Schema = lazyZodSchema(() => z.
        * transition. Bounded by the same configured seed cap, so it cannot be
        * larger than what the transition itself would have sent.
        */
-      briefText: z.string().check(z.minLength(1), z.maxLength(1_000_000)),
+      briefText: z.string().check(z.minLength(1)),
     }),
   /** The pass ran and the source carried nothing replayable. */
   z.strictObject({
