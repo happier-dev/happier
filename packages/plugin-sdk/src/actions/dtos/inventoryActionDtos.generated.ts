@@ -496,7 +496,7 @@ export type InventoryActionResultById = {
             pinned: boolean;
             listed: boolean;
             reachable: boolean | null;
-            worktrees: {
+            worktrees: null | {
                 path: string;
                 branch: null | string;
                 isCurrent: boolean;
