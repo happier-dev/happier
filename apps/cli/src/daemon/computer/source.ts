@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
 import { clearTimeout, setTimeout } from 'node:timers';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { computerTargetKeyV1, resolveComputerAccess, withComputerPngNativeGeometry } from '@happier-dev/protocol/computer/v1';
 import { normalizeBrowserActiveTargetRect, BrowserActiveTargetV1Schema } from '@happier-dev/protocol/browser/events/activeTarget';
 import type { ComputerTargetV1, ComputerInputOperationV1, ComputerActionResultV1, ComputerAccessV1, BrowserActiveTargetV1, ComputerControlStatusResponseV1, ComputerCaptureGeometryV1, ComputerAccessibilityNodeV1, MachineLiveStreamControlSidebandV1, SessionImageMediaReferenceV1 } from '@happier-dev/protocol';
 import type { ComputerClipboardOperationV1, ComputerClipboardResultV1, ComputerInputRequestV1, ComputerProviderIdV1, ComputerSourceIdentityV1 } from '@happier-dev/protocol/computer/v1';
-import { ComputerDriverError, createManagedComputerDriver, type ComputerDriverInputResult } from './driver/managedComputerDriver';
+import { createManagedComputerDriver, type ComputerDriverInputResult } from './driver/managedComputerDriver';
 import { createSurfaceInputControl, type SurfaceInputControl } from '../surfaces/inputControl';
 import { createSimulatorFrameProducerCaptureAdapter } from '../devices/simulator/capture/adapter';
 import type { MachineLiveStreamCaptureAdapter } from '../peer/mediation/stream/captureAdapter';
@@ -17,19 +18,19 @@ export type ComputerCaptureSource = ReturnType<typeof createComputerCaptureSourc
 
 // Native refusal codes are open strings; publish only content-free capture causes.
 function captureFailureReason(error: unknown): string {
-  if (error instanceof ComputerDriverError) {
-    switch (error.code) {
-      case 'capture_permission_denied':
-      case 'capture_permission_unknown':
-      case 'target_mismatch':
-      case 'target_not_found':
-      case 'capture_unavailable':
-      case 'driver_unavailable':
-      case 'driver_result_invalid':
-        return error.code;
-    }
+  const code = readActionErrorCodeV1(error);
+  switch (code) {
+    case 'capture_permission_denied':
+    case 'capture_permission_unknown':
+    case 'target_mismatch':
+    case 'target_not_found':
+    case 'capture_unavailable':
+    case 'driver_unavailable':
+    case 'driver_result_invalid':
+      return code;
+    default:
+      return 'capture_source_unavailable';
   }
-  return 'capture_source_unavailable';
 }
 
 /** One native producer per exact source owner/provider/target, retained by the capture registry. */
