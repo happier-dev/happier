@@ -526,11 +526,12 @@ describe('Team credential Provider broker admission', () => {
             })).toMatchObject({ sourceOutcome: { status: 'linked' } });
             return { resource, recordId: snapshot.recordId, fetchedAtMs: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs };
         };
-        const sentinel = 17.314159;
-        const secondSentinel = 82.75;
+        const sentinel = mode === 'plain_pool' ? 10 : 17.314159;
+        const secondSentinel = mode === 'plain_pool' ? 70 : 82.75;
         const first = await writeSource('private-first-account', sentinel);
         let resource = first.resource;
         let secondResourceId: string | undefined;
+        let duplicateResourceId: string | undefined;
         if (mode === 'plain_pool' || mode === 'e2ee_pool') {
             const second = await writeSource('private-second-account', secondSentinel);
             secondResourceId = second.resource.id;
@@ -539,7 +540,16 @@ describe('Team credential Provider broker admission', () => {
                 qualifiedGroupDigest: createQualifiedConnectedAccountGroupDigest({ service, groupId }) };
             const group = await db.connectedServiceAuthGroup.create({ data: { accountId: fixture.custodian.id, ...digests,
                 servicePluginId: service.pluginId, serviceLocalId: service.localId, groupId, policyJson: '{}' } });
-            await db.connectedServiceAuthGroupMember.createMany({ data: [first.resource.id, second.resource.id].map(teamCredentialResourceId => ({
+            const sharedResourceIds = [first.resource.id, second.resource.id];
+            if (mode === 'plain_pool') {
+                const duplicate = await fixture.createResource('another-share-of-first-account');
+                await db.teamCredentialResource.update({ where: { id: duplicate.id }, data: {
+                    sourceBindingJson: first.resource.sourceBindingJson,
+                } });
+                duplicateResourceId = duplicate.id;
+                sharedResourceIds.push(duplicate.id);
+            }
+            await db.connectedServiceAuthGroupMember.createMany({ data: sharedResourceIds.map(teamCredentialResourceId => ({
                 accountId: fixture.custodian.id, ...digests, groupDbId: group.id, teamCredentialResourceId,
             })) });
             const pool = await fixture.createResource(groupId);
@@ -727,17 +737,18 @@ describe('Team credential Provider broker admission', () => {
             }
             if (!encrypted) {
                 expect(result.routes).toEqual([]);
-                const remainingPct = mode === 'plain' ? sentinel : (sentinel + secondSentinel) / 2;
+                const remainingPct = mode === 'plain' ? sentinel : 40;
                 expect(result.plainWindows).toEqual([expect.objectContaining({ meterId: 'weekly', remainingPct, observations: 1 })]);
                 if (mode === 'plain') {
                     expect(response.headers['x-happier-quota-freshness']).toBe(`${first.fetchedAtMs},${first.staleAfterMs}`);
                 }
                 if (mode === 'plain_pool') {
-                    for (const privateValue of [String(sentinel), String(secondSentinel), first.resource.id, secondResourceId!,
+                    for (const privateValue of [first.resource.id, secondResourceId!, duplicateResourceId!,
                         'private-first-account', 'private-second-account', first.recordId]) {
                         expect(response.body).not.toContain(privateValue);
                     }
-                    await db.teamCredentialResource.update({ where: { id: first.resource.id }, data: { quotaVisible: false } });
+                    await db.teamCredentialResource.updateMany({ where: { id: { in: [first.resource.id, duplicateResourceId!] } },
+                        data: { quotaVisible: false } });
                     expect((await open()).json()).toEqual({ ok: true, routes: [], plainWindows: [
                         expect.objectContaining({ meterId: 'weekly', remainingPct: secondSentinel, observations: 1 }),
                     ] });

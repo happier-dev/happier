@@ -176,34 +176,33 @@ async function readPlainContributions(
     nowMs: number,
     quotaLimitSelection?: ConnectedServiceQuotaLimitSelectionV1,
 ) {
-    const refsByCustodian = new Map<string, QualifiedConnectedAccountRef[]>();
-    const ranges = admitted.map(({ resource: { custodianAccountId }, source, current }) => {
-        const accounts: readonly Readonly<{ account: QualifiedConnectedAccountRef; quotaExhaustedUntilMs?: number }>[] = source.kind === 'connected_account'
+    type Account = Readonly<{ account: QualifiedConnectedAccountRef; quotaExhaustedUntilMs?: number }>;
+    const accountsByCustodian = new Map<string, Account[]>();
+    for (const { resource: { custodianAccountId }, source, current } of admitted) {
+        const accounts: readonly Account[] = source.kind === 'connected_account'
             ? [source.target]
             : current.kind === 'connected_pool'
                 ? current.snapshot.members.flatMap(member => member.enabled && 'account' in member ? [member] : [])
                 : [];
-        const group = refsByCustodian.get(custodianAccountId) ?? [];
-        const start = group.length;
-        for (const { account } of accounts) group.push(account);
-        refsByCustodian.set(custodianAccountId, group);
-        return { custodianAccountId, start, end: group.length, accounts };
-    });
-    const byCustodian = new Map<string, Awaited<ReturnType<typeof readQualifiedConnectedAccountUsageRecordsWithSources>>>();
-    for (const [accountId, refs] of refsByCustodian) {
-        byCustodian.set(accountId, await readQualifiedConnectedAccountUsageRecordsWithSources({ accountId, refs }, tx));
+        const group = accountsByCustodian.get(custodianAccountId) ?? [];
+        for (const account of accounts) group.push(account);
+        accountsByCustodian.set(custodianAccountId, group);
     }
-    return ranges.map(({ custodianAccountId, start, end, accounts }) => {
-        const snapshots = byCustodian.get(custodianAccountId)!.slice(start, end).flatMap((result, index) => {
+    const contributions = [];
+    for (const [accountId, accounts] of accountsByCustodian) {
+        const records = await readQualifiedConnectedAccountUsageRecordsWithSources({
+            accountId, refs: accounts.map(({ account }) => account),
+        }, tx);
+        const snapshots = records.flatMap((result, index) => {
             if (result.status === 'rejected') throw result.reason;
             const stored = result.value;
             if (stored.status !== 'resolved' || stored.record.payloadMode !== 'plain_json_v1' || !stored.record.snapshot) return [];
             const snapshot = stored.record.snapshot;
-            return [{ snapshot, meters: selectConnectedServiceQuotaMetersForLimitSelection(snapshot.meters, quotaLimitSelection),
-                quotaExhaustedUntilMs: accounts[index]!.quotaExhaustedUntilMs }];
+            return [{ ...accounts[index]!, snapshot, meters: selectConnectedServiceQuotaMetersForLimitSelection(snapshot.meters, quotaLimitSelection) }];
         });
-        return projectComparableQuotaContribution(snapshots, nowMs);
-    });
+        contributions.push(projectComparableQuotaContribution(snapshots, nowMs));
+    }
+    return contributions;
 }
 
 type TeamCredentialQuotaBrokerContext = Readonly<{

@@ -1,5 +1,6 @@
 import type { TeamCredentialQuotaReadResult } from '../providers/brokerRouteGrantV1.js';
 import type { ProviderAccountUsageSnapshotV1 } from './providerAccountUsagePrimitives.js';
+import { buildQualifiedConnectedAccountLocalSubjectId, type QualifiedConnectedAccountRef } from './qualifiedConnectedAccountPersistence.js';
 import type { ConnectedServiceQuotaMeterV1 } from './connectedServiceSchemas.js';
 import { isConnectedServiceQuotaCreditMeter } from './connectedServiceQuotaLimitSelection.js';
 import { readConnectedServiceLimitCategoryV1 } from './connectedServiceLimitCategory.js';
@@ -316,8 +317,10 @@ export function projectQuotaRefusedUntil<T extends Readonly<{ meters: readonly C
         remainingPct: 0, usedPct: 100, utilizationPct: 100, isExhausted: true, resetsAt: untilMs, resetAtMs: untilMs } : meter) };
 }
 
+/** A custodian projects each qualified account once across its admitted shares. */
 export function projectComparableQuotaContribution(
     sources: readonly Readonly<{
+        account: QualifiedConnectedAccountRef;
         snapshot: Pick<ProviderAccountUsageSnapshotV1, 'state' | 'fetchedAtMs' | 'staleAfterMs'>;
         meters: readonly ConnectedServiceQuotaMeterV1[];
         /** Until when the vendor refuses this account of a pool, from the pool's own state. */
@@ -325,7 +328,16 @@ export function projectComparableQuotaContribution(
     }>[],
     nowMs: number,
 ): Readonly<{ windows: ComparableQuotaContribution[]; freshness?: ComparableQuotaFreshness }> {
-    const readings = sources.map(({ snapshot, meters, quotaExhaustedUntilMs }) => {
+    const byAccount = new Map<string, typeof sources[number]>();
+    for (const source of sources) {
+        const key = buildQualifiedConnectedAccountLocalSubjectId(source.account);
+        const first = byAccount.get(key);
+        if (!first) byAccount.set(key, source);
+        else if ((source.quotaExhaustedUntilMs ?? 0) > (first.quotaExhaustedUntilMs ?? 0)) {
+            byAccount.set(key, { ...first, quotaExhaustedUntilMs: source.quotaExhaustedUntilMs });
+        }
+    }
+    const readings = Array.from(byAccount.values(), ({ snapshot, meters, quotaExhaustedUntilMs }) => {
         const windows = readComparableQuota(projectQuotaRefusedUntil({ meters }, quotaExhaustedUntilMs, nowMs).meters, nowMs);
         const { state, fetchedAtMs, staleAfterMs } = snapshot;
         const freshness = state === 'loaded_data' && hasConnectedServiceQuotaObservationTime(fetchedAtMs)

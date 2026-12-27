@@ -1455,6 +1455,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
                 ...createDraft,
                 resourceId: canonicalResourceId,
                 requestPolicy: { ...createDraft.requestPolicy, allowedModelIds: ["gpt-5"] },
+                allMembersAllowedRoutes: ["brokered"],
             },
         );
         expect(canonicalCreate.statusCode, canonicalCreate.body).toBe(200);
@@ -1549,6 +1550,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
                 ...createDraft,
                 resourceId: canonicalResourceId,
                 requestPolicy: { ...createDraft.requestPolicy, allowedModelIds: ["gpt-5"] },
+                allMembersAllowedRoutes: ["brokered"],
             },
         );
         expect(replay.statusCode, replay.body).toBe(200);
@@ -1742,6 +1744,66 @@ describe("Team credential resource routes (SQLite integration)", () => {
         expect(denied.statusCode, denied.body).toBe(403);
         expect(denied.json()).toEqual({ error: "resource_forbidden" });
         expect(rpc).not.toHaveBeenCalled();
+
+        rpc.mockResolvedValue({ ok: true, result: {
+            status: "success",
+            agentTargetKey: application.agentTargetKey,
+            groups: [{
+                connectionId: providerSource.connectionId,
+                providerName: "OpenAI",
+                connectionName: "Work",
+                connectionRole: "named",
+                connectionDisplayNameMode: "custom",
+                connectionRevision: 1,
+                sourceAuthority: {
+                    provider: { identity: application.implementationIdentity, definitionRevision: 1 },
+                    connectionSecurityFingerprint: providerSource.connectionSecurityFingerprint,
+                },
+                sourceRevision: responsesModel.sourceRevision,
+                modelLoadAction: "available",
+                modelLoadPreflightPolicy: null,
+                authorization: { authorized: true },
+                manualModelPolicy: "allowed",
+                supportsFreeformModelIds: false,
+                suppressedConnectedServiceIds: [],
+                rows: supportedModels.map(model => ({
+                    ref: { agentTargetKey: application.agentTargetKey, providerConnectionId: providerSource.connectionId,
+                        modelId: model.descriptor.id },
+                    descriptor: model.descriptor,
+                    application: model.application,
+                    sources: { manual: false, static: true, probe: false },
+                    confidence: "verified_static",
+                    compatibility: {
+                        result: {
+                            status: "verified",
+                            selectedProtocol: model.application.protocol,
+                            evidence: { sourceUrls: ["https://docs.example.test/openai"], verifiedAt: "2026-09-11" },
+                        },
+                        compatibilityFingerprint: "compatibility:v1:current",
+                        confirmed: false,
+                    },
+                    endpointHealth: "not_checked",
+                    catalog: { stale: false },
+                    loadState: "unknown",
+                    visibility: "visible",
+                })),
+            }],
+        } });
+        const listOffers = async (requestedApplication: typeof application | typeof chatApplication) => {
+            const response = await post("/v1/teams/credential-resources/entitled/list", manager.id, {
+                teamId: team.id, resourceId: canonicalResourceId, application: requestedApplication,
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json().resources;
+        };
+        expect(await listOffers(application)).toEqual([expect.objectContaining({
+            id: canonicalResourceId,
+            providerModels: [expect.objectContaining({ application,
+                selection: expect.objectContaining({ modelId: "gpt-5", deliveryMode: "brokered" }) })],
+        })]);
+        expect(await listOffers(chatApplication)).toEqual([expect.objectContaining({
+            id: canonicalResourceId, providerModels: [],
+        })]);
     });
 
     it.each(['resource', 'source_draft'] as const)('admits %s request-policy Pool placement through the canonical enabled and ownership decision', async (scope) => {

@@ -69,6 +69,7 @@ export function createTeamCredentialQuotaContributionReader(input: Readonly<{
                         ...(source.kind === 'connected_account' ? { expectedCredentialIncarnation: source.credentialIncarnation } : {}),
                     });
                     return result.current ? [{
+                        account: ref,
                         snapshot: result.current,
                         ...refusal,
                         meters: selectConnectedServiceQuotaMetersForLimitSelection(result.current.meters, quotaLimitSelection),
