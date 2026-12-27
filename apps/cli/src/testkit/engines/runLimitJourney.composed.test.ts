@@ -235,6 +235,12 @@ const prompted = (ask: Ask, engine: SimulatedEngine, runId: string, times: numbe
 
 const turnResult = (run: Awaited<ReturnType<typeof readRun>>['run']) => run.inputTurns?.last?.result;
 
+function expectReadOnlyOpening(text: string, instructions: string) {
+  expect(text.startsWith('This Run is read-only.')).toBe(true);
+  expect(text.endsWith(`\n\n${instructions}`)).toBe(true);
+  expect(text.match(/This Run is read-only\./gu)).toHaveLength(1);
+}
+
 /** Starts a Run on the person's pool and lets the first login reach its limit; resolves once the work goes on. */
 async function startAndHitLimit(computer: Computer, engine: SimulatedEngine, accountId: string, ask = computer.as(accountId), runClass?: 'bounded' | 'long_lived') {
   const { vendor } = engine;
@@ -245,9 +251,15 @@ async function startAndHitLimit(computer: Computer, engine: SimulatedEngine, acc
   await prompted(ask, engine, runId, 2);
   // The other login takes up the same conversation; the task itself is not given twice.
   const [first, second] = vendor.prompts;
-  expect(first).toMatchObject({ text: 'Repair the build', resumed: null });
+  expect(first!.resumed).toBeNull();
+  if (runClass === 'long_lived') {
+    expect(first!.text).toBe('Repair the build');
+  } else {
+    expectReadOnlyOpening(first!.text, 'Repair the build');
+  }
   expect(second!.resumed).toBe(first!.conversation);
   expect(second!.text).not.toContain('Repair the build');
+  expect(second!.text).not.toContain('This Run is read-only.');
   expect(computer.daemon.readChanges(accountId)).toEqual(['backup']);
   expect(computer.logins).toEqual(['primary', 'backup'].map(login => computer.daemon.loginDirectory(accountId, login as 'primary' | 'backup')));
   expect((await readRun(ask, runId)).run.status).toBe('running');
@@ -401,7 +413,10 @@ it.each(['bounded', 'long_lived'] as const)('retries an overloaded model on the 
       expect(run.usageLimitRecovery!.nextCheckAtMs).toBeLessThanOrEqual(Date.now() + 1_000);
     });
     await prompted(ask, engine, runId, 2);
-    expect(engine.vendor.prompts[1]).toMatchObject({ resumed: engine.vendor.prompts[0]!.conversation });
+    const [opening, retry] = engine.vendor.prompts;
+    expect(retry!.resumed).toBe(opening!.conversation);
+    if (runClass === 'bounded') expectReadOnlyOpening(opening!.text, 'Repair the build');
+    expect(retry!.text).not.toContain('This Run is read-only.');
     expect(computer.logins[1]).toBe(computer.logins[0]);
     if (runClass === 'bounded') return await finishWith(ask, engine, runId, 'The build is repaired');
     await engine.vendor.say('The build is repaired');
@@ -425,7 +440,8 @@ it('changes to the other login at a limit, gives its one result to the person wh
 
     expect(await ask('execution.run.send', { runId, message: 'What did you do?', resume: true, localInputId: 'question' })).toMatchObject({ ok: true });
     await prompted(ask, engine, runId, 3);
-    expect(vendor.prompts[2]).toMatchObject({ text: 'What did you do?', resumed: vendor.prompts[0]!.conversation });
+    expect(vendor.prompts[2]!.resumed).toBe(vendor.prompts[0]!.conversation);
+    expectReadOnlyOpening(vendor.prompts[2]!.text, 'What did you do?');
     // It goes on with the login that still has room.
     expect(computer.logins.at(-1)).toBe(computer.daemon.loginDirectory(OWNER, 'backup'));
     await finishWith(ask, engine, runId, 'I repaired the build');
