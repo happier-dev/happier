@@ -1,5 +1,5 @@
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
-import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import type { CommunityIndexPublisherDestinationV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { AccountDirectoryLinkReadResponseV1Schema, buildAccountDirectoryLinkHttpPathV1, readMatchingDirectoryRequesterSubjectV1 } from '@happier-dev/protocol/auth/accountDirectory';
@@ -69,8 +69,8 @@ export async function executeCliConnectedCommunityIndexPublisher(input: Readonly
     const result: unknown = await response.json().catch(() => undefined);
     return response.ok ? result : readFailure(result, response.status);
   } catch (error) {
-    const failure = ActionExecuteFailureSchema.safeParse(error);
-    if (failure.success) return failure.data;
+    const failure = parseActionExecuteFailure(error);
+    if (failure) return failure;
     if (error instanceof CredentialRequestRedirectError || error instanceof InvalidHomeProxyConfigurationError) return refusal(error.code);
     const cause = classifyHomeDomainHttpMutationFailureV1({ error, issued: listingDispatched, aborted: input.signal?.aborted === true });
     return cause === 'outcome_unknown'

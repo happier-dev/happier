@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { COMMUNITY_INDEX_ACTION_IDS_V1 as action } from '@happier-dev/protocol/actions/actionIds';
 import { buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { COMMUNITY_INDEX_PUBLISHER_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/registries';
@@ -51,6 +52,7 @@ it('publishes the retained connected-Index edit with the requester-linked Direct
   const listingUrl = endpoint + '/v1/community-index/listings/release-notes';
   const mineUrl = endpoint + '/v1/community-index/mine?slug=release-notes';
   let indexDown = false;
+  let mintRefused = false;
   const calls: Request[] = [];
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     const request = new Request(url, init);
@@ -59,7 +61,13 @@ it('publishes the retained connected-Index edit with the requester-linked Direct
     }
     calls.push(request);
     if (request.url === linkUrl) return Response.json({ v: 1, issuerSubjectId: directoryAccount });
-    if (request.url === mintUrl) return Response.json({ token: 'purpose-bound-publisher' });
+    if (request.url === mintUrl) {
+      if (mintRefused) throw createActionExecuteFailureError({
+        ok: false, errorCode: 'client_certificate_unavailable', error: 'Certificate unavailable',
+        details: { reason: 'missing' },
+      });
+      return Response.json({ token: 'purpose-bound-publisher' });
+    }
     if (request.url === mineUrl) {
       if (indexDown) throw new TypeError('fetch failed');
       return Response.json({ listings: [] });
@@ -93,6 +101,12 @@ it('publishes the retained connected-Index edit with the requester-linked Direct
   // A read that never arrives changed nothing, so its failure is not an uncertain outcome.
   indexDown = true;
   await expect(readMine()).resolves.toMatchObject({ ok: false, errorCode: 'server_unreachable' });
+  calls.length = 0;
+  mintRefused = true;
+  await expect(run()).resolves.toMatchObject({
+    ok: false, errorCode: 'client_certificate_unavailable', details: { reason: 'missing' },
+  });
+  expect(calls.map(request => request.url)).toEqual([linkUrl, mintUrl]);
   calls.length = 0;
   await session.replaceCredential({ service, credential: { token: accountToken('other-directory-account') } });
   await expect(run()).resolves.toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
