@@ -55,7 +55,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
   settings: SyncMemoryHintsSettings;
   now: () => number;
   fetchRecentIndexableItems: (sessionId: string, signal?: AbortSignal, afterSeq?: number) => Promise<MemoryIndexableTranscriptItem[]>;
-  runSummarizer: (prompt: string, sessionId: string, signal?: AbortSignal) => Promise<string>;
+  runSummarizer: ((prompt: string, sessionId: string, signal?: AbortSignal) => Promise<string>) | null;
   commitArtifacts: (args: Readonly<{
     sessionId: string;
     shardPayload: SessionSummaryShardV1;
@@ -71,7 +71,8 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
   const memoryPolicy = resolveMemoryIndexPolicy(params.settings);
   const policyKey = memoryIndexPolicyKey(memoryPolicy);
   const forceSnapshots = new Set(params.forceSnapshotSessionIds ?? []);
-  if (!params.settings.hints.enabled) {
+  const { runSummarizer } = params;
+  if (!params.settings.hints.enabled || runSummarizer === null) {
     // A disabled inference setting cannot authorize stale edited summaries.
     // Rebuild remains pending without reading source content or running a model.
     for (const rawSessionId of params.sessionIds) {
@@ -246,7 +247,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
             maxEntities: params.settings.hints.maxEntities,
             maxDecisions: params.settings.hints.maxDecisions,
           },
-          run: async (prompt) => await params.runSummarizer(prompt, sessionId, params.signal),
+          run: (prompt) => runSummarizer(prompt, sessionId, params.signal),
         });
       } catch {
         params.signal?.throwIfAborted();

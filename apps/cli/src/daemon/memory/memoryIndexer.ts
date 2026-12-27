@@ -728,7 +728,6 @@ export async function createMemoryIndexer(params: Readonly<{
 
     for (const sessionId of sessionIds) hintWorkAtBySessionId.delete(sessionId);
     const choice = settings.hints.summarizerRunner;
-    if (choice === null) return;
 
     const pass = syncMemoryHintsForSessionsOnce({
       sessionIds,
@@ -768,7 +767,7 @@ export async function createMemoryIndexer(params: Readonly<{
         for (const sessionId of sessionIds) hintWorkAtBySessionId.set(sessionId,
           Math.min(hintWorkAtBySessionId.get(sessionId) ?? atMs, atMs));
       },
-      runSummarizer: (prompt, sessionId, signal) => params.host.runHint({
+      runSummarizer: choice === null ? null : (prompt, sessionId, signal) => params.host.runHint({
         prompt, sessionId, choice,
         // Reuse the source Agent read with the transcript to break Auto's cost ties.
         sessionAgentTargetKey: sessionCryptoContextCache.get(sessionId)?.agentTargetKey ?? null,

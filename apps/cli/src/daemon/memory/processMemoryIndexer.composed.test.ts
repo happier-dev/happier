@@ -1957,6 +1957,65 @@ describe('Memory process placement composition', () => {
     expect(hintRuns).toBe(1);
   });
 
+  it('invalidates an edited hint with the runner off and rebuilds when it is turned back on', async () => {
+    const { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { DEFAULT_MEMORY_SETTINGS, patchMemoryHintRunnerOnDisk, writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
+    const { openSummaryShardIndexDb } = await import('./summaryShardIndexDb');
+    const { resolveMemoryIndexPaths } = await import('./memoryIndexPaths');
+    const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
+    const session = createSessionRecordFixture({ id: 'edited-hint', seq: 1, createdAt: 1, updatedAt: 2,
+      encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'machine_1' })) });
+    let text = 'obsoletegarnet';
+    const axios = (await import('axios')).default;
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const { pathname: path, searchParams } = new URL(String(url));
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (path === `/v2/sessions/${session.id}`) return { status: 200, data: { session } };
+      if (path === `/v1/sessions/${session.id}/messages`) return { status: 200, data: {
+        messages: searchParams.has('afterSeq') && Number(searchParams.get('afterSeq')) >= 1 ? [] : [{ id: 'edited-row', seq: 1, createdAt: 1000, updatedAt: 1000, messageRole: 'user',
+          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } } }],
+        hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+      } };
+      throw new Error(`Unexpected HTTP path: ${path}`);
+    });
+    const choice = { v: 1, mode: 'auto', permissionMode: 'read_only' } as const;
+    const settings = await writeMemorySettingsToDisk({ v: 1, enabled: true, indexMode: 'hints', backfillPolicy: 'all_history',
+      coveragePolicy: { type: 'full' }, hints: { ...DEFAULT_MEMORY_SETTINGS.hints, enabled: true,
+        updateMode: 'continuous', summarizerRunner: choice } });
+    const prompts: string[] = [];
+    const state = await setup({ runHint: async ({ prompt }) => {
+      prompts.push(prompt);
+      return JSON.stringify({ shard: { v: 1, seqFrom: 0, seqTo: 0, createdAtFromMs: 0, createdAtToMs: 0,
+        summary: prompt.includes('revisedzircon') ? 'revisedzircon' : 'obsoletegarnet',
+        keywords: [], entities: [], decisions: [] }, synopsis: null });
+    } }, settings);
+    const search = (query: string) => {
+      const reader = openSummaryShardIndexDb({ dbPath: resolveMemoryIndexPaths().tier1DbPath });
+      try { return reader.search({ query, scope: { type: 'global' }, maxResults: 5 }); }
+      finally { reader.close(); }
+    };
+    await state.connection.refresh(session.id);
+    expect(search('obsoletegarnet')).toHaveLength(1);
+    expect(prompts).toHaveLength(1);
+    const setRunner = async (summarizerRunner: typeof choice | null) => {
+      const updated = await patchMemoryHintRunnerOnDisk({ patch: { hints: { summarizerRunner } } });
+      expect(updated.hints.enabled).toBe(true);
+      Object.assign(state.settings, updated);
+      await state.connection.applySettings(updated);
+    };
+    await setRunner(null);
+    text = 'revisedzircon';
+    await state.connection.revise({ sessionId: session.id, seq: 1, messageId: 'edited-row' });
+    await state.connection.refresh(session.id);
+    expect.soft(search('obsoletegarnet')).toEqual([]);
+    expect(prompts).toHaveLength(1);
+
+    await setRunner(choice);
+    await vi.waitFor(() => expect(search('revisedzircon')).toHaveLength(1));
+    expect(prompts.slice(1)).toEqual(expect.arrayContaining([expect.stringContaining('revisedzircon')]));
+    expect(search('obsoletegarnet')).toEqual([]);
+  });
+
   it('runs one more hint turn when two commands wait for a running one and a message is left', async () => {
     vi.useRealTimers();
     const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
