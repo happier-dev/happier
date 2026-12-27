@@ -80,7 +80,7 @@ export function AccountSessionFollowControl(props: Readonly<{
         state={state}
         onEditPolicy={(edit) => { void controller.editPolicy(edit); }}
         voiceReadiness={voiceReadiness}
-        archived={props.archived === true}
+        archived={session?.archivedAt === undefined ? props.archived === true : session.archivedAt !== null}
         externalBackgroundSyncOff={externalBackgroundSyncOff}
         notifyOnce={notifyOnce}
         onSet={(preferences) => { void controller.set(preferences); }}

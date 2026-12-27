@@ -55,13 +55,14 @@ export function projectAccountSessionFollowPolicyEditor(
 ) {
     const effective = snapshot.projection ? projectAccountSessionFollowEditorStateV1(snapshot.projection) : null;
     const policy = snapshot.policyDraft ?? effective?.policy ?? null;
+    const model = policy ? projectFollowPolicyEditorV1(policy, supportedEvents) : null;
     return {
         /** Owner relevance is independent of an active delivery choice. */
         following: effective?.tracked === true,
         suppressed: effective?.suppressed === true,
         deliveryEnabled: effective?.policy != null,
-        includeInVoice: effective?.includeInVoice === true,
-        model: policy ? projectFollowPolicyEditorV1(policy, supportedEvents) : null,
+        includeInVoice: snapshot.policyDraft ? model?.voice === true : effective?.includeInVoice === true,
+        model,
         once: snapshot.projection?.follow?.once ?? null,
         hasDraft: snapshot.policyDraft != null,
         canEdit: snapshot.projection?.capabilities.manageFollow === true && snapshot.online && !snapshot.saving,

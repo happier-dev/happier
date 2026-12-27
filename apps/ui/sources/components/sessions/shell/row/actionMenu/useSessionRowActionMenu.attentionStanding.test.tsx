@@ -1,11 +1,21 @@
+import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
 import {
     SESSION_ACTION_CLEAR_ATTENTION_STANDING_ID,
+    SESSION_ACTION_FOLLOW_ID,
     SESSION_ACTION_SET_ATTENTION_STANDING_ID,
 } from '@/components/sessions/actions/sessionActionIds';
-import { createSessionListRenderableSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import {
+    createSessionAccessFixture,
+    createSessionListRenderableSessionFixture,
+    createSessionViewerFixture,
+    renderHook,
+    standardCleanup,
+} from '@/dev/testkit';
+import { sessionFollowPresetLabel } from '@/components/sessions/follow/sessionFollowHeaderPreset';
+import { t } from '@/text';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 
@@ -59,6 +69,62 @@ afterEach(async () => {
     await standardCleanup();
     await home.reset();
     storage.setState(previousState, true);
+});
+
+describe('session row action menu Follow', () => {
+    it('shows the active default Follow level in mouse and touch menus', async () => {
+        const accountId = 'row-follow-account';
+        const serverUrl = 'https://row-menu-follow.test';
+        const { ActivityPersonalSessionMembershipProvider, useActivityFollowRulesByServerId } =
+            await import('@/activity/source/activityPersonalSessionMembership');
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const followHome = await home.addHome({ name: 'Follow menu Home', serverUrl, accountId, currentAccount: true });
+        home.answer(followHome, '/v2/sessions/query', { body: { sessions: [], hasNext: false, nextCursor: null,
+            attentionHasNext: false, attentionNextCursor: null } });
+        home.answer(followHome, '/v2/account/session-follow-rules', { body: { rules: [] } });
+        home.answer(followHome, '/v2/account/session-follow-preferences', {
+            body: { assigned: true, direct: false, team: false, group: false },
+        });
+        home.answer(followHome, '/v2/account/session-delivery-mutes', { body: { scopes: [] } });
+        const restored = await restoreServerAccountForTest({ serverUrl, accountId,
+            credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) }, request: home.request });
+        try {
+            await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
+            const target = createSessionActionTarget({
+                session: createSessionListRenderableSessionFixture({
+                    id: SESSION_ID, owner: 'other-account', access: createSessionAccessFixture('edit'),
+                    viewer: createSessionViewerFixture({ follow: { follows: false, notificationLevel: null,
+                        defaultRelationships: { assigned: true, direct: false, team: false, group: false } } }),
+                }),
+                serverId: followHome, currentUserId: accountId, isConnected: true, followEnabled: true,
+            });
+            const menu = await renderHook(() => {
+                const defaults = useActivityFollowRulesByServerId()?.[followHome]?.status;
+                const params = {
+                    target, sessionName: 'Assigned Session', hideInactiveSessions: false, iconColor: '#000000',
+                    activeTags: [], knownTags: [], tagsEnabled: false, menuOpen: true,
+                    setContextMenuOpen: () => undefined, openTagsMenuFromContext: () => undefined,
+                };
+                const mouse = useSessionRowActionMenu({ ...params, touchPrimaryPointer: false });
+                const touch = useSessionRowActionMenu({ ...params, touchPrimaryPointer: true });
+                return { defaults, mouse, touch };
+            }, { wrapper: ({ children }) => (
+                <ActivityPersonalSessionMembershipProvider enabled>{children}</ActivityPersonalSessionMembershipProvider>
+            ) });
+            try {
+                await vi.waitFor(() => expect(menu.getCurrent().defaults).toBe('ready'));
+                const { mouse, touch } = menu.getCurrent();
+                const expected = `${t('session.follow.following')} · ${sessionFollowPresetLabel('important')}`;
+                expect([mouse, touch].map(result => result.moreMenuItems.find(item => item.id === SESSION_ACTION_FOLLOW_ID)?.title))
+                    .toEqual([expected, expected]);
+            } finally {
+                await menu.unmount();
+            }
+        } finally {
+            await restored.dispose();
+        }
+    });
 });
 
 describe('session row action menu attention standing', () => {

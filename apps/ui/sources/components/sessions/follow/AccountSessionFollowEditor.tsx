@@ -215,7 +215,7 @@ export function AccountSessionFollowEditor(props: AccountSessionFollowEditorProp
     // Leaving is a choice about the whole follow, so it stands at the footer's start as quiet danger text, apart
     // from the Done that closes the panel. An owner stays tracked, so what it can do is turn delivery off.
     const footer = pending ? null : <SectionButtonRow
-        trailing={!deliveryEnabled ? <RoundButton
+        trailing={!deliveryEnabled && !editorState.hasDraft ? <RoundButton
             testID="session-follow-follow"
             title={t('session.follow.follow')}
             disabled={!state.online || state.saving || !state.projection || !canManage || props.archived}
