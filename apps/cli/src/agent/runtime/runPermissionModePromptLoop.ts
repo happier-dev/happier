@@ -204,34 +204,6 @@ class StrictInitialResumeError extends Error {
   }
 }
 
-async function parkAfterPendingMaterializationAuthFailure(params: Readonly<{
-  messageQueue: MessageQueue2<QueuedPermissionModeMessage['mode'], PermissionModeQueuedPrompt>;
-  session: ApiSessionClient;
-  abortSignal: AbortSignal;
-}>): Promise<void> {
-  const controller = new AbortController();
-  const onAbort = () => controller.abort(params.abortSignal.reason);
-  params.abortSignal.addEventListener('abort', onAbort, { once: true });
-  if (params.abortSignal.aborted) controller.abort(params.abortSignal.reason);
-
-  try {
-    const winner = await Promise.race([
-      params.messageQueue.waitForMessagesSignal(controller.signal).then(() => 'queue' as const),
-      params.session.waitForMetadataUpdate(controller.signal).then((ok) => ok ? 'metadata' as const : 'metadata-unavailable' as const),
-    ]);
-    controller.abort('permission-mode-auth-park-wake');
-    if (winner === 'metadata-unavailable' && !params.abortSignal.aborted) {
-      await waitForSessionMetadataRetryBackoff({
-        abortSignal: params.abortSignal,
-        backoffMs: DEFAULT_SESSION_METADATA_WAIT_RETRY_BACKOFF_MS,
-      });
-    }
-  } finally {
-    params.abortSignal.removeEventListener('abort', onAbort);
-    controller.abort('permission-mode-auth-park-dispose');
-  }
-}
-
 /**
  * Retain prompt custody until recovery. Wakes are the queue growing
  * beyond the depth captured before the failed attempt (new input
@@ -1174,14 +1146,16 @@ export async function runPermissionModePromptLoop(opts: {
 
     if (!message) {
       let next: MessageBatch<QueuedPermissionModeMessage['mode'], PermissionModeQueuedPrompt> | null;
+      const queuedDepthBeforeClaim = opts.messageQueue.size();
       try {
         next = await waitForNextQueuedPermissionModeMessage();
       } catch (error) {
         if (!(error instanceof PendingQueueMaterializationAuthError)) throw error;
         logger.debug('[INPUT-CONSUMER] Parking permission-mode prompt loop after pending materialization auth failure');
-        await parkAfterPendingMaterializationAuthFailure({
+        await parkUntilPromptRecovery({
           messageQueue: opts.messageQueue,
           session: opts.session,
+          queuedDepthBeforeAttempt: queuedDepthBeforeClaim,
           abortSignal: opts.getAbortSignal(),
         });
         continue;

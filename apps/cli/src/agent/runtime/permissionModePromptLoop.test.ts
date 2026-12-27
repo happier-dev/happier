@@ -1978,6 +1978,60 @@ describe('runPermissionModePromptLoop', () => {
     );
   });
 
+  it('waits for new input after Pending authentication fails with a Follow wake already queued', async () => {
+    const session = createPromptLoopSession();
+    session.__setMetadata(createPromptLoopMetadata());
+    const pending = { known: true as const, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 };
+    session.getPendingQueueState = () => pending;
+    const queue = createModeQueue();
+    const runtime = createRuntime();
+    const abort = new AbortController();
+    const attempted = createDeferred<void>();
+    const allowSecondClaim = createDeferred<void>();
+    const materialize = vi.fn<typeof session.materializeNextPendingMessageSafely>()
+      .mockImplementationOnce(async () => {
+        attempted.resolve();
+        return { type: 'deferred', reason: 'supervisor_auth_failed' };
+      })
+      .mockImplementation(async () => {
+        await allowSecondClaim.promise;
+        return { type: 'no_pending' };
+      });
+    session.materializeNextPendingMessageSafely = materialize;
+    queue.push({
+      text: 'Follow wake', localId: 'follow-wake',
+      followDeliveries: [{
+        localInputId: 'follow-wake', userMessageSeq: 1,
+        delivery: { v: 1, delivery: 'wake', event: { kind: 'update_posted' },
+          original: { sourceSessionId: 'source', sourceMessage: { localId: 'source-message', seq: 2 } } },
+      }],
+    }, { permissionMode: 'default' });
+    const run = runPermissionModePromptLoop({
+      providerName: 'Test Provider', agentMessageType: 'qwen', explicitPermissionMode: undefined,
+      session, messageQueue: queue,
+      runtime: runtime as unknown as Parameters<typeof runPermissionModePromptLoop>[0]['runtime'],
+      permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() } as Parameters<typeof runPermissionModePromptLoop>[0]['permissionHandler'],
+      createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
+      messageBuffer: new MessageBuffer(), shouldExit: () => abort.signal.aborted, getAbortSignal: () => abort.signal,
+      keepAlive: () => {}, setThinking: () => {}, sendReady: () => abort.abort(),
+      currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode: () => {}, setCurrentPermissionModeUpdatedAt: () => {},
+      formatPromptErrorMessage: String, registerProviderAcceptedEffect: () => undefined,
+    });
+    try {
+      await attempted.promise;
+      await new Promise(resolve => setImmediate(resolve));
+      expect(materialize).toHaveBeenCalledTimes(1);
+      expect([...queue.readDispatchableMessages()].map(message => message.localId)).toEqual(['follow-wake']);
+      queue.push({ text: 'New input', localId: 'new-input' }, { permissionMode: 'default' });
+      allowSecondClaim.resolve();
+      await vi.waitFor(() => expect(materialize).toHaveBeenCalledTimes(2));
+    } finally {
+      abort.abort();
+      allowSecondClaim.resolve();
+      await run;
+    }
+  });
+
   it('uses a preloaded resume metadata snapshot instead of refreshing session detail before eager start', async () => {
     const session = createPromptLoopSession();
     session.__setMetadata(createPromptLoopMetadata({
