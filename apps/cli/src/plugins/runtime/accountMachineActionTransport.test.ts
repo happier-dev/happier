@@ -1,10 +1,12 @@
+import { once } from 'node:events';
 import { resolve } from 'node:path';
 import fastify from 'fastify';
 import { afterEach, expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
-import { DaemonPluginUiTargetedContributionsReadRequestSchema, DaemonPluginUiTargetedContributionsReadResponseSchema,
+import { DaemonPluginUiDeclaredResourceWatchOpenRequestSchema, DaemonPluginUiDeclaredResourceWatchNextRequestSchema,
+    DaemonPluginUiTargetedContributionsReadRequestSchema, DaemonPluginUiTargetedContributionsReadResponseSchema,
     DaemonPluginTargetedSourceDeclarationV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { DaemonPluginStructuredMessageActionExecuteRequestSchema } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -48,7 +50,7 @@ const protocol = defineContributionProtocol({ id: 'account-machine-read', versio
         action: { surfaces: ['plugin'], dangerLevel: 'safe' } },
 } });
 const provider = definePlugin({ id: 'acme.account-source-provider', version: '1.0.0', actions: {
-    read: { title: 'Read provider', surfaces: ['plugin'], dangerLevel: 'safe', inputSchema, resultSchema,
+    read: { title: 'Read provider', surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true, inputSchema, resultSchema,
         run: async ({ key }) => ({ key, machine: true as const }) },
 }, contributesTo: { 'acme.account-actions': { sources: {
     provider: protocol.contribute({ operations: { read: protocol.operations.read.bind('read') } }),
@@ -237,5 +239,76 @@ it.each([
             }
         }
         expect(providerEffects).toBe(['notSent', 'authorizationRefused', 'modeMismatch', 'unclassified', 'declarationRefusal', 'declarationRefusalTransport'].includes(outcome) ? 0 : 1);
+    } finally { restore(); await app.close(); }
+});
+
+it('reads and watches Collector B when the Account Action defaults to Session A', async () => {
+    const app = fastify();
+    const endpoint = 'http://account-collector.test';
+    const serverId = 'collector-home';
+    const features = registerAccountHomeHttp(app, { accountId: 'owner', serverId });
+    const { pluginId } = await registerAuthoredAccountActionRelease(app, 'owner', { primary: {
+        manifest: admittedSourceManifest, projectRoot: resolve(import.meta.dirname, '../../../../../packages/plugin-sdk/fixtures/account-actions'),
+        entryPath: resolve(import.meta.dirname, 'accountMachineActionIntent.fixture.ts'),
+    } });
+    const manifest = normalizePluginManifestV2(provider.manifest);
+    const reads: string[] = [];
+    const watches: string[] = [];
+    let delivered = false;
+    machineRpc.mockImplementation(async (request: Parameters<typeof import('@/session/transport/rpc/machineRpc').callExactMachineRpc>[0]) => {
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) {
+            const { pluginId } = DaemonPluginUiTargetedContributionsReadRequestSchema.parse(request.request);
+            return DaemonPluginUiTargetedContributionsReadResponseSchema.parse({ status: 'sourceDeclarations', pluginId,
+                sourceDeclarations: [{ manifest: { id: manifest.id, contributes: { actions: manifest.contributes.actions,
+                    pluginContributionPoints: [], targetedPluginContributions: [], ui: { renderers: [] } } },
+                    occurrenceId: `${request.machineId}-provider-occurrence`, sourceCustody: {
+                        kind: 'managed', immutableGenerationId: `${request.machineId}-provider-generation`, installSource: 'archive',
+                    } }],
+            });
+        }
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
+            const action = DaemonPluginStructuredMessageActionExecuteRequestSchema.parse(request.request);
+            expect(action).toMatchObject({ qualifiedActionId: `${manifest.id}/read`, input: { key: 'series' } });
+            reads.push(request.machineId);
+            return { ok: true, result: { key: request.machineId, machine: true } };
+        }
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN) {
+            const watch = DaemonPluginUiDeclaredResourceWatchOpenRequestSchema.parse(request.request);
+            expect(watch.resource).toMatchObject({ actionRead: { qualifiedActionId: `${manifest.id}/read`,
+                input: { key: 'series' }, requiredReadOnly: true } });
+            watches.push(request.machineId);
+            return request.machineId === 'collector-b' ? { ok: true, subscriptionId: watch.subscriptionId }
+                : { ok: false, code: 'not_found', reason: 'not_found' };
+        }
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT) {
+            const { subscriptionId } = DaemonPluginUiDeclaredResourceWatchNextRequestSchema.parse(request.request);
+            expect(request.machineId).toBe('collector-b');
+            if (delivered) {
+                await once(request.signal!, 'abort');
+                return { ok: true, status: 'idle' };
+            }
+            delivered = true;
+            return { ok: true, status: 'event', event: { version: 1, subscriptionId, kind: 'readInvalidated' } };
+        }
+        expect(request.method).toBe(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE);
+        return { ok: true };
+    });
+    await app.ready();
+    const restore = installAxiosFastifyAdapter({ app, origin: endpoint });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features));
+    try {
+        const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`,
+            encryption: null, credentialProvenance: 'stored_session' as const };
+        const host = { token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain' as const, ctx: null,
+            serverHttpBaseUrl: endpoint, serverId, serverIdentityId: serverId };
+        const { deps } = createCliActionExecutorHarness(host);
+        const attempt = await executeAccountPluginAction({ host, deps, actionId: 'action.invoke',
+            input: { action: { pluginId, localId: 'read-pinned' }, input: { key: 'collector-b' } },
+            context: { surface: 'ui', authority: 'account_automation', runtimeAccountId: 'owner', serverId, serverIdentityId: serverId,
+                defaultSessionId: 'session-a', defaultSessionMachineId: 'machine-a' } });
+        expect(reads).toEqual(['collector-b']);
+        expect(watches).toEqual(['collector-b']);
+        expect(attempt).toMatchObject({ matched: true, result: { ok: true,
+            result: { read: { key: 'collector-b', machine: true }, invalidations: 1 } } });
     } finally { restore(); await app.close(); }
 });

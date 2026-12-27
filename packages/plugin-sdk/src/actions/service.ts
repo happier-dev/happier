@@ -163,8 +163,8 @@ export type ContributedActionExecutionWithOriginOptions = PluginCancellationOpti
   expectedExecutionRouting?: PluginMachineExecutionRoutingV1;
 }>;
 
-/** Equality-only target currentness pins for an admitted contributed read. @realm any */
-export type ContributedActionReadObservationOptions = PluginCancellationOptions & Readonly<{
+/** Exact Machine placement and equality-only currentness pins for a contributed read. @realm any */
+export type ContributedActionReadObservationOptions = PluginCancellationOptions & Pick<ActionExecutionOptions, 'machineId' | 'machineAvailability'> & Readonly<{
   expectedExecutionOrigin?: PluginMachineExecutionOriginV1;
   expectedExecutionRouting?: PluginMachineExecutionRoutingV1;
 }>;

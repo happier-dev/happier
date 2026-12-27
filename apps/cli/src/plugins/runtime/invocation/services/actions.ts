@@ -241,6 +241,20 @@ function composeActionSignal(retirementSignal: AbortSignal, ...callerSignals: re
     return signals.length === 1 ? retirementSignal : AbortSignal.any(signals);
 }
 
+type ContributedActionMachineOptions = Pick<ActionExecutionOptions, 'machineId' | 'machineAvailability'>;
+
+function readContributedActionMachinePlacement(
+    options: ContributedActionMachineOptions | undefined,
+    isContributedAction: boolean,
+): Pick<ActionExecutorContext, 'contributedActionMachineTarget'> | undefined {
+    if (options?.machineId === undefined) return undefined;
+    const machineId = typeof options.machineId === 'string' ? options.machineId.trim() : undefined;
+    if (!isContributedAction || !machineId) {
+        throw createPluginActionHandlerNotStartedError({ code: 'plugin_action_execution_placement_unavailable' });
+    }
+    return { contributedActionMachineTarget: { machineId, availability: options.machineAvailability } };
+}
+
 function readExpectedExecutionRouting(value: unknown): PluginMachineExecutionRoutingV1 | undefined {
     if (value === undefined) return undefined;
     const parsed = PluginMachineExecutionRoutingV1Schema.safeParse(value);
@@ -551,7 +565,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
     const invokeContributedActionWithCaller = async (
         target: AdmittedTargetedOperationExecutionBinding | PluginContributionRef,
         input: JsonValue,
-        options: PluginCancellationOptions | undefined,
+        options: (PluginCancellationOptions & ContributedActionMachineOptions) | undefined,
         originalOperation: unknown,
         captureExecutionOrigin: boolean,
         expectedExecutionOrigin?: unknown,
@@ -564,6 +578,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const signal = composeActionSignal(params.seed.signal, options?.signal, agentWitness?.signal,
             params.seed.approvalContext?.nativeRealtimeInput ? params.seed.approvalContext.signal : undefined);
         throwIfInactive(params.seed, signal, undefined, true);
+        const machinePlacement = admittedTargetedOperation ? undefined : readContributedActionMachinePlacement(options, true);
         const parsedExpectedExecutionOrigin = readExpectedExecutionOrigin(expectedExecutionOrigin);
         const parsedExpectedExecutionRouting = readExpectedExecutionRouting(expectedExecutionRouting);
         const actionCaller = resolveInvocationActionCaller(params.seed, agentWitness);
@@ -587,8 +602,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const originalApprovalContext = inherited ? { ...inherited, presentUserConfirmation: undefined,
             presentUserApproval: undefined, expectedContributedActionOccurrenceId: undefined } : undefined;
         const sessionInputSource = readAgentInputSource(agentWitness);
-        const approvalContext = sessionInputSource || agentWitness?.nativeRealtimeAdmission
-            ? { ...originalApprovalContext, ...(sessionInputSource ? { sessionInputSource } : {}),
+        const approvalContext = machinePlacement || sessionInputSource || agentWitness?.nativeRealtimeAdmission
+            ? { ...originalApprovalContext, ...machinePlacement, ...(sessionInputSource ? { sessionInputSource } : {}),
                 ...(agentWitness?.nativeRealtimeAdmission ? { nativeRealtimeInput: true as const, signal } : {}) }
             : originalApprovalContext;
         const invoke = (invocationInput: JsonValue | undefined,
@@ -723,6 +738,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const sourceSignal = composeActionSignal(params.seed.signal, options?.signal);
         throwIfInactive(params.seed, sourceSignal, undefined, true);
         if (action === DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 || action === 'artifact.get') {
+            readContributedActionMachinePlacement(options, false);
             if (options?.expectedExecutionOrigin || options?.expectedExecutionRouting) {
                 throw createPluginActionHandlerNotStartedError({ code: 'plugin_action_execution_placement_unavailable' });
             }
@@ -787,10 +803,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
         // Only opaque host-admitted target-operation handles use the separate
         // exact-operation contract above, never an arbitrary contribution ref.
         const contributionRef = typeof actionOrRef === 'string' ? null : actionOrRef;
-        const machineId = typeof options?.machineId === 'string' ? options.machineId.trim() : undefined;
-        if (options?.machineId !== undefined && (!contributionRef || !machineId)) {
-            throw createPluginActionHandlerNotStartedError({ code: 'plugin_action_execution_placement_unavailable' });
-        }
+        const machinePlacement = readContributedActionMachinePlacement(options, contributionRef !== null);
         const canonicalActionId = contributionRef ? 'action.invoke' : actionOrRef;
         const canonicalInput = contributionRef
             ? { action: contributionRef, ...(input === undefined ? {} : { input }) }
@@ -957,7 +970,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             (sessionAddress?.serverId ?? source?.serverId) ?? undefined);
         const sessionInputSource = readAgentInputSource(agentWitness);
         const executionContext = {
-            ...(machineId ? { contributedActionMachineTarget: { machineId, availability: options?.machineAvailability } } : {}),
+            ...machinePlacement,
             ...(workspaceOperation ? { operationOwnerUpdate: { update: update => {
                 workspaceOperation.operationOwnerUpdate.update(update);
                 if (update.progress?.approval) workspaceOperation.operationAcceptance.accept(update.progress.approval);
