@@ -604,6 +604,36 @@ describe('native Agent tool approval policy', () => {
     } finally { await handler.reset(); }
   });
 
+  it('refuses a previously granted tool when the Session rule excludes it', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as unknown as ConstructorParameters<typeof ProviderEnforcedPermissionHandler>[0], { logPrefix: '[Test]' });
+    const services = createNativeAgentSessionServices({
+      permissionHandler: handler, pluginId: 'happier.agent.claude', contributionId: 'claude', runtimeId: 'claude',
+      sessionId: session.sessionId, occurrenceId: 'permission-occurrence',
+      signal: new AbortController().signal, isCurrent: () => true,
+    });
+    const tool = {
+      kind: 'approval' as const, title: 'Claude permission', allowSessionPersistence: true,
+      subject: { kind: 'tool' as const, name: 'Bash', input: { command: 'echo granted' } },
+    };
+    try {
+      const request = services.interactions.requestApproval(tool);
+      await vi.waitFor(() => expect(Object.keys(session.agentState.requests)).toHaveLength(1));
+      const id = Object.keys(session.agentState.requests)[0]!;
+      await session.rpcHandlerManager.handlers.get('permission')?.({ id, approved: true, decision: 'approved_for_session' });
+      await expect(request).resolves.toMatchObject({ status: 'approved', persistence: 'session' });
+      await expect(services.interactions.requestApproval(tool)).resolves.toMatchObject({ status: 'approved', persistence: 'session' });
+
+      session.metadata = { allowedTools: ['Read'], unlistedTools: 'deny' };
+      const refused = services.interactions.requestApproval(tool);
+      let answered = false;
+      void refused.then(() => { answered = true; }, () => {});
+      await vi.waitFor(() => expect(answered || Object.keys(session.agentState.requests).length > 0).toBe(true));
+      expect(session.agentState.requests).toEqual({});
+      await expect(refused).resolves.toMatchObject({ status: 'declined' });
+    } finally { await handler.reset(); }
+  });
+
   it('rejects reusable grants before settling a once-only native tool approval', async () => {
     const session = new FakeSession();
     // Session state/RPC is the transport boundary; admission, grant policy and interaction owners remain real.
