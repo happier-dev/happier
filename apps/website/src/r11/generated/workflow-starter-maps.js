@@ -1844,6 +1844,12 @@ export const WORKFLOW_STARTER_MAPS = {
    "kind": "action",
    "parentNodeId": "check-pr#otherwise",
    "label": "Release the Task claim"
+  },
+  {
+   "nodeId": "no-task-work",
+   "kind": "finish",
+   "parentNodeId": "check-pr#otherwise",
+   "label": "Finish (Nothing to do)"
   }
  ],
  "fix-an-incident": [
@@ -1960,6 +1966,12 @@ export const WORKFLOW_STARTER_MAPS = {
    "kind": "action",
    "parentNodeId": "check-pr#otherwise",
    "label": "Release the Task claim"
+  },
+  {
+   "nodeId": "no-task-work",
+   "kind": "finish",
+   "parentNodeId": "check-pr#otherwise",
+   "label": "Finish (Nothing to do)"
   }
  ],
  "check-first-ci-failure": [

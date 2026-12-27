@@ -744,6 +744,7 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
     "environment": {
       "fields": [
         {
+          "defaultFromProviderIdentity": "organizationId",
           "key": "organizationId",
           "kind": "text",
           "labelKey": "newSession.devinCloud.organization",
