@@ -276,6 +276,13 @@ it('projects the latest failed model attempt, retires superseded facts and lets 
     try {
         expect(screen.getTextContent()).toContain(resolveSessionSpawnNewResultFailureMessage(birth.sessionStart));
     } finally { await screen.unmount(); }
+    // The line below the list offers no retry that would do nothing; other failures keep it.
+    const { DiscussionParticipantOperationLine } = await import('./DiscussionInviteSheet');
+    const readRetry = async (current: typeof management) => {
+        const line = await renderScreen(createElement(DiscussionParticipantOperationLine, { management: current, serverId: f.serverId }));
+        try { return line.findByTestId('discussion-participants-retry'); } finally { await line.unmount(); }
+    };
+    expect(await readRetry(management)).toBeNull();
     await act(async () => { await f.hook.getCurrent().inviteExecutable({ kind: 'model', launch: second.launch }, { participantSlotId: 'second-slot' }); });
     expect(Reflect.get(f.hook.getCurrent(), 'modelParticipants')).toMatchObject([
         { participantSlotId: 'first-slot', birth: { kind: 'unknown', reason: 'not_observed' } },

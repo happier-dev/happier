@@ -302,12 +302,14 @@ export function useDiscussionParticipantManagement(input: Readonly<{
         setLeaveResolution(null);
         return true;
     }, [unresolvedOwnerEffect]);
+    const lastStart = currentResult?.modelAttempt?.sessionStart;
+    const canRetry = !(lastStart?.type === 'error' && lastStart.retryable === false);
     const retry = React.useCallback(() => {
         const attempt = retained.current;
         if ((operation.kind !== 'failed' && operation.kind !== 'checking') || attempt?.accountLifetime !== accountLifetime || attempt.discussionId !== discussionId) return;
-        if (currentResult?.modelAttempt?.sessionStart?.type === 'error' && currentResult.modelAttempt.sessionStart.retryable === false) return;
+        if (!canRetry) return;
         return run(attempt.intent);
-    }, [accountLifetime, currentResult, discussionId, operation.kind, run]);
+    }, [accountLifetime, canRetry, discussionId, operation.kind, run]);
     const sessionAddress = React.useCallback((participant: Participant) => {
         if (!accountLifetime?.isCurrent()) return null;
         const sessionId = participant.participant.kind === 'session' ? participant.participant.sessionId
@@ -343,5 +345,5 @@ export function useDiscussionParticipantManagement(input: Readonly<{
     const currentLoad = load?.accountLifetime === accountLifetime && load.discussionId === discussionId && live ? load : null;
     return { roster, status: currentLoad?.status ?? 'idle', errorCode: currentLoad?.errorCode ?? null,
         operation, modelParticipants, ownerLeave, refresh, ensureRoster, watchRoster, inviteExecutable, setPolicy, remove, sessionAddress,
-        requestLeave, transferAndLeave, archiveInsteadOfLeave, cancelLeave, retry };
+        requestLeave, transferAndLeave, archiveInsteadOfLeave, cancelLeave, canRetry, retry };
 }

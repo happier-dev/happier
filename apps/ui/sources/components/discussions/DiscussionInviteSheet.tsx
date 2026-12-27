@@ -659,7 +659,7 @@ export function DiscussionParticipantOperationLine(
   }>,
 ) {
   const router = useRouter();
-  const { operation, retry } = props.management;
+  const { operation, canRetry, retry } = props.management;
   if (operation.kind === 'idle' || operation.kind === 'succeeded') return null;
   if (operation.kind === 'approval_pending') {
     return (
@@ -692,11 +692,11 @@ export function DiscussionParticipantOperationLine(
           ? t('session.collaboration.discussion.manage.checking')
           : t('session.collaboration.discussion.manage.failed')
       }
-      primaryAction={{
+      primaryAction={canRetry ? {
         label: t('session.collaboration.discussion.retry'),
         onPress: () => retry(),
         testID: 'discussion-participants-retry',
-      }}
+      } : undefined}
     />
   );
 }
