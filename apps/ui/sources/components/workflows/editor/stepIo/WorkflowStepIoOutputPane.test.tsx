@@ -183,7 +183,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     }
   });
 
-  it('preserves and displays typed failure diagnostics (code, message) alongside metrics on a failed invocation', async () => {
+  it('says a failed step\'s message once, without its recorded code, alongside metrics', async () => {
     mockFactRef.current = {
       id: 'inv-fail',
       contentRevision: 2,
@@ -225,8 +225,9 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     const diagnostics = screen.findByTestId('test-output-failure-diagnostics');
     expect(diagnostics).not.toBeNull();
     const text = screen.getTextContent();
-    expect(text).toContain('tool_denied');
-    expect(text).toContain('Action requires explicit approval');
+    expect(text).not.toContain('tool_denied');
+    expect(text.split('Action requires explicit approval').length - 1).toBe(1);
+    expect(text).not.toContain('workflows.run.stepIo.noOutput');
     expect(screen.findByTestId('test-output-metrics')).not.toBeNull();
   });
 
@@ -306,6 +307,18 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     const text = screen.getTextContent();
     expect(text).not.toContain('session_input_pending_retired');
     expect(text).toContain(describeWorkflowInvocationLifecycle('cancelled', { blockKind: 'step' }).label);
+  });
+
+  it('says a failure recorded only as a code through its lifecycle', async () => {
+    const { describeWorkflowInvocationLifecycle } = await import('../../presentation/workflowLifecyclePresentation');
+    mockFactRef.current = {
+      id: 'inv-stop', contentRevision: 2, lifecycle: 'failed',
+      createdAt: '2026-12-09T10:00:00.000Z', updatedAt: '2026-12-09T10:01:25.100Z',
+      opened: { index: { contentRevision: 2 }, progress: { blockKind: 'step', reason: { code: 'some_new_code' } } },
+    };
+    const text = (await renderPane()).getTextContent();
+    expect(text).not.toContain('some_new_code');
+    expect(text).toContain(describeWorkflowInvocationLifecycle('failed', { blockKind: 'step' }).label);
   });
 
   it('names the inspected Run once when the Run choice is shown', async () => {

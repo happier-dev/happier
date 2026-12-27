@@ -11,7 +11,6 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SegmentedTabBar, type SegmentedTab } from '@/components/ui/navigation/SegmentedTabBar';
-import { StatusPill } from '@/components/ui/status/StatusPill';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -209,13 +208,13 @@ export function WorkflowStepIoOutputPane(
     lifetime: props.runLifetime,
     invocationId: props.invocationId,
   });
-  // A reason the Run already knows in words reads as those words; only an unknown code is shown as it was recorded.
+  // A reason the Run already knows in words reads as those words.
   const knownReason = run.state === 'ready' && run.reason?.code
     ? describeKnownWorkflowRunFailure(run.reason.code, run.reason.message)?.message ?? null : null;
-  // An occurrence that ended other than by finishing or failing (stopped, skipped, superseded) is said through its
-  // lifecycle; its recorded code is a technical fact, and only a failure shows an unknown code as recorded.
-  const endedLifecycle = run.state === 'ready' && run.lifecycle !== undefined
-    && run.lifecycle !== 'completed' && run.lifecycle !== 'failed' ? run.lifecycle : null;
+  // An occurrence that ended other than by finishing (stopped, skipped, superseded) is said through its lifecycle, and
+  // so is a failure without words of its own. A recorded code is a technical fact: the Run page's details keep it.
+  const endedLifecycle = run.state === 'ready' && run.lifecycle !== undefined && run.lifecycle !== 'completed'
+    && (run.lifecycle !== 'failed' || (knownReason === null && !run.reason?.message)) ? run.lifecycle : null;
   const pinned = findWorkflowPinnedOutput(props.pins, props.occurrencePath);
   const [reportOpen, setReportOpen] = React.useState(false);
   const shownValue: JsonValue | undefined =
@@ -232,6 +231,9 @@ export function WorkflowStepIoOutputPane(
       : run.state === 'ready'
         ? run.text
         : undefined;
+  // Without a result the step's text is its reason, which the failure card above already says.
+  const saidByFailureCard = pinned === null && shownValue === undefined && run.state === 'ready'
+    && shownText !== undefined && shownText === run.reason?.message;
   const usageLabel = run.state === 'ready' && run.usage
     ? formatWorkflowUsageLabel(run.usage, {
         tokens: t('usage.tokens'),
@@ -338,15 +340,13 @@ export function WorkflowStepIoOutputPane(
             ) : null}
             {knownReason !== null ? (
               <Text style={styles.failureMessage}>{knownReason}</Text>
-            ) : run.reason?.code && endedLifecycle === null ? (
-              <StatusPill variant="attention" label={run.reason.code} />
             ) : null}
             {run.reason?.message && run.reason.message !== knownReason ? (
               <Text selectable style={styles.failureMessage}>{run.reason.message}</Text>
             ) : null}
           </View>
         ) : null}
-        <View style={styles.inset}>
+        {saidByFailureCard ? null : <View style={styles.inset}>
           {shownValue !== undefined ? (
             format === 'json' ? (
               <Text selectable style={styles.codeBlock} testID={`${testIDPrefix}-output-json`}>
@@ -393,7 +393,7 @@ export function WorkflowStepIoOutputPane(
               {t('workflows.run.stepIo.noOutput')}
             </Text>
           )}
-        </View>
+        </View>}
       </ItemGroup> : null}
     </View>
   );
