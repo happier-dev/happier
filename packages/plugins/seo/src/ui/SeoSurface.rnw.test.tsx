@@ -1620,6 +1620,10 @@ describe('the site surface', () => {
         ? json({ ...AUDIT, crawl, findings: [], extensions: [] }) : boundary.executeAction(call),
     } as never);
     await settle(mounted, 'Site health');
+    // One action and one explanation until a crawl has finished.
+    expect(mounted.byTestId('seo-site-health')?.textContent).toBe('Site healthNo finished crawl yet. Health shows after the first crawl.');
+    expect(await mounted.queryByRole('button', { name: 'Crawl now' })).toBeDefined();
+    expect(await mounted.queryByRole('button', { name: 'Re-crawl' })).toBeUndefined();
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Audit' })));
     await settle(mounted, 'No finished crawl yet.');
     expect(mounted.byTestId('seo-audit-tab')?.textContent).toContain('No finished crawl yet.');
@@ -1632,6 +1636,7 @@ describe('the site surface', () => {
         ? json({ ...AUDIT, crawl, findings: [], extensions: [] }) : boundary.executeAction(call),
     } as never);
     await settle(mounted, 'Site health');
+    expect(await mounted.queryByRole('button', { name: 'Re-crawl' })).toBeDefined();
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Audit' })));
     await settle(mounted, 'Every page reads well');
     expect(mounted.text()).toContain('No issues. Every page reads well.');

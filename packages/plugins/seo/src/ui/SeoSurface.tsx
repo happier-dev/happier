@@ -475,7 +475,7 @@ export function SeoSiteSurface(
         ...(offline ? { offlineCrawlMachine: machineName } : {}),
         healthLine: latest ? text('plugins.seo.ui.fromTheCrawlOf', 'From the crawl of {time}. {pages}.', {
           time: inSentence(formatMoment(latest.startedAt, now, words), words.locale), pages: pagesText(latest.pagesTotal, words) })
-          : offline ? '' : text('plugins.seo.ui.noFinishedCrawlYet2', 'No finished crawl yet.'),
+          : offline ? '' : text('plugins.seo.ui.healthShowsAfterTheFirst', 'No finished crawl yet. Health shows after the first crawl.'),
         crawls: crawlRows(crawls?.items ?? [], { now }, words),
       }
     : offline

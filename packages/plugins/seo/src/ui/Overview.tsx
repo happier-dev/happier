@@ -619,15 +619,17 @@ function HealthSection(
   const { health, healthRead, offlineCrawlMachine } = props.ready;
   const running = props.running;
   if (!health && offlineCrawlMachine !== undefined) return <OfflineHealth machine={offlineCrawlMachine} />;
+  // Until a crawl has finished, the page head's Crawl now is the one action and the description the one explanation.
+  const beforeFirstCrawl = !health && !healthRead;
   return (
     <ItemGroup
       title={text('plugins.seo.ui.siteHealth', 'Site health')}
       description={
-        running
+        running && !beforeFirstCrawl
           ? text('plugins.seo.ui.fromTheLastFinishedCrawl', 'From the last finished crawl. A new one is running.')
           : props.ready.healthLine
       }
-      action={offlineCrawlMachine === undefined ? (
+      action={offlineCrawlMachine === undefined && !beforeFirstCrawl ? (
         <Button
           title={text('plugins.seo.ui.recrawl', 'Re-crawl')}
           variant="plain"
@@ -707,12 +709,7 @@ function HealthSection(
         <LoadingState title={text('plugins.seo.ui.readingTheLatestCrawl', 'Reading the latest crawl')} rows={2} />
       ) : healthRead?.kind === 'failed' ? (
         <Action.Failure layout="centered" title={text('plugins.seo.ui.theLatestCrawlCouldNot', 'The latest crawl could not be read')} execution={healthRead.failure} onRetry={healthRead.onRetry} />
-      ) : (
-        <Item
-          title={text('plugins.seo.ui.noFinishedCrawlYet', 'No finished crawl yet')}
-          subtitle={text('plugins.seo.ui.healthShowsAfterTheFirst', 'Health shows after the first crawl.')}
-        />
-      )}
+      ) : null}
       {health?.top.map((issue) => (
         <Item
           key={issue.id}
