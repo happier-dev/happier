@@ -78,24 +78,25 @@ describe('a Section’s and a folder’s "…" menu (lab fFolders-secmenu, fFold
     }
   });
 
-  it('opens Move to only for a folder, even when a Section receives the same callback', async () => {
+  it.each(['folder', 'section'] as const)('opens Move to from the mounted %s menu', async kind => {
     const onMove = vi.fn();
-    const mount = (kind: 'section' | 'folder') => renderHook(() => useSessionSectionMenu({
-      kind, icon: null, displayLocked: false,
-      onRename: noop, onChangeIcon: noop, onRemove: noop, onMove,
-    }));
+    function MenuHarness() {
+      const menu = useSessionSectionMenu({
+        kind, icon: null, displayLocked: false,
+        onRename: noop, onChangeIcon: noop, onRemove: noop, onMove,
+      });
+      return <DropdownMenu open onOpenChange={noop} items={menu.items} trigger={null}
+        onSelect={(itemId) => { void menu.onSelect(itemId); }} />;
+    }
 
-    const section = await mount('section');
-    expect(section.getCurrent().items.find(item => item.id === 'move-to')).toBeUndefined();
-    await section.getCurrent().onSelect('move-to');
-    expect(onMove).not.toHaveBeenCalled();
-    await section.unmount();
-
-    const folder = await mount('folder');
-    expect(folder.getCurrent().items).toContainEqual(expect.objectContaining({ id: 'move-to', disabled: false }));
-    await folder.getCurrent().onSelect('move-to');
-    expect(onMove).toHaveBeenCalledOnce();
-    await folder.unmount();
+    const screen = await renderScreen(<MenuHarness />);
+    try {
+      expect(screen.getTextContent()).toContain(t('sessionsList.moveFolder'));
+      await screen.pressByTestIdAsync('dropdown-option-move-to');
+      await vi.waitFor(() => expect(onMove).toHaveBeenCalledOnce());
+    } finally {
+      await screen.unmount();
+    }
   });
   it('creates first, edits next, and ends with archive and the destructive remove', async () => {
     const section = await readMenu('section');

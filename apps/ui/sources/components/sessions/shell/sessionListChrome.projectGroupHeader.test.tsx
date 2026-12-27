@@ -535,7 +535,7 @@ describe('ProjectGroupHeader menu items', () => {
         ));
     });
 
-    it('routes section disclosure and offers the section operations, not folder-tree ones (P5 §6)', async () => {
+    it('routes Section disclosure and exposes the Move to destination action', async () => {
         const onToggleCollapse = vi.fn();
         const onNewSession = vi.fn();
         const onRename = vi.fn();
@@ -588,7 +588,7 @@ describe('ProjectGroupHeader menu items', () => {
         const latestMenuProps = dropdownMenuSpy.mock.calls.at(-1)?.[0] as any;
         const ids = (latestMenuProps?.items ?? []).map((item: any) => item.id);
         // Lab `fFolders-secmenu`: what you make here, then the edits, then Archive all and Remove under one hairline.
-        expect(ids).toEqual(['new-session', 'rename', 'icon', 'move-up', 'move-down', 'archive-all', 'remove']);
+        expect(ids).toEqual(['new-session', 'rename', 'icon', 'move-to', 'move-up', 'move-down', 'archive-all', 'remove']);
         expect(latestMenuProps.items.find((item: any) => item.id === 'archive-all'))
             .toEqual(expect.objectContaining({ category: 'remove', disabled: false }));
         const iconSubmenu = latestMenuProps.items.find((item: any) => item.id === 'icon')?.submenu;
@@ -605,8 +605,10 @@ describe('ProjectGroupHeader menu items', () => {
             await latestMenuProps?.onSelect?.('remove');
             await latestMenuProps?.onSelect?.('new-session');
             await latestMenuProps?.onSelect?.('archive-all');
+            await latestMenuProps?.onSelect?.('move-to');
         });
         expect(onArchiveAll).toHaveBeenCalledTimes(1);
+        expect(onMove).toHaveBeenCalledTimes(1);
         expect(onRename).toHaveBeenCalledTimes(1);
         expect(onChangeIcon).toHaveBeenCalledWith('eye');
         expect(onRemove).toHaveBeenCalledTimes(1);
