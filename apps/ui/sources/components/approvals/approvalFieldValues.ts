@@ -20,6 +20,7 @@ import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInv
 import { SKILL_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionIdsV1';
 import { isProviderActionIdV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { DatabaseTargetV1Schema, type DatabaseTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
@@ -39,7 +40,7 @@ import { readActionPolicyAudienceTarget } from '@/components/settings/actions/ac
 import { getActionTargetApprovalPolicy } from '@/components/settings/actions/actionSettingsTargetApproval';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { deploymentBackupCredentialLabel } from '@/components/projects/deployments/deploymentPresentation';
-import { getTranslationValue, t } from '@/text';
+import { getTranslationValue, t, tLoose } from '@/text';
 import { resolveActionTitleKey } from '@/text/translations/actionTitleKeys';
 import { resolveApprovalPhrase } from '@/text/actionTitles';
 import { formatHappierDataBytes, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
@@ -267,6 +268,12 @@ function readBackupCredentialRows(row: ApprovalActionFieldsPresentation['rows'][
         title: deploymentBackupCredentialLabel(data.role), value: secrets[index]!.id, reference: secrets[index]! }] : [row]);
 }
 
+export function readApprovalChoiceLabels(row: Pick<Extract<ApprovalActionFieldsPresentation['rows'][number], { kind: 'value' }>,
+    'value' | 'selectedOptions'>): string {
+    return row.selectedOptions?.map(option => option.labelKey && typeof getTranslationValue(option.labelKey) === 'string'
+        ? tLoose(option.labelKey) : option.label).join(', ') ?? row.value;
+}
+
 /** Use the App vocabulary for host fields, including labels inferred from structured input. */
 function localizeHostApprovalFieldTitles(actionId: string, presentation: ApprovalActionFieldsPresentation): ApprovalActionFieldsPresentation {
     if (actionId === ACTION_INVOKE_ACTION_ID_V1 || presentation.rows.length === 0) return presentation;
@@ -275,8 +282,20 @@ function localizeHostApprovalFieldTitles(actionId: string, presentation: Approva
     const byPath = new Map(fields.map(field => [field.path, readReviewedFieldTitle(field.title)]));
     const defaultAnswer = actionId === 'actions.policy.set' ? readActionPolicyDefaultAnswer(presentation) : null;
     const skillAction = SKILL_ACTION_IDS_V1.some(id => id === actionId);
+    const previousAdminAccess = actionId === MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1
+        ? presentation.rows.find(row => row.kind === 'value' && row.path === 'expectedAdminAccess.mode') : undefined;
+    const nextAdminAccess = previousAdminAccess?.kind === 'value'
+        ? presentation.rows.find(row => row.kind === 'value' && row.path === 'adminAccess.mode') : undefined;
     const rows = presentation.rows.flatMap((row): ApprovalActionFieldsPresentation['rows'] => {
         if (row.kind === 'value' && row.technical) return [row];
+        if (nextAdminAccess && row === previousAdminAccess) return [];
+        if (row === nextAdminAccess && row.kind === 'value' && previousAdminAccess?.kind === 'value') {
+            const { selectedOptions: _selectedOptions, ...access } = row;
+            return [{ ...access, title: localizeBuiltinInputFieldTitle(row.title),
+                value: t('managedMachines.identity.accessTransition', {
+                    from: readApprovalChoiceLabels(previousAdminAccess), to: readApprovalChoiceLabels(row),
+                }) }];
+        }
         const declared = byPath.get(row.path) === row.title;
         const credentials = declared && actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 ? readBackupCredentialRows(row) : null;
         if (credentials) return credentials;

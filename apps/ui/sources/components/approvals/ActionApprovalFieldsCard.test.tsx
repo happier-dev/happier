@@ -1092,14 +1092,13 @@ it('keeps the App an Action runs in above the fold', async () => {
     expect(screen.getTextContent()).not.toContain('orders');
 });
 
-it('says which administrator access an Agent asks for, and the access now, above the fold', async () => {
+it('shows the administrator access change above the fold', async () => {
     const presentation = describeApprovalActionFields({ actionId: 'machines.setup.adminAccess.set', actionArgs: {
-        machineId: 'vps', expectedMetadataVersion: 3, expectedAdminAccess: { version: 1, mode: 'none' },
-        adminAccess: { version: 1, mode: 'preauthorized' }, comparison: 'field' } });
-    const screen = await renderScreen(<ActionApprovalFieldsCard collapsed presentation={presentation} />);
-    expect(screen.getTextContent()).toContain(t('managedMachines.identity.preauthorized'));
-    expect(screen.getTextContent()).toContain(t('managedMachines.identity.none'));
-    expect(screen.getTextContent()).not.toContain('Metadata version');
+        machineId: 'vps', expectedMetadataVersion: 3, expectedAdminAccess: { version: 1, mode: 'preauthorized' },
+        adminAccess: { version: 1, mode: 'none' }, comparison: 'field' } });
+    const screen = await renderScreen(<ActionApprovalFieldsCard collapsed technical="diagnostics" presentation={presentation} />);
+    expect(screen.getTextContent()).toMatch(/from Preauthorized to None/i);
+    expect(screen.getTextContent()).not.toMatch(/metadata version|reviewed administrator policy|comparison/i);
 });
 
 it('keeps the permission and its limit above the fold, even when the sentence already says its name', async () => {

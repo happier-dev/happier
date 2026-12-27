@@ -275,6 +275,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             descriptionBefore: "Happier 在那里以自己的用户 ",
             descriptionAfter: ". 在“安全”中启用独立用户之前，智能体共用一个 Linux 用户。",
             adminAccess: "管理员权限",
+            accessTransition: ({ from, to }: { from: string; to: string }) => `从${from}改为${to}`,
             none: "无",
             ask: "每次询问",
             preauthorized: "预先授权",

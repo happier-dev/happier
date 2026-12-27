@@ -275,6 +275,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             descriptionBefore: "Happier läuft dort als eigener Benutzer, ",
             descriptionAfter: ". Agenten teilen einen Linux-Benutzer, bis separate Benutzer unter Sicherheit aktiviert werden.",
             adminAccess: "Administratorzugriff",
+            accessTransition: ({ from, to }: { from: string; to: string }) => `Von ${from} zu ${to}`,
             none: "Keiner",
             ask: "Jedes Mal fragen",
             preauthorized: "Vorab erlaubt",

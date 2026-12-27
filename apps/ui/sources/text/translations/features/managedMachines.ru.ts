@@ -275,6 +275,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             descriptionBefore: "Happier работает там от своего пользователя, ",
             descriptionAfter: ". Агенты используют общего пользователя Linux, пока отдельные пользователи не включены в разделе «Безопасность».",
             adminAccess: "Доступ администратора",
+            accessTransition: ({ from, to }: { from: string; to: string }) => `С «${from}» на «${to}»`,
             none: "Нет",
             ask: "Спрашивать каждый раз",
             preauthorized: "Разрешено заранее",

@@ -20,7 +20,7 @@ import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 import type { ApprovalPresentationOrigin } from './actionApprovalPresentation';
-import { isPermissionModeFieldPath, type ApprovalActionFieldsPresentation } from './approvalFieldValues';
+import { isPermissionModeFieldPath, readApprovalChoiceLabels, type ApprovalActionFieldsPresentation } from './approvalFieldValues';
 import type { ApprovalReferenceReading } from './approvalReferenceReading';
 
 /** Presentation needs the carried review, not an Artifact or an approval decision record. */
@@ -337,8 +337,7 @@ function literalApprovalValue(row: Pick<ApprovalValueRow, 'value' | 'valueFormat
         : row.valueFormat === 'confidential' ? t('approvals.confidentialSupplied')
         : row.valueFormat === 'timestamp' ? formatApprovalTimestamp(row.value)
         : row.valueFormat === 'boolean' ? t(row.value === 'true' ? 'common.yes' : 'common.no')
-        : row.selectedOptions ? row.selectedOptions.map(option => option.labelKey && typeof getTranslationValue(option.labelKey) === 'string'
-            ? tLoose(option.labelKey) : option.label).join(', ') : row.value;
+        : readApprovalChoiceLabels(row);
 }
 
 /** A Protocol moment (epoch milliseconds) as the app says its other times; an unreadable value stays as sent. */

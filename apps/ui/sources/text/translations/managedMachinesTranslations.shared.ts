@@ -290,6 +290,7 @@ export const managedMachinesEn = {
             descriptionBefore: "Happier runs there as its own user, ",
             descriptionAfter: ". Agents share a Linux user until separate users are enabled in Security.",
             adminAccess: "Administrator access",
+            accessTransition: ({ from, to }: { from: string; to: string }) => `From ${from} to ${to}`,
             none: "None",
             ask: "Ask each time",
             preauthorized: "Preauthorized",
