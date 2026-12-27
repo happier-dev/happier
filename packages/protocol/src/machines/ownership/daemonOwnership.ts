@@ -77,24 +77,25 @@ function normalizeOptionalInstallationPublicKey(value: unknown): MachineDaemonOw
 
 function normalizeMachineDaemonOwnershipMetadata(input: unknown): MachineDaemonOwnershipMetadata {
     const object = typeof input === 'object' && input !== null ? input as Record<string, unknown> : {};
+    const runtimeId = normalizeOptionalStringField(object.runtimeId);
+    const cliVersion = normalizeOptionalStringField(object.cliVersion);
+    const publicReleaseChannel = normalizeOptionalStringField(object.publicReleaseChannel);
+    const startupSource = normalizeOptionalStartupSource(object.startupSource);
+    const serviceManaged = normalizeOptionalBooleanField(object.serviceManaged);
+    const serviceLabel = normalizeOptionalStringField(object.serviceLabel);
+    const installationId = normalizeOptionalStringField(object.installationId);
+    const installationPublicKey = normalizeOptionalInstallationPublicKey(object.installationPublicKey);
+    const installationProof = normalizeOptionalInstallationProof(object.installationProof);
     return {
-        ...(normalizeOptionalStringField(object.runtimeId) ? { runtimeId: normalizeOptionalStringField(object.runtimeId) } : null),
-        ...(normalizeOptionalStringField(object.cliVersion) ? { cliVersion: normalizeOptionalStringField(object.cliVersion) } : null),
-        ...(normalizeOptionalStringField(object.publicReleaseChannel)
-            ? { publicReleaseChannel: normalizeOptionalStringField(object.publicReleaseChannel) }
-            : null),
-        ...(normalizeOptionalStartupSource(object.startupSource) ? { startupSource: normalizeOptionalStartupSource(object.startupSource) } : null),
-        ...(typeof normalizeOptionalBooleanField(object.serviceManaged) === 'boolean'
-            ? { serviceManaged: normalizeOptionalBooleanField(object.serviceManaged) }
-            : null),
-        ...(normalizeOptionalStringField(object.serviceLabel) ? { serviceLabel: normalizeOptionalStringField(object.serviceLabel) } : null),
-        ...(normalizeOptionalStringField(object.installationId) ? { installationId: normalizeOptionalStringField(object.installationId) } : null),
-        ...(normalizeOptionalInstallationPublicKey(object.installationPublicKey)
-            ? { installationPublicKey: normalizeOptionalInstallationPublicKey(object.installationPublicKey) }
-            : null),
-        ...(normalizeOptionalInstallationProof(object.installationProof)
-            ? { installationProof: normalizeOptionalInstallationProof(object.installationProof) }
-            : null),
+        ...(runtimeId ? { runtimeId } : null),
+        ...(cliVersion ? { cliVersion } : null),
+        ...(publicReleaseChannel ? { publicReleaseChannel } : null),
+        ...(startupSource ? { startupSource } : null),
+        ...(typeof serviceManaged === 'boolean' ? { serviceManaged } : null),
+        ...(serviceLabel ? { serviceLabel } : null),
+        ...(installationId ? { installationId } : null),
+        ...(installationPublicKey ? { installationPublicKey } : null),
+        ...(installationProof ? { installationProof } : null),
     };
 }
 

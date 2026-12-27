@@ -1342,17 +1342,21 @@ export function readSessionInputAuthority(meta: unknown, mode: 'input' | 'stored
   return parsed.success ? parsed.data : null;
 }
 
-export function readSessionPermissionSourceAuthorityV1(
-  meta: unknown,
-  mode: 'input' | 'stored' = 'input',
-): SessionPermissionSourceAuthorityV1 | null {
-  const authority = readSessionInputAuthority(meta, mode);
-  if (!authority?.sourceAuthority) return null;
+function projectSessionPermissionSourceAuthorityV1(authority: SessionInputAuthority): SessionPermissionSourceAuthorityV1 | null {
+  if (!authority.sourceAuthority) return null;
   return {
     kind: 'mediatedExternal',
     ...authority.sourceAuthority,
     admittedPermissionCeiling: authority.permission.admittedPermissionCeiling,
   };
+}
+
+export function readSessionPermissionSourceAuthorityV1(
+  meta: unknown,
+  mode: 'input' | 'stored' = 'input',
+): SessionPermissionSourceAuthorityV1 | null {
+  const authority = readSessionInputAuthority(meta, mode);
+  return authority ? projectSessionPermissionSourceAuthorityV1(authority) : null;
 }
 
 export function readSessionInputCausalPermissionAuthorityV1(
@@ -1362,7 +1366,7 @@ export function readSessionInputCausalPermissionAuthorityV1(
 ): SessionInputCausalPermissionAuthorityV1 | null {
   const authority = readSessionInputAuthority(meta, mode);
   if (!authority) return null;
-  const sourceAuthority = readSessionPermissionSourceAuthorityV1(meta, mode);
+  const sourceAuthority = projectSessionPermissionSourceAuthorityV1(authority);
   const parsed = SessionInputCausalPermissionAuthorityV1Schema.safeParse({
     kind: 'admittedSessionInputV1',
     admittedPermissionCeiling: authority.permission.admittedPermissionCeiling,

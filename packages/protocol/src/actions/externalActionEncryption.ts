@@ -272,8 +272,8 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(params.invocationContent ? { invocationContent: params.invocationContent } : {}),
     ...(params.apiTokenContentAccess ? { apiTokenContentAccess: params.apiTokenContentAccess } : {}) });
   const { proofSecretKey, ...limitedApiToken } = params.limitedApiToken ?? {};
-  const payload = RequestSchema.parse(proofSecretKey ? { ...content, limitedApiToken: { ...limitedApiToken,
-    signature: encodeBase64(signEd25519Message(limitedApiTokenSignedBytes({ ...content, limitedApiToken }), proofSecretKey), 'base64url') } } : content);
+  const payload = proofSecretKey ? RequestSchema.parse({ ...content, limitedApiToken: { ...limitedApiToken,
+    signature: encodeBase64(signEd25519Message(limitedApiTokenSignedBytes({ ...content, limitedApiToken }), proofSecretKey), 'base64url') } }) : content;
   // Independently keyed invocations use their existing transport frame.
   const writeRule = params.writePolicy === 'invocation' ? 'predecessor' : params.writePolicy.writeRule;
   if (writeRule === 'predecessor' && (params.material.type !== 'dataKey' || params.material.machineKey.length !== 32)) {

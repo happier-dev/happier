@@ -359,7 +359,6 @@ const QuestionsRequestV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject
   questions: z.array(InteractionTransientQuestionV1Schema).check(z.minLength(1), z.maxLength(MAX_INTERACTION_TRANSIENT_QUESTIONS_V1)),
 })).check(z.superRefine((request, context) => {
   issueForDuplicateIds(request.questions, context, ['questions'], 'Interaction question');
-  issueForInvalidPayload(request, context, 'Interaction requests');
 })));
 const ApprovalRequestV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(InteractionTransientRequestStampV1Schema, {
   kind: z.literal('approval'),
@@ -369,7 +368,6 @@ const ApprovalRequestV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>
   allowedPersistenceScopes: z.optional(z.tuple([z.literal('session')])),
   nativeChoices: z.optional(NativePermissionChoicesV1Schema),
 })).check(z.superRefine((request, context) => {
-  issueForInvalidPayload(request, context, 'Interaction requests');
   if (request.scope.kind === 'app' && request.allowedPersistenceScopes !== undefined) {
     context.addIssue({
       code: 'custom',
@@ -382,7 +380,7 @@ const ConfirmationRequestV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObj
   kind: z.literal('confirmation'),
   title: boundedTitleOrLabel('Interaction confirmation titles'),
   message: boundedPrompt('Interaction confirmation messages'),
-})).check(z.superRefine((request, context) => issueForInvalidPayload(request, context, 'Interaction requests'))));
+})));
 
 export const InteractionTransientRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   QuestionsRequestV1Schema,
