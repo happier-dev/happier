@@ -39,7 +39,10 @@ function projectReplayEvent(agentId: string, id: string, event: AcpReplayEvent) 
   }
   const toolCallId = event.toolCallId;
   const toolResult = event.type === 'tool_result'
-    ? extractAcpMediaContentBlocks(event.rawOutput ?? event.content ?? null, { originSource: 'tool-output', toolCallId })
+    ? extractAcpMediaContentBlocks(
+      event.resolvedOutput !== undefined ? event.resolvedOutput : event.rawOutput ?? event.content ?? null,
+      { originSource: 'tool-output', toolCallId },
+    )
     : undefined;
   const data: ProtocolJsonValue = event.type === 'tool_call'
     ? {

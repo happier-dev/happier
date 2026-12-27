@@ -12,6 +12,8 @@ import { CHANGE_TITLE_INSTRUCTION } from '@/agent/runtime/changeTitleInstruction
 import { buildPromptPlanV1, renderSessionInputPromptPlanV1 } from '@happier-dev/protocol/prompts/promptPlanV1';
 import { buildHappierBaseSystemPromptV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { AcpReplayCapture } from '../acpReplayCapture';
+import { createExternalSessionsInvocationFixture } from '@/testkit/backends/externalSessionFixtures';
+import { pageExternalAcpReplay } from '../externalAcpReplayPage';
 import { vi } from 'vitest';
 
 function createFakeSession(params?: {
@@ -66,6 +68,52 @@ function createFakeSession(params?: {
 
   return { session, calls };
 }
+
+
+it('publishes the selected ACP terminal output in import and External Sessions with stable import ids', async () => {
+  const { session, calls } = createFakeSession();
+  const capture = new AcpReplayCapture();
+  const terminal = [{ type: 'output', data: 'terminal fallback' }];
+  const content = [{ type: 'content', content: { type: 'text', text: 'ordinary content' } }];
+  for (const [index, fields] of [
+    { output: '', rawInput: terminal },
+    { content },
+    { rawOutput: 'actual output', content },
+  ].entries()) {
+    const toolCallId = `tool-${index}`;
+    capture.handleUpdate({ sessionUpdate: 'tool_call', toolCallId, kind: 'execute' });
+    capture.handleUpdate({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', ...fields });
+  }
+  const replay = capture.finalize();
+  const options = {
+    session, provider: 'gemini' as const, remoteSessionId: 'terminal-history',
+    permissionHandler: { handleToolCall: async () => ({ decision: 'denied' as const }) },
+  };
+  // Older import input kept the original output and treated the rawInput fallback as absent.
+  const baseline = [
+    { type: 'tool_call', toolCallId: 'tool-0', kind: 'execute' },
+    { type: 'tool_result', toolCallId: 'tool-0', status: 'completed' },
+  ] as const;
+  await importAcpReplayHistoryV1({ ...options, replay: [...baseline] });
+  const resultLocalId = calls.agentAdmissionOptions[1]?.localId;
+  await importAcpReplayHistoryV1({ ...options, replay });
+  expect(calls.agentAdmissionOptions[3]?.localId).toBe(resultLocalId);
+  const expected = [terminal, content, 'actual output'].map((output, index) =>
+    expect.objectContaining({ type: 'tool-result', callId: `tool-${index}`, output }));
+  const importedResults = calls.agentCommitted.slice(2).filter(body => body.type === 'tool-result');
+  expect(importedResults).toEqual(expected);
+  const page = await pageExternalAcpReplay('gemini', 'terminal-history', replay, {
+    ...createExternalSessionsInvocationFixture(new AbortController().signal), source: { kind: 'fixtureAcpSessions' }, remoteSessionId: 'terminal-history',
+    direction: 'newer', maxItems: 10, maxSerializedBytes: 100_000,
+  });
+  if (!page.ok) throw new Error('Expected the replay page');
+  expect(page.value.items.filter(item => item.messageRole === 'event').map(item => item.raw?.content)).toEqual(
+    [terminal, content, 'actual output'].flatMap((output, index) => [
+      expect.objectContaining({ data: expect.objectContaining({ type: 'tool-call', callId: `tool-${index}` }) }),
+      expect.objectContaining({ data: expect.objectContaining({ type: 'tool-result', callId: `tool-${index}`, output }) }),
+    ]),
+  );
+});
 
 describe('importAcpReplayHistoryV1', () => {
   it('recognizes replay overlap when committed turns share a timestamp', async () => {

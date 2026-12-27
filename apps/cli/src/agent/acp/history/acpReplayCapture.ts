@@ -1,7 +1,7 @@
 import type { TransportHandler } from '@/agent/transport';
 import { buildAcpToolNameResolverInput } from '../toolCalls/toolNameResolverInput';
 import type { SessionUpdate } from '../updates/types';
-import { extractTextFromContentBlock } from '../updates/content';
+import { extractTextFromContentBlock, extractToolOutput } from '../updates/content';
 import { extractAcpMediaContentBlocks } from '../media/extractAcpMediaContentBlocks';
 
 export type AcpReplayEvent =
@@ -19,6 +19,7 @@ export type AcpReplayEvent =
       toolCallId: string;
       status?: string;
       rawOutput?: unknown;
+      resolvedOutput?: unknown;
       content?: unknown;
     };
 
@@ -109,12 +110,15 @@ export class AcpReplayCapture {
       const rawOutput = update.rawOutput;
       const content = update.content;
       // Only record results when status indicates completion/error or when rawOutput is present.
-      if (status && (status === 'completed' || status === 'error' || status === 'failed' || status === 'cancelled')) {
+      const terminal = status === 'completed' || status === 'error' || status === 'failed' || status === 'cancelled';
+      if (terminal || rawOutput !== undefined) {
         this.flushMessage();
-        this.events.push({ type: 'tool_result', toolCallId, status, rawOutput, content });
-      } else if (rawOutput !== undefined) {
-        this.flushMessage();
-        this.events.push({ type: 'tool_result', toolCallId, status, rawOutput, content });
+        const resolvedOutput = terminal ? extractToolOutput(update) : undefined;
+        this.events.push({
+          type: 'tool_result', toolCallId, status, rawOutput, content,
+          ...(resolvedOutput !== undefined && !Object.is(resolvedOutput, rawOutput ?? content ?? null)
+            ? { resolvedOutput } : {}),
+        });
       }
       return;
     }
