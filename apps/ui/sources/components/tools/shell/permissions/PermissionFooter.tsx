@@ -546,8 +546,10 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
             if (isMounted.current && permissionActionInFlight.current?.token === token) {
                 setStoredActionFailure((previousDisplay) => ({
                     requestIdentity,
-                    reason: executionRun === undefined ? undefined : resolveActionExecutionErrorMessage(
-                        (error instanceof Error && readActionExecutionFailureRecord(error.cause)) || error, '',
+                    reason: resolveActionExecutionErrorMessage(
+                        (error instanceof Error && readActionExecutionFailureRecord(error.cause)) || error,
+                        '',
+                        executionRun === undefined ? { closedCodesOnly: true } : undefined,
                     ),
                     failure: recordPermissionActionFailure(
                         action,

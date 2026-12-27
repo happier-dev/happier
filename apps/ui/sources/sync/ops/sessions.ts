@@ -86,7 +86,7 @@ import {
     requiresProviderSafeSessionRpc,
 } from './providerDaemonSessionCompatibility';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { supportsSessionForkRequestId } from '@/utils/system/versionUtils';
 import { machineResolveSpawnSessionByNonceUntilSettled } from './machines';
@@ -1051,7 +1051,8 @@ async function sendSessionPermissionResponse(
 ): Promise<void> {
     const exactScope = options && 'scope' in options ? options : null;
     const serverId = options && 'serverId' in options ? options.serverId : undefined;
-    const recoveryScope = exactScope?.scope ?? getActiveServerAccountScope();
+    const activeAccount = exactScope ? null : captureActiveServerAccountScopeLifetime();
+    const recoveryScope = exactScope?.scope ?? activeAccount?.scope ?? null;
     const recoveryServerId = exactScope?.scope.serverId ?? serverId
         ?? resolvePreferredServerIdForSessionId(sessionId) ?? getActiveServerSnapshot().serverId;
     const request: SessionPermissionRespondRpcParamsV1 = {
@@ -1069,14 +1070,31 @@ async function sendSessionPermissionResponse(
         timeoutMs: null,
         ...(options?.onIssued ? { onIssued: options.onIssued } : {}),
     };
-    const result = exactScope
-        ? await sessionRpcWithServerAccountScope<unknown, SessionPermissionRespondRpcParamsV1>({
-            ...call, scope: exactScope.scope, networkMode: exactScope.networkMode, onIssued: exactScope.onIssued,
-        })
-        : await sessionRpcWithPreferredSessionScope<unknown, SessionPermissionRespondRpcParamsV1>({
-            ...call, ...(serverId !== undefined ? { serverId } : {}),
-        });
-    assertSessionInteractionResponseApplied(result);
+    let result: unknown;
+    try {
+        result = exactScope
+            ? await sessionRpcWithServerAccountScope<unknown, SessionPermissionRespondRpcParamsV1>({
+                ...call, scope: exactScope.scope, networkMode: exactScope.networkMode, onIssued: exactScope.onIssued,
+            })
+            : await sessionRpcWithPreferredSessionScope<unknown, SessionPermissionRespondRpcParamsV1>({
+                ...call, ...(serverId !== undefined ? { serverId } : {}),
+            });
+        assertSessionInteractionResponseApplied(result);
+    } catch (error) {
+        if (readSessionRpcErrorCode(error) === 'permission_request_not_found'
+            && activeAccount?.isCurrent() && !options?.signal?.aborted
+            && areServerProfileIdentifiersEquivalent(activeAccount.scope.serverId, recoveryServerId)) {
+            try {
+                await getSyncSingleton().ensureSessionVisibleForMessageRoute(sessionId, {
+                    serverId: recoveryServerId, fresh: true, hydrateMessages: false,
+                    signal: options?.signal, scopeCurrentness: activeAccount.isCurrent,
+                });
+            } catch {
+                // Refresh is best effort. The handler's refusal is still the result of the answer.
+            }
+        }
+        throw error;
+    }
     if (params.approved) return;
     // Keep deny's existing best-effort thinking recovery on the applied Home.
     // Exact external decisions must also prove the mounted Account. A known

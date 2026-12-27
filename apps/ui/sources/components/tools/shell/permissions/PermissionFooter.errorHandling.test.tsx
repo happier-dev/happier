@@ -139,6 +139,18 @@ describe('PermissionFooter action error handling', () => {
         expect(findActionError(screen)).toHaveLength(0);
     });
 
+    it.each([
+        new HappyError('Request gone', false, { code: 'permission_request_not_found' }),
+        new RpcError('Request gone', 'permission_request_not_found'),
+    ])('shows the request is no longer waiting after a %s refusal', async (error) => {
+        ops.approve.mockRejectedValueOnce(error);
+        const screen = await renderPendingFooter();
+
+        await pressTestInstanceAsync(findButton(screen, 'permission-footer.allow'), 'allow button');
+
+        expect(findActionError(screen).map(textOf)).toEqual(['workflows.triggers.row.skippedStale']);
+    });
+
     it('shows retryable feedback and resets stop loading when stop delivery fails', async () => {
         ops.deny
             .mockRejectedValueOnce(new Error('abort failed with sensitive details'))
