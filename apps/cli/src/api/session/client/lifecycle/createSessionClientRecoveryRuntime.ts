@@ -41,7 +41,7 @@ export function createSessionClientRecoveryRuntime(
         applyPendingQueueState: (state: KnownPendingQueueState) => void;
         reconcilePendingExecutionRunTarget?: (runId: string) => void;
         refreshAccountSettingsForMinimumVersion?: (settingsVersion: number | null) => Promise<void>;
-        refreshDemandedAccountCatalogs?: (catalogs: readonly AccountCatalog[]) => Promise<void>;
+        refreshDemandedAccountCatalogs?: (catalogs: readonly AccountCatalog[], approvalProfileArtifactIds?: readonly string[]) => Promise<void>;
         onSessionFollowInvalidated?: (workflowOriginMayHaveChanged?: boolean) => void;
     }> & SessionStoredContentCryptoContext,
 ): SessionClientRecoveryRuntime {

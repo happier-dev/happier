@@ -1688,7 +1688,8 @@ export class ApiSessionClient extends EventEmitter {
                 }
             },
             reconcilePendingExecutionRunTarget: (runId) => this.notifyExecutionRunPendingTarget(runId),
-            refreshDemandedAccountCatalogs: catalogs => this.refreshDemandedAccountCatalogs(catalogs),
+            refreshDemandedAccountCatalogs: (catalogs, approvalProfileArtifactIds) =>
+                this.refreshDemandedAccountCatalogs(catalogs, approvalProfileArtifactIds),
             onSessionFollowInvalidated: options.onSessionFollowInvalidated
                 ? (workflowOriginMayHaveChanged) => options.onSessionFollowInvalidated!(this.sessionId, workflowOriginMayHaveChanged) : undefined,
         });
@@ -2972,7 +2973,10 @@ export class ApiSessionClient extends EventEmitter {
         };
     }
 
-    private async refreshDemandedAccountCatalogs(catalogs: readonly AccountCatalog[]): Promise<void> {
+    private async refreshDemandedAccountCatalogs(
+        catalogs: readonly AccountCatalog[],
+        approvalProfileArtifactIds?: readonly string[],
+    ): Promise<void> {
         if (this.closed || !this.hasOwnerMetadataAuthority()) return;
         // Both socket invalidation and recovery re-observe the admitted Home's
         // existing Account holders. Prompt hydration joins its in-flight read
@@ -2994,7 +2998,9 @@ export class ApiSessionClient extends EventEmitter {
                         mcpServers: () => refreshDemandedActiveMcpServerCatalog({ token: this.token }),
                         notificationChannels: () => refreshDemandedActiveNotificationChannelCatalog({ token: this.token }),
                         profiles: () => refreshDemandedActiveProfileCatalog({ token: this.token }),
-                        approvalProfiles: () => refreshDemandedActiveApprovalProfileCatalog({ token: this.token }),
+                        approvalProfiles: () => refreshDemandedActiveApprovalProfileCatalog({
+                            token: this.token, artifactIds: approvalProfileArtifactIds,
+                        }),
                         sessionApprovalConsents: () => refreshDemandedSessionApprovalConsents({ credentials }),
                         providerConnections: () => refreshDemandedActiveProviderConnectionsCatalog({ token: this.token }),
                     };
