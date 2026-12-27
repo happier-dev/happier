@@ -41,6 +41,7 @@ import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensiti
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { growthMediaGrantKey } from '@/app/growth/growthMediaGrantKey';
 import { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDelivery';
+import { setHomeSettings } from '@/app/home/settings/homeSettings';
 import { runRetentionDryRun } from '@/app/retention/runtime/runRetentionDryRun';
 import { startRetentionWorker } from '@/app/retention/runtime/startRetentionWorker';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
@@ -506,7 +507,17 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
     const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
     const client = { clientId: 'home-gsc-web', clientSecret: 'home-only-gsc-secret' };
-    harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: HAPPIER_CLOUD_ORIGIN, HAPPIER_GSC_OAUTH_WEB_CLIENT: JSON.stringify(client) });
+    harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: HAPPIER_CLOUD_ORIGIN, HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 30,
+        supporter: null, plans: [{ id: 'pro', name: 'Pro', limits: { sessionRetentionDays: null,
+            subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null,
+            artifactStorageBytes: null, growthGscSyncsPerMonth: 31 },
+            prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
+        teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [] },
+    }) });
+    // The Home's owner saves the Google client in the App; the environment has none.
+    const operator = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', homeRole: 'owner' } });
+    expect(await setHomeSettings({ actorAccountId: operator.id, write: { expectedRevision: 0, values: {},
+        secrets: { HAPPIER_GSC_OAUTH_WEB_CLIENT: { replace: JSON.stringify(client) } } } })).toMatchObject({ status: 'applied' });
     const store = createHostedGrowthStore(owner.id);
     const collection = createInMemoryAccountCollection({ definition: sites, pluginId: seo.manifest.id }).collection;
     const keywords = createInMemoryAccountCollection({ definition: keywordLists, pluginId: seo.manifest.id }).collection;
@@ -598,13 +609,7 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
             clicks: 1, impressions: 2, ctr: 0.5, position: 1 }] });
     });
     vi.stubGlobal('fetch', provider);
-    const worker = startGrowthWorker({ env: { HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 30,
-        supporter: null, plans: [{ id: 'pro', name: 'Pro', limits: { sessionRetentionDays: null,
-            subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null,
-            artifactStorageBytes: null, growthGscSyncsPerMonth: 31 },
-            prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
-        teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [] },
-    }), HAPPIER_GSC_OAUTH_WEB_CLIENT: JSON.stringify(client) } });
+    const worker = startGrowthWorker();
     const bearer = (value: string) => ({ authorization: `Bearer ${value}` });
     const exchange = (value: string, clientId = client.clientId) => app.inject({ method: 'POST',
         url: '/v1/connect/qualified/oauth/token', headers: bearer(value), payload: { service: {
@@ -688,6 +693,7 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
         await worker.stop();
         vi.useRealTimers();
         vi.unstubAllGlobals();
+        await db.homeSettings.deleteMany();
         harness.resetEnv();
         await seoHost.dispose();
     }

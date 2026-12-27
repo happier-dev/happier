@@ -628,10 +628,11 @@ async function runHomeGscSync(entry: GscSyncEntry, job: Parameters<GscSyncEntry[
     ]);
     let accessToken: string;
     if ('ref' in material) {
-        const [{ gscServiceRef }, { exchangeGscOAuthGrant, readGscOAuthWebClient }, { acquireHostedQualifiedCredential }] = await Promise.all([
+        const [{ gscServiceRef }, { exchangeGscOAuthGrant, readGscOAuthWebClient }, { acquireHostedQualifiedCredential }, { readHomeEffectiveEnv }] = await Promise.all([
             import('@happier-dev/plugins-seo/identity'),
             import('@/app/growth/gscOAuth'),
             import('@/app/account/connectedAccounts/hostedQualifiedConnectedAccount'),
+            import('@/app/features/catalog/serverFeatureGate'),
         ]);
         const ref = material.ref;
         if (ref.service.pluginId !== gscServiceRef.pluginId || ref.service.localId !== gscServiceRef.localId
@@ -639,7 +640,7 @@ async function runHomeGscSync(entry: GscSyncEntry, job: Parameters<GscSyncEntry[
             throw new PluginError({ code: 'cloud_credential_missing' });
         }
         const { invokeHostedGscCredential } = await import('@happier-dev/plugins-seo/hosted');
-        const client = readGscOAuthWebClient(env);
+        const client = readGscOAuthWebClient(await readHomeEffectiveEnv({ env }));
         const acquired = await acquireHostedQualifiedCredential({
             ownerAccountId: material.ownerAccountId, ref, jobId: runId,
             refreshOwnerId: `hosted-growth:${runId}`, signal,
