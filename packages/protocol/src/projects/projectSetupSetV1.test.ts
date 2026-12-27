@@ -36,7 +36,8 @@ describe('Project setup child purposes', () => {
     const revision = { headerVersion: 1, bodyVersion: 1 };
     const documents = new Map([['publication', { header: { kind: 'project_setup.v1' }, body: JSON.stringify({ kind: 'project_setup.v1',
       manifest: { version: 1, workspace: { setup: [{ kind: 'command', command: 'pnpm install' }] } } }) }]]);
-    const source = { id: 'selected-source', revision: 1, name: 'Shared', createdByAccountId: 'publisher', audience: [],
+    const source = { id: 'selected-source', revision: 1, name: 'Shared', owner: { kind: 'account', accountId: 'publisher' },
+      createdByAccountId: 'publisher', audience: [],
       attachments: [{ purpose: 'setup', ref: { kind: 'doc', artifactId: 'publication' }, contentRevision: revision }] };
     let organization = ProjectAccountOrganizationV1Schema.parse({});
     // The Account row and the child Actions are the process boundaries; both setup readers and the writer stay real.
@@ -60,7 +61,8 @@ describe('Project setup child purposes', () => {
         return { status: 'updated', revision: 1, value: organization };
       },
     }, root);
-    expect(await accept()).toMatchObject({ ok: true, row: { setupContent: { artifactId: 'accepted-1' } } });
+    const first = await accept();
+    expect(first, JSON.stringify(first)).toMatchObject({ ok: true, row: { setupContent: { artifactId: 'accepted-1' } } });
     expect(await accept()).toMatchObject({ ok: true, row: { setupContent: { artifactId: 'accepted-1' } } });
     expect(documents.size).toBe(2);
   });
