@@ -8,6 +8,7 @@ import {
     readAutomationLiveCauseRunIdsTx,
 } from '@/app/automations/automationCrudService';
 import { emitAutomationUpsert } from '@/app/automations/automationChangePublisher';
+import { resolveEffectiveRetentionDomains } from '@/app/retention/config/retentionPolicyState';
 import type { RetentionPolicy } from '@/app/retention/config/retentionPolicyTypes';
 import type { RetentionRule } from '@/app/retention/runtime/retentionRuleRegistry';
 import { publishDeletedWorkflowRunsFollowWakesInTx } from '@/app/session/follow/changes';
@@ -94,10 +95,8 @@ type AutomationRunRetentionCandidate = Prisma.AutomationRunGetPayload<{
 }>;
 
 function readOperatorAutomationRunRetentionDays(policy: RetentionPolicy): number | null {
-    const domain = policy.domains.automationRuns;
-    return policy.enabled && domain.mode === 'delete_older_than'
-        ? domain.days
-        : null;
+    const domain = resolveEffectiveRetentionDomains(policy).automationRuns;
+    return domain.mode === 'delete_older_than' ? domain.days : null;
 }
 
 function ageCutoff(now: Date, days: number): Date {

@@ -685,14 +685,14 @@ describe("automationRunRetentionRule", () => {
         });
     });
 
-    it("treats a finite global Automation policy as the maximum Account history age", async () => {
+    it.each([true, false])("treats a finite global Automation policy as the maximum Account history age (automatic deletion on: %s)", async (enabled) => {
         const defaultAccount = await db.account.create({
-            data: { id: "account-automation-global-maximum-default", encryptionMode: "plain" },
+            data: { id: `account-automation-global-maximum-default-${enabled}`, encryptionMode: "plain" },
             select: { id: true },
         });
         const keepForeverAccount = await db.account.create({
             data: {
-                id: "account-automation-global-maximum-keep-forever",
+                id: `account-automation-global-maximum-keep-forever-${enabled}`,
                 encryptionMode: "plain",
                 automationRunRetention: "keepForever",
             },
@@ -701,7 +701,7 @@ describe("automationRunRetentionRule", () => {
         await db.automation.createMany({
             data: [
                 {
-                    id: "automation-global-maximum-default",
+                    id: `automation-global-maximum-default-${enabled}`,
                     accountId: defaultAccount.id,
                     name: "Global maximum default",
                     enabled: true,
@@ -710,7 +710,7 @@ describe("automationRunRetentionRule", () => {
                     templateVersion: 1,
                 },
                 {
-                    id: "automation-global-maximum-keep-forever",
+                    id: `automation-global-maximum-keep-forever-${enabled}`,
                     accountId: keepForeverAccount.id,
                     name: "Global maximum keep forever",
                     enabled: true,
@@ -726,8 +726,8 @@ describe("automationRunRetentionRule", () => {
         await db.automationRun.createMany({
             data: [
                 {
-                    id: "run-global-maximum-default",
-                    automationId: "automation-global-maximum-default",
+                    id: `run-global-maximum-default-${enabled}`,
+                    automationId: `automation-global-maximum-default-${enabled}`,
                     accountId: defaultAccount.id, linkedAccountId: defaultAccount.id,
                     state: "failed",
                     causeKind: "manual",
@@ -737,8 +737,8 @@ describe("automationRunRetentionRule", () => {
                     finishedAt: tenDaysAgo,
                 },
                 {
-                    id: "run-global-maximum-keep-forever-aged",
-                    automationId: "automation-global-maximum-keep-forever",
+                    id: `run-global-maximum-keep-forever-aged-${enabled}`,
+                    automationId: `automation-global-maximum-keep-forever-${enabled}`,
                     accountId: keepForeverAccount.id, linkedAccountId: keepForeverAccount.id,
                     state: "failed",
                     causeKind: "manual",
@@ -748,8 +748,8 @@ describe("automationRunRetentionRule", () => {
                     finishedAt: tenDaysAgo,
                 },
                 {
-                    id: "run-global-maximum-keep-forever-recent",
-                    automationId: "automation-global-maximum-keep-forever",
+                    id: `run-global-maximum-keep-forever-recent-${enabled}`,
+                    automationId: `automation-global-maximum-keep-forever-${enabled}`,
                     accountId: keepForeverAccount.id, linkedAccountId: keepForeverAccount.id,
                     state: "failed",
                     causeKind: "manual",
@@ -763,7 +763,7 @@ describe("automationRunRetentionRule", () => {
 
         const rule = createAutomationRunRetentionRule();
         await expect(rule.run({
-            policy: createPolicy(7),
+            policy: { ...createPolicy(7), enabled },
             batchSize: 100,
             dryRun: false,
             maxDeletesPerRulePerRun: 100,
@@ -774,16 +774,16 @@ describe("automationRunRetentionRule", () => {
             where: {
                 id: {
                     in: [
-                        "run-global-maximum-default",
-                        "run-global-maximum-keep-forever-aged",
-                        "run-global-maximum-keep-forever-recent",
+                        `run-global-maximum-default-${enabled}`,
+                        `run-global-maximum-keep-forever-aged-${enabled}`,
+                        `run-global-maximum-keep-forever-recent-${enabled}`,
                     ],
                 },
             },
             orderBy: { id: "asc" },
             select: { id: true },
         })).resolves.toEqual([
-            { id: "run-global-maximum-keep-forever-recent" },
+            { id: `run-global-maximum-keep-forever-recent-${enabled}` },
         ]);
     });
 
