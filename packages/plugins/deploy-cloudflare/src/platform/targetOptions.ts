@@ -1,13 +1,15 @@
-import { PluginError, projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
+import { PluginError, isPluginError, projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { DeploymentTargetPreparationBaseV1ProtocolSchema, projectNativeJsonValueForTransport, type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { DeploymentTargetRoleInputProtocolSchemasV1, type DefinePluginInput, type DeploymentTargetRoleFailureV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { InputOption, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createDeploymentTargetOptionsResource } from '@happier-dev/plugin-sdk/resources';
 import { isObject } from '../connectedAccounts/probe.js';
 import { request, requestAccounts, type DeploymentContext } from './deploymentHttp.js';
 import { cloudflareHasNextPage, CloudflareProviderRefusal } from './cloudflareRoutes.js';
 import { readWorkerScripts, resolveWorkerTag } from './workers.js';
 import { cloudflareRoleSchema } from './targetSelection.js';
+import { readConnectedCloudflareAccount } from './connectedCloudflareAccount.js';
 import { readWorkerBuildTokenChoices, workerBuildTokenChoicePath } from './buildTokens.js';
 
 const pluginId = 'happier.deploy.cloudflare';
@@ -172,7 +174,26 @@ export const targetOptionsRead = {
   connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }], inputSchema,
   async run(value: JsonValue, context: PluginAccountActionContext) {
     if (!context.services.http) throw new PluginError({ code: 'client_required' });
-    return read(value as unknown as Input, { http: context.services.http, signal: context.signal, now: () => Date.now() });
+    const input = value as unknown as Input & { credentialRef: QualifiedConnectedAccountRef | { teamId: string; selection: JsonValue } };
+    const readOptions = () => read(input, { http: context.services.http!, signal: context.signal, now: () => Date.now() });
+    if (input.cursor || (input.fieldPath !== accountField.path && input.fieldPath !== 'providerAccountId')) return readOptions();
+    let listed: Awaited<ReturnType<typeof read>> | undefined;
+    let refusal: unknown;
+    try {
+      listed = await readOptions();
+      if (listed.options.length > 0) return listed;
+    } catch (error) {
+      if (!isPluginError(error) || error.data.failureCause?.httpStatus !== 403) throw error;
+      refusal = error;
+    }
+    // A sign-in limited to one account may not list accounts; the account it was verified against is still known.
+    // Without that fact, or behind a Team credential that names no account here, Cloudflare's own answer stands.
+    const connected = 'service' in input.credentialRef
+      ? await readConnectedCloudflareAccount(input.credentialRef, context).catch(() => null) : null;
+    context.signal.throwIfAborted();
+    if (connected) return { options: options([{ value: connected.accountId, label: connected.displayName ?? connected.accountId }], input.query) };
+    if (listed) return listed;
+    throw refusal;
   },
 } as const;
 

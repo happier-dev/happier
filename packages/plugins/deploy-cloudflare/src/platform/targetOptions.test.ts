@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { createPluginHttpFixture, createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
+import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { resolveEffectiveActionInputFields } from '@happier-dev/plugin-sdk/actions';
 import { normalizePluginActionInputHintsV2, PluginActionInputHintsV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { projectInputOptionsDependencies } from '@happier-dev/protocol/inputs';
@@ -67,6 +68,43 @@ it('keeps an empty Account discovery distinct from a missing draft dependency', 
     await expect(kit.invokeAction('target-options-read', { ...withoutProduct,
       fieldPath: 'providerIdentity.providerResourceId' })).rejects.toMatchObject({ code: 'missing_option_dependency',
         details: { requiredDraftPath: 'product' } });
+  } finally { await kit.dispose(); }
+});
+
+it.each([
+  { mode: 'oauth', providerIdentity: { accountId: 'signed-in-user', organizationId: 'verified-account' } },
+  { mode: 'token', providerIdentity: { accountId: 'verified-account', organizationId: null } },
+])('offers the verified account of a $mode connection when Cloudflare refuses or empties the Account list', async ({ mode, providerIdentity }) => {
+  let reply = json([]);
+  const refusal = (status: number) => ({ status, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+    success: false, errors: [{ code: 10000, message: 'refused' }] })) });
+  // The connected-accounts list is the plugin host boundary; the plugin's own reading stays real.
+  const actions = { async execute(id: string) {
+    if (id !== 'connectedServices.accounts.list') throw new Error('Unexpected host Action');
+    const connected = (accountId: string, displayName: string, identity: unknown) => ({ account: {
+      ref: { ...credentialRef, accountId }, status: 'connected', authenticationModeId: mode, displayName,
+      providerIdentity: identity, scopes: ['Pages'] }, health: 'healthy' });
+    return { accounts: [connected('another-profile', 'Another', { accountId: 'other', organizationId: 'other' }),
+      connected(credentialRef.accountId, 'Studio', providerIdentity)], pools: [] };
+  } } as unknown as ActionsService;
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { actions,
+    http: createPluginHttpFixture({ async request() { return reply; } }) } });
+  const read = (extra = {}) => kit.invokeAction('target-options-read',
+    { credentialRef, credentialPrincipal, fieldPath: 'providerAccountId', ...extra });
+  try {
+    const verified = { options: [{ value: 'verified-account', label: 'Studio' }] };
+    await expect(read()).resolves.toEqual(verified);
+    reply = refusal(403);
+    await expect(read()).resolves.toEqual(verified);
+    await expect(read({ query: 'nowhere' })).resolves.toEqual({ options: [] });
+    await expect(read({ product: 'pages', providerAccountId: 'verified-account', fieldPath: 'preparedNative.projectName' }))
+      .rejects.toMatchObject({ code: 'deployment_access_denied' });
+    for (const status of [401, 429]) {
+      reply = refusal(status);
+      await expect(read()).rejects.toMatchObject({ data: { failureCause: { httpStatus: status } } });
+    }
+    reply = json([{ id: 'first', name: 'First' }, { id: 'verified-account', name: 'Studio' }], { page: 1, total_pages: 1 });
+    await expect(read()).resolves.toMatchObject({ options: [{ value: 'first' }, { value: 'verified-account' }] });
   } finally { await kit.dispose(); }
 });
 

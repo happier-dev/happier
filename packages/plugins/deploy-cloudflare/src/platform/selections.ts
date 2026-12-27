@@ -9,6 +9,7 @@ import { isObject } from '../connectedAccounts/probe.js';
 import { CloudflareProviderRefusal, cloudflareHasNextPage, cloudflareRemoteTunnel,
   cloudflareResponseOperation, readCloudflareResponse } from './cloudflareRoutes.js';
 import { readSelectedZone } from './zone.js';
+import { readConnectedCloudflareAccount } from './connectedCloudflareAccount.js';
 import { CLOUDFLARE_CONNECTOR_DEFAULTS } from './connectorDefaults.js';
 import type { tunnelConfigureInput } from './tunnel.js';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
@@ -79,17 +80,10 @@ type SelectionHandler = PluginAccountActionHandler<ReturnType<typeof selectionsI
 const readSelectionsImpl = async (input: Parameters<SelectionHandler>[0], context: Parameters<SelectionHandler>[1],
   zonesOnly = false): Promise<ReturnType<typeof selectionsResult.parse>> => {
   const purpose = zonesOnly ? 'deploy.manage' : 'tunnel.manage';
-  const accounts = await context.services.actions.execute('connectedServices.accounts.list',
-    { service: input.credentialRef.service }, { signal: context.signal });
-  context.signal.throwIfAborted();
-  const profile = 'accounts' in accounts ? accounts.accounts.find(({ account }) =>
-    account.ref.accountId === input.credentialRef.accountId
-      && account.ref.service.pluginId === input.credentialRef.service.pluginId
-      && account.ref.service.localId === input.credentialRef.service.localId)?.account : undefined;
-  const connectedAccountId = profile?.providerIdentity?.accountId;
+  const connected = await readConnectedCloudflareAccount(input.credentialRef, context);
   const defaults = { connector: CLOUDFLARE_CONNECTOR_DEFAULTS,
     ...(zonesOnly ? {} : { connectorsPerMachine: DEFAULT_CLOUDFLARE_TUNNEL_CONNECTORS_PER_MACHINE }),
-    ...(typeof connectedAccountId === 'string' && connectedAccountId.length > 0 ? { accountId: connectedAccountId } : {}) };
+    ...(connected ? { accountId: connected.accountId } : {}) };
   const unavailable = (reason: string, providerStatus?: number) => ({ kind: 'unavailable' as const, options: [], reason,
     ...selectionRecovery(reason), ...(providerStatus === undefined ? {} : { providerStatus }), defaults, connectorDiscovery });
   const accountId = input.accountId ?? defaults.accountId;

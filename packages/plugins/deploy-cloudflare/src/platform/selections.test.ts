@@ -30,6 +30,7 @@ async function fixture() {
   const requests: HttpRequest[] = [];
   const metadataReads: unknown[] = [];
   let selectedProviderAccountId: string | null = accountId;
+  let browserSignIn: { userId: string; organizationId: string } | undefined;
   // Core Actions cross the plugin host boundary; the SDK testkit retains the real plugin activation and invocation.
   const actions = new Proxy({} as ActionsService, { get(_target, property) {
     if (property !== 'execute') return () => { throw new Error('Unexpected host Action operation'); };
@@ -37,9 +38,10 @@ async function fixture() {
       metadataReads.push({ id, value });
       options?.signal?.throwIfAborted();
       if (id !== 'connectedServices.accounts.list') throw new Error('Unexpected host Action');
-      return { accounts: [{ account: { ref: credentialRef, status: 'connected', authenticationModeId: 'token',
+      return { accounts: [{ account: { ref: credentialRef, status: 'connected', authenticationModeId: browserSignIn ? 'oauth' : 'token',
         configurationReady: true, configurationRevision: 'config', revisionSemantics: 'revisioned', credentialRevision: 'credential',
-        scopes: [], providerIdentity: { accountId: selectedProviderAccountId } }, health: 'healthy' }],
+        scopes: [], providerIdentity: browserSignIn
+          ? { accountId: browserSignIn.userId, organizationId: browserSignIn.organizationId } : { accountId: selectedProviderAccountId } }, health: 'healthy' }],
         pools: [], source: { completeness: 'complete', observedAtMs: null }, healthBasis: 'credentials' };
     };
   } });
@@ -66,7 +68,8 @@ async function fixture() {
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http, actions } });
   const controller = new AbortController();
-  return { kit, requests, metadataReads, providerAccount: (value: string | null) => { selectedProviderAccountId = value; }, controller, entered, invoke: (value: JsonValue = input) => kit.invokeAction(action, value, { signal: controller.signal }),
+  return { kit, requests, metadataReads, providerAccount: (value: string | null) => { selectedProviderAccountId = value; },
+    signInWithBrowser: (value: typeof browserSignIn) => { browserSignIn = value; }, controller, entered, invoke: (value: JsonValue = input) => kit.invokeAction(action, value, { signal: controller.signal }),
     zone: (value: unknown, status = 200) => { zoneResult = value; zoneStatus = status; }, page: (page: number, value: unknown) => { pages.set(page, value); },
     status: (value: number) => { listStatus = value; }, fail: (value?: Error) => { listFailure = value; },
     hold: (value: Promise<void>) => { waitForList = value; } };
@@ -85,6 +88,23 @@ it('uses the selected connection and canonical connector defaults with only a ho
     const selected = await state.invoke({ credentialRef, hostname: input.hostname, zoneId });
     expect(selected).toMatchObject({ kind: 'ready', defaults,
       options: [{ selection: { config: { controller: { accountId, connector: defaults.connector } } } }] });
+  } finally { await state.kit.dispose(); }
+});
+
+it('uses the Cloudflare account of a browser sign-in, never its user, with only a hostname supplied', async () => {
+  const state = await fixture();
+  try {
+    state.signInWithBrowser({ userId: 'd'.repeat(32), organizationId: accountId });
+    state.page(1, { success: true, result: [zone], result_info: { page: 1, total_pages: 1 } });
+    expect(await state.invoke({ credentialRef, hostname: input.hostname })).toMatchObject({ kind: 'ready',
+      zones: [{ zoneId, name: zone.name }], defaults });
+    expect(new URL(state.requests[0]!.url).searchParams.get('account.id')).toBe(accountId);
+    state.page(1, { success: true, result: [tunnel], result_info: { page: 1, total_pages: 1 } });
+    expect(await state.invoke({ credentialRef, hostname: input.hostname, zoneId })).toMatchObject({ kind: 'ready', defaults,
+      options: [{ selection: { config: { controller: { accountId } } } }],
+      createOption: { selection: { config: { controller: { accountId } } } } });
+    expect(await state.kit.invokeAction('workers-domain-zones-read', { credentialRef, hostname: input.hostname, zoneId }))
+      .toMatchObject({ kind: 'ready', zones: [{ zoneId }], defaults: { accountId } });
   } finally { await state.kit.dispose(); }
 });
 
