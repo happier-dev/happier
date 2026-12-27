@@ -274,14 +274,17 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
       }),
     };
     if (siblingId) plugin.contributes?.modelPacks?.push({ ...contribution, id: siblingId });
-    await writeFile(pluginJsonPath, JSON.stringify(PluginManifestV2Schema.parse(plugin)), 'utf8');
-    await installVoiceModelPackPluginArchiveFixture({
-      happyHomeDir: homeDir,
-      archiveSourceRoot: join(homeDir, 'archive-source'),
-      packageRoot,
-      archiveFileName: 'voice-model-pack.tgz',
-      interactionId: 'lifecycle-model-pack-install',
-    });
+    const commitPluginArchive = async () => {
+      await writeFile(pluginJsonPath, JSON.stringify(PluginManifestV2Schema.parse(plugin)), 'utf8');
+      await installVoiceModelPackPluginArchiveFixture({
+        happyHomeDir: homeDir,
+        archiveSourceRoot: join(homeDir, 'archive-source'),
+        packageRoot,
+        archiveFileName: 'voice-model-pack.tgz',
+        interactionId: 'lifecycle-model-pack-install',
+      });
+    };
+    await commitPluginArchive();
     const reload = async () => {
       const contributes = createResolvedContributionRegistry(await resolvePluginContributes({ happyHomeDir: homeDir }));
       const admitted = await createAdmittedPluginRuntimeFixture({
@@ -305,7 +308,12 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     if (!vision) await publicModelPacks.install({ key, signal: new AbortController().signal });
     const siblingKey = siblingId ? `${plugin.id}/${siblingId}` : null;
     if (siblingKey) await publicModelPacks.install({ key: siblingKey, signal: new AbortController().signal });
-    return { publicModelPacks, key, reload, siblingKey };
+    const updatePlugin = async (version: string) => {
+      plugin.version = version;
+      await commitPluginArchive();
+      await reload();
+    };
+    return { publicModelPacks, key, reload, siblingKey, updatePlugin };
   }
 
   afterEach(async () => {
@@ -1533,6 +1541,36 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     } finally {
       finish.resolve();
       await activeUse;
+      await lifecycle.stop();
+    }
+  });
+
+  it('installs current plugin model bytes when a previous plugin version left a pack on disk', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { publicModelPacks, key, updatePlugin } = await createInstalledPublicPack(homeDir, 'updated');
+    const lifecycle = createVoiceInferenceWorkerLifecycle({ publicModelPacks });
+    try {
+      const before = await publicModelPacks.resolve(key);
+      if (!before?.installedMetadata) throw new Error('expected a previously installed pack');
+      await updatePlugin('9.9.9');
+      const stale = await publicModelPacks.resolve(key);
+      expect(stale?.installedMetadata?.pluginVersion).toBe(before.installedMetadata.pluginVersion);
+      expect(stale?.descriptor).toMatchObject({
+        installable: true, loadable: false, lifecycleReason: 'plugin_version_changed',
+      });
+
+      await expect.soft(lifecycle.getModelsStatus([key])).resolves.toMatchObject([
+        { packId: key, installState: 'not_installed' },
+      ]);
+      await expect.soft(lifecycle.getModelsStatus(null)).resolves.toEqual(expect.arrayContaining([
+        expect.objectContaining({ packId: key, installState: 'not_installed' }),
+      ]));
+      await expect(lifecycle.installModel({ packId: key, ifMissing: true })).resolves.toMatchObject({ installState: 'installed' });
+      await expect(publicModelPacks.resolve(key)).resolves.toMatchObject({
+        installedMetadata: { pluginVersion: '9.9.9' }, descriptor: { loadable: true },
+      });
+    } finally {
       await lifecycle.stop();
     }
   });

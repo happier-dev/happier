@@ -425,7 +425,12 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     // New installs await recovery before writing progress. Before recovery starts,
     // a persisted installing record is a stopped predecessor's checkpoint.
     const orphanedInstall = !recovery && installed?.state === 'installing';
-    const installedArtifactExists = statResult.exists && !reconciledArtifactRejected && !orphanedInstall;
+    // Retained bytes are not a current install when the catalog admits a
+    // replacement but cannot load the installed artifact.
+    const descriptor = publicEntry?.descriptor;
+    const needsCurrentPluginInstall = descriptor?.installable === true && !descriptor.loadable;
+    const installedArtifactExists = statResult.exists && !reconciledArtifactRejected
+      && !orphanedInstall && !needsCurrentPluginInstall;
     const declaredVoices = publicEntry?.descriptor?.contribution?.manifest.voices
       ?? manifest?.voices
       ?? [];
