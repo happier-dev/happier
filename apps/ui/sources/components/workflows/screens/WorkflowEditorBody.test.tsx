@@ -1711,7 +1711,15 @@ describe('workflow editor body', () => {
             .props.actions as ReadonlyArray<{ id: string }>).map((action) => action.id);
         expect(screen.findHostByTestId('workflow-editor-test-run')).toBeNull();
         expect(menuIds()).toContain('test-run');
+        // The band folds into two rows: the views take their own under it, so no language's names squeeze or spill.
+        const viewInBand = () => screen.findByTestId('workflow-editor-header')!
+            .findAll((node) => node.props?.testID === 'workflow-editor-view:flow').length > 0;
+        expect(viewInBand()).toBe(false);
+        expect(screen.findHostByTestId('workflow-editor-page-tabs')).not.toBeNull();
+        expect(screen.findByTestId('workflow-editor-view:flow')).not.toBeNull();
         await layout(1024);
+        expect(viewInBand()).toBe(true);
+        expect(screen.findHostByTestId('workflow-editor-page-tabs')).toBeNull();
         expect(editWithAgent().props.title).toBe('workflows.authoring.edit');
         expect(screen.findHostByTestId('workflow-editor-test-run')).not.toBeNull();
         expect(menuIds()).not.toContain('test-run');

@@ -137,7 +137,7 @@ import { formatWorkflowIssueText, isWorkflowDefaultAgentIssue } from '../editor/
 import type { WorkflowSettingsPart, WorkflowSettingsReveal } from '../editor/workflowSettingsReveal';
 import { PaneMainTopAnchor } from '@/components/ui/panels/paneMainComposerAnchor';
 import { WORKFLOW_STACKED_LABEL_TRACK, WorkflowKindCardLabelTrack } from '../editor/WorkflowStepDataEditor';
-import { WORKFLOW_DOCUMENT_INSET_PX, WORKFLOW_PAGE_TABS_EDGE_PX, WORKFLOW_PAGE_TITLE_EDGE_PX, WorkflowDocumentGridContext } from '../editor/workflowEditorStyles';
+import { WORKFLOW_DOCUMENT_INSET_PX, WORKFLOW_PAGE_TITLE_EDGE_PX, WorkflowDocumentGridContext } from '../editor/workflowEditorStyles';
 
 /**
  * The workflow editor page (04 §4, lab `editor-E1`, round 1115 r16).
@@ -284,10 +284,6 @@ const styles = StyleSheet.create((theme) => ({
     /** The page's first cards above the steps, one block gap apart. */
     firstCards: {
         gap: theme.space.s16,
-    },
-    /** Wide: the first tab's glyph on the title's edge (lab 1116b/1116c, WF-ACCEPT-1119 item 3). */
-    pageTabsOnTitle: {
-        paddingLeft: WORKFLOW_PAGE_TABS_EDGE_PX,
     },
     /**
      * The steps share the header's column (lab round 1105 P1), so a card ends where the header's actions
@@ -580,7 +576,6 @@ function WorkflowEditorPageTabs(props: Readonly<{
     phone: boolean;
     onSelect: (id: string) => void;
     history: WorkflowEditorHistoryControls | undefined;
-    onTitleEdge: boolean;
     testIDPrefix: string;
 }>): React.ReactElement | null {
     const navigationShown = useWorkflowPageNavigationShown(props.navigation, props.phone);
@@ -589,7 +584,7 @@ function WorkflowEditorPageTabs(props: Readonly<{
     const historyShown = !props.phone && props.history !== undefined && (labels.undoLabel !== null || labels.redoLabel !== null);
     if (!navigationShown && !historyShown) return null;
     return (
-        <View testID={`${props.testIDPrefix}-page-tabs`} style={[styles.pageTabs, styles.pageTabsRow, props.onTitleEdge ? styles.pageTabsOnTitle : null]}>
+        <View testID={`${props.testIDPrefix}-page-tabs`} style={[styles.pageTabs, styles.pageTabsRow]}>
             {/* The tab bar spans what it is given (its More needs the room), so it takes the row's remainder and the
                 pair keeps the row's end, on the cards' edge, instead of being pushed past it (WF-ACCEPT-1118B item 3). */}
             <View style={styles.pageTabsNavigation}>
@@ -1828,10 +1823,11 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     );
     // Beside an open pane, or in a pane narrower than a page's one toolbar row (`toolbarFoldBelowWidthPx`: the
     // Workflows column open at 1024), the header compacts (lab `editor-L1`/`L2`): Edit with an agent keeps its
-    // place as its icon, so the title, the view switch, its actions and the one primary stay on one line.
+    // place as its icon, so the title, its actions and the one primary stay on one line.
     const headerCompact = !phoneNavigation && (settingsOpen || flowOpen || bandNarrow);
-    // Test run stands beside Run now while the band holds a page's one toolbar row; narrower, it waits in `⋯`
-    // as on a phone, so the view switch keeps room for the open view's name.
+    // Narrower than one toolbar row, the band folds into two: the views with Undo and Redo take the page's tab row
+    // under it, and Test run waits in `⋯` as on a phone. No name is cut, whatever the language.
+    const bandFolded = toolBand && bandNarrow;
     const testRunBeside = toolBand && !bandNarrow;
     // A phone's bar holds one primary: Undo and Redo lead "…", so an edit never pushes Run now out of it (FINAL-1211).
     const phoneHistory = phoneNavigation && hasPageCommands ? props.history : undefined;
@@ -1852,7 +1848,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 setSettingsReveal(null);
                 setDetailsCompanion((current) => current === 'settings' ? null : 'settings');
             } },
-        ...(toolBand ? [
+        // Folded, the tab row's own More holds these.
+        ...(toolBand && !bandFolded ? [
             ...navigation.placements.overflow.map(item => ({
                 id: `view:${item.id}`, title: item.title, disabled: Boolean(item.disabledReason),
                 checked: navigation.model.activeId === item.id, onSelect: async () => { await selectNavigation(item.id); },
@@ -1926,15 +1923,17 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         reason: saveStatusNode === null || props.saveConflict ? null
             : nameRequiredReason ?? (props.saveStatus?.kind === 'failed' ? props.saveStatus.reason : null),
         // The view switch takes the band's free room and stands against the commands (lab `wc-eh`).
-        views: (
+        views: bandFolded ? null : (
             <WorkflowPageNavigation navigation={navigation} phone={false} onSelect={selectNavigation}
                 presentation="band" testIDPrefix={`${testIDPrefix}-view`} />
         ),
         // The band is the editor page's header: its buttons stand at the page control height, as `PageHeader`'s do.
         actions: (
             <RoundButtonSizeScope size="normal"><View style={styles.bandActions}>
-                <WorkflowEditorHistoryIcons testIDPrefix={testIDPrefix} history={props.history} />
-                <View style={styles.bandDivider} />
+                {bandFolded ? null : <>
+                    <WorkflowEditorHistoryIcons testIDPrefix={testIDPrefix} history={props.history} />
+                    <View style={styles.bandDivider} />
+                </>}
                 {/* Beside an open pane the band compacts: Edit with an agent keeps its place as its icon. */}
                 {props.onEditWithAgent === undefined ? null : headerCompact ? (
                     <IconButton testID={`${testIDPrefix}-edit-with-agent`} accessibilityLabel={t('workflows.authoring.edit')}
@@ -2133,7 +2132,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     );
     const pageTabsNode = phoneStepOpen ? null : (
         <WorkflowEditorPageTabs navigation={navigation} phone={phoneNavigation} onSelect={selectNavigation}
-            history={props.history} onTitleEdge={!phoneNavigation} testIDPrefix={testIDPrefix} />
+            history={props.history} testIDPrefix={testIDPrefix} />
     );
     // One page tree at every width, so a breakpoint never remounts the document, its cards or the scroll (E09).
     // Wide: the tool band stands over whichever view fills the rest; the canvas takes the remaining height and
@@ -2141,7 +2140,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // view tabs scroll with the document (the lab's phone page).
     const page = (
         <View testID={`${testIDPrefix}-band-shell`} style={styles.bandShell} onLayout={phoneNavigation ? undefined : measureBandShell}>
-            {toolBand ? <PaneMainTopAnchor><View onLayout={measureBand}>{identity}</View></PaneMainTopAnchor> : null}
+            {toolBand ? <PaneMainTopAnchor><View onLayout={measureBand}>{identity}{bandFolded ? pageTabsNode : null}</View></PaneMainTopAnchor> : null}
             <WorkflowEditorCompanionFit flowOpen={flowOpen} foldedRef={flowFoldedRef} requestedRef={flowRequestedBesideRef}
                 onFlowFolded={closeSettings} />
             {desktopCanvasFullBleed ? (

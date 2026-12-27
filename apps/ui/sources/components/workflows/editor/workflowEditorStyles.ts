@@ -5,7 +5,7 @@ import { resolveAgentInputPanelLayoutStyle } from '@/components/sessions/agentIn
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
 import { MULTI_TEXT_INPUT_BASE_FONT_SIZE, MULTI_TEXT_INPUT_BASE_LINE_HEIGHT } from '@/components/ui/forms/multiTextInputTypography';
-import { HAPPIER_FILTER_CHIP_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_SEGMENTED_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FILTER_CHIP_METRICS, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 /**
  * The document draws at its lab rhythm under every pointer; text-labelled authoring controls are
@@ -59,12 +59,6 @@ export const WORKFLOW_ORDINAL_GAP_PX = HAPPIER_PAGE_METRICS.pageHeaderMarkSlotPx
  */
 export const WORKFLOW_PAGE_MARK_EDGE_PX = HAPPIER_PAGE_METRICS.pageTextInsetPx
     + HAPPIER_PAGE_METRICS.pageHeaderMarkSlotPx / 2 - ORDINAL_SIZE / 2;
-
-/**
- * The editor's view tabs (lab rounds 1116b and 1116c): the first tab's glyph on the title's edge, its plain press
- * frame hanging into the gutter as a chip's does, so the title, the tabs and the cards read down one edge.
- */
-export const WORKFLOW_PAGE_TABS_EDGE_PX = WORKFLOW_PAGE_TITLE_EDGE_PX - HAPPIER_SEGMENTED_METRICS.plain.paddingHorizontalPx;
 
 /** The document's gutter: from a list's edge to its name column (the ordinal and the gap after it). */
 export const WORKFLOW_DOCUMENT_GUTTER_PX = ORDINAL_SIZE + WORKFLOW_ORDINAL_GAP_PX;
