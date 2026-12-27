@@ -79,8 +79,14 @@ describe('registerSessionTransferRpcHandlers lifecycle ownership', () => {
       const readInProgress = store.withSessionOperation(original, async () => (
         await new Promise<void>((resolve) => { finishRead = resolve; })
       ));
+      let laterDownloadId: string;
       try {
-        await vi.advanceTimersByTimeAsync(1000);
+        await vi.advanceTimersByTimeAsync(500);
+        const later = await store.createDownloadSession({
+          filePath: originalPath, deleteFileOnClose: false, sizeBytes: 8, chunkSizeBytes: 8,
+        });
+        laterDownloadId = later.downloadId;
+        await vi.advanceTimersByTimeAsync(500);
         expect(store.getDownloadSession(prepared.downloadId)).toBeNull();
         expect(store.getDownloadSession(original.downloadId)).toBe(original);
         expect(original.file.fd).toBeGreaterThanOrEqual(0);
@@ -90,6 +96,7 @@ describe('registerSessionTransferRpcHandlers lifecycle ownership', () => {
       }
       await vi.advanceTimersByTimeAsync(1);
       expect(store.getDownloadSession(original.downloadId)).toBeNull();
+      expect(store.getDownloadSession(laterDownloadId)).not.toBeNull();
       vi.useRealTimers();
       await vi.waitFor(async () => {
         expect(prepared.file.fd).toBe(-1);

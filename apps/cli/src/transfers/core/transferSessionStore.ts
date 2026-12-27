@@ -48,7 +48,7 @@ export class TransferSessionStore {
   private readonly downloads = new Map<string, DownloadSession>();
   private readonly tempRoot: string;
   private readonly ttlMs: number;
-  private expiryTimer: ReturnType<typeof setTimeout> | null = null;
+  private expiryTimer: Readonly<{ handle: ReturnType<typeof setTimeout>; deadline: number }> | null = null;
   private readonly expiryClosures = new Set<Promise<void>>();
   private disposed = false;
   private disposePromise: Promise<void> | null = null;
@@ -93,7 +93,7 @@ export class TransferSessionStore {
   }
 
   private scheduleExpirySweep(): void {
-    if (this.disposed || this.expiryTimer) return;
+    if (this.disposed) return;
 
     let nextExpiry = Infinity;
     for (const session of this.uploads.values()) {
@@ -102,13 +102,24 @@ export class TransferSessionStore {
     for (const session of this.downloads.values()) {
       if (session.activeOperations === 0) nextExpiry = Math.min(nextExpiry, session.expiresAt);
     }
-    if (!Number.isFinite(nextExpiry)) return;
+    if (!Number.isFinite(nextExpiry)) {
+      this.clearExpiryTimer();
+      return;
+    }
+    if (this.expiryTimer && this.expiryTimer.deadline <= nextExpiry) return;
 
-    this.expiryTimer = setTimeout(() => {
+    this.clearExpiryTimer();
+    const handle = setTimeout(() => {
       this.expiryTimer = null;
       this.cleanupExpiredBestEffort();
     }, Math.max(0, nextExpiry - Date.now()));
-    this.expiryTimer.unref();
+    handle.unref();
+    this.expiryTimer = { handle, deadline: nextExpiry };
+  }
+
+  private clearExpiryTimer(): void {
+    if (this.expiryTimer) clearTimeout(this.expiryTimer.handle);
+    this.expiryTimer = null;
   }
 
   async withSessionOperation<T>(session: UploadSession | DownloadSession, operation: () => Promise<T>): Promise<T> {
@@ -263,8 +274,7 @@ export class TransferSessionStore {
     }
 
     this.disposed = true;
-    if (this.expiryTimer) clearTimeout(this.expiryTimer);
-    this.expiryTimer = null;
+    this.clearExpiryTimer();
     const uploads = [...this.uploads.values()];
     const downloads = [...this.downloads.values()];
     this.uploads.clear();
