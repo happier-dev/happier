@@ -31,6 +31,9 @@ vi.mock('@/components/ui/popover', async (importOriginal) =>
     importOriginal,
   ),
 );
+// The recycler draws only what its viewport holds; a Node renderer measures none, so a window's worth stands in.
+vi.mock('@legendapp/list/react-native', async () =>
+  (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true, renderItemLimit: 20 }));
 // The Machine RPC transport is the boundary; nothing is reachable in this test.
 vi.mock('@/sync/ops/scm/machineScm', () => ({
   machineScmHostingRepositoryDescribePublishTargets: vi.fn<typeof import('@/sync/ops/scm/machineScm').machineScmHostingRepositoryDescribePublishTargets>(async () => ({
@@ -751,46 +754,57 @@ describe('deploy-flow-final-1203 Section B (f-b1–f-b5)', () => {
     }
   });
 
-  it('shows filter chips and a split pagination bar when more than 2 repository Projects exist (f-b2, f-b3)', async () => {
-    const names = ['storefront', 'billing-api', 'docs', 'admin', 'worker-jobs'];
+  it('windows 300 Projects: the keyboard reaches and chooses the last, and choice and search survive Back (f-b2, f-b3)', async () => {
+    const { SelectionList } = await import('@/components/ui/selectionList');
+    const names = Array.from({ length: 300 }, (_, index) => `app-${String(index + 1).padStart(3, '0')}`);
+    const sourceFor = (name: string) => ({
+      id: `source-${name}`, revision: 1, name, repository: repositoryFor(`fathom/${name}`), defaultRef: 'main',
+      owner: { kind: 'account', accountId: 'alice' }, audience: [], createdByAccountId: 'alice',
+    });
     const fixture = await createPlainPromptLibraryCatalogHomeFixture(
       'https://new-app-section-b-window.test',
       { key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] } },
       'updated',
       {
-        handleRequest: async (path) =>
-          path.startsWith('/v1/projects/sources')
-            ? Response.json({
-                ok: true,
-                sources: names.map((name) => ({
-                  id: `source-${name}`,
-                  revision: 1,
-                  name,
-                  repository: repositoryFor(`fathom/${name}`),
-                  defaultRef: 'main',
-                  owner: { kind: 'account', accountId: 'alice' },
-                  audience: [],
-                  createdByAccountId: 'alice',
-                })),
-                coverage: { complete: true, nextCursor: null },
-              })
-            : null,
+        handleRequest: async (path) => {
+          const id = /^\/v1\/projects\/sources\/([^/?]+)$/.exec(path)?.[1];
+          if (id) return Response.json({ ok: true, canManage: true, source: sourceFor(id.slice('source-'.length)) });
+          return path.startsWith('/v1/projects/sources')
+            ? Response.json({ ok: true, sources: names.map(sourceFor), coverage: { complete: true, nextCursor: null } })
+            : null;
+        },
       },
     );
     try {
       const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+      const list = () => screen.findAllByType(SelectionList).find((node) => node.props.testID === 'newApp.code')!;
+      const press = (key: string) => act(async () => {
+        screen.findByTestId('newApp.code')!.props.onKeyDown({ key, preventDefault: () => {}, stopPropagation: () => {} });
+      });
       try {
-        await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.code:source-storefront')).toBeTruthy());
+        await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.code:source-app-001')).toBeTruthy());
         expect(screen.findByTestId('newApp.code.filters')).toBeTruthy();
-        expect(screen.findByTestId('newApp.code:pagination:bar')).toBeTruthy();
-        expect(screen.findByTestId('newApp.code:source-docs')).toBeNull();
-        expect(screen.getTextContent()).toContain('2 / 5');
-        expect(screen.getTextContent()).toContain('Show 3 more');
+        expect(screen.findByTestId('newApp.code:pagination:bar'), 'the window needs no "Show more"').toBeNull();
+        const drawn = names.filter((name) => screen.findByTestId(`newApp.code:source-${name}`) !== null);
+        expect(drawn.length).toBeLessThan(names.length);
 
-        await screen.pressByTestIdAsync('newApp.code:pagination:more-link');
-        expect(screen.findByTestId('newApp.code:source-docs')).toBeTruthy();
-        expect(screen.findByTestId('newApp.code:source-worker-jobs')).toBeTruthy();
-        expect(screen.findByTestId('newApp.code:pagination:bar')).toBeNull();
+        await press('End');
+        await press('Enter');
+        expect(list().props.selectedOptionId).toBe('source-app-300');
+        expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false);
+
+        await act(async () => { screen.changeTextByTestId('newApp.code.address', 'app-29'); });
+        // The chosen Project keeps its row whatever the search names.
+        expect(screen.findByTestId('newApp.code:source-app-291')).toBeTruthy();
+        expect(screen.findByTestId('newApp.code:source-app-300')).toBeTruthy();
+        expect(screen.findByTestId('newApp.code:source-app-001')).toBeNull();
+
+        await screen.pressByTestIdAsync('newApp.continue');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.draft')).toBeTruthy());
+        await screen.pressByTestIdAsync('newApp.back');
+        expect(screen.findByTestId('newApp.code.address')?.props.value).toBe('app-29');
+        expect(list().props.selectedOptionId).toBe('source-app-300');
+        expect(screen.findByTestId('newApp.code:source-app-300')).toBeTruthy();
       } finally {
         await screen.unmount();
       }

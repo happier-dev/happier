@@ -20,23 +20,23 @@ import { useProjectSources } from '@/components/projects/sources/useProjectSourc
 import { isRepositoryAddressCandidate } from '@/components/projects/sources/projectSourceAddress';
 import { presentProjectSourceAddressReading } from '@/components/projects/sources/resolveProjectSourceAddress';
 import { describeCodeSource } from './codeSourcePresentation';
+import { NewAppCodeWindow, type NewAppCodeWindowSection } from './NewAppCodeWindow';
 import type { NewAppProjectCheckoutContext } from './newAppPresentation';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
-import { SelectionListPaginationFooter } from '@/components/ui/selectionList/SelectionListPaginationFooter';
 import type { SelectionListFilter } from '@/components/ui/selectionList/_types';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerScopedMachine, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { formatPathRelativeToHome, readSessionPathName } from '@/utils/sessions/formatPathRelativeToHome';
 import { t } from '@/text';
 
-/** The repository Projects shown at rest before expanding; a search or "Show more" reveals the rest (f-b1–f-b3). */
+/** The repository Projects drawn on the step itself (f-b1); more of them stand in one bounded window (f-b2, f-b3). */
 const SHOWN = 2;
-const PAGE_STEP = 50;
 const PASTED = 'pasted';
 const PROJECT_CHECKOUT = 'checkout';
 const NO_ROWS: readonly ProjectSourceV1[] = Object.freeze([]);
@@ -54,7 +54,7 @@ const identityOf = (selector: ProjectSourceRepositorySelectorV1) =>
 
 /**
  * Deploy an app → Your code (owner ruling 11-14 20:50Z, deploy-flow-final-1203 f-b1–f-b5): the Account's Projects
- * that have a repository, a search that narrows them, filter chips + windowed pagination when >2 items exist, and a
+ * that have a repository, a search that narrows them, filter chips over one bounded window when >2 exist, and a
  * pasted GitHub or GitLab link read by a Machine's hosting owner (`useProjectSourceAddress`). A link to a Project
  * already here picks that Project. A new repository is attached to the opening Project when it has no repository. When
  * the wizard opened without a Project or its repository differs, the Sources writer creates one.
@@ -89,7 +89,6 @@ export function NewAppCodeSources(
   const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
   const { state, repositoryFacts } = useProjectSources(props.scope, { repositoryFacts: true });
   const [sourceFilter, setSourceFilter] = React.useState<'all' | 'projects' | 'repositories'>('all');
-  const [visibleLimit, setVisibleLimit] = React.useState(SHOWN);
   const rows = state.rows ?? NO_ROWS;
   const withCode = React.useMemo(
     () => rows.filter((row) => row.repository !== undefined),
@@ -132,12 +131,11 @@ export function NewAppCodeSources(
   const filteredMatching = sourceFilter === 'repositories' ? NO_ROWS : matching;
   // The chosen Project keeps its row whatever the search, so the choice is always visible and selected.
   const shown = React.useMemo(() => {
-    const head = filteredMatching.slice(0, visibleLimit);
     const chosen = props.value ? (withCode.find((row) => row.id === props.value) ?? null) : null;
-    return chosen && sourceFilter !== 'repositories' && !head.includes(chosen)
-      ? [...head.slice(0, Math.max(0, visibleLimit - 1)), chosen]
-      : head;
-  }, [filteredMatching, props.value, sourceFilter, visibleLimit, withCode]);
+    return chosen && sourceFilter !== 'repositories' && !filteredMatching.includes(chosen)
+      ? [...filteredMatching, chosen]
+      : filteredMatching;
+  }, [filteredMatching, props.value, sourceFilter, withCode]);
   const pasted = props.chosenRepository;
   const checkout = props.projectCheckout ?? null;
   const checkoutTitle = checkout ? (checkout.projectName?.trim() || readSessionPathName(checkout.path) || checkout.path) : null;
@@ -153,9 +151,9 @@ export function NewAppCodeSources(
     ),
   );
   const showCheckoutOption = Boolean(checkout && sourceFilter !== 'repositories' && (checkoutMatchesNeedle || props.checkoutSelected));
-  const showFilters = withCode.length > SHOWN;
+  const windowed = withCode.length > SHOWN;
   const filterChips = React.useMemo((): readonly SelectionListFilter[] => {
-    if (!showFilters) return NO_FILTERS;
+    if (!windowed) return NO_FILTERS;
     const totalCount = withCode.length + (pasted ? 1 : 0);
     const chips: SelectionListFilter[] = [
       {
@@ -186,24 +184,16 @@ export function NewAppCodeSources(
       });
     }
     return chips;
-  }, [pasted, showFilters, sourceFilter, withCode.length]);
-  const options = React.useMemo(
+  }, [pasted, windowed, sourceFilter, withCode.length]);
+  const projectOptions = React.useMemo(
     (): Array<HappierRadioChoiceOption<string>> => [
-      ...(showCheckoutOption && checkout && checkoutTitle
+      ...(showCheckoutOption && checkoutTitle
         ? [{
             id: PROJECT_CHECKOUT,
             testID: 'newApp.code.checkout',
             title: checkoutTitle,
             ...(checkoutDescription ? { description: checkoutDescription } : {}),
             leading: <Icon name="folder-open" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
-          }]
-        : []),
-      ...(pasted && sourceFilter !== 'projects'
-        ? [{
-            id: PASTED,
-            title: pasted.repository.nameWithOwner,
-            description: pasted.provider.displayName,
-            leading: <Icon name="git-branch" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
           }]
         : []),
       ...shown.map((row) => ({
@@ -216,26 +206,33 @@ export function NewAppCodeSources(
         leading: <Icon name="folder-open" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
       })),
     ],
-    [checkout, checkoutDescription, checkoutTitle, pasted, repositoryFacts, showCheckoutOption, shown, sourceFilter, theme.colors.text.secondary],
+    [checkoutDescription, checkoutTitle, repositoryFacts, showCheckoutOption, shown, theme.colors.text.secondary],
   );
-  const remaining = Math.max(0, filteredMatching.length - shown.length);
-  const pagination = React.useMemo(
-    () =>
-      remaining > 0
-        ? {
-            hasMore: true,
-            loadingMore: false,
-            requestKey: null,
-            loadingLabel: t('common.loading'),
-            moreLabel: t('projects.scripts.showMore', { count: Math.min(PAGE_STEP, remaining) }),
-            retryLabel: t('common.retry'),
-            endReachedLabel: '',
-            countLabel: `${shown.length} / ${filteredMatching.length}`,
-            onEndReached: () => setVisibleLimit((current) => current + PAGE_STEP),
-          }
-        : null,
-    [filteredMatching.length, remaining, shown.length],
+  const repositoryOptions = React.useMemo(
+    (): Array<HappierRadioChoiceOption<string>> => pasted && sourceFilter !== 'projects'
+      ? [{
+          id: PASTED,
+          title: pasted.repository.nameWithOwner,
+          description: pasted.provider.displayName,
+          leading: <Icon name="git-branch" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+        }]
+      : [],
+    [pasted, sourceFilter, theme.colors.text.secondary],
   );
+  const options = React.useMemo(() => [...repositoryOptions, ...projectOptions], [projectOptions, repositoryOptions]);
+  const windowSections = React.useMemo((): readonly NewAppCodeWindowSection[] => [
+    ...(repositoryOptions.length > 0
+      ? [{ id: 'repositories', title: t('newApp.yourRepositories'), options: repositoryOptions }]
+      : []),
+    ...(projectOptions.length > 0
+      ? [{ id: 'projects', title: t('newApp.yourProjects'), count: projectOptions.length, options: projectOptions }]
+      : []),
+  ], [projectOptions, repositoryOptions]);
+  const value = pasted ? PASTED : props.checkoutSelected ? PROJECT_CHECKOUT : props.value;
+  const choose = useEventCallback((id: string) => {
+    if (id === PROJECT_CHECKOUT) props.onSelectCheckout?.();
+    else if (id !== PASTED) props.onChange(withCode.find((project) => project.id === id) ?? null);
+  });
   const showConnectGithubRow = props.showConnectGithub === true && props.onConnectGithub !== undefined && !pasted && !needle;
   const showCodeGroup = options.length > 0 || showConnectGithubRow || (needle && withCode.length > 0);
   return (
@@ -274,36 +271,33 @@ export function NewAppCodeSources(
       </View>
       </ItemGroup>
       {showCodeGroup ? (
-    <ItemGroup testID="newApp.code" title={t('newApp.yourCode')} surface="none">
+    <ItemGroup surface="none" {...(windowed ? { header: 'none' as const } : { testID: 'newApp.code', title: t('newApp.yourCode') })}>
       <View style={styles.column}>
         {filterChips.length > 0 ? (
           <View testID="newApp.code.filters">
             <SelectionListFilterChips placement="inline" filters={filterChips} />
           </View>
         ) : null}
-        {options.length > 0 ? (
+        {windowed && options.length > 0 ? (
+          <NewAppCodeWindow
+            sections={windowSections}
+            value={value}
+            onChange={choose}
+            phone={props.columns === 1}
+            accessibilityLabel={t('newApp.yourCode')}
+          />
+        ) : options.length > 0 ? (
           <HappierRadioChoiceList<string>
             presentation="rows"
             theme={pluginTheme}
             testIDPrefix="newApp.code"
             accessibilityLabel={t('newApp.yourCode')}
-            value={pasted ? PASTED : props.checkoutSelected ? PROJECT_CHECKOUT : props.value}
-            onChange={(id) => {
-              if (id === PROJECT_CHECKOUT) props.onSelectCheckout?.();
-              else if (id !== PASTED) props.onChange(withCode.find((project) => project.id === id) ?? null);
-            }}
+            value={value}
+            onChange={choose}
             options={options}
           />
         ) : needle && withCode.length > 0 ? (
           <EmptyState testID="newApp.code.noMatch" layout="line" title={t('newApp.codeNoMatch')} />
-        ) : null}
-        {pagination ? (
-          <SelectionListPaginationFooter
-            rootTestID="newApp.code"
-            a11yPattern="listbox"
-            onRetry={() => {}}
-            pagination={pagination}
-          />
         ) : null}
         {showConnectGithubRow ? (
           <View style={styles.stateRowContainer}>

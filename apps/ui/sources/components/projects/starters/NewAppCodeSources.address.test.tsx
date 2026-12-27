@@ -29,6 +29,9 @@ vi.mock(
   async () =>
     (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module,
 );
+// The recycler measures its viewport; a Node renderer has none, so it draws what it is given.
+vi.mock('@legendapp/list/react-native', async () =>
+  (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 vi.mock('socket.io-client', async (importOriginal) =>
   (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
@@ -226,11 +229,11 @@ it('narrows Your code to the repositories a search names, without asking any Mac
     />,
   );
   try {
-    // At rest Your code is one line of two (lab dt10-what-repo); the search names the rest.
+    // Every Project stands in the window (lab f-b2); the search narrows it.
     await waitForHomeGovernance(() =>
       expect(screen.findByTestId('newApp.code:source-billing-api')).toBeTruthy(),
     );
-    expect(screen.findByTestId('newApp.code:source-docs')).toBeNull();
+    expect(screen.findByTestId('newApp.code:source-docs')).toBeTruthy();
     const field = screen.root.findAll(
       (node) =>
         node.props.testID === 'newApp.code.address' &&

@@ -223,17 +223,12 @@ function useRadioGroupKeys<T extends string>(props: Readonly<{ options: readonly
 }
 
 function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<T>) {
-  const typography = useOptionalHappierUiTypography();
   const palette = useOptionalHappierUiPalette(props.theme) ?? resolveHappierUiPalette(props.theme);
   const descriptionIdBase = useId();
   const { controls, tabStop, onKeyDown } = useRadioGroupKeys(props);
-  const titleText = resolveHappierPageTextStyle('rowTitle', typography);
-  const bodyText = resolveHappierPageTextStyle('rowDescription', typography);
-  const metaText = resolveHappierTypeRoleStyle('meta', props.theme, typography);
   const singleLine = props.options.every((option) => option.description === undefined || option.description.length === 0);
   const chosenFill = palette.choiceSelected ?? palette.navigationHover;
   const markOffset = firstTitleLineOffset(HAPPIER_RADIO_MARK_METRICS.size);
-  const metaOffset = firstTitleLineOffset(metaText.lineHeight ?? HAPPIER_PAGE_TEXT.rowTitle.lineHeight);
   if (props.options.length === 0 && props.loadingRows && props.loadingRows.count > 0) {
     const loadingTestID = props.loadingRows.testID;
     return (
@@ -316,55 +311,7 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
                 happierFocusRingStyle({ visible: focused, color: props.theme.colors.focus, placement: 'inset' }),
               ]}
             >
-              <HappierRadioMark selected={selected} theme={props.theme} style={{ marginTop: markOffset }} />
-              <View style={choiceRowStyles.text}>
-                <View style={choiceRowStyles.titleLine}>
-                  {option.leading === undefined || option.leading === null ? null : (
-                    <View style={choiceRowStyles.leading} aria-hidden importantForAccessibility="no-hide-descendants">{option.leading}</View>
-                  )}
-                  {/* A long title ("OpenAI-compatible endpoint") wraps beside a tag or end fact on a phone, never clipping. */}
-                  <HappierText numberOfLines={2} style={{ ...titleText, color: props.theme.colors.text, flexShrink: 1 }}>
-                    {option.title}
-                  </HappierText>
-                  {option.tag ? (
-                    <HappierText numberOfLines={1} style={{ ...metaText, color: props.theme.colors.mutedText, flexShrink: 0, marginTop: metaOffset }}>
-                      {option.tag}
-                    </HappierText>
-                  ) : null}
-                </View>
-                {described ? (
-                  <HappierText nativeID={descriptionId} style={{ ...bodyText, color: props.theme.colors.secondaryText, marginTop: HAPPIER_CHOICE_ROW_METRICS.descriptionGapPx }}>
-                    {option.description}
-                  </HappierText>
-                ) : null}
-              </View>
-              {option.trailing && option.trailingTone === 'quiet' ? (
-                <HappierText
-                  numberOfLines={1}
-                  style={{
-                    ...metaText,
-                    color: props.theme.colors.mutedText,
-                    flexShrink: 0,
-                    marginTop: metaOffset,
-                  }}
-                >
-                  {option.trailing}
-                </HappierText>
-              ) : option.trailing ? (
-                <HappierText
-                  tabularNumbers
-                  style={{
-                    ...titleText,
-                    color: option.trailingTone === 'warning' ? props.theme.statusText?.warning ?? props.theme.colors.warning : props.theme.colors.text,
-                    flexShrink: 0,
-                  }}
-                >
-                  {option.trailing}
-                  {option.trailingUnit ? (
-                    <HappierText style={{ ...titleText, fontWeight: bodyText.fontWeight, color: props.theme.colors.mutedText }}>{option.trailingUnit}</HappierText>
-                  ) : null}
-                </HappierText>
-              ) : null}
+              <ChoiceRowFace option={option} selected={selected} theme={props.theme} {...(described ? { descriptionId } : {})} />
             </HappierPressable>
             {selected && option.detail !== undefined && option.detail !== null ? (
               <View style={choiceRowStyles.detail}>{option.detail}</View>
@@ -372,6 +319,98 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
           </View>
         );
       })}
+    </View>
+  );
+}
+
+/** What a choice row draws: its mark, title line, description and trailing fact. The row around it owns the control. */
+function ChoiceRowFace({ option, selected, theme, descriptionId }: Readonly<{
+  option: HappierRadioChoiceOption;
+  selected: boolean;
+  theme: HappierUiTheme;
+  descriptionId?: string;
+}>) {
+  const typography = useOptionalHappierUiTypography();
+  const titleText = resolveHappierPageTextStyle('rowTitle', typography);
+  const bodyText = resolveHappierPageTextStyle('rowDescription', typography);
+  const metaText = resolveHappierTypeRoleStyle('meta', theme, typography);
+  const metaOffset = firstTitleLineOffset(metaText.lineHeight ?? HAPPIER_PAGE_TEXT.rowTitle.lineHeight);
+  return (
+    <>
+      <HappierRadioMark selected={selected} theme={theme} style={{ marginTop: firstTitleLineOffset(HAPPIER_RADIO_MARK_METRICS.size) }} />
+      <View style={choiceRowStyles.text}>
+        <View style={choiceRowStyles.titleLine}>
+          {option.leading === undefined || option.leading === null ? null : (
+            <View style={choiceRowStyles.leading} aria-hidden importantForAccessibility="no-hide-descendants">{option.leading}</View>
+          )}
+          {/* A long title ("OpenAI-compatible endpoint") wraps beside a tag or end fact on a phone, never clipping. */}
+          <HappierText numberOfLines={2} style={{ ...titleText, color: theme.colors.text, flexShrink: 1 }}>
+            {option.title}
+          </HappierText>
+          {option.tag ? (
+            <HappierText numberOfLines={1} style={{ ...metaText, color: theme.colors.mutedText, flexShrink: 0, marginTop: metaOffset }}>
+              {option.tag}
+            </HappierText>
+          ) : null}
+        </View>
+        {option.description ? (
+          <HappierText nativeID={descriptionId} style={{ ...bodyText, color: theme.colors.secondaryText, marginTop: HAPPIER_CHOICE_ROW_METRICS.descriptionGapPx }}>
+            {option.description}
+          </HappierText>
+        ) : null}
+      </View>
+      {option.trailing && option.trailingTone === 'quiet' ? (
+        <HappierText
+          numberOfLines={1}
+          style={{
+            ...metaText,
+            color: theme.colors.mutedText,
+            flexShrink: 0,
+            marginTop: metaOffset,
+          }}
+        >
+          {option.trailing}
+        </HappierText>
+      ) : option.trailing ? (
+        <HappierText
+          tabularNumbers
+          style={{
+            ...titleText,
+            color: option.trailingTone === 'warning' ? theme.statusText?.warning ?? theme.colors.warning : theme.colors.text,
+            flexShrink: 0,
+          }}
+        >
+          {option.trailing}
+          {option.trailingUnit ? (
+            <HappierText style={{ ...titleText, fontWeight: bodyText.fontWeight, color: theme.colors.mutedText }}>{option.trailingUnit}</HappierText>
+          ) : null}
+        </HappierText>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * A choice row's face for a list that owns the choosing itself (the host's windowed list): the same insets, mark and
+ * text as a row of `presentation="rows"`, without a control of its own.
+ */
+export function HappierChoiceRowBody(props: Readonly<{
+  option: HappierRadioChoiceOption;
+  selected: boolean;
+  /** A hairline above the row, which the chosen row and the one after it go without. */
+  ruled: boolean;
+  theme: HappierUiTheme;
+}>) {
+  const palette = useOptionalHappierUiPalette(props.theme) ?? resolveHappierUiPalette(props.theme);
+  return (
+    <View
+      style={[
+        choiceRowStyles.option,
+        choiceRowStyles.windowed,
+        { borderTopColor: props.ruled ? palette.listRowRule ?? palette.rowDivider : 'transparent' },
+      ]}
+    >
+      <ChoiceRowFace option={props.option} selected={props.selected} theme={props.theme} />
     </View>
   );
 }
@@ -391,6 +430,7 @@ const choiceRowStyles = StyleSheet.create({
     paddingVertical: HAPPIER_CHOICE_ROW_METRICS.paddingVerticalPx,
     paddingHorizontal: HAPPIER_CHOICE_ROW_METRICS.paddingHorizontalPx,
   },
+  windowed: { borderRadius: 0, borderTopWidth: StyleSheet.hairlineWidth },
   singleLine: { paddingVertical: HAPPIER_CHOICE_ROW_METRICS.singleLinePaddingVerticalPx },
   text: { flex: 1, minWidth: 0 },
   // A title may wrap: its mark and tag belong to the first line, level with the radio.

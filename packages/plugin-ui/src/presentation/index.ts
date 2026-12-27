@@ -49,6 +49,8 @@ export { HappierPageHeaderInlineTitleContext } from './layout/PageHeader.js';
 export { HappierPageSectionDefaultSurfaceContext } from './layout/PageSection.js';
 // Host-only: a host surface that stands its controls at one height of its own (a signed-out step) scopes its field boxes to it.
 export { HappierFieldBoxHeightScope, useHappierFieldBoxScopeHeight } from './form/FieldBox.js';
+// Host-only: the host's windowed list draws a flow's choice rows with this face and owns the choosing itself.
+export { HappierChoiceRowBody } from './form/RadioChoiceList.js';
 // Host-only: a host identity mark (a plugin's brand) fills a tile's title-sized mark slot instead of overhanging it.
 export { HappierSelectionTileMarkSizeContext } from './form/SelectionTiles.js';
 // Host-only: which text edge a section's plain action stands on (`start` once it drops beneath the section's text), so a
