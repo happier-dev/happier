@@ -3250,7 +3250,8 @@ describe('installed deployment storage and target composition', () => {
                 let servingReceiptReads = 0;
                 let measuringPreparedRollback = false;
                 let selectedReceiptReads = 0;
-                let readsOverlapped = false;
+                let servingReceiptReadsDuringPreparedRollback = 0;
+                const preparedRollbackReadsStarted = Promise.withResolvers<void>();
                 if (scenario === 'rollback retained platform') {
                     row.targetLink.activeDeploymentId = serving.id;
                     put(serving.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DeploymentPlatformContentV1Schema.parse({
@@ -3261,13 +3262,12 @@ describe('installed deployment storage and target composition', () => {
                     const path = new URL(request.url!).pathname;
                     const header = [receipt, serving].find(item => path.endsWith(`/receipts/${item.id}`));
                     if (header === serving) servingReceiptReads++;
-                    if (header === receipt && measuringPreparedRollback) {
-                        selectedReceiptReads++;
-                        const servingBefore = servingReceiptReads;
-                        // Each read signs in first; hold this one until the other had time to start.
-                        for (let turn = 0; turn < 50 && servingReceiptReads === servingBefore; turn++)
-                            await new Promise<void>(resolve => setImmediate(resolve));
-                        readsOverlapped = servingReceiptReads > servingBefore;
+                    if (header && measuringPreparedRollback) {
+                        if (header === receipt) selectedReceiptReads++;
+                        if (header === serving) servingReceiptReadsDuringPreparedRollback++;
+                        // Neither receipt may need the other's response before starting its read.
+                        if (selectedReceiptReads && servingReceiptReadsDuringPreparedRollback) preparedRollbackReadsStarted.resolve();
+                        await preparedRollbackReadsStarted.promise;
                     }
                     return header ? { status: 200, data: DeploymentReceiptGetResultV1Schema.parse({ ok: true, deployment: header }) } : readHttp(request);
                 });
@@ -3314,7 +3314,6 @@ describe('installed deployment storage and target composition', () => {
                         data: 'keep',
                     } });
                     measuringPreparedRollback = true;
-                    const servingBefore = servingReceiptReads;
                     const reopened = await deps.prepareDeploymentAction({ actionId: 'deployments.rollback',
                         input: prepared.input, context: ownerContext });
                     measuringPreparedRollback = false;
@@ -3322,8 +3321,8 @@ describe('installed deployment storage and target composition', () => {
                         revision: { kind: 'repository', sha: rootSourceIntent.sha },
                         replaces: { deploymentId: serving.id, revision: { kind: 'repository', sha: servingSource.sha } },
                     } } });
-                    expect({ selected: selectedReceiptReads, serving: servingReceiptReads - servingBefore, readsOverlapped })
-                        .toEqual({ selected: 1, serving: 1, readsOverlapped: true });
+                    expect({ selected: selectedReceiptReads, serving: servingReceiptReadsDuringPreparedRollback })
+                        .toEqual({ selected: 1, serving: 1 });
                     const builtSha = 'c'.repeat(40);
                     const pages = { ...platformCandidate, sourceIntent: servingSource, sourceMethod: 'gitIntegration',
                         platform: { ...platformCandidate.platform,
