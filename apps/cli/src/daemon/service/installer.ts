@@ -263,7 +263,11 @@ export async function previewDaemonServiceInstall(options: Readonly<{
     strategy,
     services: discoveredServices,
   });
-  const installedTarget = discoveredServices.find((service) => daemonServiceMatchesInstallTarget(service, target));
+  const exactTargets = discoveredServices.filter((service) => daemonServiceMatchesInstallTarget(service, target));
+  const installedTarget = exactTargets[0];
+  const survivingExactTargets = exactTargets.filter((service) =>
+    !conflictPlan.servicesToRemove.some((removedService) => removedService.path === service.path),
+  );
   const installedOptions = installedTarget ? readDaemonServicePreservedInstallOptions({ platform, path: installedTarget.path }) : null;
   const requestedIrohRelayConfig = resolveDaemonServiceIrohRelayConfig({ processEnv: process.env });
   const irohRelayConfig = requestedIrohRelayConfig.explicitlyConfigured
@@ -325,23 +329,21 @@ export async function previewDaemonServiceInstall(options: Readonly<{
   let plan = buildPlan();
   // Compare the whole prior definition: only a login-trigger change can preserve Linux activity.
   const priorFile = installedTarget && options.autostart ? buildPlan(options.darwinInstallMode, { autostart: installedAutostart }).files[0] : null;
-  if (installedTarget && priorFile && options.restartRunningDaemon !== true
+  if (installedTarget && survivingExactTargets.includes(installedTarget) && priorFile && options.restartRunningDaemon !== true
     && priorFile.path === installedTarget.path && doesInstalledDaemonServiceDefinitionMatchExpected({ installedPath: installedTarget.path, expectedContents: priorFile.content })) {
     plan = buildPlan(options.darwinInstallMode, { autostart, triggerOnly: true });
   }
   const expectedInstalledFile = previewPlanFileForTarget({
     plan,
   });
-  const exactTargetMatchesExpectedDefinition = conflictPlan.exactTargetExists && (
+  const exactTargetMatchesExpectedDefinition = survivingExactTargets.length > 0 && (
     !expectedInstalledFile
-    || discoveredServices
-      .filter((service) => daemonServiceMatchesInstallTarget(service, target))
-      .some((service) => service.path === expectedInstalledFile.path
-        && service.windowsLauncherUpgradeNeeded !== true
-        && doesInstalledDaemonServiceDefinitionMatchExpected({
-          installedPath: service.path,
-          expectedContents: expectedInstalledFile.content,
-        }))
+    || survivingExactTargets.some((service) => service.path === expectedInstalledFile.path
+      && service.windowsLauncherUpgradeNeeded !== true
+      && doesInstalledDaemonServiceDefinitionMatchExpected({
+        installedPath: service.path,
+        expectedContents: expectedInstalledFile.content,
+      }))
   );
   // kickstart runs launchd's loaded definition, not a newly written plist.
   if (platform === 'darwin' && options.darwinInstallMode === 'kickstart'
