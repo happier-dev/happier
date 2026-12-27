@@ -24,6 +24,8 @@ export type RuntimeActionSpecFamily = Readonly<{
   approvalSummaries?: Readonly<Partial<Record<RuntimeActionIdV1, (input: unknown, context?: ApprovalPresentationContext) => string | null>>>;
   /** Actions whose finished approval keeps the input the person reviewed (see ActionSpec `retainInputOnSettlement`); no secrets. */
   approvalRetainsInput?: readonly RuntimeActionIdV1[];
+  /** The observation-safe view of a result (see ActionSpec `projectObservationOutput`); the live answer keeps everything. */
+  observationOutputs?: Readonly<Partial<Record<RuntimeActionIdV1, NonNullable<PreNormalizedActionSpec['projectObservationOutput']>>>>;
   titles: Readonly<Partial<Record<RuntimeActionIdV1, string | Readonly<{ title: string; titleKey: string }>>>>;
   descriptions?: RuntimeActionSpecTextMap;
   /** Agent-only call instructions (ActionSpec `prompting.agentGuidance`); descriptions stay readable by people. */

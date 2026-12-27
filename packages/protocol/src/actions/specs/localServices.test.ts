@@ -107,6 +107,32 @@ describe('local-services runtime Action specs', () => {
     }
   });
 
+  it('records preview results without their address or expiry', () => {
+    const row = {
+      previewId: 'preview_1',
+      resource: {
+        previewId: 'preview_1', machineId: 'machine_1', owner: { kind: 'user', id: 'account_1' },
+        target: { scheme: 'http', host: '127.0.0.1', port: 5173 }, initialPath: { pathname: '/', search: '' },
+        display: { title: 'Web', addressLabel: 'localhost:5173' }, originMode: 'host',
+      },
+      accessUrl: 'https://preview.example.test/?previewToken=current', expiresAt: 61_000, diagnostics: [],
+    };
+    const snapshot = { v: 1, machineId: 'machine_1', generatedAt: 1, refreshState: 'idle', resources: [row.resource], previews: [row], diagnostics: [] };
+    const { accessUrl: _accessUrl, expiresAt: _expiresAt, ...recordedRow } = row;
+    const recordedSnapshot = { ...snapshot, previews: [recordedRow] };
+    const opened = { protocolVersion: 1, status: 'created', preview: row, snapshot };
+    const recordedOpened = { ...opened, preview: recordedRow, snapshot: recordedSnapshot };
+    const revoked = { protocolVersion: 1, previewId: 'preview_1', revoked: true, snapshot };
+    for (const [actionId, live, recorded] of [
+      ['localServices.preview.openOrCreate', opened, recordedOpened],
+      ['localServices.actions.openPreview', opened, recordedOpened],
+      ['localServices.preview.status', snapshot, recordedSnapshot],
+      ['localServices.preview.revoke', revoked, { ...revoked, snapshot: recordedSnapshot }],
+    ] as const) {
+      expect(getActionSpec(actionId).projectObservationOutput?.(live), actionId).toEqual(recorded);
+    }
+  });
+
   it('binds every local-service Action id to exactly one request action', () => {
     const baseRequest = {
       requestId: 'request_1',

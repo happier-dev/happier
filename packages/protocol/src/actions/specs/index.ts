@@ -89,6 +89,9 @@ const RUNTIME_ACTION_ORIGINAL_EXECUTION: NonNullable<RuntimeActionSpecFamily['or
 const RUNTIME_ACTION_CONFIRMATION_FACTS: NonNullable<RuntimeActionSpecFamily['confirmationFacts']> = Object.freeze(
   Object.assign({}, ...RUNTIME_ACTION_SPEC_FAMILIES.map((family: RuntimeActionSpecFamily) => family.confirmationFacts ?? {})),
 );
+const RUNTIME_ACTION_OBSERVATION_OUTPUTS: NonNullable<RuntimeActionSpecFamily['observationOutputs']> = Object.freeze(
+  Object.assign({}, ...RUNTIME_ACTION_SPEC_FAMILIES.map((family: RuntimeActionSpecFamily) => family.observationOutputs ?? {})),
+);
 const RUNTIME_ACTION_APPROVAL_POLICIES: NonNullable<RuntimeActionSpecFamily['approvalPolicies']> = Object.freeze(
   Object.assign({}, ...RUNTIME_ACTION_SPEC_FAMILIES.map((family: RuntimeActionSpecFamily) => family.approvalPolicies ?? {})),
 );
@@ -222,6 +225,7 @@ function createRuntimeActionSpecFor<
     changesAccount: RUNTIME_ACCOUNT_CHANGING_ACTION_IDS.has(actionId),
     ...(RUNTIME_ACTION_RETURNS_CONTENT[actionId] ? { returnsContent: RUNTIME_ACTION_RETURNS_CONTENT[actionId] } : {}),
     ...(agentMachineReach ? { agentMachineReach } : {}),
+    ...(RUNTIME_ACTION_OBSERVATION_OUTPUTS[actionId] ? { projectObservationOutput: RUNTIME_ACTION_OBSERVATION_OUTPUTS[actionId] } : {}),
     outputSchema: params.outputSchema,
     inputSchema: params.inputSchema,
     ...(isBrowserVoiceActionIdV1(actionId) || isComputerVoiceShareActionId(actionId)

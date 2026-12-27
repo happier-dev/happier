@@ -6,6 +6,7 @@ import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExec
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { assertActionOutputContract, withActionOutputContract } from '@/testkit/actionOutputContract';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
+import { resolveHappierToolResultObservationProjector } from '@/agent/tools/happierTools/resultObservation';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createLocalServiceActionConfirmationNonceV1 } from '@happier-dev/protocol/local/services/actions/v1';
@@ -393,6 +394,14 @@ describe('daemon local-services runtime action executor', () => {
         expect(reopened).toMatchObject({ ok: true, result: { status: 'existing',
             preview: { previewId: parsedReuse.preview.previewId, resource: { sessionId: 'session_1', owner: { kind: 'session', id: 'session_1' } } },
             snapshot: { resources: snapshot.resources } } });
+        // The agent opens the page with the live address; the transcript copy of the same result leaves it out.
+        const address = 'https://private.example.test/?previewToken=admission';
+        expect(reopened.result).toMatchObject({ preview: { accessUrl: address }, snapshot: { previews: [{ accessUrl: address }] } });
+        const record = resolveHappierToolResultObservationProjector('mcp__happier__action_execute', {
+            actionId: 'localServices.preview.openOrCreate', input: { machineId: 'machine_1', inventoryEntryId: 'entry_1' } });
+        const recorded = record ? record(JSON.stringify(reopened.result)) : reopened.result;
+        expect(recorded).toMatchObject({ status: 'existing', preview: { previewId: parsedReuse.preview.previewId } });
+        expect(JSON.stringify(recorded)).not.toContain('previewToken');
         expect(await execute(runtimeArgs({
             actionId: 'localServices.preview.openOrCreate',
             input: { machineId: 'machine_1', sessionId: 'session_1', targetId: 'nope' },

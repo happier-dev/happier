@@ -35,6 +35,8 @@ import {
   DaemonLocalServicePreviewSnapshotRequestV1Schema,
   DaemonLocalServicePreviewSnapshotResponseV1Schema,
   LocalServicePreviewSnapshotV1Schema,
+  type LocalServicePreviewSnapshotRowV1,
+  type LocalServicePreviewSnapshotV1,
   LocalServicePreviewServiceTargetV1Schema,
 } from '../../local/services/preview/v1.js';
 import {
@@ -344,6 +346,20 @@ function describePublicPreviewApprovalSummary(input: unknown): string | null {
   return `${service ? `Share ${service}. ` : ''}${PUBLIC_PREVIEW_AUDIENCE_TEXT[request.data.mode]}, for ${count} ${unit}${count === 1 ? '' : 's'}.`;
 }
 
+const omitPreviewAccess = ({ accessUrl: _accessUrl, expiresAt: _expiresAt, ...row }: LocalServicePreviewSnapshotRowV1) => row;
+
+/** Preview results are recorded without the address a caller opens; the live answer still has it. */
+function projectPreviewObservationOutput(value: unknown): unknown {
+  const result = z.union([DaemonLocalServicePreviewOpenOrCreateResponseV1Schema,
+    DaemonLocalServicePreviewRevokeResponseV1Schema, LocalServicePreviewSnapshotV1Schema]).safeParse(value);
+  if (!result.success) return {};
+  const recordSnapshot = (snapshot: LocalServicePreviewSnapshotV1) => ({ ...snapshot,
+    ...(snapshot.previews ? { previews: snapshot.previews.map(omitPreviewAccess) } : {}) });
+  if (!('snapshot' in result.data)) return recordSnapshot(result.data);
+  return { ...result.data, ...('preview' in result.data ? { preview: omitPreviewAccess(result.data.preview) } : {}),
+    snapshot: recordSnapshot(result.data.snapshot) };
+}
+
 export const LOCAL_SERVICES_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
   returnsContent: {
     'localServices.inventory.list': 'none',
@@ -405,6 +421,12 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
     } },
     'localServices.publicPreview.status': { agentDefault: 'egress' },
     'localServices.publicPreview.copyUrl': { agentDefault: 'egress' },
+  },
+  observationOutputs: {
+    'localServices.preview.openOrCreate': projectPreviewObservationOutput,
+    'localServices.preview.status': projectPreviewObservationOutput,
+    'localServices.preview.revoke': projectPreviewObservationOutput,
+    'localServices.actions.openPreview': projectPreviewObservationOutput,
   },
   titles: LOCAL_SERVICES_RUNTIME_ACTION_TITLES,
   descriptions: LOCAL_SERVICES_RUNTIME_ACTION_DESCRIPTIONS,
