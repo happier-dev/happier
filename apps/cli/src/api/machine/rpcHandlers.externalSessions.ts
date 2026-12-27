@@ -222,15 +222,25 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
       const { takeoverPhaseRunner, takeoverAdmission } = input;
       return takeoverPhaseRunner
         ? await continueImport(async (context) => {
-          const imported = await takeoverPhaseRunner.resume(input.raw, context);
-          // The person asked for the whole takeover: once the import stands,
-          // start the Session without a second Resume.
-          const ready = imported.ok ? await input.readRecord() : null;
-          return ready && takeoverAdmission && isExternalSessionPersistedTakeoverAdmissionReady(ready)
-            ? await takeoverAdmission.resume({
+          if (!takeoverAdmission) return await takeoverPhaseRunner.resume(input.raw, context);
+          let publishCheckpoint: (() => Promise<unknown>) | undefined;
+          try {
+            const imported = await takeoverPhaseRunner.resume(input.raw, {
+              ...context,
+              deferTakeoverAdmissionCheckpoint: (publish) => { publishCheckpoint = publish; },
+            });
+            const ready = imported.ok ? await input.readRecord() : null;
+            if (!ready || !isExternalSessionPersistedTakeoverAdmissionReady(ready)) return imported;
+            const admitted = await takeoverAdmission.resume({
               sessionId: ready.request.sessionId, operationId: ready.operationId, revision: ready.revision,
-            }, input.accountAdmission, input.executionContext)
-            : imported;
+            }, input.accountAdmission, input.executionContext);
+            if (admitted.ok) publishCheckpoint = undefined;
+            return admitted;
+          } finally {
+            await publishCheckpoint?.().catch((error) => {
+              logExternalSessionsInternalError('external_session.takeover_checkpoint_publish', error);
+            });
+          }
         })
         : unsupportedExternalSessionAction(input.actionId);
     }

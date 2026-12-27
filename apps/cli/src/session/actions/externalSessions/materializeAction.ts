@@ -96,6 +96,8 @@ export class ExternalSessionMaterializeSourceInterruptionError
 export type ExternalSessionMaterializeContinuationContext = Readonly<{
   /** Reports a committed, published running revision while continuation keeps driving the operation. */
   onAdmitted?: (record: ExternalSessionOperationRecordV1) => void;
+  /** Hold the durable import checkpoint while this call proceeds to admission. */
+  deferTakeoverAdmissionCheckpoint?: (publish: () => Promise<ExternalSessionOperationRecordV1>) => void;
   /** Internal phase continuation may carry its containing operation's admission. */
   sourceAdmission?: ExternalSessionMaterializeSourceAdmission;
   accountAdmission?: ExternalSessionMaterializeAccountAdmission;
@@ -682,6 +684,7 @@ export function createExternalSessionMaterializeActionExecutor(
     accountScope: ExternalSessionOperationAccountScope | undefined =
       dependencies.accountScope,
     admissionContext?: ExternalSessionMaterializeAccountAdmission,
+    deferPublication?: ExternalSessionMaterializeContinuationContext['deferTakeoverAdmissionCheckpoint'],
   ): Promise<ExternalSessionOperationRecordV1> => {
     const sourceAdmission = admissionContext ?? sourceAdmissionForRecord(record, accountScope);
     accountScope ??= sourceAdmission?.accountScope;
@@ -695,6 +698,10 @@ export function createExternalSessionMaterializeActionExecutor(
       sourceAdmission,
     );
     const committed = admission.record;
+    if (deferPublication) {
+      deferPublication(() => publishCommittedProgress(committed, {}, sourceAdmission));
+      return committed;
+    }
     try {
       return await publishCommittedProgress(committed, {
         ...(committed.revision === 0
@@ -1149,6 +1156,7 @@ export function createExternalSessionMaterializeActionExecutor(
     onRecord: (record: ExternalSessionOperationRecordV1) => void,
     workingDirectory?: string,
     accountScope?: ExternalSessionOperationAccountScope,
+    deferTakeoverAdmissionCheckpoint?: ExternalSessionMaterializeContinuationContext['deferTakeoverAdmissionCheckpoint'],
   ): Promise<ExternalSessionOperationActionResponseV1> => {
     let record = initialRecord;
     const operationId = record.operationId;
@@ -1197,7 +1205,7 @@ export function createExternalSessionMaterializeActionExecutor(
         ...(isPersistedTakeover
           ? { retryTargetPhase: 'admitting' as const }
           : { terminalResult: { kind: 'completed' as const } }),
-      }, accountScope);
+      }, accountScope, undefined, isPersistedTakeover ? deferTakeoverAdmissionCheckpoint : undefined);
       if (isPersistedTakeover) {
         return success(record);
       }
@@ -1828,6 +1836,7 @@ export function createExternalSessionMaterializeActionExecutor(
     onRecord: (record: ExternalSessionOperationRecordV1) => void,
     workingDirectory?: string,
     accountScope?: ExternalSessionOperationAccountScope,
+    deferTakeoverAdmissionCheckpoint?: ExternalSessionMaterializeContinuationContext['deferTakeoverAdmissionCheckpoint'],
   ): Promise<ExternalSessionOperationActionResponseV1> => {
     let record = initialRecord;
     const operationId = record.operationId;
@@ -1967,6 +1976,7 @@ export function createExternalSessionMaterializeActionExecutor(
       onRecord,
       workingDirectory,
       accountScope,
+      deferTakeoverAdmissionCheckpoint,
     );
   };
 
@@ -2344,6 +2354,7 @@ export function createExternalSessionMaterializeActionExecutor(
           },
           workingDirectory,
           accountScope,
+          context?.deferTakeoverAdmissionCheckpoint,
         ));
       }
       if (isStagingResume) {
@@ -2362,6 +2373,7 @@ export function createExternalSessionMaterializeActionExecutor(
           },
           workingDirectory,
           accountScope,
+          context?.deferTakeoverAdmissionCheckpoint,
         ));
       }
       if (isValidatingContinuation || isPersistedTakeoverQuiescingResume) {
@@ -2410,6 +2422,7 @@ export function createExternalSessionMaterializeActionExecutor(
           },
           workingDirectory,
           accountScope,
+          context?.deferTakeoverAdmissionCheckpoint,
         );
         return recordResult(result);
       }
@@ -2424,6 +2437,7 @@ export function createExternalSessionMaterializeActionExecutor(
         },
         workingDirectory,
         accountScope,
+        context?.deferTakeoverAdmissionCheckpoint,
       );
       return recordResult(result);
     } catch (error) {

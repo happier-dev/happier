@@ -34,6 +34,7 @@ import {
 } from '@/api/session/external/import/importExternalSessionTranscript';
 import { executeExternalSessionOperationContinuation } from '@/api/machine/rpcHandlers.externalSessions';
 import { createExternalSessionPersistedTakeoverPhaseRunner } from './takeoverPhaseRunner';
+import { createExternalSessionTakeoverAdmissionActionExecutor } from './takeoverAdmissionAction';
 import { logger } from '@/ui/logger';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 import { garbageCollectUncommittedSessionMedia } from '@/session/media/garbageCollect';
@@ -6154,9 +6155,13 @@ describe('external session materialize action', () => {
     },
   );
 
-  it.each(['validating', 'quiescing'] as const)(
-    'resumes a durable persisted takeover from %s through import and publication, then stops before admission even when projection publication fails',
-    async (initialPhase) => {
+  it.each([
+    ['validating', 'parked'],
+    ['quiescing', 'parked'],
+    ['quiescing', 'admission unavailable'],
+  ] as const)(
+    'resumes a durable persisted takeover from %s through import when %s',
+    async (initialPhase, outcome) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-takeover-phase-runner-'));
     roots.push(activeServerDir);
     const operationExclusion = createExternalSessionOperationExclusion({
@@ -6258,6 +6263,7 @@ describe('external session materialize action', () => {
         },
       };
     };
+    const admissionEvents: string[] = [];
     const executor = createExternalSessionMaterializeActionExecutor({
       activeServerDir,
       operationExclusion,
@@ -6325,6 +6331,10 @@ describe('external session materialize action', () => {
       },
       publishProgress: async ({ progress }) => {
         if (progress.phase === 'admitting') {
+          if (outcome === 'admission unavailable') {
+            admissionEvents.push(progress.status);
+            return;
+          }
           throw new Error('injected projection publication failure');
         }
       },
@@ -6334,11 +6344,45 @@ describe('external session materialize action', () => {
       })(),
     });
 
-    const result = await executor.resumePersistedTakeover({
+    const resumeInput = {
       sessionId: initial.request.sessionId,
       operationId: initial.operationId,
       revision: initial.revision,
-    });
+    };
+    if (outcome === 'admission unavailable') {
+      const cannotSpawn = () => { throw new Error('Unavailable admission must not spawn'); };
+      const takeoverAdmission = createExternalSessionTakeoverAdmissionActionExecutor({
+        activeServerDir,
+        operationExclusion,
+        isHostedAdmissionAvailable: () => {
+          admissionEvents.push('admission refused');
+          return false;
+        },
+        prepareSpawn: cannotSpawn,
+        spawnSession: cannotSpawn,
+        spawnResolvedTakeoverSession: cannotSpawn,
+        admissionWaiter: { register: cannotSpawn },
+      });
+      await expect(executeExternalSessionOperationContinuation({
+        actionId: 'sessions.external.operation.resume',
+        raw: resumeInput,
+        readRecord: () => readExternalSessionOperationRecord(activeServerDir, initial.operationId),
+        materialize: executor,
+        takeoverPhaseRunner: createExternalSessionPersistedTakeoverPhaseRunner({ importExecutor: executor }),
+        externalLinkedTakeoverPhaseRunner: null,
+        takeoverAdmission,
+      })).resolves.toMatchObject({ ok: true, result: { ok: true, progress: { status: 'running' } } });
+      await vi.waitFor(() => expect(admissionEvents).toHaveLength(2));
+      expect(admissionEvents).toEqual(['admission refused', 'awaiting_user_resume']);
+      await expect(readExternalSessionOperationRecord(activeServerDir, initial.operationId)).resolves.toMatchObject({
+        status: 'awaiting_user_resume',
+        phase: 'admitting',
+        currentStorageState: 'snapshot_complete',
+      });
+      return;
+    }
+
+    const result = await executor.resumePersistedTakeover(resumeInput);
 
     expect(result).toMatchObject({
       ok: true,
