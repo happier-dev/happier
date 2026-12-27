@@ -6,6 +6,7 @@ import type { Metadata, PermissionMode } from '@/api/types';
 import type { AgentBackend, AgentMessage, AgentMessageHandler, SessionId, StartSessionResult } from '@/agent/core';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { createOpenCodeServerRuntime } from '@/backends/opencode/server/runtime';
+import { openCodeThinkingOptionId, readExplicitOpenCodeModelId } from '../modelOptions/openCodeThinkingModelOption';
 import { parseSpecialCommand } from '@/cli/parsers/specialCommands';
 import { createExecutionRunTimeoutError, isExecutionRunTimeoutError } from '@/agent/executionRuns/runtime/executionRunErrors';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
@@ -260,9 +261,8 @@ export function createOpenCodeServerExecutionRunBackend(args: Readonly<{
         };
     };
 
-    const requestedModelId = args.modelId?.trim();
-    const modelId = requestedModelId && requestedModelId !== 'default' ? requestedModelId : undefined;
-    const reasoningEffort = readSpawnConfigOptionOverrideValue(args.sessionConfigOptionOverrides, 'reasoning_effort');
+    const modelId = readExplicitOpenCodeModelId(args.modelId);
+    const reasoningEffort = readSpawnConfigOptionOverrideValue(args.sessionConfigOptionOverrides, openCodeThinkingOptionId);
     const variant = reasoningEffort == null ? undefined : String(reasoningEffort).trim() || undefined;
 
     const ensureStarted = async (resumeId?: SessionId): Promise<SessionId> => {

@@ -12,6 +12,7 @@ import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
 import { readTranscriptSidechainId } from '@/session/shared/readTranscriptSidechainId';
 import { createSerializedWorkQueueDiagnostics, type SerializedWorkDiagnosticContext } from '@/utils/serializedWorkQueueDiagnostics';
 import {
+    ExecutionRunIntentSchema,
     isConditionalPendingSteerClaim,
     type PendingForegroundState,
     normalizeSessionMetadataForRead,
@@ -65,6 +66,7 @@ import {
     upsertSessionSystemRecord as upsertSessionSystemRecordHttp,
 } from '@/session/transport/http/sessionSystemRecordsHttp';
 import { createExecutionRunBackend } from '@/agent/executionRuns/runtime/createExecutionRunBackend';
+import { resolveExecutionRunIntentProfile } from '@/agent/executionRuns/profiles/intentRegistry';
 import { CodexLikePermissionHandler } from '@/agent/permissions/CodexLikePermissionHandler';
 import type { PermissionRequestPushSender } from '@/agent/permissions/BasePermissionHandler';
 import { getOrCreateSessionPermissionRpcRouter, type SessionPermissionRpcRouter } from '@/agent/permissions/sessionPermissionRpcRouter';
@@ -1254,7 +1256,10 @@ export class ApiSessionClient extends EventEmitter {
                     ...(connectedServicesCleanup ? { connectedServicesCleanup } : {}),
                     interactivePermissionHandler: this.executionRunPermissionHandler ?? undefined,
                     sendSessionEvent: (event) => {
-                        const eventId = runId && event.type === 'runtime-config-outcome' && event.reason
+                        if (event.type !== 'runtime-config-outcome') return;
+                        const intent = ExecutionRunIntentSchema.safeParse(start?.intent);
+                        if (!intent.success || resolveExecutionRunIntentProfile(intent.data).transcriptMaterialization === 'none') return;
+                        const eventId = runId && event.reason
                             ? `execution-run:${runId}:runtime-config-outcome:${event.reason}`
                             : undefined;
                         this.sendSessionEvent(event, eventId);

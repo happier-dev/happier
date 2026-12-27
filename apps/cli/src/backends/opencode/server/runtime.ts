@@ -78,7 +78,7 @@ import { resolvePreferredChangeTitleToolNameForProvider } from '@/agent/promptin
 import { extractOpenCodeFileDiff } from '../utils/extractOpenCodeFileDiff';
 import { readOpenCodeSessionRuntimeHandleFromMetadata } from '../utils/opencodeSessionAffinity';
 import { extractOpenCodeSessionDiffPayload } from './extractOpenCodeSessionDiffPayload';
-import { buildOpenCodeThinkingModelOptionsFromVariants } from '../modelOptions/openCodeThinkingModelOption';
+import { buildOpenCodeThinkingModelOptionsFromVariants, openCodeThinkingOptionId } from '../modelOptions/openCodeThinkingModelOption';
 import { readContextWindowTokensFromModelRecord } from '@/backends/modelCapabilities/contextWindowTokens';
 import { buildOpenCodeTodoWorkState, OPEN_CODE_TODO_WORK_STATE_OWNED_SOURCE_FAMILIES } from './workState';
 import { mergeSessionWorkStateMetadataV1 } from '@/session/workState/sessionWorkStateMetadata';
@@ -5792,7 +5792,7 @@ export function createOpenCodeServerRuntime(params: {
     async setSessionConfigOption(configId: string, value: string | number | boolean | null): Promise<void> {
       const normalizedId = typeof configId === 'string' ? configId.trim() : '';
       if (!normalizedId) return;
-      if (normalizedId === 'reasoning_effort') {
+      if (normalizedId === openCodeThinkingOptionId) {
         const variant = value === null ? '' : typeof value === 'string' ? value.trim() : String(value).trim();
         if (sessionId) {
           const c = await ensureClient();
