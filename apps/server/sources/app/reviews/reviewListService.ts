@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { resolveArtifactAccessBatchInTx } from '@/app/artifacts/artifactAccessService';
+import { receivedArtifactOwnerSqlPredicate, resolveArtifactAccessBatchInTx } from '@/app/artifacts/artifactAccessService';
 import { artifactFolderAccessSqlPredicate } from '@/app/artifacts/artifactSharedFolderStorage';
 import { sqlTextSetSubquery, storageSql } from '@/storage/storageSql';
 import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
@@ -10,7 +10,7 @@ import { createArtifactResourceSpaceMembershipWhere } from '@/app/session/organi
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
-import { artifactAccessSqlPredicate, readAccessibleArtifactIdsInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
+import { artifactAccessSqlPredicate, artifactTeamOwnerMembershipSqlPredicate, readAccessibleArtifactIdsInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
 import { artifactOrdinarySqlPredicate } from '@/app/artifacts/artifactClassification';
 import { ReviewCommentOperationError } from './comments/errors';
 import { FIRST_REVIEW_WORKFLOW_RUN, type ReviewAccessCapability, type ReviewDetailAdmission } from './reviewAccess';
@@ -50,7 +50,7 @@ function filters(input: ReviewListRequestV1) { const { cursor: _cursor, limit: _
 
 type ReviewCandidateRow = {
     id: string;
-    ownerAccountId: string;
+    ownerAccountId: string | null;
     createdAt: Date | string | number | bigint;
     updatedAt: Date | string | number | bigint;
     projectSourceId: string | null;
@@ -160,12 +160,12 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
     const sharedAttention = scope === 'needsYou' ? (() => {
         // Any live Edit/Admin grant can contribute, independently of the selected Team bucket.
         // Admission below still qualifies Team credentials and decides the row's actual attention;
-        // Team-owned Reviews are not narrowed here, whoever manages the Team decides them.
+        // a Team's own Reviews ask who manages it, so rows a member can't decide don't fill the page.
         const editable = resourceGrantReceivedIdsSql({ actorAccountId, resourceTablePrefix: 'Artifact',
             resourceIdColumn: 'artifactId', minimumAccess: 'edit' });
         const folderEdit = artifactFolderAccessSqlPredicate(actorAccountId, undefined, 'edit');
-        const ownerInTeamScope = team === null ? prismaRuntime.empty : sql`${owned} OR ${accountId} IS NULL OR`;
-        return sql`(${open} OR ((${ownerInTeamScope} ${artifactId} IN (${editable}) OR ${folderEdit}) AND ${finding}))`;
+        const accountOwnerInTeamScope = team === null ? prismaRuntime.empty : sql`${owned} OR`;
+        return sql`(${open} OR ((${accountOwnerInTeamScope} ${artifactTeamOwnerMembershipSqlPredicate(actorAccountId, true)} OR ${artifactId} IN (${editable}) OR ${folderEdit}) AND ${finding}))`;
     })() : undefined;
     const myWork = scope === 'myWork' ? open : undefined;
     const take = limit + 1;
@@ -193,10 +193,14 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
             // evaluate folder access directly on the outer Artifact row instead of materializing an
             // uncorrelated `SELECT a.id FROM Artifact a WHERE a.sharedFolderId IN (...)` subquery
             // (which SQLite turns into a full-table `SCAN a` after ANALYZE when sharedFolderId is mostly NULL).
-            const receivedGrant = branch.hasIdFilter
-                ? sql`(${artifactId} IN (${received}) OR ${artifactFolderAccessSqlPredicate(actorAccountId)})`
-                : sql`${artifactId} IN (${received} UNION ALL SELECT a.${name('id')} FROM ${artifact} a WHERE ${artifactFolderAccessSqlPredicate(actorAccountId)})`;
-            const receivedPage = page([sql`${accountId} <> ${actorAccountId}`, receivedGrant, ...(sharedAttention ? [sharedAttention] : []), ...(myWork ? [myWork] : [])]);
+            const folderAccess = artifactFolderAccessSqlPredicate(actorAccountId);
+            const teamOwnerAccess = artifactTeamOwnerMembershipSqlPredicate(actorAccountId);
+            const receivedAccess = branch.hasIdFilter
+                ? sql`(${artifactId} IN (${received}) OR ${folderAccess} OR ${teamOwnerAccess})`
+                : sql`${artifactId} IN (${received}
+                    UNION ALL SELECT ${artifactId} FROM ${artifact} a WHERE ${folderAccess}
+                    UNION ALL SELECT ${artifactId} FROM ${artifact} a WHERE ${col('a', 'ownerTeamId')} IS NOT NULL AND ${teamOwnerAccess})`;
+            const receivedPage = page([receivedArtifactOwnerSqlPredicate(actorAccountId), receivedAccess, ...(sharedAttention ? [sharedAttention] : []), ...(myWork ? [myWork] : [])]);
             candidateQuery = sql`SELECT * FROM (
                 SELECT * FROM (${page(ownedAttention ? [owned, ownedAttention] : [owned])}) owned_reviews
                 UNION ALL SELECT * FROM (${receivedPage}) received_reviews

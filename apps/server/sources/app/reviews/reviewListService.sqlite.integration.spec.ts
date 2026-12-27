@@ -3,7 +3,7 @@ import { encodeArtifactKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/prot
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ReviewListResponseV1Schema, ReviewSeenBeforeResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { ReviewGetHttpResponseV1Schema, ReviewListResponseV1Schema, ReviewSeenBeforeResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
@@ -381,6 +381,64 @@ describe('Review metadata demand', () => {
                 const next = await read({ ...input, cursor: first.cursor });
                 expect(next.items.map(row => row.reviewId)).toEqual([older]);
                 expect(next.cursor).toBeNull();
+            }
+        } finally { await app.close(); }
+    });
+
+    it('discovers a Review owned by a Team without a grant and respects who may decide', async () => {
+        const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Team Review owners' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: manager.id, role: 'owner' },
+            { teamId: team.id, accountId: member.id, role: 'member' },
+        ] });
+        const projectSourceId = randomUUID();
+        const createReview = async (owner: { accountId: string } | { ownerTeamId: string; teamEncryptionMode: 'plain' }, at: number) => (await db.artifact.create({ data: {
+            id: randomUUID(), ...owner, createdAt: new Date(at), updatedAt: new Date(at),
+            kind: encodeArtifactKindV1({ kind: 'other', kindHint: REVIEW_ARTIFACT_KIND_V1 }),
+            header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(),
+            reviewMetadata: { create: { projectSourceId, subjectKind: 'comparison', sourceKind: 'direct',
+                state: 'completed', currentRoundOrdinal: 1, startedAt: new Date(1) } },
+        } })).id;
+        const teamOwner = { ownerTeamId: team.id, teamEncryptionMode: 'plain' } as const;
+        // The member's own Review waits for them behind a page of newer ones that only the manager decides.
+        const own = await createReview({ accountId: member.id }, 1000);
+        await createReview(teamOwner, 2000);
+        const id = await createReview(teamOwner, 3000);
+        const addFinding = async (reviewId: string) => {
+            const findingId = randomUUID();
+            await db.$executeRaw`INSERT INTO review_comments (id, account_id, review_id, finding_identity,
+                thread_id, state, flags_json, anchor_json, snapshot_envelope_json, body_envelope_json, body_version,
+                author_json, edits_json, dispositions_json, transitions_json, server_revision, created_at, updated_at)
+                VALUES (${findingId}, ${manager.id}, ${reviewId}, ${findingId}, ${findingId}, 'open', '{}', '{}', '{}', '{}', 1, '{}', '[]', '{}', '[]', 1, 1000, 1000)`;
+        };
+        for (const review of await db.artifact.findMany({ where: { reviewMetadata: { is: { projectSourceId } } }, select: { id: true } })) await addFinding(review.id);
+
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app);
+        enableAuthentication(app);
+        registerReviewReadRoutes(app);
+        try {
+            for (const [account, canOpen, canDecide] of [[manager, true, true], [member, true, false], [outsider, false, false]] as const) {
+                const token = await auth.createToken(account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                const post = (url: string, payload: object) => app.inject({ method: 'POST', url,
+                    headers: { authorization: `Bearer ${token}` }, payload });
+                const detail = await post('/v1/reviews/get', { reviewId: id });
+                expect(detail.statusCode, detail.body).toBe(canOpen ? 200 : 404);
+                if (canOpen) {
+                    const opened = ReviewGetHttpResponseV1Schema.parse(detail.json());
+                    expect(opened.review.counts.needsDecision).toBe(1);
+                }
+
+                const read = async (filters: object) => {
+                    const result = await post('/v1/reviews/list', { projectSourceId, limit: 1, ...filters });
+                    expect(result.statusCode, result.body).toBe(200);
+                    return ReviewListResponseV1Schema.parse(result.json()).items;
+                };
+                expect.soft((await read({})).map(row => row.reviewId)).toEqual(canOpen ? [id] : []);
+                expect.soft((await read({ scope: 'needsYou' })).map(row => row.reviewId)).toEqual(canDecide ? [id] : canOpen ? [own] : []);
             }
         } finally { await app.close(); }
     });

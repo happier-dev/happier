@@ -242,7 +242,7 @@ function receivedArtifactOwnerWhere(actorAccountId: string): Prisma.ArtifactWher
     return { OR: [{ accountId: null }, { accountId: { not: actorAccountId } }] };
 }
 
-function receivedArtifactOwnerSqlPredicate(actorAccountId: string) {
+export function receivedArtifactOwnerSqlPredicate(actorAccountId: string) {
     const { sql, identifier } = storageSql();
     const accountId = sql.sql`a.${identifier('accountId')}`;
     return sql.sql`(${accountId} IS NULL OR ${accountId} <> ${actorAccountId})`;

@@ -397,18 +397,26 @@ export function artifactFactsAllowForeignWrites(row: Readonly<Pick<ArtifactForei
         ...inherited.accountGrants.filter(grant => grant.accountId !== row.accountId), ...inherited.teamGrants, ...inherited.groupGrants] });
 }
 
-export function artifactTeamOwnerMembershipSqlPredicate(actorAccountId: string): ReturnType<typeof prismaRuntime.sql> {
+/** The Team roles that decide what their Team owns, as the membership capability owner maps them. */
+const artifactOwnerTeamManagerRoles = () => TEAM_PRINCIPAL_ROLES_V1.filter(role => resolveTeamMembershipCapabilitiesV1({
+    accountStatus: 'active', membership: { role, status: 'active' }, teamArchivedAt: null,
+}).manageSettings);
+
+export function artifactTeamOwnerMembershipSqlPredicate(actorAccountId: string, managersOnly = false): ReturnType<typeof prismaRuntime.sql> {
     const provider = getDbProviderFromEnv(process.env, 'postgres');
     const identifier = (name: string) => prismaRuntime.raw(provider === 'mysql'
         ? `\`${name.replaceAll('`', '``')}\`` : `"${name.replaceAll('"', '""')}"`);
     const column = (alias: string, name: string) => prismaRuntime.sql`${identifier(alias)}.${identifier(name)}`;
     const teamMembership = resourceGrantMembershipSqlPredicate({ actorAccountId,
         membershipAlias: 'm', accountAlias: 'c', teamAlias: 't', principal: 'team' });
+    const manager = managersOnly ? prismaRuntime.sql` AND ${column('m', 'role')} IN (${prismaRuntime.join(artifactOwnerTeamManagerRoles().map(role =>
+        provider === 'postgres' || provider === 'pglite' ? prismaRuntime.sql`CAST(${role} AS ${identifier('TeamRole')})` : prismaRuntime.sql`${role}`))})`
+        : prismaRuntime.empty;
     return prismaRuntime.sql`EXISTS (
         SELECT 1 FROM ${identifier('TeamMembership')} m
         JOIN ${identifier('Account')} c ON ${column('c', 'id')} = ${column('m', 'accountId')}
         JOIN ${identifier('Team')} t ON ${column('t', 'id')} = ${column('m', 'teamId')}
-        WHERE ${column('m', 'teamId')} = ${column('a', 'ownerTeamId')} AND ${teamMembership}
+        WHERE ${column('m', 'teamId')} = ${column('a', 'ownerTeamId')} AND ${teamMembership}${manager}
     )`;
 }
 
