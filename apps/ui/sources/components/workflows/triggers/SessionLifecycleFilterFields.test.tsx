@@ -30,6 +30,48 @@ it('restores an empty Sentence snapshot after an invalid operand without leaving
     expect(screen.findByTestId('automation-event-filter-clause-draft-0-value')).toBeNull();
 });
 
+it('keeps an unfinished condition editable when the inspector reopens', async () => {
+    const { buildTriggerDefinition } = await import('./sessionTriggerForm');
+    const { matchesAutomationSessionLifecycleFilter } = await import('@happier-dev/protocol/automations/automationSessionLifecycle');
+    let current: SessionLifecycleWhen = { kind: 'turnEnds' };
+    let restore: (when: SessionLifecycleWhen) => void = () => {};
+    function Habit({ open }: { open: boolean }) {
+        const [when, setWhen] = React.useState(current);
+        current = when;
+        restore = setWhen;
+        return open ? <SessionLifecycleFilterFields when={when} onChange={setWhen} /> : null;
+    }
+    const screen = await renderScreen(<Habit open />);
+    const build = () => buildTriggerDefinition({ when: current, enabled: true, sessionId: null });
+    const value = () => screen.findByTestId('automation-event-filter-clause-draft-0-value');
+    expect(build()).toMatchObject({ kind: 'sessionLifecycle' });
+    await screen.pressByTestIdAsync('automation-event-filter-add-clause');
+    expect(value()?.props.value).toBe('');
+    const unfinished = current;
+    expect(build()).toBeNull();
+
+    await screen.update(<Habit open={false} />);
+    expect(build()).toBeNull();
+    await screen.update(<Habit open />);
+    expect(value()?.props.value).toBe('');
+    await act(async () => value()?.props.onChangeText('review-profile'));
+    const definition = build();
+    if (definition?.kind !== 'sessionLifecycle') throw new Error('Expected a complete lifecycle trigger');
+    expect(matchesAutomationSessionLifecycleFilter(definition.filter, { launchProfileId: 'review-profile' })).toBe(true);
+    expect(matchesAutomationSessionLifecycleFilter(definition.filter, { launchProfileId: 'other-profile' })).toBe(false);
+
+    await act(async () => restore(unfinished));
+    expect(value()?.props.value).toBe('');
+    expect(build()).toBeNull();
+    await screen.pressByTestIdAsync('automation-event-filter-add-clause');
+    expect(screen.findByTestId('automation-event-filter-clause-draft-1-value')?.props.value).toBe('');
+    await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-remove');
+    expect(build()).toBeNull();
+    await screen.pressByTestIdAsync('automation-event-filter-clause-draft-1-remove');
+    expect(build()).toMatchObject({ kind: 'sessionLifecycle' });
+    expect(current.filter).toBeUndefined();
+});
+
 it('asks for the value of a new condition before calling it wrong, and takes plain words', async () => {
     let current: SessionLifecycleWhen = { kind: 'turnEnds' };
     function Habit() {

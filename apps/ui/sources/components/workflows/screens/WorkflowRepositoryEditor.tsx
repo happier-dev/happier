@@ -41,6 +41,7 @@ import { WorkflowStartDetailsBody } from '../run/WorkflowStartDetails';
 import { createWorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
 import { workflowEditorSnapshotsEqual } from '../editor/useWorkflowEditorHistory';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { WorkflowManualStartClause } from '../sentence/WorkflowSentenceView';
 import { resolveDefaultWorkflowEditorView, WorkflowEditorBody, type WorkflowEditorBodyProps, type WorkflowEditorView } from './WorkflowEditorBody';
 import { useWorkflowAuthoringHost } from './useWorkflowAuthoringHost';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
@@ -451,6 +452,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         machineName={props.machineName} projectTarget={props.seed.project}
         showNameField={false} selectedBlockId={selected} onSelectBlock={setSelected} onCustomizeBlock={setSelected}
         view={view} onChangeView={setView} headerMeta={[{ key: 'repository', text: props.location }]}
+        triggersSentence={<WorkflowManualStartClause />}
         authoringFacts={host.authoringFacts} composerScope={host.composerScope}
         sessionBindingScope={editable ? host.sessionBindingScope : null}
         existingSessions={host.existingSessions} sessionOptionsStatus={host.sessionOptionsStatus}

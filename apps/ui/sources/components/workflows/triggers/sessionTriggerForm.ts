@@ -25,6 +25,7 @@ import { readSessionAttentionKindFilter, readSessionLifecycleKind, SESSION_ATTEN
     type SessionNumericThresholdField, type TriggerSummarySource } from './formatTriggerSummary';
 import { buildSimpleScheduleCron, parseSimpleSchedule, resolveOnceSchedule, type OnceScheduleDraft, type SimpleSchedule, type TriggerIntervalUnit } from './triggerSchedule';
 import { toHappierLocalDateTimeDraft } from '@happier-dev/plugin-ui/presentation';
+import type { PluginEventAutomationFilterClauseDraft } from '@/components/automations/editor/pluginEventAutomationFilterBuilder';
 import { withWorkflowAuthoringEngineFields } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
 import { projectWorkflowRunInputFields, buildWorkflowRunStartInputs, type WorkflowRunInputFieldState } from '@/sync/domains/workflows/workflowAuthoring';
 
@@ -61,6 +62,8 @@ export type SessionLifecycleWhen = {
         filter?: AutomationEventFilterV1;
         /** An unfinished editor operand must never become an unfiltered saved habit. */
         filterInvalid?: true;
+        /** Unfinished clauses stay in the editable When until the filter is complete. */
+        filterDraft?: readonly PluginEventAutomationFilterClauseDraft[];
         /** Keep a saved subset until the person chooses a different Event group. */
         events?: readonly AutomationSessionLifecycleEvent[];
         nextTimeOnly?: true;

@@ -356,6 +356,7 @@ function WorkflowSentenceBuilderBody(
             documentEditable
             selectedBlockId={selectedBlockId}
             onSelectBlock={selectSentenceBlock}
+            onOpenNestedStep={openStepOptions}
             whenClause={whenClause}
             place={{ target: project, machineName, accountLifetime: lifetime, onChange: changeProject }}
             {...(project === null && props.intent.project === null ? { placeNote: t('workflows.sentence.remoteWorkspaceProject') } : {})}

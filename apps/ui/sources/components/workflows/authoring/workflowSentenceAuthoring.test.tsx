@@ -261,6 +261,7 @@ it('opens both conditional Sentence branches in their existing cards and retains
     const { WorkflowDraftGetResultV1Schema } = await import('@happier-dev/protocol/actions/workflowAuthoringAction');
     const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
     const { WorkflowActionBlockEditor } = await import('../editor/WorkflowActionBlockEditor');
+    const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
     const when = { kind: 'exists', value: { kind: 'literal', value: true } } as const;
     const definition = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'if', id: 'gate',
         when,
@@ -287,13 +288,14 @@ it('opens both conditional Sentence branches in their existing cards and retains
             };
             for (const [id, text] of [['then-message', 'Then branch edited'], ['otherwise-message', 'Otherwise branch edited']] as const) {
                 await screen.pressByTestIdAsync(`workflow-builder-sentence-step:${id}`);
+                expect(screen.findAllByType(WorkflowStepIoOverlay).map(node => node.props.blockId)).toEqual([id]);
+                await screen.pressByTestIdAsync('workflow-builder-step-io-close');
                 const selected = screen.findAllByType(WorkflowActionBlockEditor).filter(node => node.props.selected);
                 expect(selected.map(node => node.props.block.id)).toEqual([id]);
                 expect(screen.findHostByTestId(`workflow-builder-action-${id}-card`)).not.toBeNull();
                 await act(async () => screen.changeTextByTestId(`workflow-builder-action-${id}-field-message-text`, text));
             }
             await screen.pressByTestIdAsync('workflow-builder-sentence-step:then-message');
-            await screen.pressByTestIdAsync('workflow-builder-action-then-message-options');
             expect(screen.findHostByTestId('workflow-builder-step-io-close')).not.toBeNull();
             await screen.pressByTestIdAsync('workflow-builder-step-io-close');
             expect(screen.findHostByTestId('workflow-builder-step-io-close')).toBeNull();

@@ -13,12 +13,14 @@ const sampleText = (value: null | boolean | number | string) => value === '' ? '
 export function useAutomationEventFilterDraft(params: Readonly<{
     payloadSchema: PluginJsonSchemaV2 | null | undefined;
     initialFilter?: AutomationEventFilterV1 | null;
+    initialClauses?: readonly PluginEventAutomationFilterClauseDraft[];
     onEdit?: () => void;
     /** A field authored by a host's dedicated control. Existing clauses still validate in the full schema. */
     reservedField?: string;
     selectableFieldPointers?: ReadonlySet<string>;
 }>) {
-    const [filterClauses, setFilterClauses] = React.useState(() => readPluginEventAutomationFilterClauses(params.initialFilter ?? null));
+    const [filterClauses, setFilterClauses] = React.useState(() =>
+        params.initialClauses ?? readPluginEventAutomationFilterClauses(params.initialFilter ?? null));
     const nextId = React.useRef(0);
     const payloadBrowser = React.useMemo(() => buildPluginEventAutomationPayloadBrowser(params.payloadSchema), [params.payloadSchema]);
     const { reservedField, selectableFieldPointers } = params;
@@ -40,8 +42,12 @@ export function useAutomationEventFilterDraft(params: Readonly<{
     const addFilterClause = React.useCallback(() => {
         const first = selectableFields[0];
         if (!first) return;
-        const id = `draft-${nextId.current++}`;
-        update(current => [...current, { id, field: first.pointer, op: first.collection ? 'contains' : 'eq', valueText: sampleText(first.sampleValue) }]);
+        const startId = nextId.current++;
+        update(current => {
+            let index = startId;
+            while (current.some(clause => clause.id === `draft-${index}`)) index++;
+            return [...current, { id: `draft-${index}`, field: first.pointer, op: first.collection ? 'contains' : 'eq', valueText: sampleText(first.sampleValue) }];
+        });
     }, [selectableFields, update]);
     const removeFilterClause = React.useCallback((id: string) => update(current => current.filter(clause => clause.id !== id)), [update]);
     const setFilterClauseField = React.useCallback((id: string, field: string) => {

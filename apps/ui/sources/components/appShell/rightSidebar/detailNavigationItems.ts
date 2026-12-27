@@ -99,6 +99,7 @@ type MachineNavigationInput = Readonly<{ scope: 'machine'; pages: readonly (Deta
  */
 type WorkflowNavigationInput = Readonly<({ scope: 'workflowEditor' } | { scope: 'workflowRun' }) & {
     agentAvailable?: boolean;
+    canvasCompanionAvailable?: boolean;
 }>;
 /**
  * Host companions an Environment page offers beside itself (DEPLOY-COMPOSE R2). The page names the ones it can show
@@ -170,7 +171,9 @@ export function resolveDetailNavigationItems(input: MachineNavigationInput | Wor
         const descriptors: DetailPageNavigationItem[] = input.scope === 'workflowEditor'
             // Canvas | List | Sentence (lab wcv2 FD1). A phone keeps List | Sentence: it never pans a canvas.
             ? [{ ...page('flow', t('workflows.tabs.canvas'), 'graph'), phonePlacement: 'none',
-                    navigation: { kind: 'both', page: 'flow', companion: 'flow', desktop: 'tabs' } },
+                    ...(input.canvasCompanionAvailable === false ? {} : {
+                        navigation: { kind: 'both', page: 'flow', companion: 'flow', desktop: 'tabs' } as const,
+                    }) },
                 page('steps', t('workflows.tabs.list'), 'list'),
                 // The whole workflow as one sentence (round 1116c): the same definition, read and changed in place.
                 page('sentence', t('workflows.tabs.sentence'), 'article'),

@@ -1345,8 +1345,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const runKeyHint = useKeyboardShortcutLabel('workflow.run');
     const pane = useAppPaneScope(WORKFLOW_EDITOR_PANE_SCOPE_ID, selectWorkflowEditorRightPaneOpen);
     const flowOpen = pane.scopeState;
-    // A phone has no side slots: Flow is the Steps | Flow switch there, so a Flow pane left
-    // open at a wide width closes when the page recomposes for a phone.
+    // Close an open Canvas pane when the pane host can no longer show it.
     const closeFlowPane = pane.closeRight;
     React.useEffect(() => { if (!detailsPaneAvailable && flowOpen) closeFlowPane(); }, [closeFlowPane, detailsPaneAvailable, flowOpen]);
     const closeSettings = React.useCallback(() => setDetailsCompanion(null), []);
@@ -1398,14 +1397,15 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         if (shownCompanion !== null) closeSettings();
         else pane.closeRight();
     }, [shownCompanion, closeSettings, pane.closeRight]);
-    const activeCompanions = React.useMemo(() => [...(shownCompanion !== null ? [shownCompanion] : []), ...(flowOpen ? ['flow'] : [])], [shownCompanion, flowOpen]);
+    const activeCompanions = React.useMemo(() => [...(shownCompanion !== null ? [shownCompanion] : []),
+        ...(detailsPaneAvailable && flowOpen ? ['flow'] : [])], [shownCompanion, detailsPaneAvailable, flowOpen]);
     const settingsBlockKind = useWorkflowEditorSelector(draftStore, (draft) => settingsPopover === null ? null
         : findWorkflowBlock(draft, settingsPopover.blockId)?.kind ?? null);
     const settingsPopoverShown = settingsPopover !== null && settingsBlockKind !== null;
     const phoneStepOpen = phoneNavigation && settingsPopoverShown;
     const navigation = useWorkflowNavigation({ pageKind: 'workflowEditor', identity: draftId, scope: navigationScope,
         activeId: shownView,
-        phone: phoneNavigation, presented: hasPageCommands, phoneStepOpen,
+        phone: phoneNavigation, presented: hasPageCommands, phoneStepOpen, canvasCompanionAvailable: detailsPaneAvailable,
         selectPage, companion: { activeId: activeCompanions[0] ?? null, activeIds: activeCompanions, select: selectCompanion, close: closeCompanion } });
     const executeNavigation = useMountedScopeActionCommand(navigationScope);
     const selectNavigation = React.useCallback((id: string) => selectWorkflowNavigationItem(executeNavigation, navigation.model, id),

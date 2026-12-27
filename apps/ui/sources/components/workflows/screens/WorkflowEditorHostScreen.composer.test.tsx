@@ -2195,8 +2195,18 @@ describe('editor workflow composer', () => {
         };
 
         const wide = await open(1280);
+        if (host === 'repository') {
+            await wide.pressByTestIdAsync(`${prefix}-view:sentence`);
+            const clause = 'workflows.triggers.card.manualSentence';
+            const sentence = wide.findHostByTestId(`${prefix}-sentence`);
+            expect(sentence?.findAll(node => node.props.children === clause).length).toBeGreaterThan(0);
+        }
         await act(async () => wide.root.findByType(WorkflowEditorBody).props.onChangeView('flow'));
         expect(shown(wide)).toEqual({ list: false, canvas: true });
+        if (host === 'repository') {
+            const starts = wide.findHostByTestId(`${prefix}-flow-starts-when`);
+            expect(starts?.findAll(node => node.props.children === 'workflows.triggers.card.manualSentence').length).toBeGreaterThan(0);
+        }
         const localSettings = getStorage().getState().localSettings;
         try {
             await act(async () => getStorage().setState({ localSettings: { ...localSettings, uiMultiPanePanelsEnabled: false } }));
@@ -2248,7 +2258,16 @@ describe('editor workflow composer', () => {
             }
             viewport.width = 1280;
             await screen.update(editor());
-            expect(commands()).toContain('workflows.tabs.canvas');
+            expect(commands().filter(title => title === 'workflows.tabs.canvas')).toHaveLength(1);
+            expect(await invokeScopeAction('shell.column.get', { column: 'side' })).toMatchObject({
+                items: [expect.objectContaining({ id: 'events', available: true })],
+            });
+            await act(async () => {
+                expect(await invokeScopeAction('shell.column.set', { column: 'side', visible: true, tab: 'flow' }))
+                    .toMatchObject({ ok: false, errorCode: 'client_control_unavailable' });
+                expect(await invokeScopeAction('shell.column.set', { column: 'side', visible: true, tab: 'events' }))
+                    .toEqual({ ok: true });
+            });
             expect(await invokeScopeAction('shell.column.get', { column: 'main' })).toMatchObject({
                 items: expect.arrayContaining([expect.objectContaining({ id: 'flow' })]),
             });

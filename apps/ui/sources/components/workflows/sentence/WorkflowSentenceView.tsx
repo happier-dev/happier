@@ -94,6 +94,14 @@ const readBlocks = (draft: WorkflowEditorDraft) => draft.blocks;
 const readDefaultAgent = (draft: WorkflowEditorDraft) =>
   draft.defaults.agentTarget;
 
+export function WorkflowManualStartClause() {
+  return (
+    <View style={workflowSentenceStyles.line}>
+      <WorkflowSentenceWord>{t('workflows.triggers.card.manualSentence')}</WorkflowSentenceWord>
+    </View>
+  );
+}
+
 /**
  * The Sentence view (round 1116c): the whole workflow as one sentence, one clause per line, and one card
  * under it. It holds no workflow state: each chip opens the picker its row opens in the When or How card,
@@ -162,11 +170,7 @@ export function WorkflowSentenceView(
         style={workflowSentenceStyles.sentence}
       >
         <WorkflowSentenceWhereStatusProvider value={whereStatus}>
-          {props.whenClause ?? (
-            <View style={workflowSentenceStyles.line}>
-              <WorkflowSentenceWord>{t('workflows.triggers.card.manualSentence')}</WorkflowSentenceWord>
-            </View>
-          )}
+          {props.whenClause ?? <WorkflowManualStartClause />}
         </WorkflowSentenceWhereStatusProvider>
         <View
           style={workflowSentenceStyles.line}
