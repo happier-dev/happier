@@ -21,10 +21,10 @@ type Path = readonly (string | number)[];
 export type TeamReferenceKindV1 = 'role' | 'preset' | 'crew' | 'workflow' | 'prompt' | 'skill' | 'approvalProfile' | 'agent' | 'model'
   | 'account' | 'environmentVariable' | 'savedSecret' | 'teamCredential' | 'session';
 /** A choice in an item that may exist only for its author. `document` is what it names; without one the choice itself is personal. */
-export type TeamArtifactReferenceV1 = Readonly<{ path: Path; what: TeamReferenceKindV1; title?: string; repair?: ReferenceRepair; document?: Readonly<{ id: string; kind: string; serverId?: string }> }>;
+export type TeamArtifactReferenceV1 = Readonly<{ path: Path; what: TeamReferenceKindV1; title?: string; repair?: ReferenceRepair; document?: Readonly<{ id: string; kind: string; serverId?: string; forStart?: true }> }>;
 type ReferenceEdit = 'prompt' | 'presetSetup' | 'crewSetup' | 'crewRole' | 'secretBinding';
 type ReferenceRepair = Readonly<{ omit: Path; edit?: ReferenceEdit }>;
-type ReferenceDetail = Readonly<{ id?: string; kind?: string; title?: string; repair?: ReferenceRepair; serverId?: string }>;
+type ReferenceDetail = Readonly<{ id?: string; kind?: string; title?: string; repair?: ReferenceRepair; serverId?: string; forStart?: true }>;
 type Add = (path: Path, what: TeamReferenceKindV1, detail?: ReferenceDetail) => void;
 
 function addRole(add: Add, path: Path, roleId: string | null | undefined, repair?: ReferenceRepair) {
@@ -130,8 +130,8 @@ function addWorkflowDefinition(add: Add, path: Path, definition: Pick<WorkflowDe
 
 function collect(run: (add: Add) => void): TeamArtifactReferenceV1[] {
   const references: TeamArtifactReferenceV1[] = [];
-  run((path, what, { id, kind, title, repair, serverId }: ReferenceDetail = {}) => {
-    const document = id && kind ? { id, kind, ...(serverId === undefined ? {} : { serverId }) } : undefined;
+  run((path, what, { id, kind, title, repair, serverId, forStart }: ReferenceDetail = {}) => {
+    const document = id && kind ? { id, kind, ...(serverId === undefined ? {} : { serverId }), ...(forStart ? { forStart } : {}) } : undefined;
     references.push({ path, what, ...(title ? { title } : {}), ...(repair ? { repair } : {}), ...(document ? { document } : {}) });
   });
   return references;
@@ -151,7 +151,7 @@ export const collectPresetTeamReferencesV1 = (preset: LaunchProfileV2, teamId: s
     add(['extraEnvironmentVariables', index], 'environmentVariable', { title: variable.name });
   });
   if (preset.startsAs?.kind === 'role') addRole(add, ['startsAs', 'roleId'], preset.startsAs.roleId, { omit: ['startsAs'] });
-  if (preset.startsAs?.kind === 'crew') add(['startsAs', 'crewId'], 'crew', { id: preset.startsAs.crewId, kind: CREW_ARTIFACT_KIND_V1, repair: { omit: ['startsAs'] } });
+  if (preset.startsAs?.kind === 'crew') add(['startsAs', 'crewId'], 'crew', { id: preset.startsAs.crewId, kind: CREW_ARTIFACT_KIND_V1, forStart: true, repair: { omit: ['startsAs'] } });
   addAutomations(add, ['automations'], preset.automations, teamId);
 });
 export const collectCrewTeamReferencesV1 = (crew: CrewArtifactV1, teamId: string) => collect(add => {
@@ -175,11 +175,14 @@ export type UnreadableTeamReferenceV1 = TeamArtifactReferenceV1 & Readonly<{ rep
 type ListTeamDocumentsV1 = (options: Readonly<{ sharedWithTeamId?: string; kinds: string[]; limit: number; cursor?: string }>)
   => Promise<Readonly<{ items: readonly TeamReferenceRow[]; nextCursor?: string }>>;
 
-function readChoice({ artifactId, header }: TeamReferenceRow): (TeamReferenceChoice & Readonly<{ kind: string }>) | null {
+type ProjectedTeamReferenceChoice = TeamReferenceChoice & Readonly<{ kind: string; canStart: boolean }>;
+
+function readChoice({ artifactId, header }: TeamReferenceRow): ProjectedTeamReferenceChoice | null {
   const id = header.kind === LAUNCH_PROFILE_ARTIFACT_KIND_V1 ? header.profileId : artifactId;
   if (typeof header.kind !== 'string' || typeof id !== 'string') return null;
   const title = [header.title, header.name].find(value => typeof value === 'string');
-  return { kind: header.kind, id, title: typeof title === 'string' && title ? title : id };
+  return { kind: header.kind, id, title: typeof title === 'string' && title ? title : id,
+    canStart: header.kind !== CREW_ARTIFACT_KIND_V1 || header.startable === true };
 }
 
 /** Project the whole-Team rows this maker can open from the Home’s Team-scoped Artifact list. */
@@ -204,21 +207,23 @@ export async function reviewTeamArtifactReferencesV1(input: Readonly<{
       cursor = page.nextCursor;
     } while (cursor);
   };
-  const choices = new Map<string, Map<string, TeamReferenceChoice>>();
+  const choices = new Map<string, Map<string, ProjectedTeamReferenceChoice>>();
   await visitRows([...new Set(references.flatMap(({ document }) => document ? [document.kind] : []))], teamId, row => {
     const choice = readTeamArtifactReferenceChoiceV1(row);
     if (!choice) return false;
-    const { kind, id, title } = choice;
+    const { kind, id } = choice;
     let byKind = choices.get(kind);
     if (!byKind) choices.set(kind, byKind = new Map());
-    byKind.set(id, { id, title });
+    byKind.set(id, choice);
     return false;
   });
   const unreadable = references.flatMap((reference): UnreadableTeamReferenceV1[] => {
     const { document } = reference;
     const available = document ? choices.get(document.kind) : undefined;
-    return document && (document.serverId === undefined || document.serverId === input.serverId) && available?.has(document.id)
-      ? [] : [{ ...reference, replacements: [...available?.values() ?? []] }];
+    if (document && (document.serverId === undefined || document.serverId === input.serverId) && available?.has(document.id)) return [];
+    const replacements = [...available?.values() ?? []].flatMap(({ id, title, canStart }) =>
+      document?.forStart && !canStart ? [] : [{ id, title }]);
+    return [{ ...reference, replacements }];
   });
   // Name what the maker is asked about from their own list.
   const unnamed = new Map(unreadable.flatMap(({ document, title }) => document && !title ? [[document.id, document.kind] as const] : []));

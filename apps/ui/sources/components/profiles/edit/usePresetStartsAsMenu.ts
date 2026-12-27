@@ -60,12 +60,12 @@ export function usePresetStartsAsMenu(input: Readonly<{
     const teamChoices: Choice[] = teamCatalog.rows.flatMap((row): Choice[] => {
         const choice = readTeamArtifactReferenceChoiceV1(row);
         if (!choice) return [];
-        const { id, title, kind } = choice;
+        const { id, title, kind, canStart } = choice;
         if (kind === ROLE_ARTIFACT_KIND_V1) return [{
             item: { id: `role:${id}`, title, category: roleSourceTitle },
             value: { kind: 'role', roleId: id },
         }];
-        if (kind === CREW_ARTIFACT_KIND_V1 && row.header.startable === true) return [{
+        if (kind === CREW_ARTIFACT_KIND_V1 && canStart) return [{
             item: { id: `crew:${id}`, title, category: crewSourceTitle, testID: `${triggerTestId}:crew:${id}` },
             value: { kind: 'crew', crewId: id },
         }];

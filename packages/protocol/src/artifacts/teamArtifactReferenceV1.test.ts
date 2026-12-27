@@ -196,6 +196,45 @@ describe('Team artifact reference review', () => {
         expect(preset.extraEnvironmentVariables).toHaveLength(1);
     });
 
+    it('offers only startable Crews when replacing what a Preset starts as', async () => {
+        const { LaunchProfileV2Schema } = await import('../profiles/v2/schema.js');
+        const { buildCrewArtifactHeaderV1, CrewArtifactV1Schema } = await import('../sessions/crews/crewArtifactV1.js');
+        const { openCrewStartDocumentsV1 } = await import('../sessions/crews/openCrewStartDocumentsV1.js');
+        const preset = LaunchProfileV2Schema.parse({
+            v: 3, id: 'release', name: 'Release', createdAt: 0, updatedAt: 0,
+            startsAs: { kind: 'crew', crewId: 'private-crew' },
+        });
+        const draft = CrewArtifactV1Schema.parse({ name: 'Draft crew', members: [] });
+        const ready = CrewArtifactV1Schema.parse({
+            name: 'Release crew', lead: { rowId: 'release-lead', label: 'Lead', as: 'session', job: '' }, members: [],
+        });
+        const list = async () => ({ items: [
+            { artifactId: 'draft', header: buildCrewArtifactHeaderV1(draft), sharedWithTeamScope: 'team' as const },
+            { artifactId: 'ready', header: buildCrewArtifactHeaderV1(ready), sharedWithTeamScope: 'team' as const },
+        ] });
+        const review = await reviewTeamArtifactReferencesV1({
+            teamId: 'team-release', references: collectPresetTeamReferencesV1(preset, 'team-release'), list,
+        });
+        expect(review.map(({ replacements }) => replacements)).toEqual([[{ id: 'ready', title: 'Release crew' }]]);
+        const copy = LaunchProfileV2Schema.parse(applyTeamArtifactReferenceChoicesV1(preset, review, [review[0]!.replacements[0]!], rowTitles));
+        expect(copy.startsAs).toEqual({ kind: 'crew', crewId: 'ready' });
+        await expect(openCrewStartDocumentsV1({
+            kind: 'session', crewId: copy.startsAs?.kind === 'crew' ? copy.startsAs.crewId : undefined,
+        }, {
+            roles: {},
+            openCrew: async crewId => ({ ok: true, crew: crewId === 'ready' ? ready : draft, revision: { headerVersion: 1, bodyVersion: 1 } }),
+            openPreset: async () => { throw new Error('Unexpected nested Preset'); },
+        })).resolves.toMatchObject({ ok: true, startedCrewRow: { rowId: 'release-lead' } });
+
+        const editedCrew = CrewArtifactV1Schema.parse({ ...draft, members: [{
+            rowId: 'member', label: 'Member', as: 'session', job: '', setup: { kind: 'crew', crewId: 'private-crew', crewName: 'Private crew' },
+        }] });
+        const editReview = await reviewTeamArtifactReferencesV1({
+            teamId: 'team-release', references: collectCrewTeamReferencesV1(editedCrew, 'team-release'), list,
+        });
+        expect(editReview.map(({ replacements }) => replacements.map(({ id }) => id))).toEqual([['draft', 'ready']]);
+    });
+
     it('opens no catalog when a draft has no references', async () => {
         const list = vi.fn(async () => ({ items: [] }));
         expect(await reviewTeamArtifactReferencesV1({ teamId: 'team-release', references: [], list })).toEqual([]);
