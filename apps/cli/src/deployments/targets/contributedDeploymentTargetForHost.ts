@@ -788,7 +788,8 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                     await buildOutput.beginStep({ stepId: 'build' });
                 }
                 providerInvocationStarted = true;
-                const recordsWorkerBuild = role === 'uploadDeploy' && observed.link.targetKind === 'cloudflare-workers';
+                const recordsUploadBuild = role === 'uploadDeploy'
+                    && (observed.link.targetKind === 'cloudflare-workers' || observed.link.targetKind === 'cloudflare-pages');
                 async function publishUploadPhase(phase: 'source' | 'build') {
                     const current = receipt!;
                     const now = Date.now();
@@ -812,7 +813,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 const result = await request.context.hostReviewedChild!.invoke({ action: scope.action, role,
                     input: normalizeStrictJsonValue(input), ...(buildOutput ? { invocationServices: {
                         deploymentBuildOutput: output => buildOutput!.appendRedacted(output.stream, output.data),
-                        ...(recordsWorkerBuild ? { deploymentUploadPhase: publishUploadPhase } : {}),
+                        ...(recordsUploadBuild ? { deploymentUploadPhase: publishUploadPhase } : {}),
                     } } : {}) });
                 content = captureControllerBuildLog(content, buildOutput);
                 effectContent = content;
@@ -855,11 +856,12 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 }
                 providerEffectObserved = true;
                 const observedProgress = observation.data;
-                if (recordsWorkerBuild) {
+                if (recordsUploadBuild) {
                     const providerSteps = observedProgress.steps ?? [];
                     const recordedSteps = content.steps.filter(step => !providerSteps.some(providerStep => providerStep.id === step.id));
                     observedProgress.steps = [...recordedSteps.map(step =>
-                        step.id === 'build' && step.state === 'running' && observedProgress.state === 'succeeded'
+                        step.id === 'build' && step.state === 'running'
+                            && (observedProgress.providerDeploymentId || observedProgress.state === 'succeeded')
                             ? { ...step, state: 'succeeded' as const, settledAtMs: observedProgress.observedAtMs }
                             : step), ...providerSteps];
                 }

@@ -1678,7 +1678,7 @@ describe('installed deployment storage and target composition', () => {
             expect(childLookups[0]!.receiptReads).toBeGreaterThan(0);
         } finally { await requester.dispose(); }
     });
-    it.each(['controller build failure', 'controller build success', 'controller build log write failure', 'provider teardown Cloudflare absence', 'provider teardown Vercel absence', 'provider teardown changed identity', 'provider teardown preview', 'provider teardown linked default', 'provider teardown created default', 'provider teardown explicit unlink', 'provider teardown', 'provider teardown wrong controller', 'provider teardown wrong key', 'provider teardown stale receipt', 'provider teardown ambiguous', 'provider teardown ambiguous unverified', 'provider teardown Home refusal', 'provider teardown recovery', 'provider teardown queued observation', 'provider teardown review', 'provider teardown confirm re-entry', 'provider teardown with reviewed assigned Domain', 'provider teardown with assigned Domain attached after review', 'provider teardown denied', 'promote retained platform', 'rollback retained platform', 'provider Domain add', 'provider Domain Vercel active add', 'provider Domain verify', 'provider Domain remove', 'provider Domain assigned add', 'provider Domain assigned verify', 'provider Domain retained native teardown', 'variable telemetry remote endpoint', 'variable telemetry managed header cleanup', 'variable Vercel telemetry off', 'variable Vercel telemetry acknowledged', 'variable Vercel telemetry provider refused', 'variable Worker destination off', 'variable Worker destination activate', 'variable Worker destination activation refused', 'variable Worker activation custody refused with saved revision', 'variable Worker destination CAS refused', 'variable synchronization', 'variable metadata', 'variable sync storage conflict', 'variable sync storage rollback', 'variable sync transport failure', 'leased target preparation', 'explicit failure policy', 'build logs', 'runtime logs', 'runtime logs follow only', 'teardown without role', 'teardown without role, descriptor unavailable', 'teardown without role, remove Environment', 'teardown with data target', 'compact repository missing SCM provider', 'reviewed child', 'upload source', 'retained receipt observe', 'background receipt observe', 'settlement observation refused', 'uncertain receipt observe', 'terminal provider receipt observe', 'SDK background receipt observe', 'settlement pointer changed', 'provider failure', 'Home source read refusal', 'source admission failure', 'root source custodian', 'root source approval custodian', 'root source approval missing Home', 'root source foreign', 'root source missing proof', 'confirmed repository upload', 'requester revoked', 'receipt Home unavailable', 'receipt source differs', 'admission cause retained approval', 'child policy requires approval', 'qualified child policy requires approval'] as const)(
+    it.each(['controller build failure', 'controller build success', 'Pages controller build progress', 'controller build log write failure', 'provider teardown Cloudflare absence', 'provider teardown Vercel absence', 'provider teardown changed identity', 'provider teardown preview', 'provider teardown linked default', 'provider teardown created default', 'provider teardown explicit unlink', 'provider teardown', 'provider teardown wrong controller', 'provider teardown wrong key', 'provider teardown stale receipt', 'provider teardown ambiguous', 'provider teardown ambiguous unverified', 'provider teardown Home refusal', 'provider teardown recovery', 'provider teardown queued observation', 'provider teardown review', 'provider teardown confirm re-entry', 'provider teardown with reviewed assigned Domain', 'provider teardown with assigned Domain attached after review', 'provider teardown denied', 'promote retained platform', 'rollback retained platform', 'provider Domain add', 'provider Domain Vercel active add', 'provider Domain verify', 'provider Domain remove', 'provider Domain assigned add', 'provider Domain assigned verify', 'provider Domain retained native teardown', 'variable telemetry remote endpoint', 'variable telemetry managed header cleanup', 'variable Vercel telemetry off', 'variable Vercel telemetry acknowledged', 'variable Vercel telemetry provider refused', 'variable Worker destination off', 'variable Worker destination activate', 'variable Worker destination activation refused', 'variable Worker activation custody refused with saved revision', 'variable Worker destination CAS refused', 'variable synchronization', 'variable metadata', 'variable sync storage conflict', 'variable sync storage rollback', 'variable sync transport failure', 'leased target preparation', 'explicit failure policy', 'build logs', 'runtime logs', 'runtime logs follow only', 'teardown without role', 'teardown without role, descriptor unavailable', 'teardown without role, remove Environment', 'teardown with data target', 'compact repository missing SCM provider', 'reviewed child', 'upload source', 'retained receipt observe', 'background receipt observe', 'settlement observation refused', 'uncertain receipt observe', 'terminal provider receipt observe', 'SDK background receipt observe', 'settlement pointer changed', 'provider failure', 'Home source read refusal', 'source admission failure', 'root source custodian', 'root source approval custodian', 'root source approval missing Home', 'root source foreign', 'root source missing proof', 'confirmed repository upload', 'requester revoked', 'receipt Home unavailable', 'receipt source differs', 'admission cause retained approval', 'child policy requires approval', 'qualified child policy requires approval'] as const)(
     'admits the declared platform target without native history, a builder or an app-host Machine (%s)', async scenario => {
         const pluginId = 'example.platform';
         const receiptId = `platform-receipt-${scenario.replaceAll(' ', '-')}`;
@@ -1717,8 +1717,10 @@ describe('installed deployment storage and target composition', () => {
             scripts: string[]; configuration: Record<string, unknown> }>();
         const collectorBearer = 'fixture-worker-collector-bearer';
         const controllerBuildFailure = scenario === 'controller build failure';
-        const materializesUploadSource = controllerBuildFailure || scenario === 'upload source';
-        const targetKind = workerDestination || materializesUploadSource ? 'cloudflare-workers' : vercelTelemetryOn ? 'vercel' : 'platform';
+        const pagesBuildProgress = scenario === 'Pages controller build progress';
+        const materializesUploadSource = controllerBuildFailure || pagesBuildProgress || scenario === 'upload source';
+        const targetKind = pagesBuildProgress ? 'cloudflare-pages'
+            : workerDestination || materializesUploadSource ? 'cloudflare-workers' : vercelTelemetryOn ? 'vercel' : 'platform';
         const nativeVariableRequests: { method: string | undefined; path: string; body?: unknown }[] = [];
         let nativeVariableSecretReads = 0;
         let telemetryRuntimeLinkReads = 0;
@@ -1763,7 +1765,7 @@ describe('installed deployment storage and target composition', () => {
             rootSourceIntent = { ...baseRootSourceIntent, sha: headSha };
         }
         const controllerLogWriteFailure = scenario === 'controller build log write failure';
-        const controllerBuildOutput = controllerBuildFailure || scenario === 'controller build success' || controllerLogWriteFailure;
+        const controllerBuildOutput = controllerBuildFailure || pagesBuildProgress || scenario === 'controller build success' || controllerLogWriteFailure;
         const sourceAdmissionFailure = scenario === 'source admission failure';
         const roleFails = controllerBuildFailure || scenario === 'provider failure' || scenario === 'Home source read refusal' || sourceAdmissionFailure;
         const roleErrorCode = controllerBuildFailure ? 'deployment_failed' : sourceAdmissionFailure ? 'agent_isolation_unavailable'
@@ -1984,6 +1986,12 @@ describe('installed deployment storage and target composition', () => {
                 export function startBackgroundProbe() { beginBackground(); }
                 export function readBackgroundProbe() { return backgroundProbe; }
                 export function waitForBackgroundCompletion() { return backgroundCompletion; }
+                ${pagesBuildProgress ? `
+                const buildOutputWritten = Promise.withResolvers();
+                const releaseUpload = Promise.withResolvers();
+                export function waitForBuildOutput() { return buildOutputWritten.promise; }
+                export function finishUpload() { releaseUpload.resolve(); }
+                ` : ''}
                 export function readObservationCount() { return observationCount; }
                 export function readRuntimeWatchCounts() { return { opened: runtimeWatchCount, disposed: runtimeWatchDisposals }; }
                 export function activate(api) {
@@ -2049,6 +2057,9 @@ describe('installed deployment storage and target composition', () => {
                         if (result.termination.observed.kind !== 'exit' || result.termination.observed.exitCode !== ${controllerBuildFailure ? 1 : 0})
                             throw new Error('Unexpected build fixture termination');
                     } finally { await child.dispose(); }
+                    ${pagesBuildProgress ? `buildOutputWritten.resolve();
+                    await releaseUpload.promise;
+                    return { v: 1, state: 'queued', observedAtMs: Date.now(), providerDeploymentId: 'provider-deployment' };` : ''}
                     ${controllerBuildFailure ? `throw new PluginError({ code: 'deployment_failed', details: { phase: 'build' } });` : ''}
                     ` : ''}
                     ${roleFails ? `throw new PluginError({ code: '${roleErrorCode}', details: ${JSON.stringify(sourceAdmissionFailure ? sourceAdmission : { phase: 'send' })} });` : `return {v:1,state:'succeeded',providerDeploymentId:'${role === 'observe' ? 'existing-provider-deployment' : 'provider-deployment'}',observedAtMs:1,steps:[{id:'build',label:'Provider build',state:'succeeded',streamRef:'masked-provider-stream'}],urls:['https://app.example.test']};`}
@@ -3924,7 +3935,41 @@ describe('installed deployment storage and target composition', () => {
                 execute: operationContext => executor.execute('deployments.deploy', candidate.input, operationContext) });
             const logWarnings = controllerLogWriteFailure ? vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {}) : undefined;
             stageLogWriteBoundary.diskFull = controllerLogWriteFailure;
-            const result = await invokeRoot();
+            const logContext = { ...ownerContext, surface: 'cli' as const, authority: 'present_user' as const,
+                actionCaller: { kind: 'host' as const }, runtimeAccountId: 'owner', serverId: 'home', serverIdentityId: 'home' };
+            const running = invokeRoot();
+            if (pagesBuildProgress) {
+                const module = runtime.modulesByPluginId.get(pluginId);
+                if (typeof module?.waitForBuildOutput !== 'function' || typeof module?.finishUpload !== 'function')
+                    throw new Error('Expected the Pages upload fixture');
+                try {
+                    const reachedBuild = await Promise.race([
+                        Promise.resolve(module.waitForBuildOutput()).then(() => true),
+                        running.then(() => false),
+                    ]);
+                    expect(reachedBuild, JSON.stringify(reachedBuild ? undefined : await running)).toBe(true);
+                    expect.soft(uploadProgress.map(progress => progress.steps.map(({ id, label, state }) => ({ id, label, state })))).toEqual([
+                        [{ id: 'source', label: 'Clone', state: 'running' }, { id: 'build', label: 'Build', state: 'pending' }],
+                        [{ id: 'source', label: 'Clone', state: 'succeeded' }, { id: 'build', label: 'Build', state: 'running' }],
+                    ]);
+                    const progress = uploadProgress.at(-1);
+                    expect.soft(progress?.platform.observation.providerDeploymentId).toBeUndefined();
+                    const build = progress && projectDeploymentReceiptFactsV1({ deployment: receipt, content: progress })
+                        .steps.find(step => step.id === 'build');
+                    const reference = build?.stageLogs[0]?.reference;
+                    expect.soft(reference).toBeDefined();
+                    if (reference) {
+                        const page = await executor.execute('deployments.logs.read', { serverId: 'home', ...reference, tail: true }, logContext);
+                        expect.soft(page).toMatchObject({ ok: true, result: { logs: { kind: 'page', page: {
+                            text: expect.stringContaining('controller build stdout\n'),
+                        } } } });
+                    }
+                } finally {
+                    module.finishUpload();
+                    await running;
+                }
+            }
+            const result = await running;
             if (scenario === 'receipt Home unavailable') {
                 expect(reserved).toBe(true);
                 expect(result).toMatchObject({
@@ -3957,6 +4002,13 @@ describe('installed deployment storage and target composition', () => {
                 const persisted = DeploymentPlatformContentV1Schema.parse(JSON.parse(body.body));
                 if (controllerBuildFailure) expect(persisted.platform.observation).not.toHaveProperty('providerDeploymentId');
                 else expect(persisted.platform.observation.providerDeploymentId).toBe('provider-deployment');
+                if (pagesBuildProgress) {
+                    expect.soft(receipt.state).toBe('queued');
+                    expect.soft(persisted.steps).toEqual([
+                        expect.objectContaining({ id: 'source', state: 'succeeded' }),
+                        expect.objectContaining({ id: 'build', state: 'succeeded', settledAtMs: expect.any(Number) }),
+                    ]);
+                }
                 if (controllerLogWriteFailure) {
                     expect(receipt.state).toBe('succeeded');
                     expect(persisted.failure).toBeUndefined();
@@ -3986,8 +4038,7 @@ describe('installed deployment storage and target composition', () => {
                 }
                 const readInput = controllerBuildFailure ? { serverId: 'home', ...build?.stageLogs[0]?.reference, tail: true }
                     : operationLogInput;
-                const page = await executor.execute('deployments.logs.read', readInput, { ...ownerContext, surface: 'cli', authority: 'present_user',
-                    actionCaller: { kind: 'host' }, runtimeAccountId: 'owner', serverId: 'home', serverIdentityId: 'home' });
+                const page = await executor.execute('deployments.logs.read', readInput, logContext);
                 expect(page, JSON.stringify(page)).toMatchObject({ ok: true, result: { logs: { kind: 'page', page: {
                     text: expect.stringContaining('controller build stdout\n'),
                 } } } });
