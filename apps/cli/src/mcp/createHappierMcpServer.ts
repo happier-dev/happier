@@ -1,7 +1,6 @@
 import type { ServerContext } from '@/mcp/sdk/server';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
 import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { HappierMcpStructuredContentSchema } from '@/mcp/server/toolSchemas';
 import { McpServer, ProtocolError, ProtocolErrorCode } from "@/mcp/sdk/server";
@@ -14,17 +13,9 @@ import { isSessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessio
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import { BrowserScreenshotMediaReferenceV1Schema } from '@happier-dev/protocol/browser/context/v1';
-import { SessionImageMediaReferenceV1Schema } from '@happier-dev/protocol/sessions/media/imageReferenceV1';
 import { decodeTerminalStreamBytesFrame, TerminalStreamReadOkResponseSchema } from '@happier-dev/protocol/terminal/stream';
 import { configuration } from '@/configuration';
-import {
-  BrowserMediaUnavailableError,
-  browserMediaToStructuredImageInput,
-  SessionMediaUnavailableError,
-  sessionMediaToStructuredImageInput,
-  verifySessionStructuredImageInput,
-} from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
+import { projectActionResultImages } from '@/mcp/server/projectActionResultImages';
 import { readSessionMcpToolCallId, SESSION_MCP_ACTION_REQUEST_ID_META_KEY } from '@/mcp/runtime/sessionMcpToolsBridge';
 import { prepareActiveDiscussionAgentPublication } from '@/discussions/discussionAgentPublisher';
 import { NativeRealtimeInputAdmissionV1Schema, projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
@@ -70,7 +61,7 @@ import {
 import { resolvePermissionIntentFromMetadataSnapshot } from '@/agent/runtime/permissions/modeFromMetadata';
 import { resolveExecutionRunPublicBackendId, resolveReviewCommentAgentActor } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
-import type { ActionId, AccountSettings, ActionExecutorContext, ActionExecutorDeps, ApprovalRequestOriginV1, BrowserScreenshotMediaReferenceV1, PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
+import type { ActionId, AccountSettings, ActionExecutorContext, ActionExecutorDeps, ApprovalRequestOriginV1, PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isMemorySessionSearchHitV1, negotiateMemorySearchV1 } from '@happier-dev/protocol/memory/memorySearch';
@@ -246,26 +237,6 @@ function startFastToolProgressKeepalive(context: ServerContext): () => void {
   timer.unref?.();
   signal?.addEventListener('abort', stop, { once: true });
   return stop;
-}
-
-function readFastToolBrowserResultMedia(value: unknown): readonly BrowserScreenshotMediaReferenceV1[] {
-  const references = new Map<string, BrowserScreenshotMediaReferenceV1>();
-  const visit = (entry: unknown): void => {
-    if (!entry || typeof entry !== 'object') return;
-    if (Array.isArray(entry)) { entry.forEach(visit); return; }
-    const record = entry as Record<string, unknown>;
-    if (record.mediaKind === 'image' && typeof record.mediaId === 'string') {
-      const parsed = BrowserScreenshotMediaReferenceV1Schema.safeParse(record);
-      if (!parsed.success) throw new BrowserMediaUnavailableError();
-      const existing = references.get(parsed.data.mediaId);
-      if (existing && !isDeepStrictEqual(existing, parsed.data)) throw new BrowserMediaUnavailableError();
-      references.set(parsed.data.mediaId, parsed.data);
-      return;
-    }
-    Object.values(record).forEach(visit);
-  };
-  visit(value);
-  return [...references.values()];
 }
 
 function augmentFastToolProjectExecutionOutput(requestedActionId: unknown, result: unknown): unknown {
@@ -1353,44 +1324,9 @@ export function createHappierMcpServer(
           ? (args as Record<string, unknown>).actionId
           : registration.actionId;
         if (result.ok) {
-          const images: { type: 'image'; data: string; mimeType: string }[] = [];
-          if (typeof requestedActionId === 'string' && requestedActionId.startsWith('browser.context.')) {
-            const browserMedia = readFastToolBrowserResultMedia(result.result);
-            if (browserMedia.length > 0) {
-              if (!client.sessionId) throw new SessionMediaUnavailableError();
-              const sessionId = client.sessionId;
-              const cwd = workingDirectory ?? process.cwd();
-              const verifiedImages = await Promise.all(browserMedia.map(async (media) => {
-                const verified = await verifySessionStructuredImageInput({
-                  cwd,
-                  sessionId,
-                  image: browserMediaToStructuredImageInput(media),
-                  maxBytes: configuration.filesUploadMaxFileBytes,
-                });
-                if (verified.status !== 'verified') throw new BrowserMediaUnavailableError();
-                return { type: 'image' as const, data: verified.bytes.toString('base64'), mimeType: verified.mimeType };
-              }));
-              images.push(...verifiedImages);
-            }
-          }
-          if (typeof requestedActionId === 'string' && requestedActionId.trim() === 'computer.capture') {
-            const capture = result.result && typeof result.result === 'object' && !Array.isArray(result.result)
-              ? result.result as Record<string, unknown>
-              : null;
-            if (capture?.status === 'captured') {
-              const media = SessionImageMediaReferenceV1Schema.safeParse(capture.media);
-              if (!media.success) throw new SessionMediaUnavailableError();
-              if (!client.sessionId) throw new SessionMediaUnavailableError();
-              const verified = await verifySessionStructuredImageInput({
-                cwd: workingDirectory ?? process.cwd(),
-                sessionId: client.sessionId,
-                image: sessionMediaToStructuredImageInput(media.data),
-                maxBytes: configuration.filesUploadMaxFileBytes,
-              });
-              if (verified.status !== 'verified') throw new SessionMediaUnavailableError();
-              images.push({ type: 'image', data: verified.bytes.toString('base64'), mimeType: verified.mimeType });
-            }
-          }
+          const images = await projectActionResultImages({
+            actionId: requestedActionId, result: result.result, sessionId: client.sessionId, workingDirectory: workingDirectory,
+          });
           const reviewText = requestedActionId === APPROVAL_REQUEST_GET_ACTION_ID_V1
             ? describeWorkflowApprovalReadText(result.result)
             : null;

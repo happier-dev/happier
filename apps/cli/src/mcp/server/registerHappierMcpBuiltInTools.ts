@@ -4,13 +4,11 @@ import { readSessionMcpToolCallId, SESSION_MCP_ACTION_REQUEST_ID_META_KEY } from
 import type { RegisteredTool, CallToolResult, ProgressNotification, ToolAnnotations, ServerContext } from "@/mcp/sdk/server";
 import { createHappierToolInventory, type HappierToolInventory, type BuiltInHappierToolsSurface } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 import { dispatchBuiltInHappierTool } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
-import type { ActionExecutorContext, ActionId, ActionsSettingsV1, ApprovalRequestOriginV1, BrowserScreenshotMediaReferenceV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext, ActionId, ActionsSettingsV1, ApprovalRequestOriginV1 } from '@happier-dev/protocol';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import { BrowserScreenshotMediaReferenceV1Schema } from '@happier-dev/protocol/browser/context/v1';
-import { SessionImageMediaReferenceV1Schema } from '@happier-dev/protocol/sessions/media/imageReferenceV1';
 import { decodeTerminalStreamBytesFrame, TerminalStreamReadOkResponseSchema } from '@happier-dev/protocol/terminal/stream';
 import type { HappierBuiltInToolDefinition, HappierBuiltInToolDispatchResult } from '@/agent/tools/happierTools/types';
 import { parseActionExecuteFailure, projectActionExecuteFailure, projectActionFailureCauseV1, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -19,15 +17,9 @@ import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCata
 import { inspectOwnErrorCodeDataProperty } from '@/agent/runtime/session/process/agentRuntimeBridgeError';
 import { describeProviderRefusalV1, readProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { logger } from '@/ui/logger';
-import { configuration } from '@/configuration';
 import { HappierMcpStructuredContentSchema, toMcpToolInputSchema } from './toolSchemas';
-import {
-    BrowserMediaUnavailableError,
-    browserMediaToStructuredImageInput,
-    SessionMediaUnavailableError,
-    sessionMediaToStructuredImageInput,
-    verifySessionStructuredImageInput,
-} from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
+import { SessionMediaUnavailableError } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
+import { projectActionResultImages } from './projectActionResultImages';
 
 const MCP_TOOL_PROGRESS_KEEPALIVE_INTERVAL_MS = 15_000;
 
@@ -191,26 +183,6 @@ export function formatHappierMcpThrownToolFailure(error: unknown, requestId?: st
     return formatHappierMcpToolFailure({ ok: false, errorCode, error: errorCode, failureCause,
         ...(requestId ? { requestId } : {}),
     });
-}
-
-function readBrowserResultMedia(value: unknown): readonly BrowserScreenshotMediaReferenceV1[] {
-    const references = new Map<string, BrowserScreenshotMediaReferenceV1>();
-    const visit = (entry: unknown): void => {
-        if (!entry || typeof entry !== 'object') return;
-        if (Array.isArray(entry)) { entry.forEach(visit); return; }
-        const record = entry as Record<string, unknown>;
-        if (record.mediaKind === 'image' && typeof record.mediaId === 'string') {
-            const parsed = BrowserScreenshotMediaReferenceV1Schema.safeParse(record);
-            if (!parsed.success) throw new BrowserMediaUnavailableError();
-            const existing = references.get(parsed.data.mediaId);
-            if (existing && !isDeepStrictEqual(existing, parsed.data)) throw new BrowserMediaUnavailableError();
-            references.set(parsed.data.mediaId, parsed.data);
-            return;
-        }
-        Object.values(record).forEach(visit);
-    };
-    visit(value);
-    return [...references.values()];
 }
 
 /** Bind presentation schemas once for the exact Session and admitted inventory. */
@@ -405,42 +377,10 @@ export function registerHappierMcpBuiltInTools(
                     const requestedActionId = tool.name === 'action_execute' && args && typeof args === 'object'
                         ? (args as Record<string, unknown>).actionId : actionId;
                     if (result.ok) {
-                        const images: { type: 'image'; data: string; mimeType: string }[] = [];
-                        // Browser Action dispatch owns consent/redaction. Only its authorized result
-                        // is projected; arbitrary plugin or non-browser results are not file claims.
-                        if (typeof requestedActionId === 'string' && requestedActionId.startsWith('browser.context.')) {
-                            const browserMedia = readBrowserResultMedia(result.result);
-                            if (browserMedia.length > 0) {
-                                if (!sessionId) throw new SessionMediaUnavailableError();
-                                const cwd = params.workingDirectory ?? process.cwd();
-                                const verifiedImages = await Promise.all(browserMedia.map(async (media) => {
-                                    const verified = await verifySessionStructuredImageInput({
-                                        cwd, sessionId,
-                                        image: browserMediaToStructuredImageInput(media),
-                                        maxBytes: configuration.filesUploadMaxFileBytes,
-                                    });
-                                    if (verified.status !== 'verified') throw new BrowserMediaUnavailableError();
-                                    return { type: 'image' as const, data: verified.bytes.toString('base64'), mimeType: verified.mimeType };
-                                }));
-                                images.push(...verifiedImages);
-                            }
-                        }
-                        if (typeof requestedActionId === 'string' && requestedActionId.trim() === 'computer.capture') {
-                            const capture = result.result && typeof result.result === 'object' && !Array.isArray(result.result)
-                                ? result.result as Record<string, unknown> : null;
-                            if (capture?.status === 'captured') {
-                                const media = SessionImageMediaReferenceV1Schema.safeParse(capture.media);
-                                if (!media.success) throw new SessionMediaUnavailableError();
-                                if (!params.sessionId) throw new SessionMediaUnavailableError();
-                                const verified = await verifySessionStructuredImageInput({
-                                    cwd: params.workingDirectory ?? process.cwd(), sessionId: params.sessionId,
-                                    image: sessionMediaToStructuredImageInput(media.data),
-                                    maxBytes: configuration.filesUploadMaxFileBytes,
-                                });
-                                if (verified.status !== 'verified') throw new SessionMediaUnavailableError();
-                                images.push({ type: 'image', data: verified.bytes.toString('base64'), mimeType: verified.mimeType });
-                            }
-                        }
+                        const images = await projectActionResultImages({
+                          actionId: requestedActionId, result: result.result, sessionId: params.sessionId, browserSessionId: sessionId,
+                          workingDirectory: params.workingDirectory,
+                        });
                         const reviewText = requestedActionId === APPROVAL_REQUEST_GET_ACTION_ID_V1
                             ? describeWorkflowApprovalReadText(result.result) : null;
                         const presentedResult = augmentProjectExecutionOutputReadResult(requestedActionId, result.result);
