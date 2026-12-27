@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerHomeEconomicsRoutes } from '@/app/economics/homeEconomicsRoutes';
 import { readOperatorEconomicsOverview } from '@/app/economics/operatorEconomicsRead';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -218,7 +219,7 @@ describe('verified revenue movements on SQLite', () => {
     });
 
     it('keeps charged RevenueCat renewals sharing a transaction distinct and links a refund by purchase time', async () => {
-        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const account = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'owner' } });
         const env = { HAPPIER_PLANS__CONFIG: 'cloud', REVENUECAT_SECRET_KEY: 'fixture',
             REVENUECAT_WEBHOOK_AUTH: 'Bearer revenue-ledger-fixture' };
         const fetchImpl: typeof fetch = async () => Response.json({ subscriber: {
@@ -226,9 +227,19 @@ describe('verified revenue movements on SQLite', () => {
         } });
         const app = createAuthenticatedTestApp();
         billingRoutes(app, { env, fetchImpl });
+        registerHomeEconomicsRoutes(app, env);
         await app.ready();
         const send = async (event: object) => app.inject({ method: 'POST', url: '/v1/billing/revenuecat',
             headers: { authorization: env.REVENUECAT_WEBHOOK_AUTH }, payload: { event } });
+        const readEconomics = async (operation: 'overview' | 'period', fromDay: string, toDay: string) => {
+            const response = await app.inject({
+                method: 'POST', url: `/v1/home/economics/${operation}`,
+                headers: { 'x-test-user-id': account.id },
+                payload: { fromDay, toDay, ...(operation === 'period' ? { accountId: account.id } : {}) },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json();
+        };
         const firstAt = Date.parse('2026-01-05T12:00:00.000Z');
         const secondAt = Date.parse('2026-02-05T12:00:00.000Z');
         const base = { app_user_id: account.id, transaction_id: 'same-transaction',
@@ -244,9 +255,22 @@ describe('verified revenue movements on SQLite', () => {
                 price_in_purchased_currency: 2.99, commission_percentage: 0.3, tax_percentage: 0.05,
                 purchased_at_ms: firstAt, event_timestamp_ms: firstAt })).statusCode).toBe(200);
             await expect(readRefund()).resolves.toMatchObject({ relatedEntryId: null });
+            const pending = { open: false, pendingRevenue: true };
+            for (const operation of ['overview', 'period'] as const) {
+                expect(await readEconomics(operation, '2026-02-10', '2026-02-11')).toMatchObject({
+                    revenue: [{ currency: 'usd', grossCents: -399, netCents: -399 }],
+                    periodStatus: pending,
+                });
+            }
+            expect(await readEconomics('overview', '2026-02-11', '2026-02-12')).not.toHaveProperty('periodStatus');
             expect((await send({ ...base, id: 'renewal-two', type: 'RENEWAL',
                 price_in_purchased_currency: 3.99, purchased_at_ms: secondAt, event_timestamp_ms: secondAt })).statusCode).toBe(200);
             await expect(readRefund()).resolves.toMatchObject({ relatedEntryId: 'revenuecat:event:renewal-two' });
+            for (const operation of ['overview', 'period'] as const) {
+                const settled = await readEconomics(operation, '2026-02-10', '2026-02-11');
+                expect(settled.revenue).toMatchObject([{ currency: 'usd', grossCents: -399, netCents: -399 }]);
+                expect(settled).not.toHaveProperty('periodStatus');
+            }
             // Before the migration, an early refund had no linked charge or stored purchase timestamp.
             await db.billingRevenueEntry.update({ where: refundKey, data: { relatedEntryId: null, providerPurchasedAt: null } });
             expect((await send(secondRefund)).statusCode).toBe(200);
@@ -265,6 +289,21 @@ describe('verified revenue movements on SQLite', () => {
                 ['revenuecat:event:renewal-one', 299, null],
                 ['revenuecat:event:renewal-two', 399, null],
             ]);
+
+            const reversalPurchaseAt = Date.parse('2026-06-05T12:00:00.000Z');
+            const reversal = { ...base, id: randomUUID(), transaction_id: randomUUID(), type: 'REFUND_REVERSED',
+                price_in_purchased_currency: 3.99, purchased_at_ms: reversalPurchaseAt,
+                event_timestamp_ms: Date.parse('2026-06-10T12:00:00.000Z') };
+            expect((await send(reversal)).statusCode).toBe(200);
+            expect(await readEconomics('period', '2026-06-10', '2026-06-11')).toMatchObject({
+                revenue: [{ currency: 'usd', grossCents: 399, netCents: 399 }], periodStatus: pending,
+            });
+            expect((await send({ ...reversal, id: randomUUID(), type: 'RENEWAL',
+                event_timestamp_ms: reversalPurchaseAt })).statusCode).toBe(200);
+            expect((await send(reversal)).statusCode).toBe(200);
+            const settledReversal = await readEconomics('period', '2026-06-10', '2026-06-11');
+            expect(settledReversal.revenue).toMatchObject([{ currency: 'usd', grossCents: 399, netCents: 399 }]);
+            expect(settledReversal).not.toHaveProperty('periodStatus');
 
             for (const refundArrivesFirst of [true, false]) {
                 const transaction_id = randomUUID();

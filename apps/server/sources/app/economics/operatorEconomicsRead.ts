@@ -579,7 +579,11 @@ async function readRevenueGroupsInTx(
     const pendingRevenue = sql.sql`CASE WHEN EXISTS (
         SELECT 1 FROM ${id('BillingRevenueEntry')}
         WHERE ${id('occurredAt')} >= ${startVal} AND ${id('occurredAt')} < ${endVal}
-          AND ${id('kind')} = ${PENDING_POLAR_REFUND_REVERSAL}
+          AND (
+            ${id('kind')} = ${PENDING_POLAR_REFUND_REVERSAL}
+            OR (${id('provider')} = 'revenuecat' AND ${id('kind')} IN ('refund', 'refund_reversed')
+                AND ${id('relatedEntryId')} IS NULL)
+          )
           ${accountFilter}
     ) THEN 1 ELSE 0 END AS ${id('pendingRevenue')}`;
     return await tx.$queryRaw<RevenueGroupRow[]>(sql.sql`
