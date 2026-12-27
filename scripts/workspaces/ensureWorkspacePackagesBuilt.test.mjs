@@ -4344,8 +4344,8 @@ test('concurrent workspace package waiter builds its changed source inputs', asy
     },
   };
   const results = [];
-  const prepare = () => ensureWorkspacePackagesBuiltByName(root, ['@happier-dev/waiter'], {
-    quiet: true, buildMode: 'strict', workspaceBuildBoundary,
+  const prepare = (env = process.env) => ensureWorkspacePackagesBuiltByName(root, ['@happier-dev/waiter'], {
+    quiet: true, buildMode: 'strict', workspaceBuildBoundary, env,
     onPackageBuildResult: result => results.push(result),
   });
   const first = prepare();
@@ -4386,6 +4386,16 @@ test('concurrent workspace package waiter builds its changed source inputs', asy
   await prepare();
   assert.equal(builds, 5, 'a demand after the edit builds it');
   assert.equal(readFileSync(join(packageDir, 'dist', 'index.d.ts'), 'utf8'), readFileSync(source, 'utf8'));
+
+  // One command that prepares its packages in several steps asks once, at its start.
+  const command = { ...process.env, HAPPIER_WORKSPACE_BUILD_REQUESTED_AT_MS: String(Date.now()) };
+  writeFileSync(source, 'export const edit = 6;\n');
+  await prepare(command);
+  writeFileSync(source, 'export const edit = 7;\n');
+  const inLine = requests;
+  await prepare(command);
+  assert.equal(builds, 6, 'the second step of a command uses the build of the first');
+  assert.equal(requests, inLine, 'without waiting in line for it');
 });
 
 test('workspace build reuses an inherited bundle publication lease', async (t) => {

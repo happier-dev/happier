@@ -1697,14 +1697,9 @@ async function consumeWorkspacePackageBuildInputs({
     };
   }
 
-  // The sources changed again, but a build that read them after this demand asked is new enough for it.
-  // Without this, each demand in a long line builds the package anew while people edit it.
-  if (!force && state.invalidation === 'inputs-changed' && publicationMode === 'live') {
-    const record = await readJson(join(distDir, BUILD_INPUT_RECORD)).catch(() => null);
-    if (record?.sourcesReadAtMs > requestedAtMs && (await inspectWorkspacePackageOutput(packageDir, initialPackageJson, {
-      env, inputFingerprint: record.fingerprint, builtDependencies, publicationMode,
-    })).complete) return { built: false, reason: 'concurrent_build_already_completed' };
-  }
+  if (!force && await builtFromSourcesSince(requestedAtMs, state, packageDir, initialPackageJson, {
+    env, builtDependencies, publicationMode,
+  })) return { built: false, reason: 'concurrent_build_already_completed' };
 
   if (sharedOutput && sourcePackageOutputStorePath(env, { inputFingerprint, builtDependencies, buildMode }) === sharedOutput) {
     const cached = await inspectWorkspacePackageOutput(packageDir, initialPackageJson, {
@@ -1946,6 +1941,16 @@ function workspacePackageBuildStateCurrent(state) {
     || (state.complete && !state.verifiedOutput.verificationNeeded);
 }
 
+/** The sources changed again, but a build that read them after this demand asked is new enough for it.
+ * Without this, each demand in a long line builds the package anew while people edit it. */
+async function builtFromSourcesSince(requestedAtMs, state, packageDir, packageJson, { env, builtDependencies, publicationMode }) {
+  if (state.invalidation !== 'inputs-changed' || publicationMode !== 'live') return false;
+  const record = await readJson(join(state.distDir, BUILD_INPUT_RECORD)).catch(() => null);
+  return record?.sourcesReadAtMs > requestedAtMs && (await inspectWorkspacePackageOutput(packageDir, packageJson, {
+    env, inputFingerprint: record.fingerprint, builtDependencies, publicationMode,
+  })).complete;
+}
+
 function currentWorkspacePackageResult(state, force) {
   if (state.expectedTargets.length === 0) return { built: false, reason: 'no-expected-files' };
   if (!force && workspacePackageBuildStateCurrent(state)) return { built: false, reason: 'already-built' };
@@ -1990,7 +1995,8 @@ async function ensureWorkspacePackageBuilt(packageDir, {
   startsAtOnce,
 }) {
   signal?.throwIfAborted();
-  const requestedAtMs = Date.now();
+  // A command that prepares its packages in several steps says when it started, so its steps share one build.
+  const requestedAtMs = Number(envIn?.HAPPIER_WORKSPACE_BUILD_REQUESTED_AT_MS) || Date.now();
   const packageJsonPath = join(packageDir, 'package.json');
   const packageJson = await readJson(packageJsonPath);
   const manifestIdentity = workspacePackageManifestIdentity(plannedManifest);
@@ -2006,6 +2012,9 @@ async function ensureWorkspacePackageBuilt(packageDir, {
   signal?.throwIfAborted();
   const current = currentWorkspacePackageResult(initial, force);
   if (current) return current;
+  if (!force && await builtFromSourcesSince(requestedAtMs, initial, packageDir, packageJson, {
+    env: envIn, builtDependencies: initial.builtDependencies, publicationMode,
+  })) return { built: false, reason: 'already-built' };
 
   const env = await workspaceBuildBoundary.prepareEnv(packageDir, envIn);
   const lockPath = resolveWorkspacePackageBuildLockPath(packageDir, packageJson);

@@ -4,7 +4,7 @@ import { bundleWorkspaceDeps } from '../../bundleWorkspaceDeps.mjs';
 import { resolveWorkspaceBuildMode, WORKSPACE_BUILD_MODE_ENV } from '../../../../../scripts/workspaces/workspaceChildBuildEnv.mjs';
 
 export async function prepareStackTestWorkspacePackages(packageRoot, { env = process.env } = {}) {
-  const buildEnv = { ...env, [WORKSPACE_BUILD_MODE_ENV]: resolveWorkspaceBuildMode({
+  const buildEnv = { HAPPIER_WORKSPACE_BUILD_REQUESTED_AT_MS: String(Date.now()), ...env, [WORKSPACE_BUILD_MODE_ENV]: resolveWorkspaceBuildMode({
     buildMode: env[WORKSPACE_BUILD_MODE_ENV] ?? 'source-dev', env,
   }) };
   await ensureWorkspacePackagesBuiltForComponent(packageRoot, { quiet: true, env: buildEnv });

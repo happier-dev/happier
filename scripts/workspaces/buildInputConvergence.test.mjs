@@ -55,7 +55,8 @@ for (const boundary of ['during', 'after']) test(`dependency publication preserv
 test('shared dependency preparation publishes across a Prisma-only repair', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-finite-prisma-repair-' });
   const sourceDir = fixture.root;
-  const install = { installDir: sourceDir, env: { ...process.env, HAPPIER_STACK_HOME_DIR: sourceDir } };
+  const install = { installDir: sourceDir, env: { ...process.env, HAPPIER_STACK_HOME_DIR: sourceDir,
+    HAPPIER_STACK_CANONICAL_HOME_DIR: fixture.path('host-state') } };
   await writeFile(fixture.path('package.json'), JSON.stringify({ private: true, workspaces: ['apps/*', 'packages/*'] }));
   await writeFile(fixture.path('pnpm-lock.yaml'), '# fixture\n');
   await writeFile(fixture.path('pnpm-workspace.yaml'), 'packages:\n  - apps/*\n  - packages/*\n');
@@ -531,7 +532,8 @@ test('component dependency consumption waits for the writer before compiling or 
     if (String(chunk).includes('dependency refresh lock')) notice();
     return true;
   });
-  const env = { ...process.env, HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS: '0' };
+  const env = { ...process.env, HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS: '0',
+    HAPPIER_STACK_CANONICAL_HOME_DIR: fixture.path('host-state') };
   let build;
   let failure;
   let compiled = false;
