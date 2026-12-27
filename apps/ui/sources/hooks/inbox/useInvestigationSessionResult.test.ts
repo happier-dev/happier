@@ -96,8 +96,10 @@ it('composes one exact failed receipt through the public Action, chosen Agent an
                 observedAtMs: null, freshness: 'unavailable', native: null, health: 'unknown', evidence: [] };
             throw new Error(`Unexpected deployment diagnostic: ${id}`);
         };
+    const opened: unknown[] = [];
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({
         deploymentAction: deploymentTransport,
+        sessionOpen: async input => { opened.push(input); return { ok: true }; },
         resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(deploymentTransport),
         filesystemActionExecute: async ({ input, context }) => {
             expect(context.externalActionTarget).toEqual({ kind: 'machine', machineId: machine.machineId });
@@ -120,6 +122,7 @@ it('composes one exact failed receipt through the public Action, chosen Agent an
     try {
         const started = await owner.launch(subject, { actionId: 'investigate' }, { placement: { machine, workspace } });
         expect(started, JSON.stringify({ started, sessionBoundaryCalls: invoker.calls })).toMatchObject({ kind: 'started', handoff: { kind: 'sendResult', result: { status: 'accepted' } } });
+        expect(opened).toEqual([{ serverId: scope.serverId, sessionId: 'investigation' }]);
         expect(reads).toEqual([{ id: 'deployments.receipts.get', input: { serverId: scope.serverId,
             environmentId: subject.environmentId, deploymentId: subject.deploymentId, projection: 'investigation' } }]);
         expect(invoker.callsFor('session.spawn_new')[0]?.input).toMatchObject({ executionTarget: machine, agentTarget,

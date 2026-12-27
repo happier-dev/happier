@@ -313,10 +313,12 @@ export async function runTriageConfiguredHandoffV1(
             agents: investigationAgent?.candidates ?? [] }, options.resumeStart);
     }
     // Evidence identifies the failure, not an execution preference. The same Profile/Project
-    // owner admits health starts and entry starts; a controller alone is never a fixed choice.
+    // owner admits health starts and entry starts; a controller alone is never a fixed choice. The Machine
+    // that checks a failing service is: its evidence can only be read there.
     const healthPlacement = healthRead ? resolveTriageActionPlacementV1({ workspaceMode: action.workspaceMode,
         profile: healthRead.explicitMachineChoice ? undefined : references.profile?.preferences, forge: repository,
         ...(health?.explicitMachineChoice ? { selectedMachine: health.machine } : {}),
+        ...(health?.checksSubject ? { checkingMachine: health.machine } : {}),
         ...(health?.workspace ? { workspace: health.workspace } : {}),
         projects: registry?.status === 'read' ? registry.projects : [],
         registryComplete: registry?.status === 'read' && registry.complete }) : undefined;

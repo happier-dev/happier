@@ -73,7 +73,10 @@ export function createTriageFailureActionBoundaryFixture(overrides: Partial<Acti
         const context = { plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
             signal: request.signal ?? new AbortController().signal, ephemeralSharedScope: await readShared(),
             ui: { ...ui, context: async () => ({ accountScope: { serverId: request.context.serverId, accountId: request.context.expectedAccountId } }),
-                executeAction: async (_actionId: string, payload: Readonly<{ action: typeof request.action; input: unknown }>) => {
+                executeAction: async (actionId: string, payload: Readonly<{ action: typeof request.action; input: unknown }>) => {
+                    if (actionId === 'session.open') {
+                        return boundary.sessionOpen(payload as unknown as Parameters<ActionExecutorDeps['sessionOpen']>[0], request.context);
+                    }
                     if (!boundary.invokeContributedAction) throw new Error('Unexpected contributed Action');
                     const answer = await boundary.invokeContributedAction({ ...request, action: payload.action, input: payload.input });
                     if (!answer.ok) throw new PluginError({ code: answer.errorCode ?? 'action_failed', message: answer.error,

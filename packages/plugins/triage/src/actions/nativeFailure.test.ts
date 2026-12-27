@@ -53,6 +53,31 @@ describe('native failure presentation at its Triage owner', () => {
       .toEqual({ kind: 'unavailable', code: 'invalid_result' });
   });
 
+  it.each([{ open: 'opens', outcome: 'started' }, { open: 'refused', outcome: 'uncertain' }] as const)(
+    'shows the Session a direct Investigate started ($open)', async ({ open, outcome }) => {
+    const session = { serverId: 'home', sessionId: 'diagnosis' };
+    const calls: Array<{ id: string; input: unknown }> = [];
+    // The host Action transport is the boundary; the retained Triage owner and its presenter stay real.
+    const context = { plugin: { id: 'happier.triage' }, signal: new AbortController().signal,
+      ui: { executeAction: async (id: string, input: { action?: { localId: string } }) => {
+        calls.push({ id, input });
+        if (id === 'session.open') {
+          if (open === 'refused') throw new PluginError({ code: 'session_open_unavailable' });
+          return { status: 'opened' };
+        }
+        return input.action?.localId === 'actions/read-v1' ? { v: 1, kind: 'choices', defaultActionId: 'investigate',
+          actions: [{ label: 'Investigate', selection: { configuredActionId: 'investigate', sessionChoice: { kind: 'configured' },
+            agentChoice: { kind: 'configured' }, delivery: 'configured' } }] }
+          : { v: 1, handoff: { kind: 'sendResult', session, result: { status: 'accepted', localId: 'input' } } };
+      } } } as unknown as PluginClientActionContext;
+    const launch = TriageNativeFailureInputV1Schema.parse({ kind: 'launch', delivery: 'send', context: { kind: 'healthAlert',
+      notice: { kind: 'host', artifactId: 'notice', source: { kind: 'host', topic: 'resource_limit' } },
+      target: { kind: 'machine', machine: { serverId: 'home', machineId: 'affected' } } } });
+    expect(await createTriageNativeFailureOwner().invoke(launch, context))
+      .toMatchObject({ kind: 'presentation', outcome: { kind: outcome } });
+    expect(calls.filter(call => call.id === 'session.open')).toEqual([{ id: 'session.open', input: session }]);
+  });
+
   it.each([
     ['a refused read keeps its own code', () => { throw new PluginError({ code: 'action_target_unavailable' }); }, 'action_target_unavailable'],
     ['a read the catalog itself refuses stays catalogUnavailable', () => ({ v: 1, kind: 'unavailable', reason: 'catalogUnavailable' }), 'catalogUnavailable'],

@@ -674,6 +674,61 @@ describe('configured action execution through the shared Session owner', () => {
     });
 
     it.each([
+        { subject: 'notice', agent: true }, { subject: 'failure', agent: true }, { subject: 'notice', agent: false },
+    ] as const)('starts Investigate for a failing service on the Machine that checks it when the Account has no Project ($subject, agent=$agent)', async ({ subject, agent }) => {
+        const builtinCatalog = await readTriageActionsForSurface({ v: 1 },
+            { catalog: createTestkitAccountKv().catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1) });
+        const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } };
+        const targetKey = buildAgentTargetKeyV2(agentTarget);
+        const machine = { serverId: 'server-a', machineId: 'checking-machine' };
+        const service = { kind: 'adopted', machineId: machine.machineId, watchId: 'watch', watchRevision: 'r1', serviceId: 'watch' } as const;
+        const page = { kind: 'host', page: 'machine_service', machine, service } as const;
+        const source = { kind: 'host', topic: 'service_health', subject: service } as const;
+        const notice = { kind: 'host', artifactId: 'service-notice', source } as const;
+        const content = { v: 1, source, page, type: 'blocked', healthPhase: 'open', resolved: false, body: 'Answers 500, expected 200' };
+        const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess({ sessionId: 'service-investigation' })],
+            send: [{ status: 'accepted', localId: 'investigation-input' }] });
+        const seeds: OpenNewSessionRequest[] = [];
+        // Host Action RPC and UI navigation are the only substituted boundaries.
+        const host = {
+            version: () => ({ methods: ['openNewSession'] }),
+            context: async () => ({ accountScope: { serverId: 'server-a', accountId: 'account-a' } }),
+            openNewSession: async (seed: OpenNewSessionRequest) => { seeds.push(seed); },
+            executeAction: async (id: string, value: JsonValue) => {
+                if (triageBoundaryActionId(id) === 'actions/read-v1') return builtinCatalog;
+                if (triageBoundaryActionId(id) === 'sessions/link-entry-v1') return { v: 1, status: 'linked' };
+                if (id === 'artifact.get') return { artifact: { artifactId: notice.artifactId, ownerAccountId: 'account-a',
+                    access: 'owner', publicAudience: 'none', header: { ...content, kind: 'account_notice.v1',
+                        title: 'Shop is down', status: 'open' }, body: JSON.stringify(content),
+                    revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 } };
+                if (id === 'projects.list') return { items: [], truncated: false };
+                if (id === 'agents.backends.list') return AgentsBackendsListOutputSchema.parse(agent
+                    ? { defaultTargetKey: targetKey, items: [{ targetKey, label: 'Example Agent', agentTarget, enabled: true }] }
+                    : { items: [] });
+                return invoker.execute(id as Parameters<typeof invoker.execute>[0], value as Parameters<typeof invoker.execute>[1]);
+            },
+        };
+        const input = parseHandoffInput({ v: 1, handoff: { task: 'investigate', configuredActionId: 'investigate',
+            ...(subject === 'notice' ? { context: { kind: 'healthAlert', notice, target: page }, evidence: [{ kind: 'alert', notice }] }
+                : { context: { kind: 'failure', subject: { kind: 'service', target: page } },
+                    evidence: [{ kind: 'failure', subject: { kind: 'service', target: page } }] }),
+            sessionChoice: { kind: 'new' }, agentChoice: { kind: 'configured' }, delivery: 'configured' } });
+        const result = await runTriageConfiguredHandoffV1(host as unknown as Parameters<typeof runTriageConfiguredHandoffV1>[0],
+            input.handoff, { entries: [], signal: new AbortController().signal });
+        if (agent) {
+            expect(result.handoff).toMatchObject({ kind: 'sendResult', session: { serverId: 'server-a', sessionId: 'service-investigation' } });
+            expect(invoker.callsFor('session.spawn_new')).toEqual([expect.objectContaining({
+                input: expect.objectContaining({ executionTarget: machine, directory: { kind: 'managed' } }) })]);
+            expect(seeds).toEqual([]);
+        } else {
+            // The missing Agent is the one open choice: the prefilled composer keeps the checking Machine.
+            expect(result.handoff).toEqual({ kind: 'composed', destination: { kind: 'newSessionDraft' } });
+            expect(seeds).toEqual([expect.objectContaining({ placement: expect.objectContaining(machine) })]);
+            expect(invoker.callsFor('session.spawn_new')).toEqual([]);
+        }
+    });
+
+    it.each([
         { browser: true, delivery: 'compose', task: 'investigate' },
         { browser: true, delivery: 'send', task: 'investigate' },
         { browser: false, delivery: 'compose', task: 'investigate' },
@@ -1289,7 +1344,7 @@ describe('configured action execution through the shared Session owner', () => {
         expect(calls.some(call => /artifact\.(?:update|create)|spawn|restart|rollback/.test(call.id))).toBe(false);
     });
     it.each(['current', 'foreignAccount', 'shared', 'alternate', 'injectedPage', 'arbitraryPath', 'ambiguousMachine'] as const)(
-        're-admits host health evidence without making its Machine an execution preference (%s)', async state => {
+        're-admits host health evidence and prefills the Machine that checks the service (%s)', async state => {
         const service = { kind: 'deployment', machineId: 'machine-a', environmentId: 'environment',
             environmentInstanceId: 'instance', composeService: 'db', serviceId: 'instance/db' } as const;
         const source = { kind: 'host', topic: 'service_health', subject: service } as const;
@@ -1340,8 +1395,8 @@ describe('configured action execution through the shared Session owner', () => {
         }
         expect(result.handoff).toEqual({ kind: 'composed', destination: { kind: 'newSessionDraft' } });
         expect(seeds).toHaveLength(1);
-        if (alternate) expect(seeds[0]).toMatchObject({ placement: { kind: 'exactTarget', serverId: 'server-a', machineId: 'machine-b' } });
-        else expect(seeds[0]).not.toHaveProperty('placement');
+        expect(seeds[0]).toMatchObject({ placement: { kind: 'exactTarget', serverId: 'server-a',
+            machineId: alternate ? 'machine-b' : 'machine-a' } });
         expect(seeds[0]).toMatchObject({ checkoutIntent: 'none',
             attachments: [expect.objectContaining({ value: expect.anything() })] });
         expect(calls).toContainEqual({ id: 'artifact.get', input: { artifactId: notice.artifactId } });

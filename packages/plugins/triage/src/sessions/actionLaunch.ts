@@ -139,6 +139,8 @@ export function resolveTriageActionPlacementV1(input: Readonly<{
     forge?: TriageForgeIdentityV1;
     /** Machine explicitly chosen in the current request. */
     selectedMachine?: Extract<TriageActionPlacementV1, { kind: 'pinned' }>['target'];
+    /** Machine that checks the failing service: where the work runs when no preference or Project places it. */
+    checkingMachine?: Extract<TriageActionPlacementV1, { kind: 'pinned' }>['target'];
     /** Exact accepted Source workspace; its Project owns reachability. */
     workspace?: TriageSelectedWorkspaceScopeV1;
     projects: readonly TriageProjectCandidateV1[];
@@ -150,11 +152,12 @@ export function resolveTriageActionPlacementV1(input: Readonly<{
      */
     registryComplete?: boolean;
 }>): TriageActionPlacementV1 {
-    if (input.selectedMachine && !input.workspace) {
-        return { kind: 'pinned', target: input.selectedMachine, candidates: [],
+    const preference = input.profile?.placement;
+    const machine = input.selectedMachine ?? (preference === undefined ? input.checkingMachine : undefined);
+    if (machine && !input.workspace) {
+        return { kind: 'pinned', target: machine, candidates: [],
             ...(input.workspaceMode === 'reference_only' ? { directoryIntent: { kind: 'managed' } } : {}) };
     }
-    const preference = input.profile?.placement;
     const directoryIntent = resolveLaunchProfilePlacementDirectoryIntentV1(preference);
     const refusal = readTriageActionDirectoryRefusalV1(input.workspaceMode, directoryIntent);
     if (refusal) throw new PluginError({ code: 'invalid_parameters',

@@ -135,6 +135,7 @@ it('carries a linked repair journey through proposal, command evidence, redeploy
             performed.push(request);
             return { operation: acceptedOperation };
         },
+        sessionOpen: async () => ({ ok: true }),
         sessionSendMessage: async request => {
             delivered.push(request);
             return { status: 'accepted', localId: request.localId };

@@ -25,7 +25,7 @@ import { readNoticeInvestigationSubject, useHealthNoticeInvestigate,
   useInvestigationAgentActions } from './healthNoticeInvestigation';
 
 installSessionActionRpcBoundary(() => { throw new Error('Unexpected Session RPC'); });
-const { useBoundFailureInvestigation } = await import('@/hooks/inbox/useInvestigateFailure');
+const { useBoundFailureInvestigation, useFailureInvestigationBinding } = await import('@/hooks/inbox/useInvestigateFailure');
 
 const scope = { serverId: 'server-a', accountId: 'account-a' };
 // Configured Action ids are open strings; a later case offers a different one.
@@ -407,6 +407,32 @@ describe('useHealthNoticeInvestigate', () => {
       expect(result.calls).toEqual(['actions/read-v1', 'sessions/run-configured-v1']);
     },
   );
+});
+
+it('keeps a launch and its answer when the notice it belongs to is rewritten meanwhile', async () => {
+  let answer!: (value: unknown) => void;
+  const run = new Promise<unknown>(resolve => { answer = resolve; });
+  // The contributed plugin invocation is the realm boundary; the front door and the Account owner stay real.
+  const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+    invokeContributedAction: async request => ({ ok: true, result: request.action.localId === 'actions/read-v1' ? offered : await run }),
+  }));
+  const owner = createAccountNoticeInvestigation({ binding: TRIAGE_FAILURE_TEST_BINDING, scope, isCurrent: () => true,
+    execute: createFrontDoorActionExecute(executor) });
+  const revision = (header: Readonly<{ readAt?: number }>, headerVersion: number) => {
+    const artifact = createServiceHealthNoticeArtifactFixture(scope.serverId, { header, headerVersion });
+    return { artifact, header: readAccountNoticeArtifactHeader(artifact, scope.accountId)! };
+  };
+  const hook = await renderHook((entry: ReturnType<typeof revision>) =>
+    useBoundFailureInvestigation(useFailureInvestigationBinding(owner, entry)), { initialProps: revision({}, 1) });
+  try {
+    let launched!: Promise<void>;
+    await act(async () => { launched = hook.getCurrent().launch('start'); });
+    // Opening the notice marks it read, which rewrites it while the Session starts.
+    await hook.rerender(revision({ readAt: 5 }, 2));
+    expect(hook.getCurrent().pending).toBe(true);
+    await act(async () => { answer({ v: 1, handoff: { kind: 'unavailable', reason: 'sessionUnavailable' } }); await launched; });
+    expect(hook.getCurrent().outcome).toMatchObject({ kind: 'unavailable', code: 'sessionUnavailable' });
+  } finally { await hook.unmount(); }
 });
 
 describe('agent actions on a native subject page', () => {

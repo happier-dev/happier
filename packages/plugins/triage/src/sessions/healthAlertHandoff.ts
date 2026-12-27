@@ -21,6 +21,8 @@ type InvestigationRead = null | (UnresolvedPlacement | {
 }) & {
     evidence: SessionInputForgeEvidenceV1['items'][number];
     explicitMachineChoice?: true;
+    /** The placement's Machine checks the failing service itself, rather than only controlling its Environment. */
+    checksSubject?: true;
 };
 
 /** Re-read the exact private Artifact and derive placement from its owner.
@@ -107,7 +109,8 @@ export async function readTriageHealthAlertHandoffV1(
     }
     if (signal.aborted) return null;
     return { kind: 'ready' as const, machine: machine!, workspace: placement?.kind === 'ready' ? placement.workspace : context.workspace,
-        ...(placement?.kind === 'ready' ? { registry: placement.registry } : {}), ...choice, evidence };
+        ...(placement?.kind === 'ready' ? { registry: placement.registry } : {}),
+        ...choice, ...(page.data.page === 'machine_service' ? { checksSubject: true as const } : {}), evidence };
 }
 
 /** The configured handoff owns placement for notices and native failure records alike. */
@@ -241,6 +244,7 @@ async function readFailureSubject(
         selected ? undefined : projectSourceId, signal);
     if (!placement) return null;
     return { ...placement,
+        ...(subject.kind === 'service' && subject.target.page === 'machine_service' ? { checksSubject: true as const } : {}),
         evidence: { source: { kind: 'alert' as const, label: evidenceLabel }, author: { kind: 'process' as const },
             text: JSON.stringify({ subject, ...(receiptFailure ? {
                 failureCause: receiptFailure.failureCause,

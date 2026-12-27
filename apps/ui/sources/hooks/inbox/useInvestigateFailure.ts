@@ -23,6 +23,21 @@ export type InvestigateFailureOptions = Readonly<{
     externalActionTarget?: FailureInvestigationExecutionOptions['externalActionTarget'];
 }>;
 
+/**
+ * One subject's reads and launch. A notice rewritten while its launch runs (it was read, or checked again) is still
+ * the same subject, so the launch goes on; the next press reads the newest revision.
+ */
+export function useFailureInvestigationBinding(owner: ReturnType<typeof useAccountNoticeInvestigation> | null | undefined,
+    subject: FailureInvestigationSubject | null, externalActionTarget?: InvestigateFailureOptions['externalActionTarget']) {
+    const key = subject ? failureInvestigationSubjectKey(subject) : null;
+    const latest = React.useRef(subject);
+    React.useLayoutEffect(() => { latest.current = subject; });
+    return React.useMemo((): BoundHealthNoticeInvestigation | null => !owner || !subject ? null : ({
+        readAgentActions: (includeDefault, options) => owner.readAgentActions(latest.current ?? subject, includeDefault, { ...options, externalActionTarget }),
+        launch: (intent, options) => owner.launch(latest.current ?? subject, intent, { ...options, externalActionTarget }),
+    }), [owner, key, externalActionTarget]);
+}
+
 /** Every app-shell failure surface borrows the same Account owner without mounting Inbox. */
 export function useInvestigateFailure(subject: FailureInvestigationSubject | null, options?: InvestigateFailureOptions) {
     const owner = useAccountNoticeInvestigation();
@@ -32,10 +47,7 @@ export function useInvestigateFailure(subject: FailureInvestigationSubject | nul
         && subject && owner.isEligible(subject) ? externalActionTarget.machineId : null;
     const [catalogMachine] = useMachinePresenceSummaries(owner.scope?.serverId,
         catalogMachineId ? [catalogMachineId] : [], undefined, samePresence);
-    const investigation = React.useMemo((): BoundHealthNoticeInvestigation | null => !subject ? null : ({
-        readAgentActions: (includeDefault, options) => owner.readAgentActions(subject, includeDefault, { ...options, externalActionTarget }),
-        launch: (intent, options) => owner.launch(subject, intent, { ...options, externalActionTarget }),
-    }), [owner, key, externalActionTarget]);
+    const investigation = useFailureInvestigationBinding(owner, subject, externalActionTarget);
     return useBoundFailureInvestigation(investigation, options, catalogMachine?.presenceOnline === false);
 }
 

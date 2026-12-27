@@ -45,7 +45,7 @@ import {
   type BoundHealthNoticeInvestigation, type NoticeInvestigationSubject,
 } from './healthNoticeInvestigation';
 import { InvestigationAgentActionButtons } from './InvestigationAgentActionButtons';
-import { useBoundFailureInvestigation } from '@/hooks/inbox/useInvestigateFailure';
+import { useBoundFailureInvestigation, useFailureInvestigationBinding } from '@/hooks/inbox/useInvestigateFailure';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { AccountSignOutEverywhereButton } from '@/components/settings/account/AccountSessionSecuritySection';
 import { useAccountSecurityProjection } from '@/components/settings/account/useAccountSecurityProjection';
@@ -214,8 +214,8 @@ function NoticeDetailAdapter(props: DetailBodyProps) {
     return artifact && header?.signInId ? { artifact, header } : undefined;
   }, [artifact, scope?.accountId]);
   const entry = listed ?? (model?.isLoading === false ? ownSignIn : undefined);
-  const investigation = React.useMemo(() => entry && model && model.noticeInvestigation.isEligible(entry)
-    ? bindNoticeInvestigation(model.noticeInvestigation, entry) : null, [model?.noticeInvestigation, entry]);
+  const investigation = useFailureInvestigationBinding(model?.noticeInvestigation,
+    entry && model?.noticeInvestigation.isEligible(entry) ? entry : null);
   const recovery = React.useMemo(() => entry && model ? { entry, binding: model.noticeInvestigation } : null,
     [model?.noticeInvestigation, entry]);
   const ownPage = resolveInboxNoticeOwnPageRoute(entry?.header
@@ -245,16 +245,6 @@ function NoticeDetailAdapter(props: DetailBodyProps) {
     ? <InboxPluginAvailability detail serverId={props.focus.serverId} pluginId={entry.header.source.pluginId}
         displayName={item?.source.displayName}>{content}</InboxPluginAvailability>
     : content;
-}
-
-function bindNoticeInvestigation(
-  investigation: NonNullable<ReturnType<typeof useOptionalInboxModel>>['noticeInvestigation'],
-  entry: AccountNoticeArtifact,
-): BoundHealthNoticeInvestigation {
-  return {
-    readAgentActions: (includeDefault, options) => investigation.readAgentActions(entry, includeDefault, options),
-    launch: (intent, options) => investigation.launch(entry, intent, options),
-  };
 }
 
 /** A notice as its own page; exported for the dev specimen that draws it over fixture outcomes. */
