@@ -135,6 +135,8 @@ it('uses the first ready online Machine once and checks model output against the
     // A no-tools task runs in the Machine's home folder, which always exists (F-CWD: `<home>/src` may not).
     expect(start[1]).toMatchObject({ sessionId: null, cwd: '/home/alice', permissionMode: 'no_tools',
         intentInput: { taskId: 'deploy_suggestion', input: { description: '  Bakery\n', catalog } } });
+    expect(start[1].instructions).toMatch(/starter.*scratch.*require.*code host/i);
+    expect(start[1].instructions).toMatch(/catalog app.*does not require.*code host/i);
 });
 
 it('observes the same Suggest Run after the initial observation times out', async () => {
