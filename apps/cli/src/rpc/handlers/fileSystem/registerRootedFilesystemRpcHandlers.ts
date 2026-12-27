@@ -17,8 +17,10 @@ export function registerRootedFilesystemRpcHandlers(params: Readonly<{
   incumbentExecutor: RpcActionExecutor;
   mutationIngress?: FilesystemMutationActionIngress;
 }>): void {
-  const isRootless = (input: unknown): input is Record<string, unknown> =>
-    input !== null && typeof input === 'object' && !Array.isArray(input) && !Object.hasOwn(input, 'rootPath');
+  const isBarePathRequest = (input: unknown): input is { path: string } =>
+    input !== null && typeof input === 'object' && !Array.isArray(input)
+    && !('kind' in input && input.kind === 'targeted_action_rpc')
+    && !Object.hasOwn(input, 'rootPath') && 'path' in input && typeof input.path === 'string';
 
   registerActionSpecRpcHandlers<FilesystemActionId>({
     rpcHandlerManager: params.rpcHandlerManager,
@@ -28,7 +30,7 @@ export function registerRootedFilesystemRpcHandlers(params: Readonly<{
       targetMachineId: params.mutationIngress.mutationMachineId, defaultMachineTarget: true,
     } : {}),
     resolveActionExecutor: request => {
-      const incumbentExecutor: RpcActionExecutor = isRootless(request.input) ? {
+      const incumbentExecutor: RpcActionExecutor = isBarePathRequest(request.input) ? {
         // The incumbent owner retains policy-scoped reads and exact transient-file
         // grants. A receiving requester executor still owns its full Action admission.
         execute: (actionId, _mapped, context) => params.incumbentExecutor.execute(actionId, request.input, context),
@@ -38,7 +40,7 @@ export function registerRootedFilesystemRpcHandlers(params: Readonly<{
         : incumbentExecutor;
     },
     mapRequestForMethod: ({ actionId, method, isAlias, input }) => {
-      if ((!isAlias && method !== RPC_METHODS.LIST_DIRECTORY) || !isRootless(input)) return { accepted: true, input };
+      if ((!isAlias && method !== RPC_METHODS.LIST_DIRECTORY) || !isBarePathRequest(input)) return { accepted: true, input };
       const path = resolveFilesystemTargetPath({ targetPath: input.path, defaultDirectory: params.workingDirectory });
       if (!path.valid) return { accepted: true, input };
       // The old request already names the complete read/write extent. Its
