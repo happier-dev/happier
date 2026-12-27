@@ -375,6 +375,7 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
       'retryable' | 'runtimeIssueV1' | 'failureCause'
     >>>,
   ): Promise<ExternalSessionOperationActionResponseV1> => {
+    const failureCode = code === 'admission_failed' && phase === 'spawning' ? 'spawn_failed' : code;
     const failed = await mutate(record, (fresh) => {
       const {
         terminalResult: _terminalResult,
@@ -389,7 +390,7 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         updatedAtMs: nowMs(),
         retryTargetPhase: phase,
         error: {
-          code,
+          code: failureCode,
           message,
           retryable: true,
           ...failureDetails,
@@ -398,7 +399,7 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
       };
     }, admission);
     if (failed) return operationSuccess(failed);
-    if (code === 'admission_failed') {
+    if (failureCode === 'admission_failed') {
       // The admission owner commits refreshed authority evidence at
       // `revision + 1` before the Server command, so a definitive pre-commit
       // rejection always leaves this CAS stale. Recover at the canonical owner

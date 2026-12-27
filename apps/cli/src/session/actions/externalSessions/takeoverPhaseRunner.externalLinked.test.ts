@@ -22,6 +22,7 @@ import {
   type ExternalSessionOperationAccountAdmission,
 } from './operationRecordStore';
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import {
   createPersistedTakeoverAdmissionWaiter,
   type HostPrivatePersistedTakeoverAdmission,
@@ -267,6 +268,19 @@ describe('external-linked durable takeover continuation', () => {
       failureCause: { phase: 'external_session.takeover_launch', nativeErrorCode: 'not_authorized' },
     },
     {
+      kind: 'replacement native launch resolution refusal',
+      retry: true,
+      nativeErrorCode: 'not_authorized' as const,
+      retryable: true,
+      failureCause: { phase: 'external_session.takeover_launch', nativeErrorCode: 'not_authorized' },
+    },
+    {
+      kind: 'replacement child admission failure',
+      retry: true,
+      lateAdmissionFailure: true,
+      retryable: true,
+    },
+    {
       kind: 'launch refusal',
       errorDetail: {
         kind: 'launch_error' as const,
@@ -292,7 +306,7 @@ describe('external-linked durable takeover continuation', () => {
         providerErrorCode: 'ECONNREFUSED',
       },
     },
-  ])('retains the typed cause of a $kind in takeover progress', async ({ errorDetail, nativeErrorCode, retryable, failureCause }) => {
+  ])('retains the typed cause of a $kind in takeover progress', async ({ errorDetail, nativeErrorCode, retryable, failureCause, retry, lateAdmissionFailure }) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-takeover-account-'));
     const credentialsFor = (sub: string) => ({
       token: `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`,
@@ -303,7 +317,15 @@ describe('external-linked durable takeover continuation', () => {
       activeServerDir, ambientCredentials.current.token,
     );
     if (!accountScope) throw new Error('expected Account A scope');
-    const record = externalLinkedRecord();
+    const original = externalLinkedRecord();
+    const record: ExternalSessionOperationRecordV1 = retry ? {
+      ...original,
+      status: 'failed',
+      phase: 'spawning',
+      retryTargetPhase: 'spawning',
+      error: { code: 'spawn_failed', message: 'Previous start failed', retryable: true, occurredAtMs: 1 },
+      bindings: { ...original.bindings, targetRuntimeAttemptId: 'previous-attempt' },
+    } : original;
     const admissionWaiter = createPersistedTakeoverAdmissionWaiter();
     const prepared = {
       linked: {} as never,
@@ -311,7 +333,15 @@ describe('external-linked durable takeover continuation', () => {
       quiescenceIdentity: 'exact-source-and-process',
       takeoverRefusal: null,
     };
-    const spawnSession = vi.fn(async () => ({ type: 'error' as const, errorCode: 'SPAWN_FAILED' as const, errorMessage: 'private', errorDetail }));
+    const spawnSession = vi.fn(async (options: SpawnSessionOptions) => {
+      if (lateAdmissionFailure && options.persistedTakeoverAdmission) {
+        const correlation = options.persistedTakeoverAdmission;
+        if (correlation.mode !== 'external_linked') throw new Error('expected direct takeover');
+        admissionWaiter.settle(correlation, { status: 'failed', errorCode: 'persisted_takeover_admission_timeout' });
+        return { type: 'success' as const, sessionId: record.request.sessionId };
+      }
+      return { type: 'error' as const, errorCode: 'SPAWN_FAILED' as const, errorMessage: 'private', errorDetail };
+    });
     try {
       await writeExternalSessionOperationRecord(activeServerDir, record, { accountScope });
       const runner = createExternalSessionExternalLinkedTakeoverPhaseRunner({
@@ -347,21 +377,21 @@ describe('external-linked durable takeover continuation', () => {
         publishProgress: async () => undefined,
         nowMs: () => 20,
       });
-      const outcome = await runner.resume({
+      const input = {
         sessionId: record.request.sessionId, operationId: record.operationId, revision: record.revision,
-      });
+      };
+      const outcome = await (retry ? runner.retry(input) : runner.resume(input));
       const retained = await readExternalSessionOperationRecord(activeServerDir, record.operationId, accountScope);
+      const phase = nativeErrorCode && !retry ? 'admitting' : 'spawning';
       const error = nativeErrorCode
-        ? { code: 'admission_failed', retryable, failureCause }
-        : { code: 'spawn_failed', retryable, runtimeIssueV1: { failureCause } };
-      expect(outcome).toMatchObject({ ok: true, progress: { status: 'failed', error } });
-      expect(retained).toMatchObject({ status: 'failed', error });
-      if (nativeErrorCode) {
-        expect(spawnSession).not.toHaveBeenCalled();
-        const settlement = projectExternalSessionOperationActionResultV1(outcome, record.request.sessionId);
-        expect(settlement).toMatchObject({ ok: true, presentation: { status: 'failed' }, failureCause });
-        if (settlement.ok) expect(settlement.presentation).not.toHaveProperty('failureCause');
-      }
+        ? { code: retry ? 'spawn_failed' : 'admission_failed', retryable, failureCause }
+        : { code: 'spawn_failed', retryable, ...(failureCause && { runtimeIssueV1: { failureCause } }) };
+      expect(outcome).toMatchObject({ ok: true, progress: { phase, status: 'failed', error } });
+      expect(retained).toMatchObject({ phase, status: 'failed', error });
+      if (nativeErrorCode) expect(spawnSession).not.toHaveBeenCalled();
+      const settlement = projectExternalSessionOperationActionResultV1(outcome, record.request.sessionId);
+      expect(settlement).toMatchObject({ ok: true, presentation: { phase, status: 'failed' }, ...(nativeErrorCode && { failureCause }) });
+      if (settlement.ok) expect(settlement.presentation).not.toHaveProperty('failureCause');
       expect(ambientCredentials.reads).toBe(1);
       await expect(readExternalSessionOperationRecord(activeServerDir, record.operationId)).resolves.toBeNull();
       await expect(readExternalSessionOperationRecord(activeServerDir, record.operationId, accountScope))
