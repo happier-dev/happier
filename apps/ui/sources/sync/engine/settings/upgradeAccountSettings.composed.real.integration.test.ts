@@ -50,6 +50,7 @@ import releasedSettings from './releasedAccountSettings.v0.2.28.fixture.json';
 import releasedVoiceDefault from './releasedVoiceDefault.v0.2.28.fixture.json';
 import { readAccountSettingsUpgradeFailure, readRetainedAccountSettingsUpgradeCapture, readRetainedAccountSettingsUpgradeItems } from './accountSettingsUpgradeOpening';
 import { deleteRetainedAccountSettingsUpgradeItem } from './upgradeAccountSettings';
+import { restoreAccountSettingsFromHistorySnapshot } from './accountSettingsHistoryRestore';
 
 import { readVoiceSpeechSettingsSnapshot } from '../../../../../cli/src/api/machine/voiceSpeechSettings';
 import { PLUGIN_MANIFEST as GOOGLE_VOICE } from '../../../../../../packages/plugins/google/src/manifest';
@@ -341,6 +342,48 @@ function expectConverted(result: Awaited<ReturnType<typeof read>>) {
 }
 
 describe.each(['plain', 'e2ee'] as const)('opening one rich 0.2 Account at a real Home (%s)', mode => {
+    it('keeps entries that are not moved yet after restoring and reopening Settings', async () => {
+        const account = await createAccount(mode);
+        const versions = releasedVersions(account);
+        const historyVersion = 7;
+        const history = versions[historyVersion - 1];
+        const goneHook = (versions[4].notificationChannelsV1 as Json[]).find(hook => hook.id === 'gone-hook')!;
+        const topics = { ready: false, permissionRequest: true };
+        const seeded = versions.map((version, index) => {
+            if (index === historyVersion - 1) return {
+                ...history, analyticsOptOut: false, notificationChannelsV1: [...history.notificationChannelsV1 as Json[], goneHook],
+            };
+            if (index === versions.length - 1) return { ...version,
+                notificationChannelsV1: (version.notificationChannelsV1 as Json[]).map(hook =>
+                    hook.id === 'broken-hook' ? { ...hook, topics, signingSecret: unopenable } : hook),
+            };
+            return version;
+        });
+        await writeVersions(account, seeded);
+        await openApp(account);
+        const before = await read(account);
+        expectConverted(before);
+        const scope = { serverId: connection!.serverId, accountId: account.id };
+        const result = await restoreAccountSettingsFromHistorySnapshot({
+            credentials: account.credentials, settingsScope: scope, resolveEncryption: async () => getSyncSingleton().encryption,
+            historyVersion, expectedSettingsVersion: before.settingsVersion,
+        });
+        expect(result.status).toBe('applied');
+        await closeApp();
+        await openApp(account);
+        const reopened = await read(account);
+        expect(reopened.current.analyticsOptOut).toBe(false);
+        expect(reopened.current.mcpServersSettingsV1).toEqual(before.current.mcpServersSettingsV1);
+        expect(reopened.current.acpCatalogSettingsV1).toEqual(before.current.acpCatalogSettingsV1);
+        expect(sameStrictJsonValue(reopened.current.notificationChannelsV1, before.current.notificationChannelsV1)).toBe(true);
+        expect(reopened.named).toEqual(expect.arrayContaining([
+            'acp:broken-agent', 'mcp:broken-mcp', 'mcp:ruled-mcp', 'notification:broken-hook',
+        ]));
+        expect(reopened.servers).toEqual(['mcp']);
+        expect(reopened.agents).toEqual(['my-agent']);
+        expect(reopened.channels).toEqual(['signed', 'changed-hook', 'open-hook']);
+    }, timeout);
+
     it('moves everything readable once, names each broken entry and leaves no converted secret behind', async () => {
         const account = await createAccount(mode);
         await writeVersions(account, releasedVersions(account));

@@ -229,6 +229,51 @@ describe('applyAccountSettingsHistoryRestoreV1', () => {
     expect(readAccountAttentionDeliveryPolicy(result.raw)).toEqual(readAccountAttentionDeliveryPolicy(released));
   });
 
+  it('keeps only the live entries that are not moved yet alongside active catalogs', () => {
+    const liveSources = {
+      mcpServersSettingsV1: { v: 1, strictMode: false, servers: [{ id: 'live-mcp', transport: 'unreadable' }],
+        bindings: [{ id: 'live-rule', serverId: 'live-mcp', target: 7 }] },
+      acpCatalogSettingsV1: { v: 2, backends: [{ id: 'live-acp', command: 7 }] },
+      notificationChannelsV1: [{ id: 'live-hook', kind: 'webhook', url: 'unreadable', topics: { ready: false } }],
+    };
+    const history = {
+      mcpServersSettingsV1: { v: 1, strictMode: true, servers: ['moved-mcp', 'old-mcp'].map(id => ({
+        id, name: id, transport: 'stdio', stdio: { command: 'echo', args: [] }, env: {}, createdAt: 1, updatedAt: 1,
+      })), bindings: [] },
+      acpCatalogSettingsV1: { v: 2, backends: [{ id: 'moved-acp' }, { id: 'old-acp' }] },
+      notificationChannelsV1: [{ id: 'moved-hook', kind: 'webhook' }, { id: 'old-hook', kind: 'webhook' }],
+    };
+    expect(applyAccountSettingsHistoryRestoreV1({ ...liveSources, mcpServersStrictMode: false }, history,
+      { activeTransferredRoots: Object.keys(liveSources) })).toEqual({
+      status: 'applied',
+      raw: { ...liveSources, mcpServersStrictMode: true, schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION },
+    });
+  });
+
+  it.each([[8, {}], [9, { 'files.markdownRichEditor': false }]] as const)(
+    'restores Rich Markdown preferences from schema %s', (schemaVersion, expectedToggles) => {
+      expect(applyAccountSettingsHistoryRestoreV1({}, {
+        schemaVersion, featureToggles: { 'files.markdownRichEditor': false },
+      })).toEqual({ status: 'applied', raw: {
+        schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION, featureToggles: expectedToggles,
+      } });
+    });
+
+  it.each([undefined, false])('restores phone muting from mixed Settings with a canonical choice of %s', mute => {
+    const attentionDeliveryPolicyV1 = {
+      ...readAccountAttentionDeliveryPolicy({}),
+      ...(mute === undefined ? {} : { mutePhoneWhenComputerFocused: mute }),
+    };
+    const result = applyAccountSettingsHistoryRestoreV1({}, {
+      notificationsSettingsV1: { v: 1, mutePhoneWhenComputerFocused: true },
+      attentionDeliveryPolicyV1,
+    });
+    expect(result).toMatchObject({ status: 'applied', raw: {
+      attentionDeliveryPolicyV1: { mutePhoneWhenComputerFocused: mute ?? true },
+    } });
+    if (result.status !== 'invalid') expect(result.raw).not.toHaveProperty('notificationsSettingsV1');
+  });
+
   it('restores the released Machine restriction through the current policy writer', () => {
     const result = applyAccountSettingsHistoryRestoreV1({}, {
       sessionAgentSpawnPolicyV1: { v: 1, allowCrossMachine: false, allowEnvironmentVariables: false },

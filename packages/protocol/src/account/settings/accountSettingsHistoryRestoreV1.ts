@@ -13,6 +13,7 @@ import { removeTransferredPromptLibrarySourcesV1 } from '../../prompts/library/p
 import { removeTransferredProviderConnectionsSourceV1 } from '../../providers/connections/providerConnectionsCatalogV1.js';
 import { isCompleteLegacyNotificationChannelSourceV1, isCompleteLegacyNotificationChannelV1, readLegacyNotificationChannelInventoryV1 } from './notificationChannelRecordV1.js';
 import { readAccountAttentionDeliveryPolicy } from './attentionPolicyIngress.js';
+import { migrateAccountSettingsFeaturePreferences } from './featurePreferenceMigration.js';
 import { hasConfiguredSecretStringValue } from './notificationChannels.js';
 import { isCompleteRetainedRemoteHostCatalogV1, readRetainedRemoteHostCatalogV1 } from '../../remoteHosts/remoteHostRecordV1.js';
 import { extractRetainedMcpServerCatalogPolicyV1 } from '../../mcp/servers/serverCatalogV1.js';
@@ -185,8 +186,8 @@ export function normalizeTransferredAccountSettingsHistoryV1(
  *     reset (removed) when the historical snapshot omits them;
  *  2. `legacy` roots keep the latest baseline value unchanged — an older or
  *     absent historical copy never rewinds them;
- *  3. `transferring` and retired roots are stripped from the restored document
- *     and can never be resurrected from history;
+ *  3. `transferring` and retired roots never come back from history. Live MCP,
+ *     ACP and notification sources keep the entries still awaiting transfer;
  *  4. unknown supported-future keys keep only their latest-baseline value.
  *
  * The merged document is set to the current schema version, validated against
@@ -202,11 +203,11 @@ export function applyAccountSettingsHistoryRestoreV1(
   if (historicalRaw === null || typeof historicalRaw !== 'object' || Array.isArray(historicalRaw)) {
     return invalid('contentUnreadable');
   }
-  const historicalSettings = { ...historicalRaw };
+  const historicalSettings = migrateAccountSettingsFeaturePreferences(historicalRaw as Readonly<Record<string, unknown>>);
   migrateLegacyScmCommitMessageRunner(historicalSettings);
-  // A version from before the upgrade holds its notification choices in the older place, which history never brings back.
-  if (Object.hasOwn(historicalSettings, 'notificationsSettingsV1') && !Object.hasOwn(historicalSettings, 'attentionDeliveryPolicyV1')) {
-    Object.assign(historicalSettings, { attentionDeliveryPolicyV1: readAccountAttentionDeliveryPolicy(historicalSettings) });
+  // The ingress projects legacy choices into the current policy even in a mixed snapshot.
+  if (Object.hasOwn(historicalSettings, 'notificationsSettingsV1')) {
+    historicalSettings.attentionDeliveryPolicyV1 = readAccountAttentionDeliveryPolicy(historicalSettings);
   }
   let historical: Readonly<Record<string, unknown>> = historicalSettings;
   if (authority) {
@@ -269,13 +270,17 @@ export function applyAccountSettingsHistoryRestoreV1(
     // historical snapshot omits stays absent (reset).
   }
 
-  // The restored document is current: a historical schemaVersion never rewinds it.
   if (authority) {
     const application = normalizeTransferredAccountSettingsHistoryV1(next, authority);
     if (application.status === 'invalid') return application;
     for (const key of Object.keys(next)) delete next[key];
     Object.assign(next, application.raw);
+    // Upgrade removes each moved entry when it writes the catalog. Keep its live remainder.
+    for (const key of ['mcpServersSettingsV1', 'acpCatalogSettingsV1', 'notificationChannelsV1']) {
+      if (activeRoots.has(key) && Object.hasOwn(latestRaw, key)) next[key] = latestRaw[key];
+    }
   }
+  // The restored document is current: a historical schemaVersion never rewinds it.
   next.schemaVersion = ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION;
 
   // Validate every known root exactly like the ordinary writer's postcondition:
