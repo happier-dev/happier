@@ -21,12 +21,20 @@ const mocks = vi.hoisted(() => ({
     release: vi.fn(async () => {}),
     resolveLinkedIdentity: vi.fn(),
 }));
+vi.mock('@/persistence', async importOriginal => ({
+    ...await importOriginal<typeof import('@/persistence')>(),
+    readStoredCredentials: async () => ({ token: 'test-account', encryption: null }),
+}));
+
 const unavailableInvocationExec = createUnavailablePluginServices().exec;
 
 vi.mock('@/plugins/runtime/reload/runtimeLease', () => ({
     acquireAuthoritativePluginRuntimeRegistryLease: mocks.acquireRuntimeRegistryLease,
 }));
 
+import credentialAxios from '@/api/client/credentialAxios';
+import { applyExternalSessionStatusDemandBatch } from './applyExternalSessionStatusDemandBatch';
+import { createExternalSessionObservationProjection } from './createExternalSessionObservationProjection';
 import { createExternalSessionObservationReconciler } from './createExternalSessionObservationReconciler';
 import {
     resolveExternalSessionObservationLinkInput,
@@ -419,6 +427,91 @@ describe('resolveExternalSessionObservationLinkInput', () => {
         })).resolves.toBeNull();
         expect(mocks.describeResource).not.toHaveBeenCalled();
         expect(mocks.release).toHaveBeenCalledOnce();
+    });
+
+    it('applies healthy demand and releases displaced links when a profile disconnects', async () => {
+        installConnectedRuntime();
+        const profile = vi.spyOn(credentialAxios, 'get');
+        const projection = createExternalSessionObservationProjection({
+            reconciler: createExternalSessionObservationReconciler({
+                acquireObserver: async () => ({ dispose: async () => {} }),
+            }),
+            publishField: async () => {},
+        });
+        const localSource = { kind: 'codexHome', home: 'user' } as const;
+        const localLink = (sessionId: string) => ({
+            ...connectedLinked,
+            remoteSessionId: `remote-${sessionId}`,
+            source: localSource,
+            metadata: {
+                externalSessionV1: {
+                    ...connectedLinked.metadata.externalSessionV1,
+                    remoteSessionId: `remote-${sessionId}`,
+                    source: localSource,
+                },
+            },
+        });
+        const links = new Map<string, ExternalSessionObservationLinkedSession>([
+            ['connected', connectedLinked], ['local', localLink('local')], ['closed', localLink('closed')],
+        ]);
+        const currentLink = (sessionId: string) => {
+            const linked = links.get(sessionId);
+            if (!linked) throw new Error(`No fixture for ${sessionId}`);
+            return projection.resolveQualifiedCurrentLink({
+                qualifiedIdentity: connectedLinked.metadata.externalSessionV1.qualifiedIdentity,
+                source: linked.source,
+                remoteSessionId: linked.remoteSessionId,
+            });
+        };
+        mocks.resolveLinkedIdentity.mockImplementation(async ({ source, remoteSessionId }) => ({
+            ok: true, value: { source, remoteSessionId, linkData: {} },
+        }));
+        mocks.describeResource.mockImplementation(({ remoteSessionId }) => ({
+            resourceKey: remoteSessionId,
+            linkKey: remoteSessionId,
+        }));
+        const apply = (changes: Parameters<typeof applyExternalSessionStatusDemandBatch>[0]['changes']) =>
+            applyExternalSessionStatusDemandBatch({
+                machineId: 'machine-1',
+                changes,
+                projection,
+                loadCurrentLink: async ({ sessionId }) => {
+                    const linked = links.get(sessionId);
+                    return linked ? { machineId: 'machine-1', linkGeneration: '2000', linked } : null;
+                },
+            });
+        const connectedDemand = { sessionId: 'connected', linkGeneration: '2000', demand: 'visible' } as const;
+        const mixedDemand = [
+            connectedDemand,
+            { sessionId: 'local', linkGeneration: '2000', demand: 'open' },
+            { sessionId: 'closed', linkGeneration: '2000', demand: null },
+        ] as const;
+        const connectedProfile = { status: 200, data: {
+            id: 'test-account',
+            connectedServicesV2: [{ serviceId: 'openai-codex', profiles: [{ profileId: 'work', status: 'connected' }] }],
+        } };
+        try {
+            profile.mockResolvedValueOnce(connectedProfile);
+            await expect(apply([connectedDemand, { sessionId: 'closed', linkGeneration: '2000', demand: 'open' }]))
+                .resolves.toEqual({ state: 'applied' });
+            expect(currentLink('connected')).toMatchObject({ sessionId: 'connected' });
+            expect(currentLink('closed')).toMatchObject({ sessionId: 'closed' });
+
+            profile.mockResolvedValueOnce({ status: 200, data: { id: 'test-account', connectedServicesV2: [] } });
+            await expect(apply(mixedDemand)).resolves.toEqual({ state: 'applied' });
+            expect(currentLink('connected')).toBeNull();
+            expect(currentLink('local')).toMatchObject({ sessionId: 'local' });
+            expect(currentLink('closed')).toBeNull();
+
+            profile.mockResolvedValueOnce(connectedProfile);
+            await expect(apply(mixedDemand)).resolves.toEqual({ state: 'applied' });
+            expect(currentLink('connected')).toMatchObject({ sessionId: 'connected' });
+            expect(currentLink('local')).toMatchObject({ sessionId: 'local' });
+            expect(currentLink('closed')).toBeNull();
+        } finally {
+            profile.mockRestore();
+            await projection.dispose();
+        }
     });
 
     it('rejects a declaration-owned connected profile when the current account projection is disconnected', async () => {

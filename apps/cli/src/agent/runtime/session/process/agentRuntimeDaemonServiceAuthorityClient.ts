@@ -166,7 +166,7 @@ function createRunnerAgentRuntimeDaemonServiceAuthorityTransitionError():
 Error & { code: typeof RUNNER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_TRANSITION_CODE } {
   return Object.assign(
     new Error(
-      'Runner Agent daemon service authority changed while the request was in flight',
+      'Runner Agent daemon service authority changed',
     ),
     {
       code:
@@ -239,13 +239,36 @@ export function projectDaemonServiceRefusalCause(error: DaemonServiceRefusal, ph
   return projectSessionRuntimeFailureCause({ failureCause: readDaemonServiceRefusalActionCause(error) }, phase);
 }
 
+type RunnerDaemonDispatchAuthority = Readonly<{
+  capability: string;
+  httpPort?: number;
+}>;
+
+function runnerDaemonDispatchAuthorityChanged(
+  current: RunnerDaemonDispatchAuthority,
+  observed: RunnerDaemonDispatchAuthority,
+): boolean {
+  return current.capability !== observed.capability
+    || current.httpPort !== observed.httpPort;
+}
+
+/** Bind a daemon-owned follow ID to the authority used by its open dispatch. */
+export function bindRunnerDaemonFollowDispatchAuthority():
+  (capability: string, httpPort?: number) => void {
+  let openedAt: RunnerDaemonDispatchAuthority | undefined;
+  return (capability, httpPort) => {
+    const current = { capability, httpPort };
+    if (openedAt && runnerDaemonDispatchAuthorityChanged(current, openedAt)) {
+      throw createRunnerAgentRuntimeDaemonServiceAuthorityTransitionError();
+    }
+    openedAt ??= current;
+  };
+}
+
 async function didCurrentRunnerAuthorityRotate(
   input: Readonly<{
     expected: AgentRuntimeDaemonServiceAuthorityExpectedInput;
-    observed: Readonly<{
-      capability: string;
-      httpPort: number;
-    }>;
+    observed: RunnerDaemonDispatchAuthority;
   }>,
 ): Promise<boolean> {
   const current =
@@ -255,13 +278,7 @@ async function didCurrentRunnerAuthorityRotate(
       path: input.expected.path,
       expectedSessionId: input.expected.sessionId,
     });
-  return Boolean(
-    current
-    && (
-      current.capability !== input.observed.capability
-      || current.httpPort !== input.observed.httpPort
-    ),
-  );
+  return current !== null && runnerDaemonDispatchAuthorityChanged(current, input.observed);
 }
 
 type TurnContributionsOperation = Extract<
@@ -979,7 +996,7 @@ export async function validateCurrentRunnerManagedServiceEndpointRead(
 
 type DaemonServiceDispatchInput = Readonly<{
   authority: AgentRuntimeDaemonServiceAuthorityExpectedInput;
-  createRequest(capability: string): AgentRuntimeDaemonServiceRequestV1;
+  createRequest(capability: string, httpPort?: number): AgentRuntimeDaemonServiceRequestV1;
   timeoutMs?: number | null;
   signal?: AbortSignal;
   /** Whatever a turn asks waits until its daemon has let that turn in. */
@@ -1106,7 +1123,7 @@ async function dispatchAtAuthority(
   timeoutSignal: AbortSignal | null,
   allowAttachmentWait: boolean,
 ): Promise<AgentRuntimeDaemonServiceResponseV1> {
-  const issuedRequest = input.createRequest(authority.capability);
+  const issuedRequest = input.createRequest(authority.capability, authority.httpPort);
   const request = AgentRuntimeDaemonServiceRequestV1Schema.parse({ ...issuedRequest,
     context: { ...issuedRequest.context, ...(input.authority.executionRunSnapshotId
       ? { executionRunSnapshotId: input.authority.executionRunSnapshotId } : {}) },

@@ -150,6 +150,8 @@ function readObservationRuntimeSnapshotFromRegistry(
     };
 }
 
+type ObservationLinkResolution = ExternalSessionObservationLinkInput | 'connected_profile_unavailable' | null;
+
 async function resolveObservationLinkInputWithSnapshot(params: Readonly<{
     linked: ExternalSessionObservationLinkedSession;
     sessionId: string;
@@ -158,7 +160,7 @@ async function resolveObservationLinkInputWithSnapshot(params: Readonly<{
     signal: AbortSignal;
     deadlineAtMs?: number;
     readAccountProjection: () => Promise<ExternalSessionConnectedServiceAccountProjection | null>;
-}>): Promise<ExternalSessionObservationLinkInput | null> {
+}>): Promise<ObservationLinkResolution> {
     const { persistedLink, runtimeSnapshot, signal } = params;
     try {
         const qualified = await resolveLinkedExternalSessionQualifiedIdentity(
@@ -199,14 +201,9 @@ async function resolveObservationLinkInputWithSnapshot(params: Readonly<{
         if (connectedServiceProfile.kind === 'invalid') return null;
         if (connectedServiceProfile.kind === 'resolved') {
             const accountProjection = await params.readAccountProjection();
-            if (
-                !accountProjection
-                || !isConnectedServiceProfileCurrent(
-                    accountProjection,
-                    connectedServiceProfile.profile,
-                )
-            ) {
-                return null;
+            if (!accountProjection || signal.aborted) return null;
+            if (!isConnectedServiceProfileCurrent(accountProjection, connectedServiceProfile.profile)) {
+                return 'connected_profile_unavailable';
             }
         }
 
@@ -275,7 +272,7 @@ export async function resolveExternalSessionObservationLinkInput(
     if (!runtimeSnapshot) return null;
 
     const signal = params.signal ?? new AbortController().signal;
-    return await resolveObservationLinkInputWithSnapshot({
+    const resolution = await resolveObservationLinkInputWithSnapshot({
         linked: params.linked,
         sessionId: params.sessionId,
         persistedLink,
@@ -288,6 +285,7 @@ export async function resolveExternalSessionObservationLinkInput(
                 : await readCurrentAccountProjection(signal, params.credentials)
         ),
     });
+    return resolution === 'connected_profile_unavailable' ? null : resolution;
 }
 
 /**
@@ -306,7 +304,7 @@ export async function resolveExternalSessionObservationLinkInputsBatch(params: R
     accountProjection?: ExternalSessionConnectedServiceAccountProjection | null;
     credentials?: StoredCredentials;
     concurrency?: number;
-}>): Promise<Array<ExternalSessionObservationLinkInput | null>> {
+}>): Promise<Array<ObservationLinkResolution>> {
     if (params.items.length === 0) return [];
     const parsedItems = params.items.map((item) => ({
         ...item,
@@ -374,7 +372,7 @@ export async function resolveExternalSessionObservationLinkInputsBatch(params: R
 
     const resolveOne = async (
         item: (typeof parsedItems)[number],
-    ): Promise<ExternalSessionObservationLinkInput | null> => {
+    ): Promise<ObservationLinkResolution> => {
         if (!item.persistedLink || signal.aborted) return null;
         const snapshot = snapshotsByKey.get(`${item.linked.agentId}\u0000${item.linked.source.kind}`) ?? null;
         if (!snapshot) return null;
@@ -393,7 +391,7 @@ export async function resolveExternalSessionObservationLinkInputsBatch(params: R
     if (concurrency === undefined || concurrency >= parsedItems.length) {
         return await Promise.all(parsedItems.map(resolveOne));
     }
-    const results: Array<ExternalSessionObservationLinkInput | null> = new Array(parsedItems.length);
+    const results: Array<ObservationLinkResolution> = new Array(parsedItems.length);
     for (let offset = 0; offset < parsedItems.length; offset += concurrency) {
         if (signal.aborted) {
             results.fill(null, offset);

@@ -145,16 +145,20 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
     const streamCancellation = new AbortController();
     const streamSignal = AbortSignal.any([
         streamCancellation.signal,
-        ...(params.signal ? [params.signal] : []),
         ...(params.resource.retirementSignal ? [params.resource.retirementSignal] : []),
     ]);
+    const admissionSignal = params.signal
+        ? AbortSignal.any([streamSignal, params.signal])
+        : streamSignal;
     let cursor = params.initialCursor?.trim() || null;
     let released = false;
     let releasePromise: Promise<void> | null = null;
     const inFlightRefreshWork = new Set<Promise<unknown>>();
     const isActive = (): boolean => !streamSignal.aborted;
-    const loadCurrentLink = async (): Promise<CanonicalExternalSessionFollowLink | null> => {
-        if (!isActive()) return null;
+    const loadCurrentLink = async (
+        signal = streamSignal,
+    ): Promise<CanonicalExternalSessionFollowLink | 'read_failed' | null> => {
+        if (signal.aborted) return null;
         // The native target was resolved and admitted by this bound Run. Its
         // lifetime follows the local cancel/retirement signal, not parent metadata.
         if (params.providerSessionTarget) return params.linked;
@@ -162,6 +166,7 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
             credentials: params.credentials,
             sessionId: params.sessionId,
             machineId: params.machineId,
+            signal,
             expectedIdentity: {
                 agentId: params.linked.agentId,
                 machineId: params.linked.machineId,
@@ -169,13 +174,9 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
                 source: params.linked.source,
             },
         }).catch(() => null);
-        if (
-            !isActive()
-            || !loaded?.ok
-            || loaded.session.linkGeneration !== params.resource.linkGeneration
-        ) {
-            return null;
-        }
+        if (signal.aborted) return null;
+        if (!loaded || (!loaded.ok && loaded.errorCode === 'agent_unavailable')) return 'read_failed';
+        if (!loaded.ok || loaded.session.linkGeneration !== params.resource.linkGeneration) return null;
         return loaded.session;
     };
     const trackRefreshWork = <T>(operation: () => Promise<T>): Promise<T> => {
@@ -208,7 +209,15 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
         });
         return attempt;
     };
-    const admittedLink = params.admittedForAttach && isActive() ? params.linked : await loadCurrentLink();
+    const admittedLink = params.admittedForAttach && !admissionSignal.aborted
+        ? params.linked
+        : await loadCurrentLink(admissionSignal);
+    if (admittedLink === 'read_failed') {
+        throw new ExternalSessionFollowFailureError(
+            'agent_unavailable',
+            'External Session link could not be read before follow acquisition',
+        );
+    }
     if (!admittedLink) {
         throw new ExternalSessionFollowFailureError(
             'source_changed',
@@ -232,7 +241,7 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
         await release();
         throw error;
     }
-    if (!isActive()) {
+    if (admissionSignal.aborted) {
         await release();
         throw new ExternalSessionFollowFailureError(
             'source_changed',
@@ -252,14 +261,14 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
                 ...(params.deadlineAtMs === undefined
                     ? {}
                     : { deadlineAtMs: params.deadlineAtMs }),
-                signal: streamSignal,
+                signal: admissionSignal,
             });
             cursor = baseline.tailCursor;
         } catch (error) {
             await release();
             throw error;
         }
-        if (!isActive()) {
+        if (admissionSignal.aborted) {
             await release();
             throw new ExternalSessionFollowFailureError(
                 'source_changed',
@@ -269,22 +278,6 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
             );
         }
     }
-
-    const establishCurrentTail = async (): Promise<void> => {
-        const current = await loadCurrentLink();
-        if (!current) return;
-        const page = await params.providerOps.pageTranscript!({
-            source: current.source,
-            remoteSessionId: current.remoteSessionId,
-            direction: 'older',
-            maxBytes: params.maxBytes,
-            maxItems: params.maxItems,
-            signal: streamSignal,
-        });
-        if (isActive()) {
-            cursor = page.tailCursor;
-        }
-    };
 
     const commitProgress = async (
         current: CanonicalExternalSessionFollowLink,
@@ -318,6 +311,13 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
                 if (!isActive()) return;
                 recovery ??= trackRefreshWork(async () => {
                     const current = await loadCurrentLink();
+                    if (!isActive()) return;
+                    if (current === 'read_failed') {
+                        throw new ExternalSessionFollowFailureError(
+                            'agent_unavailable',
+                            'External Session link could not be read before bounded follow resync',
+                        );
+                    }
                     if (!current) {
                         throw new ExternalSessionFollowFailureError(
                             'source_changed',
@@ -365,12 +365,21 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
         readAcceptedCursor: () => cursor,
         requestTranscriptRefresh: () => trackRefreshWork(async () => {
             if (!isActive()) return;
+            const current = await loadCurrentLink();
+            if (current === 'read_failed') return { outcome: current };
+            if (!current) return;
             if (!cursor) {
-                await establishCurrentTail();
+                const page = await params.providerOps.pageTranscript!({
+                    source: current.source,
+                    remoteSessionId: current.remoteSessionId,
+                    direction: 'older',
+                    maxBytes: params.maxBytes,
+                    maxItems: params.maxItems,
+                    signal: streamSignal,
+                });
+                if (isActive()) cursor = page.tailCursor;
                 return;
             }
-            const current = await loadCurrentLink();
-            if (!current) return;
             let nextCursor = cursor;
             let observedProgress: ExternalSessionObservedProgress | null = null;
             const result = await drainCanonicalExternalSessionTranscriptReadAfter({

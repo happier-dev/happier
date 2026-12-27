@@ -175,11 +175,14 @@ export async function listCurrentExternalSessionPassivePolicies(params: Readonly
             signal: params.signal,
             concurrency: PASSIVE_OBSERVATION_RESOLVE_CONCURRENCY,
         });
-        return linked.map((candidate, index) => ({
-            sessionId: candidate.sessionId,
-            observation: observations[index] ?? null,
-            restoreSource: { credentials, linked: candidate.linked },
-        }));
+        return linked.map((candidate, index) => {
+            const resolution = observations[index];
+            return {
+                sessionId: candidate.sessionId,
+                observation: resolution === 'connected_profile_unavailable' ? null : resolution ?? null,
+                restoreSource: { credentials, linked: candidate.linked },
+            };
+        });
     }
     const resolved: ExternalSessionPassivePolicy[] = [];
     for (

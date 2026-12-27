@@ -481,6 +481,7 @@ export function createExternalSessionFollowHostOperation(params: Readonly<{
                         acceptedTailCursor: cursor,
                         resource,
                         ...(loaded.session.rawSession ? { admittedSession: { credentials, rawSession: loaded.session.rawSession } } : {}),
+                        // The manager can reuse this acquisition after the scoped admission ends.
                         acquireFollowLease: async (reacquisitionCursor, admittedForAttach) =>
                             await acquireCanonicalExternalSessionFollowLease({
                                 sessionId: request.sessionId,
@@ -494,10 +495,10 @@ export function createExternalSessionFollowHostOperation(params: Readonly<{
                                 initialCursor: reacquisitionCursor ?? cursor,
                                 maxBytes: EXTERNAL_SESSIONS_INVOCATION_POLICY.readAfterTranscript.maxSerializedBytes,
                                 maxItems: EXTERNAL_SESSIONS_INVOCATION_POLICY.readAfterTranscript.maxItems,
-                                ...(request.options.admissionDeadlineAtMs === undefined
+                                ...(!admissionOpen || request.options.admissionDeadlineAtMs === undefined
                                     ? {}
                                     : { deadlineAtMs: request.options.admissionDeadlineAtMs }),
-                                signal: combinedSignal,
+                                ...(admissionOpen ? { signal: combinedSignal } : {}),
                                 observationProjection: params.observationProjection,
                                 credentials,
                             }),
