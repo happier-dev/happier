@@ -150,6 +150,20 @@ it.each([
   expect(actual, JSON.stringify(actual)).toMatchObject({ ok: true, input: { source, machineId: 'machine-one' } });
 });
 
+it('composes prepared binding flags like JSON and refuses a malformed binding patch', () => {
+  const path = ['deployments', 'bindings', 'set'];
+  const identity = { serverId: 'home', environmentId: 'environment', expectedRevision: 3 };
+  const prepared = { ...identity, contentArtifactId: 'content', contentHeaderVersion: 1,
+    contentBodyVersion: 2, referencedSavedSecretRevisions: [] };
+  const flags = [...json({ serverId: 'home' }), '--environment-id', 'environment', '--expected-revision', '3'];
+  expect(compose(path, json(prepared))).toMatchObject({ ok: true, input: prepared });
+  expect(compose(path, [...flags, '--content-artifact-id', 'content', '--content-header-version', '1',
+    '--content-body-version', '2', '--referenced-saved-secret-revisions-json', '[]'])).toMatchObject({ ok: true, input: prepared });
+  expect(compose(path, [...flags, '--set-json', '[]', '--remove-json', '[]']))
+    .toMatchObject({ ok: true, input: { ...identity, set: [], remove: [] } });
+  expect(compose(path, [...flags, '--set-json', '[]'])).toMatchObject({ ok: false, code: 'invalid_parameters' });
+});
+
 it('joins an MCP sign-out account selector to its canonical Machine', () => {
   const machineId = 'machine-one';
   expect(compose(['mcp', 'servers', 'sign-out'], ['example-account', ...json({ machineId })]))

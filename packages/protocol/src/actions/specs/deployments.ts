@@ -222,9 +222,8 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       { path: 'serverId', title: 'Home', widget: 'text', required: true },
       { path: 'environmentId', title: 'Environment', widget: 'text', required: true },
       { path: 'expectedRevision', title: 'Environment revision', widget: 'number', required: true },
-      // A Data Move's copy seal changes no binding; it reviews its destination Machine instead.
-      { path: 'set', title: 'Bindings to set', widget: 'json', requiredWhen: { op: 'not', predicate: { op: 'truthy', path: 'copyRestoreSeal' } } },
-      { path: 'remove', title: 'Bindings to remove', widget: 'json', requiredWhen: { op: 'not', predicate: { op: 'truthy', path: 'copyRestoreSeal' } } },
+      { path: 'set', title: 'Bindings to set', widget: 'json' },
+      { path: 'remove', title: 'Bindings to remove', widget: 'json' },
       { path: 'copyRestoreSeal', title: 'Seal the backup credential for this destination Machine', widget: 'json',
         visibleWhen: { op: 'truthy', path: 'copyRestoreSeal' } },
     ] } as const : id === deploymentActionIds.DEPLOYMENT_PREPARE_ACTION_ID_V1 ? { fields: [
