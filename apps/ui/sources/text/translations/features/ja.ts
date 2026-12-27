@@ -1494,6 +1494,7 @@ const deploymentPlatformLinkTranslations = {
     keepBodyData: ({ resource, platform }) => `${resource} はデータと費用を伴い ${platform} に残ります。Happier は管理を停止します。`,
     deleteTitle: ({ platform }) => `${platform} で削除`,
     deleteBody: ({ resource, platform }) => `${platform} が ${resource} を削除します。元に戻せません。`,
+    environmentRemoved: ({ name }) => `${name} を Happier から削除しました`,
     deleteConsequence: ({ resource, platform }) => `${platform} で ${resource} を削除しますか？`,
     typeToDelete: ({ resource }) => `削除するには ${resource} と入力してください`,
     confirmDelete: ({ resource }) => `${resource} を削除`,

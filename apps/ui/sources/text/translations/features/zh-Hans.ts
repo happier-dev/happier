@@ -1484,6 +1484,7 @@ const deploymentPlatformLinkTranslations = {
     keepBodyData: ({ resource, platform }) => `${resource} 会保留在 ${platform} 上，包括数据和费用。Happier 不再管理它。`,
     deleteTitle: ({ platform }) => `在 ${platform} 上删除`,
     deleteBody: ({ resource, platform }) => `${platform} 将删除 ${resource}。此操作无法撤销。`,
+    environmentRemoved: ({ name }) => `已从 Happier 移除 ${name}`,
     deleteConsequence: ({ resource, platform }) => `在 ${platform} 上删除 ${resource}？`,
     typeToDelete: ({ resource }) => `输入 ${resource} 以删除`,
     confirmDelete: ({ resource }) => `删除 ${resource}`,

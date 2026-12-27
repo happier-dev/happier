@@ -1505,6 +1505,7 @@ const deploymentPlatformLinkTranslations = {
     keepBodyData: ({ resource, platform }) => `${resource} es queda a ${platform} amb les seves dades i costos. Happier deixa de gestionar-lo.`,
     deleteTitle: ({ platform }) => `Elimina a ${platform}`,
     deleteBody: ({ resource, platform }) => `${platform} elimina ${resource}. No es pot desfer.`,
+    environmentRemoved: ({ name }) => `S’ha suprimit ${name} de Happier`,
     deleteConsequence: ({ resource, platform }) => `Vols eliminar ${resource} a ${platform}?`,
     typeToDelete: ({ resource }) => `Escriu ${resource} per eliminar-lo`,
     confirmDelete: ({ resource }) => `Elimina ${resource}`,

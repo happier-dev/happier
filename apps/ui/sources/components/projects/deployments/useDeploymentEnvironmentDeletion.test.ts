@@ -787,6 +787,29 @@ describe('Environment deletion client over the Action owner', () => {
         ]));
     });
 
+    it('confirms that a platform Environment was removed from Happier after deletion succeeds', async () => {
+        const { Modal, ModalProvider } = await import('@/modal');
+        const { showDeploymentDispositionSheet } = await import('./DeploymentDispositionSheet');
+        vi.mocked(Modal.alertAsync).mockClear();
+        const screen = await renderScreen(React.createElement(ModalProvider));
+        const done = vi.fn();
+        await act(async () => { showDeploymentDispositionSheet({
+            subject: { kind: 'environment' }, name: 'Shop Production', machine: null,
+            provider: 'Railway', providerResource: { name: 'Shop', consequence: null, defaultChoice: 'delete' },
+            running: true, canRemove: true, hasRetainedAssociations: true,
+            run: async () => ({ kind: 'deleted', detached: false }), onApproval: () => {}, onDone: done,
+        }); });
+        expect(Modal.alertAsync).not.toHaveBeenCalled();
+        await act(async () => {
+            screen.findByTestId('project-deployments.disposition.resourceConfirmation')?.props.onChangeText('Shop');
+        });
+        await screen.pressByTestIdAsync('project-deployments.disposition.confirm');
+        await waitForHomeGovernance(() => expect(done).toHaveBeenCalled());
+        expect(Modal.alertAsync).toHaveBeenCalledWith(
+            expect.stringMatching(/Shop Production.*removed from Happier/),
+        );
+    });
+
     it.each(['target', 'environment'] as const)('carries the chosen provider deletion for a %s subject', async subject => {
         const f = await setup();
         const inputs: unknown[] = [];

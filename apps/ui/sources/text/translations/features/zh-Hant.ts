@@ -1505,6 +1505,7 @@ const deploymentPlatformLinkTranslations = {
     keepBodyData: ({ resource, platform }) => `${resource} 會保留在 ${platform} 上，包括資料和費用。Happier 不再管理它。`,
     deleteTitle: ({ platform }) => `在 ${platform} 上刪除`,
     deleteBody: ({ resource, platform }) => `${platform} 將刪除 ${resource}。此操作無法復原。`,
+    environmentRemoved: ({ name }) => `已從 Happier 移除 ${name}`,
     deleteConsequence: ({ resource, platform }) => `在 ${platform} 上刪除 ${resource}？`,
     typeToDelete: ({ resource }) => `輸入 ${resource} 以刪除`,
     confirmDelete: ({ resource }) => `刪除 ${resource}`,
