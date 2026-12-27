@@ -1,14 +1,16 @@
 import { readRetainedManagedOpaqueSetupSourcesV1 } from '@happier-dev/cli-common/machines/managed';
 import {
     deriveMachineSetupAppChildrenV1, machineSetupSourceApplyOriginKeyV1, MachineSetupPlanResultV1Schema,
-    type MachineSetupAppChildV1, type MachineSetupPlanInputV1, type MachineSetupPlanResultV1, type MachineSetupSourceApplyV1, type MachineSetupSourceApplyEntryV1,
+    type MachineSetupAppChildV1, type MachineSetupPlanInputV1, type MachineSetupPlanResultV1, type MachineSetupPlanUnavailableTargetV1,
+    type MachineSetupSourceApplyV1, type MachineSetupSourceApplyEntryV1,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { mergeMachineSetupsV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import { mergeMachineSetupsV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { machineSetupSourceOriginKeyV1, type MachineSetupSourceEntryV1, type MachineSetupSourceV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { prepareMachineSetupSourcesApplyInput, type MachineSetupPreparedApply } from './machineSetupReview';
+import { prepareMachineSetupSourcesApplyInput, type MachineSetupPreparedApply, type MachineSetupReviewTarget } from './machineSetupReview';
+import { readMachineSetupSoftwareCurrentPlan } from './machineSetupSoftware';
 import { machineSetupPresetApplySource, machineSetupPresetSource, type MachineSetupPresetInput } from './machineSetupPresetChoices';
 
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -100,32 +102,61 @@ async function readMachineSetupApplyBaseline(params: Readonly<{
     return parsed.success ? parsed.data : fail('managed_response_invalid');
 }
 
-/** Explicit Apply/Retry prepares the exact target plan after replacing its saved source copy. */
-export async function prepareMachineSetupPresetApplyInput(params: Readonly<{
+type MachineSetupApplyRequest = Readonly<{
     executeAction: ReturnType<typeof createDefaultActionExecutor>['execute'];
     context: ActionExecutorContext;
     homeId: string;
     machineId: string;
-    preset: MachineSetupPresetInput;
+    selectedMachineId?: string;
+    isCurrent: () => boolean;
+}>;
+
+type MachineSetupPresetTarget = Readonly<{
+    machineId: string;
     currentPlan?: MachineSetupPlanResultV1;
     installationId?: string;
     appChildren?: MachineSetupAppChildV1[];
     removeItemKeys?: string[];
-    selectedMachineId?: string;
-    isCurrent: () => boolean;
-}>): Promise<MachineSetupPreparedApply | null> {
+}>;
+
+/** Review the preset once, then replace its source copy in each exact target's plan. */
+export async function prepareMachineSetupPresetApplyInput(params: MachineSetupApplyRequest & Readonly<{
+    preset: MachineSetupPresetInput;
+    draft?: MachineSetupV1;
+    onRecipeInputsReviewed?: (setup: MachineSetupV1) => void;
+}> & (
+    (MachineSetupPresetTarget & { targets?: never }) |
+    { targets: readonly Pick<MachineSetupPresetTarget, 'machineId' | 'removeItemKeys'>[] }
+)): Promise<MachineSetupPreparedApply | null> {
     const fail = (code: string): ActionExecuteFailure => ({ ok: false, errorCode: code, error: code });
     const current = () => params.isCurrent() && !params.context.signal?.aborted;
     if (!current()) return fail('continuation_retired');
     if (!params.preset.setup) return fail('managed_response_invalid');
     const { reviewMachineSetupRecipeInputs } = await import('./MachineSetupRecipeInputs');
-    const setup = await reviewMachineSetupRecipeInputs({ setup: params.preset.setup,
+    const setup = await reviewMachineSetupRecipeInputs({ setup: params.draft ?? params.preset.setup,
         context: params.context, isCurrent: current });
     if (!setup) return null;
-    const plan = await readMachineSetupApplyBaseline(params, current);
-    if ('errorCode' in plan) return plan;
+    params.onRecipeInputsReviewed?.(setup);
+    const baselines: Array<{ target: MachineSetupPresetTarget; plan: MachineSetupPlanResultV1 }> = [];
+    const unavailableTargets: MachineSetupPlanUnavailableTargetV1[] = [];
+    if (params.targets) {
+        const observed = await readMachineSetupSoftwareCurrentPlan({ ...params,
+            targets: params.targets.map(({ machineId }) => ({ homeId: params.homeId, machineId })),
+        });
+        if (!observed.ok) return observed;
+        for (const target of params.targets) {
+            const row = observed.plan.targets.find(row => row.homeId === params.homeId && row.machineId === target.machineId);
+            if (!row) return fail('managed_response_invalid');
+            if ('status' in row) unavailableTargets.push(row);
+            else baselines.push({ target, plan: row.plan });
+        }
+    } else {
+        const plan = await readMachineSetupApplyBaseline(params, current);
+        if ('errorCode' in plan) return plan;
+        baselines.push({ target: params, plan });
+    }
     let presetContentOverride;
-    if (!('kind' in params.preset) && !sameStrictJsonValue(params.preset.setup, setup)) {
+    if (baselines.length > 0 && !('kind' in params.preset) && !sameStrictJsonValue(params.preset.setup, setup)) {
         const { serverId, expectedAccountId } = params.context;
         if (typeof serverId !== 'string' || typeof expectedAccountId !== 'string' || !params.preset.recipientProjection) return fail('content_unavailable');
         const override = await createMachinePresetCollectionClient({ serverId, accountId: expectedAccountId }, params.homeId)
@@ -135,28 +166,28 @@ export async function prepareMachineSetupPresetApplyInput(params: Readonly<{
         presetContentOverride = override.kind === 'ready' ? override.override : undefined;
     }
     const proposed = machineSetupPresetApplySource({ ...params.preset, setup }, presetContentOverride);
-    const sources = attachMachineSetupSource(plan.sources, proposed);
-    const appChildren = params.appChildren ?? derivePresetPlanAppChildren({
-        homeId: params.homeId,
-        machineId: params.machineId,
-        plan,
-        openedPreset: machineSetupPresetSource({ ...params.preset, setup }),
-        context: params.context,
-        ...(params.installationId === undefined ? {} : { installationId: params.installationId }),
-    });
-    const combinedRequested = params.appChildren !== undefined || params.selectedMachineId !== undefined;
-    return prepareMachineSetupSourcesApplyInput({ executeAction: params.executeAction, context: params.context,
-        homeId: params.homeId, machineId: params.machineId, selectedMachineId: params.selectedMachineId,
-        combined: combinedRequested, isCurrent: current, targets: [{ homeId: params.homeId, machineId: params.machineId,
-            sources, current: plan, desiredRevision: plan.desiredRevision,
+    const openedPreset = machineSetupPresetSource({ ...params.preset, setup });
+    const targets = baselines.map(({ target, plan }): MachineSetupReviewTarget => {
+        const appChildren = target.appChildren ?? derivePresetPlanAppChildren({
+            homeId: params.homeId, machineId: target.machineId, plan, openedPreset, context: params.context,
+            ...(target.installationId === undefined ? {} : { installationId: target.installationId }),
+        });
+        return { homeId: params.homeId, machineId: target.machineId,
+            sources: attachMachineSetupSource(plan.sources, proposed), current: plan, desiredRevision: plan.desiredRevision,
             ...('kind' in params.preset ? {} : { preset: { id: params.preset.id, revision: params.preset.revision,
                 ...(params.preset.name ? { name: params.preset.name } : {}) } }),
-            ...(params.removeItemKeys === undefined ? {} : { removeItemKeys: params.removeItemKeys }),
-            ...(appChildren === undefined ? {} : { appChildren }) }] });
+            ...(target.removeItemKeys === undefined ? {} : { removeItemKeys: target.removeItemKeys }),
+            ...(appChildren === undefined ? {} : { appChildren }) };
+    });
+    const combined = params.targets !== undefined || ('appChildren' in params && params.appChildren !== undefined)
+        || params.selectedMachineId !== undefined;
+    return prepareMachineSetupSourcesApplyInput({ executeAction: params.executeAction, context: params.context,
+        homeId: params.homeId, machineId: params.machineId, selectedMachineId: params.selectedMachineId,
+        combined, isCurrent: current, targets, unavailableTargets });
 }
 
 /** Prerequisite recipes join the Machine's existing sources in the same reviewed effects Plan. */
-export async function prepareMachineSetupSourcesAdditionApplyInput(params: Omit<Parameters<typeof prepareMachineSetupPresetApplyInput>[0], 'preset'> & Readonly<{
+export async function prepareMachineSetupSourcesAdditionApplyInput(params: MachineSetupApplyRequest & MachineSetupPresetTarget & Readonly<{
     sources: MachineSetupSourceApplyV1;
     candidatePreset?: MachineSetupPlanInputV1['candidatePreset'];
 }>): Promise<MachineSetupPreparedApply | null> {

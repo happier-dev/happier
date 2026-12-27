@@ -570,8 +570,38 @@ it('keeps offline and retired Machines unavailable without a queued read or ambi
 });
 
 it('prepares one full-target review then submits one public Apply without executing effects during selection', async () => {
-    const { target, homeId } = await setup();
+    const { target, homeId, machines } = await setup();
+    const active = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const previousState = storage.getState();
+    const previousActive = active.getAppliedActiveServerSnapshot();
+    const previousAvailable = active.isAppliedActiveServerRuntimeAvailable();
+    onTestFinished(() => {
+        storage.setState(previousState, true);
+        active.publishAppliedActiveServerSnapshot(previousActive, previousAvailable);
+    });
+    await act(async () => {
+        storage.setState({ profileScope: target.scope, settingsScope: target.scope });
+        active.publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        storage.getState().applyMachines(machines.slice(0, 2), true, {
+            sourceServerId: target.scope.serverId, sourceAccountId: target.scope.accountId, replace: true,
+        });
+    });
     const { createActionExecutorBoundaryFixture } = await import('@/dev/testkit/fixtures/actionExecutorBoundary');
+    const journalRef = { pluginId: ref.pluginId, recipeId: 'journal', revision: '1' };
+    const journal = PluginProjectedMachineRecipeEntryV1Schema.parse({
+        id: `${journalRef.pluginId}/${journalRef.recipeId}`, pluginId: journalRef.pluginId, pluginVersion: '1.0.0',
+        definition: { id: journalRef.recipeId, revision: journalRef.revision, title: 'Journal', steps: [],
+            inputSchema: { type: 'object', properties: { maximumUse: { type: 'string', minLength: 1 } },
+                required: ['maximumUse'], additionalProperties: false },
+            inputHints: { fields: [{ path: 'maximumUse', title: 'Maximum disk use', widget: 'text', required: true }] },
+        },
+    });
+    const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+    const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+    onTestFinished(publishCommittedAppShellPluginUiProjection(() => ({ ...EMPTY_PLUGIN_UI_PROJECTION,
+        machineRecipesById: { [journal.id]: journal },
+    })));
     const applied: unknown[] = [];
     const effects: unknown[] = [];
     let confirmation: ActionExecutorContext['presentUserConfirmation'];
@@ -624,7 +654,7 @@ it('prepares one full-target review then submits one public Apply without execut
             if (input.machineId === 'machine-1' && secondTargetUnavailable)
                 return { ok: false, errorCode: 'machine_offline', error: 'Target is offline' };
             if (input.mode === 'effects') effects.push(input);
-            return prepareMachineSetupPlanV1({ input, current, readRecipes: async () => [recipe], runNative: async command => {
+            return prepareMachineSetupPlanV1({ input, current, readRecipes: async () => [recipe, journal], runNative: async command => {
                 const ok = (stdout: string) => ({ code: 0, stdout, stderr: '' });
                 if (command.executable === 'dpkg') return ok('amd64\n');
                 if (command.executable === 'apt-get' && command.args[0] === '--version') return ok('apt 2.6\n');
@@ -765,6 +795,60 @@ it('prepares one full-target review then submits one public Apply without execut
     expect(applied).toHaveLength(1);
     expect(applied[0]).toMatchObject({ targets: [{ machineId: 'machine-0' }, { machineId: 'machine-1' }] });
     expect(homes.requests.filter(request => request.path === '/v1/actions/machines.setup.apply')).toHaveLength(1);
+
+    const { ModalProvider } = await import('@/modal');
+    const { showStoreSoftwarePresetReview, showStoreSoftwareReview } = await import('./StoreSoftwareReview');
+    const review = await renderScreen(<ModalProvider />);
+    const preset = { kind: 'bundledPreset' as const, ref: { pluginId: ref.pluginId, localId: 'exact-packages', revision: '1' },
+        name: 'Exact packages', description: 'Exact packages', setup: {
+        items: [
+            { kind: 'setupRecipe' as const, selection: { ref: journalRef, inputs: {} } },
+            { kind: 'softwareRecipe' as const, selection: { ref, inputs } },
+        ],
+    } };
+    const reviewedEffects = effects.length;
+    const planRequests = () => homes.requests.filter(request => request.path === '/v1/actions/machines.setup.plan');
+    const initialPlanRequests = planRequests().length;
+    await act(async () => { showStoreSoftwarePresetReview({ name: preset.name, preset, scope: target.scope }); });
+    const readPicker = () => review.root.findAll(node => node.props.filter?.testID === 'store.software.review.machine')[0]?.props.filter;
+    // The test renderer cannot anchor this popover. Select its real options through the chip's selection event.
+    await waitForHomeGovernance(() => expect(readPicker()?.options.map((option: { id: string }) => option.id)).toEqual(['machine-0', 'machine-1']));
+    await act(async () => { readPicker().onChange('machine-0'); });
+    expect(readPicker()).toBeDefined();
+    expect(review.findByTestId('store.software.review.prepare')).not.toBeNull();
+    await act(async () => { readPicker().onChange('machine-1'); });
+    expect(planRequests()).toHaveLength(initialPlanRequests);
+    await review.pressByTestIdAsync('store.software.review.prepare');
+    const journalField = () => review.root.findAll(node => node.props.testID === 'machine-setup-inputs.0.maximumUse'
+        && typeof node.props.onChangeText === 'function')[0];
+    await waitForHomeGovernance(() => expect(journalField()).toBeDefined());
+    expect(planRequests()).toHaveLength(initialPlanRequests);
+    await act(async () => { changeTextTestInstance(journalField(), '2G'); });
+    await review.pressByTestIdAsync('machine-setup-inputs.confirm');
+    await waitForHomeGovernance(() => expect(['machine-0', 'machine-1'].every(machineId =>
+        review.findByTestId(`store.software.review.target.${machineId}`) !== null)).toBe(true));
+    expect(journalField()).toBeUndefined();
+    expect(planRequests().slice(initialPlanRequests).map(request => ExternalActionRequestEnvelopeV1Schema.parse(request.input).input))
+        .toMatchObject([
+            { targets: [{ machineId: 'machine-0' }, { machineId: 'machine-1' }] },
+            { targets: [{ machineId: 'machine-0', mode: 'effects' }, { machineId: 'machine-1', mode: 'effects' }] },
+        ]);
+    expect(effects.slice(reviewedEffects)).toMatchObject([{ machineId: 'machine-0' }, { machineId: 'machine-1' }]);
+    expect(applied).toHaveLength(1);
+    await review.pressByTestIdAsync('store.software.review.install');
+    await waitForHomeGovernance(() => expect(applied).toHaveLength(2));
+    expect(applied[1]).toMatchObject({ targets: ['machine-0', 'machine-1'].map(machineId => ({
+        machineId, desiredRevision: 4, sources: [
+            { kind: preset.kind, ref: preset.ref, setup: { items: [
+                { kind: 'setupRecipe', selection: { ref: journalRef, inputs: { maximumUse: '2G' } } },
+                { kind: 'softwareRecipe', selection: { ref, inputs } },
+            ] } },
+            { kind: 'direct', setup: { scripts: [{ body: 'echo retained\r\n' }] } },
+        ],
+    })) });
+    expect(homes.requests.filter(request => request.path === '/v1/actions/machines.setup.apply')).toHaveLength(2);
+    await waitForHomeGovernance(() => expect(review.findByTestId('store.software.review.install')).toBeNull());
+
     await screen.update(tree(true));
     await waitForHomeGovernance(() => expect(detail?.status).toBe('ready'));
     const planReads = homes.requests.filter(request => request.path === '/v1/actions/machines.setup.plan').length;
@@ -778,7 +862,7 @@ it('prepares one full-target review then submits one public Apply without execut
         input: { targets: [{ machineId: 'machine-0' }] } });
     if (!prepared?.ok) throw new Error('Expected one review retaining the unavailable target');
     expect(prepared.input.targets).toHaveLength(1);
-    expect(applied).toHaveLength(1);
+    expect(applied).toHaveLength(2);
     const offlinePlans = homes.requests.filter(request => request.path === '/v1/actions/machines.setup.plan').slice(planReads);
     expect(offlinePlans.map(request => ExternalActionRequestEnvelopeV1Schema.parse(request.input).input)).toMatchObject([
         { targets: [{ machineId: 'machine-0' }, { machineId: 'machine-1' }] },
@@ -790,14 +874,14 @@ it('prepares one full-target review then submits one public Apply without execut
         { homeId: target.machine.serverIdentityId, machineId: 'machine-1', status: 'unavailable', reason: 'offline' },
     ] } });
     expect(effects).toHaveLength(beforeOfflineOnly);
-    expect(applied).toHaveLength(1);
+    expect(applied).toHaveLength(2);
     // Recovery is a fresh native plan of B only, not a Store replay of settled A.
     secondTargetUnavailable = false;
     const settledAEffects = effects.length;
     await act(async () => { prepared = await detail?.prepare({ inputs, targets: [targets[1]!] }); });
     expect(prepared).toMatchObject({ ok: true, input: { targets: [{ machineId: 'machine-1' }] } });
     expect(effects.slice(settledAEffects)).toMatchObject([{ machineId: 'machine-1' }]);
-    expect(applied).toHaveLength(1);
+    expect(applied).toHaveLength(2);
     if (!confirmation?.inputDigest) throw new Error('Expected the native confirmation recovered from the private invocation');
     const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
     const changedInput = { ...applyInput, targets: applyInput.targets.map(value => ({ ...value,
@@ -813,7 +897,7 @@ it('prepares one full-target review then submits one public Apply without execut
         ok: false, errorCode: 'action_interactive_review_required',
     });
     expect(homes.artifacts(homeId).list()).toHaveLength(approvalsBeforeChangedInput);
-    expect(applied).toHaveLength(1);
+    expect(applied).toHaveLength(2);
 
     // The Manage grant can be withdrawn after Plan. Home refuses the next, independent admission.
     const refusalCode = 'machine_manage_required';
@@ -828,9 +912,6 @@ it('prepares one full-target review then submits one public Apply without execut
     });
     const preparedReview = prepared;
     if (!preparedReview?.ok) throw new Error('Expected the still-open, reviewed Plan');
-    const { ModalProvider } = await import('@/modal');
-    const { showStoreSoftwareReview } = await import('./StoreSoftwareReview');
-    const review = await renderScreen(<ModalProvider />);
     await act(async () => { showStoreSoftwareReview({
         name: 'Exact package', scope: target.scope, machines: { targets: [] }, prepared: preparedReview, apply: reviewedApply,
     }); });
@@ -838,7 +919,7 @@ it('prepares one full-target review then submits one public Apply without execut
     await review.pressByTestIdAsync('store.software.review.install');
     await waitForHomeGovernance(() => expect(review.findByTestId('store.software.review.error')).not.toBeNull());
     expect(refusedInput).toMatchObject({ targets: [{ machineId: 'machine-1' }] });
-    expect(applied).toHaveLength(1);
+    expect(applied).toHaveLength(2);
     expect(review.findByTestId('store.software.review')).not.toBeNull();
     await review.pressByTestIdAsync('store.software.review.error-details-toggle');
     expect(review.findByTestId('store.software.review.error-details-code')?.props.children).toContain(refusalCode);

@@ -1341,6 +1341,8 @@ describe('Machine → Setup tab (P-M1)', () => {
     const picker = pickerOf()!;
     expect(plans).toHaveLength(0);
     await act(async () => { picker.props.onSelect(picker.props.machines.targets[0]); });
+    expect(plans).toHaveLength(0);
+    await screen.pressByTestIdAsync('store.software.review.prepare');
     await waitForHomeGovernance(() => expect({
       error: screen.tree.findAll(node => node.props?.testID === 'store.software.review.error'
         && typeof node.props.diagnosticCode === 'string')[0]?.props.diagnosticCode ?? null,

@@ -81,7 +81,7 @@ export function showStoreSoftwareRemovalReview(props: Omit<RemoveReviewProps, 'i
   Modal.show({ component: StoreSoftwareReview, props: { ...props, intent: 'remove', scope: props.row.scope } });
 }
 
-/** Bundled presets choose an enrolled Machine in the existing review before Plan. */
+/** Store presets choose their Machines in the existing review before Plan. */
 export function showStoreSoftwarePresetReview(props: Omit<PresetReviewProps, 'intent'>) {
   Modal.show({ component: StoreSoftwareReview, props: { ...props, intent: 'preset' } });
 }
@@ -105,7 +105,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
   const preset = props.intent === 'preset' ? props.preset : null;
   const [composedSetup, setComposedSetup] = React.useState<MachineSetupV1 | undefined>(preset?.setup);
   const effectivePreset = React.useMemo<MachineSetupPresetInput | null>(
-    () => (preset && composedSetup ? { ...preset, setup: composedSetup } : preset),
+    () => (preset && 'kind' in preset && composedSetup ? { ...preset, setup: composedSetup } : preset),
     [preset, composedSetup],
   );
   const hasComposedApp = Boolean(effectivePreset?.setup?.items?.some((item) => item.kind === 'app'));
@@ -115,9 +115,11 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
   const installedMachines = React.useMemo(() => ({ targets: machines.targets.filter(entry =>
     row?.installations.some(installation => installation.machineId === entry.machine.machineId)) }), [machines.targets, row]);
   const removalMachineId = props.intent === 'remove' ? props.machineId : undefined;
-  const [selectedId, setSelectedId] = React.useState<string | null>(
-    recipeMachineId ?? removalMachineId ?? (row?.installations.length === 1 ? row.installations[0]!.machineId : null),
-  );
+  const [selectedIds, setSelectedIds] = React.useState<ReadonlySet<string>>(() => {
+    const initial = recipeMachineId ?? removalMachineId ?? (row?.installations.length === 1 ? row.installations[0]!.machineId : null);
+    return new Set(initial ? [initial] : []);
+  });
+  const selectedId = selectedIds.values().next().value;
   const { binding } = useServerCredentialAccountScopeBinding(props.scope.serverId);
   const preparation = React.useRef<AbortController | null>(null);
   React.useEffect(() => () => { preparation.current?.abort(); }, [props.scope.serverId, props.scope.accountId]);
@@ -239,7 +241,9 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
     if (next.ok) setPrepared(next);
     else setError(describeMachineSetupPlanFailure(next, nameOf));
   }, [hostUnavailableReason, prepareOn, replanning, nameOf]);
-  const reviewSelection = async (machineId: string, removeItemKeys?: string[]) => {
+  const reviewSelection = React.useCallback(async (
+    machineId: string, removeItemKeys?: string[], selectedHost?: string,
+  ) => {
     if ((!row && !pickingSetupMachine) || !binding?.isCurrent() || binding.accountId !== props.scope.accountId) return;
     const homeId = getServerProfileById(props.scope.serverId)?.serverIdentityId;
     if (!homeId) return;
@@ -255,8 +259,23 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
         isCurrent: () => binding.isCurrent() && !controller.signal.aborted };
       const setup = recipe ? await reviewMachineSetupRecipeInputs({ setup: { items: [recipe] },
         context: request.context, isCurrent: request.isCurrent, target: { machineId, executeAction: execute } }) : null;
+      const previousTargets = prepared && 'targets' in prepared.input ? prepared.input.targets : [];
       const next = effectivePreset ? await prepareMachineSetupPresetApplyInput({
-          ...request, preset: effectivePreset, ...(hasComposedApp ? { selectedMachineId: machineId } : {}),
+          ...request,
+          preset: effectivePreset,
+          draft: composedSetup,
+          onRecipeInputsReviewed: setComposedSetup,
+          ...(selectedId !== undefined && selectedIds.size > 1 ? {
+            machineId: selectedId,
+            targets: [...selectedIds].map(id => ({
+              machineId: id,
+              removeItemKeys: id === machineId && removeItemKeys !== undefined
+                ? removeItemKeys : previousTargets.find(target => target.machineId === id)?.removeItemKeys,
+            })),
+            selectedMachineId: selectedHost,
+          } : {
+            ...(selectedHost !== undefined || hasComposedApp ? { selectedMachineId: selectedHost ?? machineId } : {}),
+          }),
         })
         : recipe ? setup && await prepareMachineSetupSourcesAdditionApplyInput({
           ...request, selectedMachineId: machineId, sources: [{ kind: 'direct', setup }],
@@ -265,7 +284,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
       if (controller.signal.aborted || !binding.isCurrent()) return;
       if (next === null) {
         if (recipeMachineId) onClose();
-        else setSelectedId(null);
+        else if (!effectivePreset) setSelectedIds(new Set());
         return;
       }
       if (next.ok) setPrepared(next);
@@ -275,10 +294,11 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
     } finally {
       if (preparation.current === controller) { preparation.current = null; setReplanning(false); }
     }
-  };
+  }, [binding, composedSetup, effectivePreset, hasComposedApp, nameOf, onClose, pickingSetupMachine, prepared,
+    props.scope.accountId, props.scope.serverId, recipe, recipeMachineId, row, selectedId, selectedIds]);
   React.useEffect(() => {
-    if ((row || pickingSetupMachine) && selectedId) void reviewSelection(selectedId);
-  }, [row, effectivePreset, recipe, pickingSetupMachine, selectedId, binding]);
+    if ((row || recipe) && selectedId) void reviewSelection(selectedId);
+  }, [row, recipe, selectedId, binding]);
   const waiting =
     approval.approvalId !== null && approval.approvalId !== undefined;
   const label = props.intent === 'remove' ? t('common.remove') : pickingSetupMachine ? t('common.use') :
@@ -296,12 +316,17 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
         nameOf={nameOf}
         onCancel={onClose}
         cancelTestID="store.software.review.cancel"
-        {...(waiting || !prepared ? {} : { primary: { label, testID: props.intent === 'remove' ? 'store.software.review.remove' : 'store.software.review.install', loading: pending,
+        primary={waiting ? undefined : prepared ? {
+          label, testID: props.intent === 'remove' ? 'store.software.review.remove' : 'store.software.review.install', loading: pending,
           disabled: pending || replanning || Boolean(setupUnavailableReason), disabledReason: setupUnavailableReason,
-          onPress: () => { void install(); } } })}
+          onPress: () => { void install(); },
+        } : effectivePreset && selectedId ? {
+          label: t('capabilities.store.appPage.review'), testID: 'store.software.review.prepare', loading: replanning, disabled: replanning,
+          onPress: () => { void reviewSelection(selectedId); },
+        } : undefined}
       />
     ),
-    [install, label, nameOf, onClose, pending, prepared, props.intent, replanning, setupUnavailableReason, waiting],
+    [effectivePreset, install, label, nameOf, onClose, pending, prepared, props.intent, replanning, reviewSelection, selectedId, setupUnavailableReason, waiting],
   );
   const chrome = React.useMemo(
     () => ({
@@ -340,9 +365,24 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
       ) : null}
       {!prepared && ((pickingSetupMachine && !recipeMachineId) || (row && !removalMachineId && row.installations.length > 1)) ? (
         <SectionContentRow>
-          <SoftwareMachineSelect testID="store.software.review.machine" machines={pickingSetupMachine ? machines : installedMachines} selectedId={selectedId}
-            placeholder={t('capabilities.store.softwarePage.chooseMachine')}
-            onSelect={entry => { preparation.current?.abort(); setPrepared(null); setSelectedId(entry.machine.machineId); }} />
+          <SoftwareMachineSelect testID="store.software.review.machine" machines={pickingSetupMachine ? machines : installedMachines}
+            {...(effectivePreset ? { selectedIds, disabled: replanning } : {
+              selectedId: selectedId ?? null, placeholder: t('capabilities.store.softwarePage.chooseMachine'),
+            })}
+            onSelect={({ machine }) => {
+              if (effectivePreset) {
+                setError(null);
+                setSelectedIds(current => {
+                  const next = new Set(current);
+                  if (!next.delete(machine.machineId)) next.add(machine.machineId);
+                  return next;
+                });
+              } else {
+                preparation.current?.abort();
+                setPrepared(null);
+                setSelectedIds(new Set([machine.machineId]));
+              }
+            }} />
         </SectionContentRow>
       ) : null}
       {!prepared && replanning ? <SurfaceStateCard testID="store.software.review.loading" kind="loading" size="line" title={t('common.loading')} /> : null}
@@ -376,10 +416,20 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
         disabled={pending || waiting || replanning}
         onReplan={(removeItemKeys) => {
           if (prepareOn) void changeHost(prepared.input.machineId);
-          else if (selectedId) void reviewSelection(selectedId, removeItemKeys);
+          else if (selectedId) void reviewSelection(selectedId, removeItemKeys, effectivePreset ? prepared.review?.machineId ?? undefined : undefined);
         }}
-        {...('prepareOn' in props && props.prepareOn ? { onChangeHost: (machineId: string) => { void changeHost(machineId); }, hostUnavailableReason } : {})}
-        {...(row || pickingSetupMachine ? { onChangeRemoval: (machineId: string, keys: string[]) => { void reviewSelection(machineId, keys); } } : {})}
+        {...(prepareOn || (effectivePreset && selectedIds.size > 1) ? {
+          onChangeHost: (machineId: string) => {
+            if (prepareOn) void changeHost(machineId);
+            else if (selectedId && !hostUnavailableReason(machineId)) void reviewSelection(selectedId, undefined, machineId);
+          },
+          hostUnavailableReason,
+        } : {})}
+        {...(row || pickingSetupMachine ? {
+          onChangeRemoval: (machineId: string, keys: string[]) => {
+            void reviewSelection(machineId, keys, effectivePreset ? prepared.review?.machineId ?? undefined : undefined);
+          },
+        } : {})}
       /> : null}
       {error ? (
         <SurfaceStateCard

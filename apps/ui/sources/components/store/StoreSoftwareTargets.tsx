@@ -142,13 +142,16 @@ export function SoftwareMachineSelect(
   props: Readonly<{
     testID: string;
     machines: SoftwareMachines;
-    selectedId: string | null;
     onSelect: (entry: SoftwareMachineTarget) => void;
     /** Search names no Machine until the person chooses one. */
     placeholder?: string;
-  }>,
+    disabled?: boolean;
+  }> & (
+    { selectedId: string | null; selectedIds?: never } |
+    { selectedIds: ReadonlySet<string>; selectedId?: never }
+  ),
 ): React.ReactNode {
-  const { machines, onSelect } = props;
+  const { machines, onSelect, selectedIds } = props;
   const options = React.useMemo(
     () =>
       machines.targets.map((entry) => {
@@ -157,32 +160,36 @@ export function SoftwareMachineSelect(
           id: entry.machine.machineId,
           label: softwareMachineName(entry.machine),
           icon: <SoftwareMachineMark entry={entry} size={ICON_SIZE.sm} />,
-          ...(reason ? { subtitle: reason, disabled: true } : {}),
+          ...(reason ? { subtitle: reason, disabled: !selectedIds?.has(entry.machine.machineId) } : {}),
         };
       }),
-    [machines.targets],
+    [machines.targets, selectedIds],
   );
   const select = React.useCallback(
     (id: string) => {
       const entry = machines.targets.find(
         (candidate) => candidate.machine.machineId === id,
       );
-      if (entry && entry.machine.online === true) onSelect(entry);
+      if (entry && (entry.machine.online === true || selectedIds?.has(id))) onSelect(entry);
     },
-    [machines.targets, onSelect],
+    [machines.targets, onSelect, selectedIds],
   );
+  const selectedId = selectedIds?.size === 1 ? selectedIds.values().next().value : props.selectedId;
   return (
     <SelectionListFilterChip filter={{
       id: 'store-software-machine',
       testID: props.testID,
       label: t('capabilities.store.softwarePage.machineLabel'),
       options,
-      selectedId: props.selectedId,
+      selectedId,
+      selectedIds,
+      disabled: props.disabled,
       onChange: select,
-      // Search names no Machine until the person chooses one.
-      ...(props.placeholder && !options.some((option) => option.id === props.selectedId)
-        ? { valueLabel: props.placeholder, muted: true }
-        : {}),
+      ...(selectedIds && selectedIds.size > 1
+        ? { valueLabel: t('allMachines.machinesCount', { count: selectedIds.size }) }
+        : props.placeholder && !options.some((option) => option.id === selectedId)
+          ? { valueLabel: props.placeholder, muted: true }
+          : {}),
     }} />
   );
 }

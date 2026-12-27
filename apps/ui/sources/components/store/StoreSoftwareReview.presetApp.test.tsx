@@ -2,14 +2,14 @@ import * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 
-import { renderScreen } from '@/dev/testkit';
+import { act, renderScreen } from '@/dev/testkit';
 import { installMachinesSettingsCommonModuleMocks } from '@/components/settings/machines/machinesSettingsTestHelpers';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 installMachinesSettingsCommonModuleMocks();
 
 vi.mock('@/modal/components/card/useModalCardChrome', () => ({
-  useModalCardChrome: () => {},
+  useModalCardChrome: (setChrome: (chrome: unknown) => void, chrome: unknown) => { setChrome(chrome); },
 }));
 
 const openAddItems = vi.fn();
@@ -59,18 +59,20 @@ vi.mock('./StoreSoftwareTargets', () => ({
 
 vi.mock('@/components/settings/machines/managed/MachineSetupPlanReview', () => ({
   MachineSetupPlanReview: (props: Readonly<{ testID?: string }>) => React.createElement('View', { testID: props.testID }),
-  MachineSetupReviewFooter: () => null,
+  MachineSetupReviewFooter: (props: Readonly<{ primary?: { testID: string; onPress: () => void } }>) => props.primary
+    ? React.createElement('Pressable', { testID: props.primary.testID, onPress: props.primary.onPress })
+    : null,
 }));
 
 const { Modal } = await import('@/modal');
 const { showStoreSoftwarePresetReview } = await import('./StoreSoftwareReview');
 
 const baseSetup: MachineSetupV1 = {
-  items: [{ kind: 'setupRecipe', selection: { ref: { pluginId: 'happier.setup', localId: 'web-host' }, inputs: {} } }],
+  items: [{ kind: 'setupRecipe', selection: { ref: { pluginId: 'happier.setup', recipeId: 'web-host', revision: '1' }, inputs: {} } }],
 };
 const bundledPreset = {
-  kind: 'bundled' as const,
-  id: 'production-web-server',
+  kind: 'bundledPreset' as const,
+  ref: { pluginId: 'happier.setup', localId: 'production-web-server', revision: '1' },
   name: 'Production web server',
   description: 'Web host baseline',
   setup: baseSetup,
@@ -99,11 +101,21 @@ describe('StoreSoftwareReview bundled Preset optional pinned App composition (P2
       props: Record<string, unknown>;
     };
 
-    const screen = await renderScreen(
-      React.createElement(ReviewModal, { ...props, onClose: vi.fn(), setChrome: vi.fn() }),
-    );
+    const setChrome = vi.fn<(chrome: { footer?: React.ReactNode }) => void>();
+    const onClose = vi.fn();
+    const screen = await renderScreen(<ReviewModal {...props} onClose={onClose} setChrome={setChrome} />);
+    const pressReview = async () => {
+      const footer = setChrome.mock.lastCall?.[0].footer;
+      const controls = await renderScreen(<>{footer}</>);
+      try {
+        await controls.pressByTestIdAsync('store.software.review.prepare');
+      } finally {
+        await controls.unmount();
+      }
+    };
     try {
       await screen.pressByTestIdAsync('store.software.review.machine');
+      await pressReview();
       await vi.waitFor(() => expect(preparePresetApply).toHaveBeenCalledTimes(1));
       expect(preparePresetApply.mock.calls[0]![0]).toMatchObject({
         machineId: 'machine-1',
@@ -120,7 +132,7 @@ describe('StoreSoftwareReview bundled Preset optional pinned App composition (P2
 
       const pinnedAppSetup: MachineSetupV1 = {
         items: [
-          ...baseSetup.items,
+          ...(baseSetup.items ?? []),
           {
             kind: 'app',
             definition: {
@@ -140,7 +152,8 @@ describe('StoreSoftwareReview bundled Preset optional pinned App composition (P2
           },
         ],
       };
-      openAddItems.mock.calls[0]![0].onChange(pinnedAppSetup);
+      await act(async () => { openAddItems.mock.calls[0]![0].onChange(pinnedAppSetup); });
+      await pressReview();
 
       await vi.waitFor(() => expect(preparePresetApply).toHaveBeenCalledTimes(2));
       expect(preparePresetApply.mock.calls[1]![0]).toMatchObject({
