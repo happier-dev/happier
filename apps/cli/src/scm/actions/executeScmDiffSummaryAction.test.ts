@@ -236,9 +236,13 @@ describe('executeScmDiffSummaryAction', () => {
         }
     });
 
-    it('grounds a PR draft in the captured template, matching summary and recorded command outcomes without publishing', async () => {
+    it.each(['direct completion', 'native context rejection'] as const)('grounds a PR draft in captured evidence after %s', async mode => {
         const fixture = await changedRepository();
+        if (mode === 'native context rejection') await writeFile(join(fixture.rootPath, 'extra.txt'), 'Another change\n');
         const sessionId = 'draft-session';
+        const roleGuidance = 'Keep the admitted role guidance.\n\n';
+        const draftBody = '## Changes\nDescription\n## Testing\nyarn test: échec (exit 1)';
+        const fallbackPrompts: string[] = [];
         const captured = await captureScmComparison({ cwd: fixture.rootPath, source: { kind: 'workingTree' }, sessionId });
         await scmDiffSummaryResultStore.create({ cwd: fixture.rootPath, sessionId,
             output: savedSummaryOutput(captured, 'Existing explanation') });
@@ -273,8 +277,13 @@ describe('executeScmDiffSummaryAction', () => {
                         { command: 'yarn test', state: 'error', result: { stdout: '1 test failed', exitCode: 1 } },
                     ] } });
                 expect(intent.outputs).toEqual(['summary']);
-                const prepared = await ScmDiffSummaryProfile.prepareStartParams!({ cwd: fixture.rootPath, sessionId, request: start });
-                if (!prepared) throw new Error('Pull request draft preparation is unavailable');
+                const early = await ScmDiffSummaryProfile.prepareStartParams!({ cwd: fixture.rootPath, sessionId, request: start });
+                if (!early) throw new Error('Pull request draft preparation is unavailable');
+                const finalized = await ScmDiffSummaryProfile.finalizeStartParams!({ cwd: fixture.rootPath, sessionId,
+                    request: { ...start, ...early, instructions: roleGuidance + early.instructions },
+                });
+                const prepared = { ...early, ...finalized };
+                expect(prepared.intentInput).not.toHaveProperty('scmAnalysis');
                 expect(prepared?.instructions).toContain('Prose language: fr');
                 expect(prepared?.instructions).toContain('Pull request drafting evidence:');
                 expect(prepared?.instructions).toContain('yarn test');
@@ -288,10 +297,21 @@ describe('executeScmDiffSummaryAction', () => {
                     intent: 'scm_diff_summary' as const, retentionPolicy: 'resumable' as const,
                     runClass: 'long_lived' as const, ioMode: 'streaming' as const, permissionMode: 'read_only' };
                 const begun = await ScmDiffSummaryProfile.onStarted!({ start: run, rawText: '', finishedAtMs: 1 });
-                const completion = await ScmDiffSummaryProfile.onTurnComplete!({ start: run, finishedAtMs: 2,
-                    turnId: 'draft-turn',
-                    previousStructuredMeta: begun?.structuredMeta,
-                    rawText: JSON.stringify({ summaryMarkdown: 'Résumé', suggestedPrBody: '## Changes\nDescription\n## Testing\nyarn test: échec (exit 1)' }) });
+                const draftOutput = JSON.stringify({ summaryMarkdown: 'Résumé', suggestedPrBody: draftBody });
+                const initialTurn = { start: run, finishedAtMs: 2, turnId: 'draft-turn', previousStructuredMeta: begun?.structuredMeta };
+                let completion = mode === 'native context rejection'
+                    ? await ScmDiffSummaryProfile.onTurnFailed!({ ...initialTurn, rawText: '', diagnostic: { code: 'agent_context_window_exceeded' } })
+                    : await ScmDiffSummaryProfile.onTurnComplete!({ ...initialTurn, rawText: draftOutput });
+                while (completion?.nextInput) {
+                    const { instructions, intentInput, localId } = completion.nextInput;
+                    fallbackPrompts.push(instructions);
+                    const nextRun = { ...run, instructions, intentInput };
+                    await ScmDiffSummaryProfile.onBeforeRetainedInput!({ start: nextRun, localId });
+                    completion = await ScmDiffSummaryProfile.onTurnComplete!({
+                        start: nextRun, previousStructuredMeta: completion.structuredMeta, inputIds: [localId],
+                        turnId: `draft-part-${fallbackPrompts.length}`, finishedAtMs: 2 + fallbackPrompts.length, rawText: draftOutput,
+                    });
+                }
                 expect(ScmDiffSummaryGenerateOutputSchema.parse(completion?.toolResultOutput)).toMatchObject({
                     success: true, outputs: { summary: { state: 'complete', value: { suggestedPrBody: expect.stringContaining('exit 1') } } },
                 });
@@ -306,9 +326,23 @@ describe('executeScmDiffSummaryAction', () => {
         });
         const response = await executor.execute('scm.diffSummary.draftPullRequest', request,
             { surface: 'cli', defaultSessionId: sessionId });
+        if (mode === 'native context rejection') {
+            expect(fallbackPrompts).toHaveLength(3);
+            for (const prompt of fallbackPrompts) {
+                expect(prompt).toContain('Pull request drafting evidence:');
+                expect(prompt).toContain('yarn test');
+                expect(prompt).toContain('this field is required for this request');
+                expect(prompt.startsWith(roleGuidance)).toBe(true);
+            }
+            expect(fallbackPrompts.at(-1)).toContain('Integrate the retained part outputs');
+        }
         expect(response).toMatchObject({ ok: true });
         const output = response.ok ? response.result : null;
         expect(output).toMatchObject({ success: true, runId: 'pr-draft-run', resultId });
+        const saved = await scmDiffSummaryResultStore.read({ cwd: fixture.rootPath, sessionId, resultId: resultId! });
+        expect(saved).toMatchObject({ success: true, result: { output: {
+            outputs: { summary: { state: 'complete', value: { suggestedPrBody: draftBody } } },
+        } } });
         expect(actions).toEqual(['scm.pullRequest.openCompose', 'execution.run.start']);
     });
 

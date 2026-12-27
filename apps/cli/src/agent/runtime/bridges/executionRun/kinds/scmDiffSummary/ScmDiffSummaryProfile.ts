@@ -296,17 +296,20 @@ export const ScmDiffSummaryProfile: ExecutionRunIntentProfile = bindScmExecution
     const promptPrefix = composedPrompt.slice(0, composedPrompt.length - taskPromptCodeUnits);
     const { scmAnalysisPrompt: _preparedPrompt, scmAnalysis: _oldAnalysis,
       scmMaxInputUnicodeCharacters: _oldCapacity, ...retainedInput } = input;
-    const planned = planDiffSummaryAnalysis({ comparison: ScmComparisonSchema.parse(input.comparison),
-      metadata: ScmDiffSummaryMetadataSchema.parse(input.metadata), outputs: readRequestedOutputs(input),
-      prompt: composedPrompt, promptPrefix, maxInputUnicodeCharacters,
-      contextWindowTokens: typeof input.scmContextWindowTokens === 'number' ? input.scmContextWindowTokens : undefined,
+    const preparedContext = {
+      promptPrefix,
       ...(typeof prompt.instructions === 'string' ? { instructions: prompt.instructions } : {}),
       ...(typeof prompt.outputLanguage === 'string' ? { outputLanguage: prompt.outputLanguage } : {}),
       ...(typeof prompt.evidenceContext === 'string' ? { evidenceContext: prompt.evidenceContext } : {}),
       ...(typeof prompt.taskInstructions === 'string' ? { taskInstructions: prompt.taskInstructions } : {}),
+    };
+    const planned = planDiffSummaryAnalysis({ comparison: ScmComparisonSchema.parse(input.comparison),
+      metadata: ScmDiffSummaryMetadataSchema.parse(input.metadata), outputs: readRequestedOutputs(input),
+      prompt: composedPrompt, ...preparedContext, maxInputUnicodeCharacters,
+      contextWindowTokens: typeof input.scmContextWindowTokens === 'number' ? input.scmContextWindowTokens : undefined,
     });
     return { instructions: planned?.instructions ?? request.instructions,
-      intentInput: { ...retainedInput, ...(planned ? { scmAnalysis: planned.state } : {}),
+      intentInput: { ...retainedInput, ...(planned ? { scmAnalysis: planned.state } : { scmAnalysisPrompt: preparedContext }),
         ...(maxInputUnicodeCharacters !== undefined ? { scmMaxInputUnicodeCharacters: maxInputUnicodeCharacters } : {}) } };
   },
   buildPrompt: (params) => params.instructions,

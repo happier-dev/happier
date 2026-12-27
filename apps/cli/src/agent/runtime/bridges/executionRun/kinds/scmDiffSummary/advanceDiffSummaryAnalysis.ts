@@ -358,12 +358,20 @@ export function advanceDiffSummaryAnalysis(params: ExecutionRunProfileTurnComple
     const prior = ScmDiffSummaryGenerateOutputSchema.safeParse(params.previousStructuredMeta.payload);
     if (!prior.success || Object.values(prior.data.outputs ?? {}).some((output) => output?.value !== undefined)) return null;
   }
+  const { scmAnalysisPrompt, ...retainedInput } = input;
+  const prompt = record(scmAnalysisPrompt ?? input);
   const state: AnalysisState = saved.success ? saved.data : {
     phase: 'evidence', current: allRefs(comparison), pending: [], parts: [], supplied: [], analysed: [], failures: [], failedRefs: [],
-    instructions: typeof input.instructions === 'string' ? input.instructions : undefined,
-    outputLanguage: typeof input.outputLanguage === 'string' ? input.outputLanguage : undefined,
-    evidenceContext: buildReviewNarrationInputContext(input) || undefined,
-    taskInstructions: readReviewNarration(input) ? findingCitationInstructions : undefined,
+    instructions: typeof prompt.instructions === 'string' ? prompt.instructions : undefined,
+    outputLanguage: typeof prompt.outputLanguage === 'string' ? prompt.outputLanguage : undefined,
+    ...(scmAnalysisPrompt ? {
+      promptPrefix: typeof prompt.promptPrefix === 'string' ? prompt.promptPrefix : undefined,
+      evidenceContext: typeof prompt.evidenceContext === 'string' ? prompt.evidenceContext : undefined,
+      taskInstructions: typeof prompt.taskInstructions === 'string' ? prompt.taskInstructions : undefined,
+    } : {
+      evidenceContext: buildReviewNarrationInputContext(input) || undefined,
+      taskInstructions: readReviewNarration(input) ? findingCitationInstructions : undefined,
+    }),
   };
   if (state.phase === 'done') return null;
   if (state.expectedInputId && !params.inputIds?.includes(state.expectedInputId)) return null;
@@ -468,9 +476,10 @@ export function advanceDiffSummaryAnalysis(params: ExecutionRunProfileTurnComple
   const nextLocalId = `scm-analysis-part:${params.start.runId}:${params.turnId}`;
   if (next) state.expectedInputId = nextLocalId;
   else delete state.expectedInputId;
+  const updatedIntentInput = { ...retainedInput, scmAnalysis: state };
   return { status: 'succeeded', summary: '',
     toolResultOutput: result, structuredMeta: { kind: EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary, payload: result },
-    updatedIntentInput: { ...input, scmAnalysis: state },
-    ...(next ? { nextInput: { instructions: next, intentInput: { ...input, scmAnalysis: state }, localId: nextLocalId } } : {}),
+    updatedIntentInput,
+    ...(next ? { nextInput: { instructions: next, intentInput: updatedIntentInput, localId: nextLocalId } } : {}),
   };
 }
