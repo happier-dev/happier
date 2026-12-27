@@ -1252,7 +1252,7 @@ export async function runPermissionModePromptLoop(opts: {
     let permissionModeRequiresRestart = false;
     // An Agent may refuse to go on in this message's mode or settings. The turn below reports that as the
     // message's own failure, so the message waits with the reason and the Session stays usable.
-    let refusedPreparation: Readonly<{ error: unknown }> | null = null;
+    let refusedPreparation: Readonly<{ error: unknown; localCommand?: true }> | null = null;
     // A native process may already exist before its first prompt, opened in another
     // permission than this message's. It, and a causal ceiling, must reach that process
     // through the same configuration/replacement owner. The recovery below reopens an
@@ -1352,7 +1352,7 @@ export async function runPermissionModePromptLoop(opts: {
       try {
         await replaceRuntimeForPrompt({ kind: 'create' });
       } catch (error) {
-        refusedPreparation = { error };
+        refusedPreparation = { error, localCommand: true };
       }
       if (!refusedPreparation) {
         lastDeliveredSessionSystemPrompt = null;
@@ -2213,7 +2213,7 @@ export async function runPermissionModePromptLoop(opts: {
       }
       let reportedStartupRejection = false;
       if (preTurnFailure) {
-        const issue = !preTurnFailure.reason
+        const issue = refusedPreparation?.localCommand || !preTurnFailure.reason
           ? classifyPrimarySessionRuntimeIssue({
             provider: opts.agentMessageType,
             cause: 'session_error',
@@ -2255,11 +2255,20 @@ export async function runPermissionModePromptLoop(opts: {
             }
           }
         }
-        await observePreTurnFailureSettlement({
-          session: opts.session,
-          message: message.message,
-          error: settlement,
-        });
+        if (refusedPreparation?.localCommand && issue) {
+          observeLocalSpecialCommandSettlement({
+            session: opts.session,
+            message: message.message,
+            localCommandFailure: issue,
+          });
+          confirmLocallyConsumedPrompt(opts.session, message.message);
+        } else {
+          await observePreTurnFailureSettlement({
+            session: opts.session,
+            message: message.message,
+            error: settlement,
+          });
+        }
       }
       if (
         strictInitialResumePending

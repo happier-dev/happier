@@ -101,7 +101,7 @@ import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/session
 import type { SessionMessageReplyKnownPendingRequestsV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS, retryHomeOperation } from '@/api/client/retryHomeOperation';
 import { createSessionInputAttentionObserver, createSessionInputAttentionPublisher, type SessionInputAttention } from './sessionInputAttention';
-import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { runtimeFailureDiagnosticLocalId, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { openSessionEventSource, waitForIdleViaSocket, type SessionEventSource, type SessionEventSourceWatch } from '@/session/transport/socket/sessionSocketAgentState';
 import {
   decryptSessionPayload,
@@ -125,7 +125,6 @@ import {
     scanAssistantTurnAfterCurrentUserTurn, type AssistantTurnFailure, type AssistantTurnOutcome, type AssistantTurnTranscriptReader,
 } from '@happier-dev/session-core/transcript';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
-import { runtimeFailureDiagnosticLocalId } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
 import { resolveSessionTransportContext, type ResolvedSessionTransportTarget, type ResolveSessionTransportContextResult } from './resolveSessionTransportContext';
 import { rejectMissingOrArchivedSessionInputV1, requiresMachineAdmissionForSessionInput, readAgentRequestToSharedSession, resolveSessionInputTargetMachineId, supportsAccountPendingForCliSessionInput } from './sessionInputAdmissionIdentity';
 import { MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
@@ -252,7 +251,7 @@ export type WaitForSessionInputResultParams = Readonly<{
   observeReply?: boolean;
   observePendingSendToolOutcome?: boolean;
   includeStartupFailureMessage?: boolean;
-  observeEarlierBlocked?: (blocked: EarlierBlockedPendingMessage | null) => void;
+  observeEarlierBlocked?: (blocked: ObservedEarlierBlockedPendingMessage | null) => void;
   /** Account Pending admits the submitting Account, including shared Session recipients. */
   scope?: 'user';
   recipient?: Extract<ParticipantRecipientV1, { kind: 'execution_run' }>;
@@ -652,6 +651,8 @@ function turnActivityFromProjectedCurrentTurnStatus(
   };
 }
 
+export type ObservedEarlierBlockedPendingMessage = EarlierBlockedPendingMessage & Readonly<{ startupFailureMessage?: string }>;
+
 type CurrentPromptDeliveryOutcome =
   | Readonly<{ kind: 'missing' }>
   | Readonly<{ kind: 'materialized'; message: TranscriptMessageLookupResult }>
@@ -738,7 +739,7 @@ function isReplyWaitSignInRefusal(error: unknown): boolean {
 }
 
 type CurrentPromptDeliveryObservationParams = Readonly<{
-  observeEarlierBlocked?: (blocked: EarlierBlockedPendingMessage | null) => void;
+  observeEarlierBlocked?: (blocked: EarlierBlockedPendingMessage | null) => void | Promise<void>;
   token: string;
   sessionId: string;
   localId: string;
@@ -1109,6 +1110,7 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
             return { kind: 'fulfilled', outcome: replyOutcome };
           }
         }
+        if (replyOutcome?.kind === 'failed' && !acceptedTurnId) return { kind: 'fulfilled', outcome: replyOutcome };
         if (replyOutcome?.kind === 'failed' && params.sidechainId && acceptedTurnId) {
           // Run turns are recorded in the sidechain. The Session Turn projection owns only the primary Session.
           const runTurn = await readExecutionRunInputTranscriptOutcome({
@@ -1547,6 +1549,24 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
           onSessionDeleted: () => removed.abort(),
           watch: buildPromptDeliveryWatch(sessionTarget.sessionId, localId),
         });
+    const diagnosticTranscript = { token: params.credentials.token, sessionId: sessionTarget.sessionId, ctx: sessionTarget.ctx,
+      signal, resolveAuthorizationHeaders: params.resolveAuthorizationHeaders };
+    const notifyEarlierBlocked = params.observeEarlierBlocked;
+    let earlierStartup: { localId: string; occurredAt: number; message?: string } | undefined;
+    const observeEarlierBlocked = notifyEarlierBlocked ? async (blocked: EarlierBlockedPendingMessage | null) => {
+      const issue = blocked?.runtimeIssueV1;
+      if (!blocked || params.recipient || !params.includeStartupFailureMessage || issue?.failureCause?.phase !== 'client_start') {
+        earlierStartup = undefined;
+        notifyEarlierBlocked(blocked);
+        return;
+      }
+      if (earlierStartup?.localId !== blocked.localId || earlierStartup.occurredAt !== issue.occurredAt) {
+        earlierStartup = { localId: blocked.localId, occurredAt: issue.occurredAt };
+        notifyEarlierBlocked(blocked);
+        earlierStartup.message = await readStartupFailureTranscriptMessage(diagnosticTranscript, blocked.localId);
+      }
+      notifyEarlierBlocked({ ...blocked, startupFailureMessage: earlierStartup.message });
+    } : undefined;
     const deliveryParams = {
       token: params.credentials.token,
       sessionId: sessionTarget.sessionId,
@@ -1555,7 +1575,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       scope: params.scope,
       events,
       ...(params.recipient ? { recipient: params.recipient } : {}),
-      ...(params.observeEarlierBlocked ? { observeEarlierBlocked: params.observeEarlierBlocked } : {}),
+      ...(observeEarlierBlocked ? { observeEarlierBlocked } : {}),
       ...(params.beforeInputObservation ? { beforeInputObservation: params.beforeInputObservation } : {}),
       ...(signal ? { signal } : {}),
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
@@ -1585,7 +1605,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       await observeSettledWorkflowTurn();
       const startupFailureMessage = params.includeStartupFailureMessage && !params.recipient
         && promptDelivery.outcome.kind === 'failed' && promptDelivery.outcome.runtimeIssueV1?.failureCause?.phase === 'client_start'
-        ? await readStartupFailureTranscriptMessage({ ...deliveryParams, ctx: sessionTarget.ctx }, localId) : undefined;
+        ? await readStartupFailureTranscriptMessage(diagnosticTranscript, localId) : undefined;
       return { ok: true, sessionId: sessionTarget.sessionId, localId,
         result: promptDelivery, replyOutcome: promptDelivery.outcome,
         ...(startupFailureMessage ? { startupFailureMessage } : {}) };
@@ -1596,6 +1616,9 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     }
     if (promptDelivery.kind === 'blocked') {
       const { result, sendResult } = projectBlockedPromptDelivery(promptDelivery, localId);
+      const startupFailureMessage = params.includeStartupFailureMessage && !params.recipient
+        && (promptDelivery.inputDeliveryIssue ?? promptDelivery.runtimeIssueV1)?.failureCause?.phase === 'client_start'
+        ? await readStartupFailureTranscriptMessage(diagnosticTranscript, localId) : undefined;
       return {
         ok: true,
         sessionId: sessionTarget.sessionId,
@@ -1605,6 +1628,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
         result,
         ...(params.observeReply ? sendResult.settlementResult
           ? { blockedSend: sendResult } : { blockedReason: promptDelivery.reason } : {}),
+        ...(startupFailureMessage ? { startupFailureMessage } : {}),
       };
     }
     if (promptDelivery.kind === 'missing') {
@@ -1662,9 +1686,10 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     const acceptedTurnId = originalReply?.status === 'available' ? originalReply.progress.acceptedTurnId : undefined;
     const issue = outcome.kind === 'failed' ? outcome.runtimeIssueV1
       : replyOutcome?.kind === 'failed' ? replyOutcome.runtimeIssueV1 : undefined;
-    const startupFailureMessage = params.includeStartupFailureMessage && acceptedTurnId
+    const diagnosticId = acceptedTurnId ?? (params.recipient ? undefined : localId);
+    const startupFailureMessage = params.includeStartupFailureMessage && diagnosticId
       && issue?.failureCause?.phase === 'client_start'
-      ? await readStartupFailureTranscriptMessage(completionParams, acceptedTurnId) : undefined;
+      ? await readStartupFailureTranscriptMessage(completionParams, diagnosticId) : undefined;
     return {
       ok: true,
       sessionId: sessionTarget.sessionId,

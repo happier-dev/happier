@@ -10,6 +10,7 @@ import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessi
 import { isPendingDeliveryProviderEffectPossibleV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { isHostSentLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { resolvePendingPriorityInvocation, type PendingForegroundState } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { normalizePendingDeliveryBlockedReason, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { readSessionInputAuthority, type SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { followInputNeedsYou, isAgentSentInput, isHostAuthoredInputMeta, isHostOnboardingInputMeta, isNextTurnReturnedAnswer, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
@@ -76,6 +77,7 @@ export type PendingMessageQueuedStateOptions = Readonly<{
         & Partial<Pick<Session, 'acceptedTeamCredentialBinding' | 'active' | 'lastRuntimeIssue' | 'ownerMetadataView' | 'metadataLayoutVersion'>>
         & Readonly<{ metadata?: object | null }> | null;
     machineAccessRemoved?: boolean;
+    startupDiagnosticText?: string;
     hasEarlierRow?: boolean;
     /** An earlier row in this queue is itself blocked, so this one waits behind it. */
     hasBlockedEarlierRow?: boolean;
@@ -354,12 +356,23 @@ function readOwnStartFailure(message: Pick<PendingMessage, 'id' | 'localId'>, se
         && activation.requestedAt > session.activeAt ? session.pendingActivationFailureDetails : null;
 }
 
+/** The transcript row that explains why an Agent start refused this message; null for every other message. */
+export function readPendingStartupDiagnosticLocalId(message: PendingMessage): string | null {
+    return message.localId && !message.recipient && message.pendingDeliveryStatus === 'blocked'
+        && message.pendingDeliveryRuntimeIssue?.failureCause?.phase === 'client_start'
+        ? runtimeFailureDiagnosticLocalId(message.localId) : null;
+}
+
 export function getPendingDeliveryBlockedReasonPresentation(
     message: Pick<PendingMessage, 'id' | 'localId' | 'recipient' | 'pendingDeliveryBlockedReason' | 'pendingDeliveryBlockedReasonRaw' | 'pendingDeliveryStatusRaw' | 'pendingDeliveryRuntimeIssue'>,
     machineAccessRemoved = false,
     session?: PendingMessageQueuedStateOptions['session'],
+    startupDiagnosticText?: string,
 ): PendingDeliveryBlockedReasonPresentation {
     const reason = message.pendingDeliveryBlockedReason ?? 'unknown';
+    const startupIssue = (reason === 'provider_unavailable_before_acceptance' || reason === 'provider_rejected_before_acceptance')
+        && message.pendingDeliveryRuntimeIssue?.failureCause?.phase === 'client_start'
+        ? message.pendingDeliveryRuntimeIssue : null;
     const imageInputFailure = reason === 'provider_rejected_before_acceptance'
         ? getModelImageInputFailureLabelKey(message.pendingDeliveryRuntimeIssue) : null;
     if (imageInputFailure) return { labelKey: imageInputFailure, isUnknown: false, ...(message.recipient ? {} : { chooseModel: true }) };
@@ -383,7 +396,7 @@ export function getPendingDeliveryBlockedReasonPresentation(
     // A message no start took, because the conversation is gone, waits for the same Continue as one the Agent refused.
     const neverTaken = reason === 'session_input_target_unavailable' && !message.pendingDeliveryRuntimeIssue && session?.active === false
         && readConversationGoneIssue(session.lastRuntimeIssue) !== null;
-    const startFailure = !cause && !runnerAuthorityUnavailable && !requesterSignIn
+    const startFailure = !startupIssue && !cause && !runnerAuthorityUnavailable && !requesterSignIn
         && (reason === 'provider_unavailable_before_acceptance' || conversationGoneIssue || neverTaken) && session
         ? resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true, session,
             queuedInputDeliverable: true, conversationGoneIssue }) : null;
@@ -413,6 +426,9 @@ export function getPendingDeliveryBlockedReasonPresentation(
             ...(cause ? { message: cause, heldByWithdrawal: true as const } : {}),
             ...(requesterSignIn ? { message: requesterSignIn } : {}),
             ...(providerMessage ? { message: providerMessage } : {}),
+            ...(startupIssue && !runnerAuthorityUnavailable && !requesterSignIn ? {
+                message: startupDiagnosticText || presentSessionRuntimeIssue(startupIssue).cause || t('session.startFailure.phase.client_start'),
+            } : {}),
             ...(startFailure ? { message: startFailure.message, statedByStartFailure: true as const } : {}),
             ...(endedRun ? { message: [endedRun.summary, endedRun.reset].filter(Boolean).join(' · ') } : {}),
             ...(startNotPossible ? { message: startNotPossible.message } : {}),
@@ -569,7 +585,7 @@ export function getPendingMessageVisualState(
             kind: 'blocked',
             showSpinner: false,
             iconName: 'warning-circle',
-            deliveryBlockedPresentation: getPendingDeliveryBlockedReasonPresentation(message, options?.machineAccessRemoved, options?.session),
+            deliveryBlockedPresentation: getPendingDeliveryBlockedReasonPresentation(message, options?.machineAccessRemoved, options?.session, options?.startupDiagnosticText),
             ...(deliveryMutationPolicy ? { deliveryMutationPolicy } : {}),
         };
     }
@@ -649,13 +665,14 @@ function derivePendingMessageQueuedReason(
     // The queue's first message says the limit; the rows behind it wait for that message, as elsewhere.
     if (context.waitsForUsageLimit && action !== 'send_now' && action !== 'steer_now'
         && !context.hasProviderDeliveryInFlight && !context.hasEarlierRow) return 'waiting_for_quota_reset';
+    const waitsForBackground = context.deliveryTiming === 'after_runtime_idle' && context.runtimeActivity === 'active';
+    const priority = resolvePendingPriorityInvocation(action, context.foregroundState, waitsForBackground);
+    if (!context.hasProviderDeliveryInFlight && !priority && context.hasBlockedEarlierRow) return 'waiting_for_blocked_predecessor';
     // The Home says a message waits for its computer before the Session itself is known to have stopped.
     if (!context.runtimeReachable || message.pendingActivationHoldReason) return 'waiting_for_runtime';
 
     if (context.hasProviderDeliveryInFlight) return 'waiting_for_predecessor';
-    const waitsForBackground = context.deliveryTiming === 'after_runtime_idle' && context.runtimeActivity === 'active';
-    if (resolvePendingPriorityInvocation(action, context.foregroundState, waitsForBackground)) return undefined;
-    if (context.hasBlockedEarlierRow) return 'waiting_for_blocked_predecessor';
+    if (priority) return undefined;
     if (context.hasEarlierRow) return 'waiting_for_predecessor';
     if (context.foregroundState !== 'ready') {
         return action === 'steer_if_active' && context.foregroundState === 'active_unsteerable'

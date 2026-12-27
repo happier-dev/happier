@@ -1267,7 +1267,11 @@ export async function listPendingQueueV2ProviderDeliveryLocalIdsFromServer(param
     }
 }
 
-export type EarlierBlockedPendingMessage = Readonly<{ localId: string; reason: PendingQueueDeliveryBlockedReason }>;
+export type EarlierBlockedPendingMessage = Readonly<{
+    localId: string;
+    reason: PendingQueueDeliveryBlockedReason;
+    runtimeIssueV1?: SessionRuntimeIssueV1;
+}>;
 
 export async function readPendingQueueV2DeliveryEntryByLocalIdFromServer(params: {
     token: string;
@@ -1276,7 +1280,7 @@ export async function readPendingQueueV2DeliveryEntryByLocalIdFromServer(params:
     recipient?: Readonly<{ kind: 'execution_run'; runId: string }>;
     signal?: AbortSignal;
     resolveAuthorizationHeaders?: ResolvePendingQueueAuthorizationHeaders;
-    observeEarlierBlocked?: (blocked: EarlierBlockedPendingMessage | null) => void;
+    observeEarlierBlocked?: (blocked: EarlierBlockedPendingMessage | null) => void | Promise<void>;
 }): Promise<PendingQueueV2DeliveryStatusEntry | null> {
     const entries = await listPendingQueueV2DeliveryStatusesFromServer({ ...params, includeDiscarded: true });
     const index = entries.findIndex(row => row.localId === params.localId);
@@ -1288,8 +1292,9 @@ export async function readPendingQueueV2DeliveryEntryByLocalIdFromServer(params:
             ? entries.slice(0, index).find(row => row.personMessageAt !== undefined
                 && row.deliveryStatus.status === 'blocked')
             : undefined;
-        params.observeEarlierBlocked(earlier?.deliveryStatus.status === 'blocked'
-            ? { localId: earlier.localId, reason: earlier.deliveryStatus.reason } : null);
+        await params.observeEarlierBlocked(earlier?.deliveryStatus.status === 'blocked'
+            ? { localId: earlier.localId, reason: earlier.deliveryStatus.reason,
+                runtimeIssueV1: earlier.deliveryStatus.runtimeIssueV1 } : null);
     }
     return entry ?? null;
 }
@@ -1474,6 +1479,7 @@ export async function resolveAcceptedPendingQueueV2Delivery(params: {
     acceptedDelivery?: SessionMessageAcceptedDeliveryContentV1;
     usageTimingV1?: UsageTimingBoundsV1 | null;
     acceptedTurn?: { kind: 'newTurn' | 'followUp' | 'steer'; turnId: string };
+    localCommandFailure?: SessionRuntimeIssueV1;
     signal?: AbortSignal;
 }): Promise<{ didResolve: boolean; pendingQueueState?: KnownPendingQueueState; message?: PendingQueueMaterializedMessage | null }> {
     const localId = readPendingLocalId(params.localId);
@@ -1490,6 +1496,7 @@ export async function resolveAcceptedPendingQueueV2Delivery(params: {
             ...(params.acceptedDelivery === undefined ? {} : { acceptedDelivery: params.acceptedDelivery }),
             ...(params.usageTimingV1 === undefined ? {} : { usageTimingV1: params.usageTimingV1 }),
             ...(params.acceptedTurn === undefined ? {} : { acceptedTurn: params.acceptedTurn }),
+            ...(params.localCommandFailure ? { localCommandFailure: params.localCommandFailure } : {}),
         }),
     });
     const parsed = AcceptedPendingSettlementResponseV1Schema.safeParse(raw);

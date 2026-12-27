@@ -23,6 +23,11 @@ import { TeamCredentialUsageLimitDenialV1Schema } from '../../teams/credentials/
 import { ConnectedServicesDefaultUnavailableDetailsV1Schema } from '../../connect/connectedServiceUxDiagnostics.js';
 import { LocalServiceEstablishmentFailureV1Schema } from '../../local/services/launcher/establishmentFailureV1.js';
 
+/** The transcript row that records an input or turn's runtime failure. */
+export function runtimeFailureDiagnosticLocalId(inputOrTurnId: string): string {
+  return `${inputOrTurnId}:runtime_issue`;
+}
+
 export const TurnTerminalStatusV1Schema = lazyZodSchema(() => z.enum(['completed', 'cancelled', 'failed']));
 export type TurnTerminalStatusV1 = z.infer<typeof TurnTerminalStatusV1Schema>;
 

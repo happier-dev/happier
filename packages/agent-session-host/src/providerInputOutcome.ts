@@ -120,6 +120,7 @@ export type SessionProviderInputOutcome =
         providerTurnId?: string;
         providerDeliveryKind?: RuntimeAcceptedOutcome['delivery']['kind'];
         acceptedAtMs?: number;
+        localCommandFailure?: SessionRuntimeIssueV1;
     }>)
     | (SessionProviderInputOutcomeIdentity & Readonly<{
         kind: 'rejected_before_effect';

@@ -1,5 +1,5 @@
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
-import type { EarlierBlockedPendingMessage } from '@/api/session/pendingQueueV2Transport';
+import type { ObservedEarlierBlockedPendingMessage } from '@/session/services/sendSessionMessage';
 import { openSessionInputWaitDeadline } from './sessionInputWaitDeadline';
 import type { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -59,9 +59,13 @@ type LifecycleHookSessionContext = Readonly<{
   }>;
 /** Home refused this sign-in, in general or because a Team requires another one. */
 const isSignInRefusal = (code: string) => code === 'not_authenticated' || code === 'team_authentication_required';
-function describeReplyTimeout(earlier: EarlierBlockedPendingMessage | null): string {
+function describeReplyTimeout(earlier: ObservedEarlierBlockedPendingMessage | null): string {
   if (!earlier) return 'Your message was accepted. No reply was received before the wait ended.';
   const location = `Your message is queued. Action required for earlier message ${earlier.localId}.`;
+  if (earlier.runtimeIssueV1?.failureCause?.phase === 'client_start') {
+    const cause = earlier.startupFailureMessage ?? "The Agent couldn't start.";
+    return [location, cause, 'Open the session in the App and choose Remove on that message.'].join(' ');
+  }
   return earlier.reason === 'provider_rejected_before_acceptance'
     ? `${location} Blocked · Provider rejected the message. Open the session in the App and choose Remove on that message.`
     : `${location} This message is blocked. Open the session in the App to review it.`;
@@ -693,9 +697,9 @@ export function createCliMessageActionDeps(
           try { await observe('release', observationSignal); }
           catch { /* Accepted input and original progress survive an unavailable observer. */ }
         };
-        let earlierBlocked: EarlierBlockedPendingMessage | null = null;
+        let earlierBlocked: ObservedEarlierBlockedPendingMessage | null = null;
         const failObservation = async (code: string, runtimeIssueV1?: SessionRuntimeIssueV1,
-          failureCause?: ActionFailureCauseV1) => {
+          failureCause?: ActionFailureCauseV1, startupFailureMessage?: string) => {
           const errorCode = code === 'cancelled' && deadline?.expired() && !signal?.aborted
             ? 'session_reply_timeout' : code;
           if (errorCode !== 'session_not_found') await release();
@@ -703,7 +707,7 @@ export function createCliMessageActionDeps(
             ? 'Choose an allowed permission mode or ask the session owner for permission to approve prompts.'
             : errorCode === 'not_authenticated' ? NOT_AUTHENTICATED_MESSAGE
               : errorCode === 'session_reply_timeout' ? describeReplyTimeout(earlierBlocked)
-                : errorCode;
+                : startupFailureMessage ?? errorCode;
           return { ok: false as const, errorCode, error, ...(failureCause ? { failureCause } : {}),
             details: { admission, ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) } };
         };
@@ -715,7 +719,7 @@ export function createCliMessageActionDeps(
             observePendingSendToolOutcome: recipient?.kind !== 'execution_run',
             ...(context?.surface === 'cli' ? {
               includeStartupFailureMessage: true,
-              observeEarlierBlocked: (blocked: EarlierBlockedPendingMessage | null) => { earlierBlocked = blocked; },
+              observeEarlierBlocked: blocked => { earlierBlocked = blocked; },
             } : {}),
             ...(resolvedSendSessionTarget && replyCredentials === params.credentials
               ? { resolvedSessionTarget: resolvedSendSessionTarget } : {}),
@@ -738,7 +742,7 @@ export function createCliMessageActionDeps(
           }
           if (observed.blockedReason) {
             return await failObservation(observed.blockedReason,
-              observed.result.kind === 'failed' ? observed.result.runtimeIssueV1 : undefined);
+              observed.result.kind === 'failed' ? observed.result.runtimeIssueV1 : undefined, undefined, observed.startupFailureMessage);
           }
           if (observed.pendingSendToolOutcome) {
             await release();

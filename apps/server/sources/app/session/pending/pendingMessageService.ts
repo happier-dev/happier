@@ -4723,6 +4723,7 @@ async function commitResolvedPendingDelivery(
         acceptedDelivery?: SessionMessageAcceptedDeliveryContentV1;
         deliveryUsageTimingV1?: UsageTimingBoundsV1 | null;
         acceptedTurn?: SessionMessageAcceptedTurnV1;
+        localCommandFailure?: SessionRuntimeIssueV1;
     }>,
 ): Promise<PendingPublicationFields<
     | {
@@ -4812,6 +4813,7 @@ async function commitResolvedPendingDelivery(
         sessionId: params.sessionId, localId: params.localId,
         acceptedTurnId: acceptedTurn?.turnId,
         handledWithoutTurn: params.acceptedDelivery === undefined && acceptedTurn === undefined,
+        localCommandFailure: params.localCommandFailure,
     })) return { ok: false, error: 'invalid-params' };
     const committed = await createSessionMessageFromPending(tx, {
         sessionId: params.sessionId,
@@ -4987,6 +4989,7 @@ export async function resolveAcceptedPendingDelivery(params: {
     diagnosticCorrelationId?: string;
     acceptedDelivery?: SessionMessageAcceptedDeliveryContentV1;
     acceptedTurn?: SessionMessageAcceptedTurnV1;
+    localCommandFailure?: SessionRuntimeIssueV1;
 }): Promise<ResolveAcceptedPendingDeliveryResult> {
     const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
@@ -5151,6 +5154,7 @@ export async function resolveAcceptedPendingDelivery(params: {
                     ...(acceptedDelivery === undefined ? {} : { acceptedDelivery: acceptedDelivery.data }),
                     deliveryUsageTimingV1: params.usageTimingV1,
                     ...(acceptedTurn === undefined ? {} : { acceptedTurn: acceptedTurn.data }),
+                    localCommandFailure: params.localCommandFailure,
                 });
                 if (!resolved.ok) return resolved;
                 return { ...resolved, didResolve: true };

@@ -39,7 +39,12 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
     { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, providerRefusal: true, refusalDuringRead: true, materializedBeforeRefusal: true },
     { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, providerRefusal: true, refusalDuringRead: true, materializedBeforeRefusal: true, materializedImageRefusal: true },
     { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, providerRefusal: true, startupRefusal: true },
+    { target: 'session', reason: 'provider_unavailable_before_acceptance', uncertain: false, providerRefusal: true, startupRefusal: true, startupBlocked: true },
+    { target: 'session', reason: 'local command settled', uncertain: false, providerRefusal: true, startupRefusal: true,
+      materializedBeforeRefusal: true, localCommand: true },
     { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, earlierBlocked: true },
+    { target: 'session', reason: 'provider_unavailable_before_acceptance', uncertain: false, earlierBlocked: true,
+      providerRefusal: true, startupRefusal: true },
     { target: 'session', reason: 'runtime_config_blocked', uncertain: false, runtimeConfigBlock: true },
     { target: 'session', reason: 'runtime_config_blocked', uncertain: false, runtimeConfigBlock: true, runtimeConfigCause: true },
     { target: 'session', reason: 'session_input_target_unavailable', uncertain: false },
@@ -92,8 +97,9 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
       accepted.add(request.body.localId);
       return { didWrite: true, pending: { localId: request.body.localId }, requestedAction: request.body.requestedAction };
     });
+    const earlierId = 'c0d8cfa4-3950-4409-8aa2-d1963c6068e2';
     app.get<{ Params: { localId: string } }>(`/v2/sessions/${sessionId}/messages/by-local-id/:localId`, async request => {
-      if ('startupRefusal' in row && request.params.localId === `${localId}:runtime_issue`) {
+      if ('startupRefusal' in row && request.params.localId === `${'earlierBlocked' in row ? earlierId : localId}:runtime_issue`) {
         return { message: { id: 'startup-diagnostic', localId: request.params.localId,
           seq: 4, sidechainId: null, messageRole: 'event', createdAt: 2, updatedAt: 2,
           content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', provider: 'claude',
@@ -113,16 +119,17 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
     const providerReply = { v: 1 as const, mode: 'wait', disposition: 'observing',
       outcome: { kind: 'failed', runtimeIssueV1: providerIssue } };
     const replyPath = `/v2/sessions/${sessionId}/messages/by-local-id/:localId/reply`;
-    app.get(replyPath, async () => providerIssue
+    app.get(replyPath, async () => providerIssue && !('startupBlocked' in row) && !('earlierBlocked' in row)
       ? { v: 1, status: 'available', progress: refusalCommitted ? providerReply : { v: 1, mode: 'wait', disposition: 'observing' } }
       : { v: 1, status: 'unavailable' });
     app.post(replyPath, async () => ({ v: 1, ok: true, progress: { ...providerReply, disposition: 'inline' } }));
     app.get(`/v2/sessions/${sessionId}/messages/reply-capability`, async () => ({ v: 1, protocolVersions: [1] }));
-    const earlierId = 'c0d8cfa4-3950-4409-8aa2-d1963c6068e2';
     app.get(pendingPath, async () => {
+      if ('localCommand' in row) return { pending: [] };
       if ('earlierBlocked' in row) return { pending: [
         { localId: earlierId, status: 'queued', position: 0, messageRole: 'user', personMessageAt: 1,
-          requestedAction: { v: 1, kind: 'steer_if_active' }, deliveryState: 'blocked', deliveryBlockedReason: reason },
+          requestedAction: { v: 1, kind: 'steer_if_active' }, deliveryState: 'blocked', deliveryBlockedReason: reason,
+          ...(providerIssue ? { deliveryStatus: { status: 'blocked', reason, runtimeIssueV1: providerIssue } } : {}) },
         { localId, status: 'queued', position: 1, messageRole: 'user', personMessageAt: 2,
           requestedAction: { v: 1, kind: 'steer_if_active' } },
       ] };
@@ -130,7 +137,8 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
       return { ...(recipient ? { recipient } : {}), pending: [{
         localId, status: 'queued', requestedAction: { v: 1, kind: 'send_now' },
         deliveryState: 'blocked', deliveryBlockedReason: reason,
-        ...(configIssue ? { deliveryStatus: { status: 'blocked', reason, runtimeIssueV1: configIssue } } : {}),
+        ...(configIssue || 'startupBlocked' in row
+          ? { deliveryStatus: { status: 'blocked', reason, runtimeIssueV1: configIssue ?? providerIssue } } : {}),
       }] };
     });
     await app.ready();
@@ -181,13 +189,15 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
         if (inputDeliveryIssue) expect.soft(sent).toMatchObject({ settlementResult });
         if ('refusalDuringRead' in row) refusalCommitted = false;
         const action = await execute('wait', localId);
-        if ('startupRefusal' in row) {
-          expect(action).toMatchObject({ ok: false, errorCode: 'session_input_turn_failed', error: startupReason,
+        if ('startupRefusal' in row && !('earlierBlocked' in row)) {
+          expect(action).toMatchObject({ ok: false,
+            errorCode: 'startupBlocked' in row ? reason : 'session_input_turn_failed', error: startupReason,
             details: { runtimeIssueV1: providerIssue } });
         } else if ('earlierBlocked' in row) {
           expect(action).toMatchObject({ ok: false, errorCode: 'session_reply_timeout',
             error: expect.stringContaining(earlierId), details: { admission: { status: 'accepted', localId } } });
           expect(action).toMatchObject({ error: expect.stringContaining('Remove') });
+          if ('startupRefusal' in row) expect(action).toMatchObject({ error: expect.stringContaining(startupReason) });
         } else if ('runtimeConfigBlock' in row) {
           expect(action, JSON.stringify(action)).toMatchObject({ ok: false, errorCode: reason,
             details: { admission: { status: 'accepted', localId }, ...(configIssue ? { runtimeIssueV1: configIssue } : {}) } });

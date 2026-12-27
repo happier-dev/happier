@@ -10,7 +10,7 @@ import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { resolveTranscriptPaint } from '@/components/sessions/transcript/transcriptPaint';
 import { useManagerNoticeText } from '@/components/sessions/transcript/useManagerNoticeText';
-import { prepareUserTextMessageBody } from '@/components/sessions/transcript/messageDisplayText';
+import { prepareTranscriptMessageBody, prepareUserTextMessageBody } from '@/components/sessions/transcript/messageDisplayText';
 import { pendingMessageAsUserText, readPendingMessageMeta } from './pendingMessageUserText';
 import { PendingMessageMarkdown } from './PendingMessageMarkdown';
 import { ReturnedAnswerQuote } from '@/components/sessions/transcript/returnedAnswer/ReturnedAnswerQuote';
@@ -22,7 +22,7 @@ import { Platform, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 import type { DiscardedPendingMessage, PendingMessage } from '@/sync/domains/state/storageTypes';
-import { storage, useSession, useSetting } from '@/sync/domains/state/storage';
+import { storage, useSession, useSetting, useStorage } from '@/sync/domains/state/storage';
 import { useSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { sync } from '@/sync/sync';
 import { canSteerUserMessageNow, supportsInFlightSteerUserMessage } from '@/sync/domains/session/control/submitMode';
@@ -119,6 +119,13 @@ import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sess
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { doesUsageLimitWaitHoldMessagesV1, isPendingUsageLimitRecoveryStatus, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { formatMoment } from '@/utils/datetime/formatMoment';
+import { shallow } from 'zustand/shallow';
+import { readPendingStartupDiagnosticLocalId } from './pendingMessageVisualState';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
+import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
+import { readRuntimeIssueMessageMeta } from '@/components/sessions/transcript/events/runtimeIssueMessage';
+
+const EMPTY_STARTUP_DIAGNOSTICS: Readonly<Record<string, string>> = Object.freeze({});
 
 const PENDING_AFFORDANCE_ICON_SIZE_PX = 12;
 const QUEUE_GUTTER_PX = 16;
@@ -291,6 +298,34 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     ), [props.discardedMessages, props.recipient]);
     const { theme } = useUnistyles();
     const session = useSession(props.sessionId, props.serverId);
+    const canReadStartupDiagnostics = Boolean(session) && !props.recipient && !isEmbedWindowContext();
+    const diagnosticOwners = React.useMemo(() => {
+        const owners = new Map<string, string>();
+        if (canReadStartupDiagnostics) {
+            for (const message of pendingMessages) {
+                const diagnosticLocalId = visiblePendingMessageIds.has(message.id) ? readPendingStartupDiagnosticLocalId(message) : null;
+                if (diagnosticLocalId) owners.set(diagnosticLocalId, message.id);
+            }
+        }
+        return owners;
+    }, [canReadStartupDiagnostics, pendingMessages, visiblePendingMessageIds]);
+    const diagnosticSessionId = diagnosticOwners.size > 0 ? normalizeSessionId(props.sessionId) : '';
+    const selectStartupDiagnostics = React.useCallback((state: ReturnType<typeof storage.getState>) => {
+        const transcript = diagnosticSessionId ? state.sessionMessages[diagnosticSessionId] : undefined;
+        if (!transcript) return EMPTY_STARTUP_DIAGNOSTICS;
+        const diagnostics: Record<string, string> = {};
+        for (const [localId, owner] of diagnosticOwners) {
+            const rowId = transcript.reducerState.localIds.get(localId);
+            const row = rowId ? transcript.messagesById[rowId] : undefined;
+            if (row?.kind !== 'agent-text' || row.isThinking
+                || readRuntimeIssueMessageMeta(row.meta)?.failureCause?.phase !== 'client_start') continue;
+            const text = prepareTranscriptMessageBody(row).text;
+            if (text) diagnostics[owner] = text;
+        }
+        return diagnostics;
+    }, [diagnosticOwners, diagnosticSessionId]);
+    const startupDiagnostics = useStorage(selectStartupDiagnostics,
+        { sessionMessages: diagnosticSessionId ? [diagnosticSessionId] : [] }, shallow);
     const canManageQueue = canManagePendingMessages(session);
     const exactSessionAddress = React.useMemo(
         () => normalizeSessionAddress(props.serverId, props.sessionId),
@@ -689,6 +724,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         const visualState = getPendingMessageVisualState(message, {
             session,
             machineAccessRemoved,
+            startupDiagnosticText: startupDiagnostics[message.id],
             materializingLocalIds,
             hasEarlierRow: presentation.hasEarlierRow,
             hasBlockedEarlierRow: presentation.hasBlockedEarlierRow,
@@ -788,7 +824,10 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             .filter(Boolean).join(' · ')
                     // Held behind a blocked row is this queue's own fact, not the Session's: say it here.
                     : visualState.queuedReason === 'waiting_for_blocked_predecessor'
-                        ? t('session.pendingMessages.queuedReasons.waitingForBlockedPredecessor')
+                        ? [t('session.pendingMessages.queuedReasons.waitingForBlockedPredecessor'),
+                            blockedPendingExcerpt ? t('session.pendingMessages.queuedReasons.waitingForNamedMessage', {
+                                excerpt: blockedPendingExcerpt,
+                            }) : null].filter(Boolean).join(' · ')
                     // A message waiting its turn wears one quiet "Queued" mark; why the queue waits
                     // is the Session's cause, said once on the composer's status line.
                     : visualState.queuedReason
@@ -810,10 +849,6 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                     ? t('session.pendingMessages.queuedReasons.runtimeActivityUnknown')
                     : visualState.queuedReason === 'waiting_for_predecessor'
                         ? t('session.pendingMessages.queuedReasons.waitingForPredecessor')
-                    : visualState.queuedReason === 'waiting_for_blocked_predecessor'
-                        ? t('session.pendingMessages.queuedReasons.waitingForNamedMessage', {
-                            excerpt: blockedPendingExcerpt,
-                        })
                         : visualState.queuedReason === 'waiting_for_runtime'
                             ? t('session.pendingMessages.queuedReasons.waitingForRuntime')
                             : null;
@@ -1245,6 +1280,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         pendingInputInterruptAndRun.busy,
         pendingInputServerWireMode,
         pendingMessages.length,
+        startupDiagnostics,
         visiblePendingMessageIds,
         sendNowActionLabel,
         session,

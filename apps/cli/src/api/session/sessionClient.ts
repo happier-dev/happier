@@ -394,6 +394,7 @@ type RetainedProviderInputSettlement =
         acceptedDelivery?: SessionMessageAcceptedDeliveryContentV1;
         usageTimingV1?: UsageTimingBoundsV1 | null;
         acceptedTurn?: { kind: 'newTurn' | 'followUp' | 'steer'; turnId: string };
+        localCommandFailure?: SessionRuntimeIssueV1;
     }>
     | Readonly<{
         kind: 'rejected_before_effect';
@@ -7018,6 +7019,8 @@ export class ApiSessionClient extends EventEmitter {
             ...(accepted.acceptedDelivery === undefined ? {} : { acceptedDelivery: accepted.acceptedDelivery }),
             ...(accepted.usageTimingV1 === undefined ? {} : { usageTimingV1: accepted.usageTimingV1 }),
             ...(accepted.acceptedTurn === undefined ? {} : { acceptedTurn: accepted.acceptedTurn }),
+            ...(accepted.localCommandFailure && supportsSessionPublisherAuthorityCheckV1(this.sessionSyncPendingInputServerContractResult)
+                ? { localCommandFailure: accepted.localCommandFailure } : {}),
         });
         if (!this.isPendingProviderInputSettlementOperationCurrent(authority, localId)) {
             return { status: 'retry', afterMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs };
@@ -7211,6 +7214,8 @@ export class ApiSessionClient extends EventEmitter {
                         kind: 'accepted',
                         ...(acceptedDelivery === undefined ? {} : { acceptedDelivery }),
                         ...(facts ? { acceptedTurn: facts.delivery } : {}),
+                        ...(outcome.localCommandFailure
+                            ? { localCommandFailure: projectSessionRuntimeIssueMetadataV1(outcome.localCommandFailure) } : {}),
                         ...(facts ? { usageTimingV1: projectUsageSessionMessageTimingV1({ sessionId: this.sessionId,
                             message: { id: localId, localId, acceptedDelivery: facts } }) } : {}),
                     });

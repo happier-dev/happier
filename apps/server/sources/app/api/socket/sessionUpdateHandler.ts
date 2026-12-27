@@ -2300,6 +2300,7 @@ export function sessionUpdateHandler(
                             ...(parsed.data.acceptedDelivery === undefined ? {} : { acceptedDelivery: parsed.data.acceptedDelivery }),
                             usageTimingV1: parsed.data.usageTimingV1,
                             ...('acceptedTurn' in parsed.data && parsed.data.acceptedTurn !== undefined ? { acceptedTurn: parsed.data.acceptedTurn } : {}),
+                            ...('localCommandFailure' in parsed.data ? { localCommandFailure: parsed.data.localCommandFailure } : {}),
                             ...("recipient" in parsed.data ? { targetExecutionRunId: parsed.data.recipient.runId, expectedSidechainId: parsed.data.sidechainId } : {}),
                         }),
                     });

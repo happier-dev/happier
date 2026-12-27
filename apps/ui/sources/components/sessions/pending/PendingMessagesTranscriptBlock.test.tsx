@@ -3221,9 +3221,9 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(label('urgent')).not.toContain('usage limit');
     });
 
-    it.each([false, true])('keeps queue-wide blocked context for assistive tech (split transcript rows: %s)', async (splitRows) => {
+    it.each([false, true])('names the blocked predecessor while the runtime is offline (split transcript rows: %s)', async (splitRows) => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
-        sessionValue = { active: true, presence: 'online', runtimeActivityState: 'idle', runtimeActivityActiveCount: 0 };
+        sessionValue = { active: false, presence: 'offline', runtimeActivityState: 'unknown' };
         const blocked: PendingMessage = {
             ...queuedMessage('stuck', 0),
             text: 'Continue the retry cap review',
@@ -3239,9 +3239,10 @@ describe('PendingMessagesTranscriptBlock', () => {
             discardedMessages: [],
         }));
 
-        expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:held')?.props.children).toBe('Behind a blocked message');
+        expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:held')?.props.children)
+            .toBe('Behind a blocked message · Waiting for “Continue the retry cap review”');
         expect(screen.findByTestId('pendingMessages.pendingAffordance:held')?.props.accessibilityLabel)
-            .toBe('Behind a blocked message. Waiting for “Continue the retry cap review”');
+            .toBe('Behind a blocked message · Waiting for “Continue the retry cap review”');
         // A row ahead of the blocked one is not held by it.
         if (splitRows) {
             expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:ahead')).toBeNull();
@@ -3249,6 +3250,38 @@ describe('PendingMessagesTranscriptBlock', () => {
         } else {
             expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:ahead')?.props.children).toBe('Queued');
         }
+    });
+
+    it('shows the recorded startup cause for its blocked input and keeps the reason for a Provider failure', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        sessionValue = { active: true };
+        const startupIssue = {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+            code: 'agent_session_error', occurredAt: 2,
+            failureCause: { phase: 'client_start', code: 'agent_startup_transport_failed', failureReason: 'unclassified_provider_error' },
+        } as const;
+        const reason = "Claude couldn't start: Wrong program: expected Claude.";
+        storage.getState().applyMessages('s1', [
+            { id: 'matching-diagnostic', role: 'agent', seq: 2, localId: 'startup-block:runtime_issue', createdAt: 2, isSidechain: false,
+                content: [{ type: 'text', text: reason, uuid: 'matching-diagnostic', parentUUID: null }], meta: { source: 'runtime', runtimeIssueV1: startupIssue,
+                    runtimeIssueHasNativeReason: true } },
+            { id: 'other-diagnostic', role: 'agent', seq: 3, localId: 'other-input:runtime_issue', createdAt: 3, isSidechain: false,
+                content: [{ type: 'text', text: "Claude couldn't start: a different cause.", uuid: 'other-diagnostic', parentUUID: null }], meta: { source: 'runtime',
+                    runtimeIssueV1: startupIssue, runtimeIssueHasNativeReason: true } },
+        ]);
+        const blocked = (id: string, index: number): PendingMessage => ({
+            ...queuedMessage(id, index), source: 'server_pending', pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'provider_unavailable_before_acceptance',
+        });
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1',
+            pendingMessages: [{ ...blocked('startup-block', 0), pendingDeliveryRuntimeIssue: startupIssue }, blocked('provider-block', 1)],
+            discardedMessages: [],
+        }));
+
+        expect(screen.findByTestId('pendingMessages.blockedDeliveryReason:startup-block')?.props.children).toBe(reason);
+        expect(screen.findByTestId('pendingMessages.blockedDeliveryReason:provider-block')?.props.children)
+            .toBe(t('session.pendingMessages.deliveryBlockedReasons.providerUnavailableBeforeAcceptance'));
     });
 
     it.each([undefined, { kind: 'execution_run' as const, runId: 'run-1' }])('selects exact recipient context from a mixed queue (%j)', async (recipient) => {

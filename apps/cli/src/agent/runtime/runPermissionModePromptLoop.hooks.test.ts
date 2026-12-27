@@ -799,7 +799,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     });
     runtime.resetOrDisposeRuntime.mockRejectedValueOnce(failure);
     const onPromptFailure = vi.fn<NonNullable<Parameters<typeof runPermissionModePromptLoop>[0]['onPromptFailure']>>();
-    const { observeProviderInputSettlement } = await runSingleSpecialCommand({
+    const { observeProviderInputSettlement, confirmUserMessageLocallyConsumed } = await runSingleSpecialCommand({
       text: '/clear', localId: 'failed-clear', agentMessageType: 'claude', runtime, onPromptFailure,
     });
     expect(onPromptFailure).toHaveBeenCalledExactlyOnceWith(failure, expect.objectContaining({
@@ -810,9 +810,14 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
       }),
     }));
     expect(onPromptFailure).toHaveBeenCalledBefore(observeProviderInputSettlement);
-    expect(observeProviderInputSettlement).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: 'rejected_before_effect', localId: 'failed-clear' }),
-    );
+    expect(observeProviderInputSettlement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      kind: 'accepted', localId: 'failed-clear',
+      localCommandFailure: expect.objectContaining({
+        status: 'failed',
+        failureCause: expect.objectContaining({ phase: 'client_start', providerErrorCode: 47 }),
+      }),
+    }));
+    expect(confirmUserMessageLocallyConsumed).toHaveBeenCalledWith(expect.objectContaining({ localIds: ['failed-clear'] }));
   });
 
   it('retains safe source coordinates when runtime startup fails without exposing private error text or paths', async () => {

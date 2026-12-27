@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { UsageTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
 
+import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import { SessionMessageAcceptedDeliveryContentV1Schema, SessionMessageAcceptedTurnV1Schema, SessionMessageDeliveryResolutionV1Schema } from '../messages/sessionMessageDeliveryResolutionV1.js';
 import { SessionMessageRoleSchema } from '../messages/sessionMessageRole.js';
 import { PendingLocalIdSchema } from './pendingLocalId.js';
@@ -23,7 +24,12 @@ export const AcceptedPendingSettlementRequestV1Schema = lazyZodSchema(() => z.st
   usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
   /** Clear host-stamped projection; content may remain encrypted for the Account. */
   acceptedTurn: z.optional(SessionMessageAcceptedTurnV1Schema),
+  /** The host consumed a local command whose Reply failed before a native turn. */
+  localCommandFailure: z.optional(SessionRuntimeIssueV1Schema),
 }).check(z.superRefine((value, context) => {
+  if (value.localCommandFailure && (value.acceptedDelivery || value.acceptedTurn)) {
+    context.addIssue({ code: 'custom', path: ['localCommandFailure'], message: 'A local command failure cannot carry a native turn' });
+  }
   if (value.acceptedDelivery?.t !== 'plain' || value.acceptedTurn === undefined) return;
   const delivery = value.acceptedDelivery.v.delivery;
   if (delivery.kind !== value.acceptedTurn.kind || delivery.turnId !== value.acceptedTurn.turnId) {

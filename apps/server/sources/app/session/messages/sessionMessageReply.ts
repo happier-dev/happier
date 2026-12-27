@@ -369,12 +369,14 @@ export async function bindSessionInputReplyAcceptedTurnInTx(tx: Tx, params: Read
     sessionId: string; localId: string; acceptedTurnId?: string;
     /** The host handled the input itself, such as `/compact`: no turn will ever answer it. */
     handledWithoutTurn?: boolean;
+    localCommandFailure?: SessionRuntimeIssueV1;
 }>): Promise<boolean> {
     const original = await readOriginal(tx, params.sessionId, params.localId);
     if (original?.malformed) return false;
     if (!original?.progress) return true;
     if (params.handledWithoutTurn) {
-        await settleUnacceptedSessionInputReplyInTx(tx, params.sessionId, params.localId, 'terminal_no_result');
+        await settleUnacceptedSessionInputReplyInTx(tx, params.sessionId, params.localId,
+            params.localCommandFailure ? 'failed' : 'terminal_no_result', params.localCommandFailure);
         return true;
     }
     if (!params.acceptedTurnId || original.progress.acceptedTurnId && original.progress.acceptedTurnId !== params.acceptedTurnId) return false;

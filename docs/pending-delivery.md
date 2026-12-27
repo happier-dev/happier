@@ -348,6 +348,12 @@ uses the same terminal rejection owner: the refused input remains visible as
 failed, without holding the next input behind a blocked predecessor. The next
 input still opens a fresh Team binding through ordinary admission. Generic
 unavailable admission and ambiguous delivery keep their existing parked states.
+When a runner handles a local command such as a Session reset and it fails
+without a native turn, its existing no-turn settlement releases Pending
+custody and ends the exact Reply as failed. The startup diagnostic remains
+in the transcript. A compatible Home accepts the typed command failure in
+the settlement. On an older Home, the runner sends the existing no-turn
+settlement without that optional failure projection.
 
 In 0.3 development, a typed Team publication refusal during prompt startup also
 uses that terminal path when the prompt-loop owner emits `rejected_before_effect`.
@@ -1332,7 +1338,10 @@ blindly retried, edited, or removed as though nothing was sent. These ordinary
 blocked predecessors, when a person wrote them, retain FIFO for later `enqueue` input, including addressed
 Discussion asks; addressing grants neither a queue-priority override nor proof
 of native acceptance. Later rows remain Queued, with the predecessor defer
-reason, while the earlier blocked row owns its explanation and repair controls.
+reason naming the blocked message when its text is visible, even while the
+runtime is unavailable. The earlier row keeps its repair controls. For an Agent
+startup failure, the App and CLI read the cause from that input's recorded
+transcript diagnostic.
 The per-row Retry Send control is for a failed local outbox operation, not a
 second recovery owner for uncertain server custody.
 

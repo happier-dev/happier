@@ -1,3 +1,4 @@
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import {
   normalizePermissionModeQueuedPromptLocalIds,
@@ -38,6 +39,7 @@ export function confirmLocallyConsumedPrompt(session: LocalSpecialCommandSession
 export function observeLocalSpecialCommandSettlement(params: Readonly<{
   session: LocalSpecialCommandSession;
   message: PermissionModeQueuedPrompt;
+  localCommandFailure?: SessionRuntimeIssueV1;
 }>): void {
   if (params.message.hostContextOnly) return;
   const identity = readQueuedPromptDeliveryIdentity(params.message);
@@ -47,6 +49,7 @@ export function observeLocalSpecialCommandSettlement(params: Readonly<{
     kind: 'accepted',
     localId,
     userMessageSeq: identity.userMessageSeq,
+    ...(params.localCommandFailure ? { localCommandFailure: params.localCommandFailure } : {}),
     ...(identity.userMessageSeqs.length > 0 ? { userMessageSeqs: identity.userMessageSeqs } : {}),
   });
 }

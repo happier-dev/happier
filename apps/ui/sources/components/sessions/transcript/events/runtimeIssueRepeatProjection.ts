@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { Message } from '@happier-dev/session-core/messages';
 import type { TranscriptWorkflowRunStarts } from '@/sync/store/latestWorkerUpdates';
 import { isWorkflowRunNoticeRepresentedByStart } from '../turnGrouping/workflowTranscriptTurns';
@@ -159,7 +159,7 @@ function resolveTranscriptVisibilityProjection(
   for (const pending of visitorPending ?? []) {
     if (pending.localId && pending.pendingDeliveryStatus === 'blocked' && pendingDeliveryWaitsForOwnerInEmbed(pending)) {
       // The runtime failure projector persists input-rejected diagnostics under this input-local ID.
-      (waitingDiagnosticLocalIds ??= new Set()).add(`${pending.localId}:runtime_issue`);
+      (waitingDiagnosticLocalIds ??= new Set()).add(runtimeFailureDiagnosticLocalId(pending.localId));
     }
   }
   const candidateIds = waitingDiagnosticLocalIds ? readableIds.filter(id => {

@@ -247,6 +247,9 @@ export function runUserAndTextPhase(params: Readonly<{
                         event: null,
                         meta: msg.meta,
                     });
+                    if (msg.localId && msg.meta?.source === 'runtime' && msg.meta.runtimeIssueV1) {
+                        state.localIds.set(msg.localId, mid);
+                    }
                     changed.add(mid);
                     if (hasVisibleText) {
                         setThinkingCursor(null, 'agent-text-create');
