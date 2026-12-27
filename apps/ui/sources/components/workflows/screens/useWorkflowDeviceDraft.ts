@@ -107,7 +107,8 @@ function encode(draft: WorkflowDeviceDraft): string {
 
     for (const row of triggers.rows) {
         // Restore a saved row's definition from the Home. A new private row requires setup again.
-        if (row.trigger?.kind === 'pluginEvent' && 'sourceConfig' in row.trigger && Object.keys(row.trigger.sourceConfig).length > 0) {
+        if (row.trigger?.kind === 'pluginEvent' && 'sourceConfig' in row.trigger
+            && row.trigger.sourceConfig && Object.keys(row.trigger.sourceConfig).length > 0) {
             omitField(row, 'trigger', row.trigger.sourceConfig, null);
         }
     }
