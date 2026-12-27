@@ -1,3 +1,4 @@
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createNativeAgentInputRequest, isNativeAgentTurnTerminal, matchesNativeAgentInput, parsePermissionIntentAlias } from '@happier-dev/agents';
@@ -919,7 +920,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         if (input.kind === 'turn-complete' && input.lengthStop) {
             const { lengthStop, ...completion } = input;
             const details = lengthStop.details;
-            const failureCause = details && typeof details === 'object' && !Array.isArray(details)
+            const failureCause = isJsonObject(details)
                 ? SessionRuntimeFailureCauseV1Schema.safeParse(details.failureCause).data
                 : undefined;
             // ACP historically uses the same event for max_turn_requests.
