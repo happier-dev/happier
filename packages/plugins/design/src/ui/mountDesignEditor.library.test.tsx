@@ -1304,8 +1304,8 @@ describe('Studio component library', () => {
     const header = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Pricing' };
     const getArtifact = (value: unknown) => {
         const { artifactId, revision: requested } = ArtifactActionInputSchemasV1['artifact.get'].parse(value);
-        if (artifactId === 'work') return { artifact: { artifactId, revision, ownerAccountId: 'designer', access: 'owner',
-          publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1, header, body: JSON.stringify(work) } };
+        if (artifactId === 'work') return { artifact: { artifactId, revision: savedWork ? newerRevision : revision, ownerAccountId: 'designer', access: 'owner',
+          publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1, header, body: savedWork ?? JSON.stringify(work) } };
         systemReads.push(value);
         const openedRevision = requested?.bodyVersion === revision.bodyVersion ? revision : currentRevision;
         const label = openedRevision === revision ? 'saved artwork' : 'different artwork';
@@ -1316,7 +1316,7 @@ describe('Studio component library', () => {
         } };
     };
     const context = { signal: new AbortController().signal, accountScope: { serverId: 'home', accountId: 'designer' },
-      services: { actions: { async execute(id: string, value: unknown) {
+      services: { storage: { account: { kv: { async get() { return null; } } } }, actions: { async execute(id: string, value: unknown) {
         if (id === 'artifact.get') return getArtifact(value);
         const update = ArtifactActionInputSchemasV1['artifact.update'].parse(value);
         if (id !== 'artifact.update' || !('body' in update) || typeof update.body !== 'string') throw new Error(id);

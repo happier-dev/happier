@@ -6,6 +6,8 @@ import type { DesignInsertCategory } from '../ui/editor/DesignInsertPanel.js';
 export async function openInsertPanel(host: ParentNode, category: DesignInsertCategory): Promise<HTMLElement> {
   const panel = () => host.querySelector<HTMLElement>('.dci');
   if (!panel()) {
+    // A press anywhere else closes the quick menu the last opening left behind.
+    await act(async () => host.querySelector('button')?.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true })));
     const open = host.querySelector<HTMLButtonElement>('button[aria-label="Insert"]')
       ?? [...host.querySelectorAll<HTMLButtonElement>('.dce-tpill button')].find(button => button.textContent === 'Insert');
     if (!open) throw new Error('This Studio offers no Insert.');
