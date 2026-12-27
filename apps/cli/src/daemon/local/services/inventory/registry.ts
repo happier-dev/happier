@@ -422,8 +422,9 @@ export function projectSessionBackgroundPrograms(
         const name = input.processes.get(held.holderPid)?.censusRow?.name;
         return name ? [[held.agentPid, name] as const] : [];
     }));
+    const parentPidOf = (proc: LocalServiceProcessFact | undefined) => proc?.ppid ?? proc?.censusRow?.ppid;
     const isSessionMcpRelay = (proc: LocalServiceProcessFact) => {
-        const parentPid = proc.ppid ?? proc.censusRow?.ppid;
+        const parentPid = parentPidOf(proc);
         return parentPid != null && proc.censusRow?.name !== undefined && holderNameByAgentPid.get(parentPid) === proc.censusRow.name;
     };
     const programs: NormalizedSessionBackgroundProgram[] = [];
@@ -496,7 +497,20 @@ export function projectSessionBackgroundPrograms(
         });
     }
 
-    return programs.sort((a, b) => {
+    // A launcher (a shell, a package manager) is seen through the listeners it started, not counted beside them.
+    const launchers = new Set<string>();
+    for (const program of programs) {
+        if (program.ports.length === 0) continue;
+        for (let pid = parentPidOf(input.processes.get(program.pid)); pid != null && pid > 1; pid = parentPidOf(input.processes.get(pid))) {
+            const launcher = `${program.sessionId}:${pid}`;
+            if (launchers.has(launcher)) break;
+            launchers.add(launcher);
+        }
+    }
+
+    return programs.filter(program =>
+        program.ports.length > 0 || !launchers.has(`${program.sessionId}:${program.pid}`),
+    ).sort((a, b) => {
         const aPort = a.ports[0]?.port ?? Number.MAX_SAFE_INTEGER;
         const bPort = b.ports[0]?.port ?? Number.MAX_SAFE_INTEGER;
         return aPort - bPort || a.pid - b.pid;
