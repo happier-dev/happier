@@ -211,9 +211,10 @@ delivery omits the reminder. Manual support does not imply support for optional
 instructions; native implementations retain their typed refusal.
 
 The base prompt's "Plan steps" block follows the Agent's declared work-state
-sources (its own todo/task list, otherwise the Happier checklist tool). The
-Account preference `codingPromptBehaviorV1.planStepsGuidance` (default on)
-omits that block entirely. `codingPromptBehaviorV1.visualSuggestions` (default
+sources (its own todo/task list, otherwise the Happier checklist tool). Native
+plan guidance also appears with Happier tools disabled. The Account preference
+`codingPromptBehaviorV1.planStepsGuidance` (default on) can turn off the whole
+block. `codingPromptBehaviorV1.visualSuggestions` (default
 on) controls only the "when to show a visual" paragraph of the visual guidance;
 the authoring mechanics stay in every native and shell-bridge delivery so an
 explicit request still works. `codingPromptBehaviorV1.sessionStatusGuidance`

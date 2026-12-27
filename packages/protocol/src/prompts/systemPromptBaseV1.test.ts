@@ -217,7 +217,13 @@ describe('HAPPIER_BASE_SYSTEM_PROMPT_V1', () => {
       { sessionTaskGuidance: 'happier_tasks' as const, sessionMetadata: { mcpSelectionV1: { happierToolsEnabled: false } } },
     ]) expect(buildHappierBaseSystemPromptV1(omitted)).not.toContain('## Plan steps');
 
-    for (const prompt of [native, happier]) {
+    const nativeWithToolsOff = buildHappierBaseSystemPromptV1({
+      sessionTaskGuidance: 'native_plan', sessionMetadata: { mcpSelectionV1: { happierToolsEnabled: false } },
+    });
+    expect(nativeWithToolsOff).toContain('keep your own plan or todo list current');
+    expect(nativeWithToolsOff).not.toContain('session_tasks_set');
+
+    for (const prompt of [native, happier, nativeWithToolsOff]) {
       for (const input of [`${prompt}\n\nShip it`, `${prompt}\n\nShip it`.replace(/\s+/g, ' ')]) {
         expect(readSessionInputPromptUserTextV1(input)).toBe('Ship it');
       }

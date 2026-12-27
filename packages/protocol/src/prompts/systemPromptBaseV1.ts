@@ -187,16 +187,14 @@ export function buildHappierBaseSystemPromptV1(args?: Readonly<HappierBaseSystem
   if (args?.createdAsBot === true) blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_BOT_FIRST_MESSAGE_V1);
   const titleGuidance = buildHappierSessionTitleGuidanceV1(args);
   if (titleGuidance) blocks.push(titleGuidance);
-  if (isSessionHappierToolsEnabled(args?.sessionMetadata)) {
-    const behavior = resolveCodingPromptBehaviorV1(args?.settings);
-    if (behavior.sessionStatusGuidance) blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_SESSION_STATUS_V1);
-    const taskGuidance = behavior.planStepsGuidance ? args?.sessionTaskGuidance : undefined;
-    if (taskGuidance === 'native_plan') blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_NATIVE_V1);
-    if (taskGuidance === 'happier_tasks') blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_HAPPIER_V1);
-    if (behavior.decisionRequests) blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_V1);
-  }
-  if (resolveCodingPromptBehaviorV1(args?.settings).sessionCompactionNudge
-    && args?.sessionCompactionToolAvailable === true && isSessionHappierToolsEnabled(args.sessionMetadata)) {
+  const behavior = resolveCodingPromptBehaviorV1(args?.settings);
+  const happierToolsEnabled = isSessionHappierToolsEnabled(args?.sessionMetadata);
+  if (happierToolsEnabled && behavior.sessionStatusGuidance) blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_SESSION_STATUS_V1);
+  const taskGuidance = behavior.planStepsGuidance ? args?.sessionTaskGuidance : undefined;
+  if (taskGuidance === 'native_plan') blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_NATIVE_V1);
+  if (happierToolsEnabled && taskGuidance === 'happier_tasks') blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_HAPPIER_V1);
+  if (happierToolsEnabled && behavior.decisionRequests) blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_V1);
+  if (behavior.sessionCompactionNudge && args?.sessionCompactionToolAvailable === true && happierToolsEnabled) {
     const metadata = args.sessionMetadata && typeof args.sessionMetadata === 'object' && !Array.isArray(args.sessionMetadata)
       ? args.sessionMetadata as Record<string, unknown> : null;
     const capabilities = SessionOwnerAgentRuntimeCapabilitiesV1Schema.safeParse(metadata?.agentRuntimeCapabilitiesV1);

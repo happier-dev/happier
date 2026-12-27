@@ -180,6 +180,19 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect((await plan('claude', { disableTodos: true })).text).not.toContain('## Plan steps');
   });
 
+  it('keeps Claude native plan guidance with Happier tools disabled only while native Todos are enabled', async () => {
+    const plan = (disableTodos: boolean) => resolveEffectiveCodingPromptPlan({
+      toolDelivery: 'native_mcp', settings: {}, profileId: null, memoryRecallGuidanceEnabled: false,
+      agentId: 'claude', disableTodos, sessionMetadata: { mcpSelectionV1: { happierToolsEnabled: false } },
+    });
+    const native = (await plan(false)).text;
+    expect(native).toContain('keep your own plan or todo list current');
+    expect(native).not.toContain('session_tasks_set');
+    expect(native).not.toContain('## Session status');
+    expect(native).not.toContain('## Ask for a decision');
+    expect((await plan(true)).text).not.toContain('## Plan steps');
+  });
+
   it('keeps unreproducible prepared plugin plans inspectable in a native user echo', async () => {
     const result = await resolveEffectiveCodingPromptPlan({ toolDelivery: 'native_mcp', settings: {}, profileId: null,
       memoryRecallGuidanceEnabled: false,
